@@ -229,7 +229,7 @@ pub fn patterned_rgb8_tiles(width: u32, height: u32, tile_count: usize) -> Vec<u
     rgb
 }
 
-/// Compatibility alias for the old JP2 fixture helper name.
+/// Alias for [`wrap_jp2_codestream`].
 #[must_use]
 pub fn wrap_codestream_jp2(
     codestream: &[u8],

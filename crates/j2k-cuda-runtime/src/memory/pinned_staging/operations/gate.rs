@@ -73,7 +73,6 @@ pub(super) struct HeldPinnedUploadGate<'a> {
 }
 
 impl<'a> HeldPinnedUploadGate<'a> {
-    /// The current thread's existing hold on `context`'s gate, if it has one.
     pub(super) fn of_current_thread(context: &'a CudaContext) -> Option<Self> {
         held_by_current_thread(&context.inner.pinned_upload_operation).then_some(Self { context })
     }

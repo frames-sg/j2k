@@ -26,7 +26,6 @@ enum Components {
     Gray,
     RgbWithMct,
     RgbWithoutMct,
-    /// Full-size luma with chroma subsampled by two on both axes.
     Subsampled,
 }
 
@@ -101,7 +100,6 @@ fn codestream(components: Components, reversible: bool, ht: bool, tiled: bool) -
     .expect("encode layout fixture")
 }
 
-/// Component planes as sample bits, and the coefficients the decode stored.
 fn decode_planes(
     image: &Image<'_>,
     roi: Option<(u32, u32, u32, u32)>,
@@ -258,10 +256,8 @@ fn high_bit_codestream(components: Components, ht: bool, tiled: bool) -> Vec<u8>
     .expect("encode high-bit layout fixture")
 }
 
-/// Exact integer component planes, and the peak coefficient bytes, which
-/// include the `i64` buffer. No public API returns these planes through a hook, so this calls
-/// the codestream decoder directly. Whole images only: 25-38 bit region
-/// decode is not supported yet.
+/// Call the codestream decoder directly to inspect exact integer planes and
+/// include their `i64` storage in the peak.
 fn decode_exact_planes(image: &Image<'_>, hook: bool) -> (Vec<Vec<i64>>, usize) {
     let mut context = DecoderContext::default();
     let mut hook_decoder = DecliningDecoder;

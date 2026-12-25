@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What one malformed case did, and the counts and findings of a run.
-
 use std::{collections::BTreeMap, fmt::Write as _, time::Duration};
 
 /// Where a decode error came from.
@@ -262,7 +260,6 @@ impl CanaryWindow {
         (0..self.buffer_len).map(Self::canary).collect()
     }
 
-    /// Where byte `at` lies relative to the window, or `None` inside it.
     fn outside(&self, at: usize) -> Option<String> {
         if at < self.offset {
             return Some("before the image".to_string());
@@ -317,8 +314,7 @@ impl CanaryWindow {
     }
 }
 
-/// The message part of an error label `[stage:]Variant(message)`, for
-/// telling whether two rejections have the same cause.
+/// Error labels have the form `[stage:]Variant(message)`.
 fn label_message(label: &str) -> &str {
     let label = ["parse:", "prepare:", "batch:"]
         .iter()
@@ -331,7 +327,6 @@ fn label_message(label: &str) -> &str {
         .trim()
 }
 
-/// Whether two error labels name different causes.
 pub(crate) fn labels_differ(gpu: &str, cpu: &str) -> bool {
     !label_message(gpu).eq_ignore_ascii_case(label_message(cpu))
 }
@@ -670,8 +665,6 @@ impl MalformedTally {
         out
     }
 
-    /// Per-seed reach, then the seeds whose cases never reach the device
-    /// with the three most common reasons, then the excluded seeds.
     fn write_seed_reach(&self, out: &mut String) {
         for (seed, reach) in &self.per_seed {
             let _ = writeln!(
@@ -761,8 +754,6 @@ impl MalformedTally {
 mod tests {
     use super::CanaryWindow;
 
-    /// Two rows of 3 bytes, 5 bytes apart, from byte 4 of a 16-byte buffer:
-    /// bytes 4..7 and 9..12 are the window.
     fn window() -> CanaryWindow {
         CanaryWindow::new(16, 4, 5, 3, 2).expect("the window fits")
     }

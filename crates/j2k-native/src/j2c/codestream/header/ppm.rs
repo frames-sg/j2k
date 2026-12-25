@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! PPM tile-part packet-header stream assembly.
-
 use alloc::vec::Vec;
 
 use super::super::{PpmHeaderStretch, PpmPayload, SegmentFailure};
 use super::allocation::HeaderMarkerBudget;
 use crate::error::{MarkerError, Result, ValidationError};
 
-/// The packed packet headers of the main header's PPM segments, sorted by
-/// `Zppm`, in packet order.
 pub(super) fn try_flatten_ppm_packets<'a>(
     mut markers: Vec<PpmPayload<'a>>,
     budget: &mut HeaderMarkerBudget,
@@ -27,18 +23,15 @@ pub(super) fn try_flatten_ppm_packets<'a>(
     Ok(packets)
 }
 
-/// Check the main header's PPM segments as [`try_flatten_ppm_packets`] does,
-/// without building the packet index.
 pub(super) fn check_ppm_markers(
     markers: &mut [PpmPayload<'_>],
 ) -> core::result::Result<(), SegmentFailure> {
     visit_ppm_packets(markers, |_| Ok(()))
 }
 
-/// Sort `markers` by `Zppm`, which must number them 0, 1, 2 and so on (ITU-T
-/// T.800 A.7.4), then pass each packet header of their joined data to
-/// `visit`: a 4-byte `Nppm`, then that many bytes, which may continue into
-/// the next segment.
+/// ITU-T T.800 A.7.4 numbers `Zppm` consecutively from 0. Each four-byte
+/// `Nppm` gives the byte count of one tile-part's packet headers, which may
+/// continue into the next segment.
 fn visit_ppm_packets<'a>(
     markers: &mut [PpmPayload<'a>],
     mut visit: impl FnMut(PpmHeaderStretch<'a>) -> Result<()>,

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Metal JPEG2000 Rust - J2K</title>
-  <meta name="description" content="Metal JPEG2000 Rust support in J2K: Apple Metal backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths on macOS.">
+  <meta name="description" content="Decode JPEG 2000 and HTJ2K to Metal buffers from Rust on macOS. Reuse GPU allocations for batches or JPEG encoding.">
   <link rel="canonical" href="https://frames-sg.com/j2k/metal-jpeg2000-rust/">
   <meta property="og:title" content="Metal JPEG2000 Rust">
-  <meta property="og:description" content="Metal JPEG2000 Rust support in J2K: Apple Metal backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths on macOS.">
+  <meta property="og:description" content="Decode JPEG 2000 and HTJ2K to Metal buffers from Rust on macOS. Reuse GPU allocations for batches or JPEG encoding.">
   <meta property="og:url" content="https://frames-sg.com/j2k/metal-jpeg2000-rust/">
   <meta property="og:type" content="article">
   <meta property="og:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
@@ -15,7 +15,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Metal JPEG2000 Rust">
-  <meta name="twitter:description" content="Metal JPEG2000 Rust support in J2K: Apple Metal backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths on macOS.">
+  <meta name="twitter:description" content="Decode JPEG 2000 and HTJ2K to Metal buffers from Rust on macOS. Reuse GPU allocations for batches or JPEG encoding.">
   <meta name="twitter:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
@@ -24,7 +24,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Metal JPEG2000 Rust",
-    "description": "Metal JPEG2000 Rust support in J2K: Apple Metal backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths on macOS.",
+    "description": "Decode JPEG 2000 and HTJ2K to Metal buffers from Rust on macOS. Reuse GPU allocations for batches or JPEG encoding.",
     "url": "https://frames-sg.github.io/j2k/metal-jpeg2000-rust/",
     "isPartOf": { "@type": "SoftwareSourceCode", "name": "J2K", "codeRepository": "https://github.com/frames-sg/j2k", "programmingLanguage": "Rust" }
   }
@@ -46,23 +46,23 @@
   <aside class="site-move" aria-label="Primary Frames website">
     <div class="wrap site-move-inner">
       <span class="site-move-label">Primary site</span>
-      <p class="site-move-copy">J2K has a new home on <strong>frames-sg.com</strong>.</p>
-      <a class="site-move-link" href="https://frames-sg.com/j2k/metal-jpeg2000-rust/">Open the current Metal JPEG 2000 page <span aria-hidden="true">↗</span></a>
+      <p class="site-move-copy">J2K on <strong>frames-sg.com</strong></p>
+      <a class="site-move-link" href="https://frames-sg.com/j2k/metal-jpeg2000-rust/">Open the Metal JPEG 2000 page <span aria-hidden="true">↗</span></a>
     </div>
   </aside>
   <main>
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">Metal JPEG2000 Rust</p>
-          <h1>Metal JPEG2000 Rust</h1>
-          <p class="lead">J2K provides Apple Metal backends for supported JPEG 2000 / HTJ2K device-output and encode-stage paths, plus supported coefficient-domain stages of JPEG-to-HTJ2K transcode workflows on macOS.</p>
+          <p class="eyebrow">Apple GPUs on macOS</p>
+          <h1>JPEG 2000 with Metal</h1>
+          <p class="lead">Decode directly into Metal buffers and reuse them across images. Metal also accelerates encoding and JPEG-to-HTJ2K transforms.</p>
           <div class="actions">
             <a class="button primary" href="https://crates.io/crates/j2k-metal">j2k-metal</a>
             <a class="button" href="https://docs.rs/j2k-metal">Metal API docs</a>
           </div>
-          <p class="note"><strong>Release status:</strong> See <a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> for the current version.</p>
-          <p class="note"><strong>Expert API:</strong> The Metal crates use retained <code>objc2-metal</code> protocol objects directly and no longer depend on <code>metal-rs</code>. This is an intentional 0.9 breaking change; see the <a href="https://github.com/frames-sg/j2k/releases/tag/v0.9.0">0.9.0 release notes</a>.</p>
+          <p class="note"><a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> list current releases.</p>
+          <p class="note">Use retained <code>objc2-metal</code> protocol objects. See the <a href="https://github.com/frames-sg/j2k/releases/tag/v0.9.0">migration notes</a> for older integrations.</p>
         </div>
         <img class="diagram" src="../assets/j2k-gpu-pipeline.svg?v=4" alt="Metal JPEG2000 Rust pipeline">
       </div>
@@ -70,8 +70,8 @@
     <section class="section">
       <div class="wrap grid three">
         <article class="card">
-          <h2>Codec backend</h2>
-          <p><code>j2k-metal</code> exposes Apple Metal-backed JPEG 2000 / HTJ2K decode and encode-stage APIs.</p>
+          <h2>JPEG 2000 and HTJ2K</h2>
+          <p><code>j2k-metal</code> decodes to GPU memory and accelerates encoding on macOS.</p>
           <pre class="code">cargo add j2k-metal</pre>
         </article>
         <article class="card">
@@ -80,24 +80,24 @@
           <pre class="code">cargo add j2k-jpeg-metal</pre>
         </article>
         <article class="card">
-          <h2>Transcode backend</h2>
-          <p><code>j2k-transcode-metal</code> accelerates supported coefficient-domain stages of JPEG-to-HTJ2K transcode on macOS; packetization remains outside those transform stages.</p>
+          <h2>JPEG to HTJ2K</h2>
+          <p><code>j2k-transcode-metal</code> transforms JPEG coefficients on Metal. The CPU assembles packets.</p>
           <pre class="code">cargo add j2k-transcode-metal</pre>
         </article>
       </div>
     </section>
     <section class="section alt">
       <div class="wrap copy">
-        <h2>Supported shape policy</h2>
-        <p>Metal covers selected shapes. Explicit Metal requests return an unsupported-request error for other shapes.</p>
-        <p>The Metal backends support the same formats as the main crate: JPEG 2000 Part 1, JP2 files, HTJ2K Part 15, and JPH files. Shapes Metal does not support, or was not measured to speed up, run on the CPU. Device decodes of signed grayscale and color sources follow the CPU's sample conversion.</p>
+        <h2>Choosing a backend</h2>
+        <p>Explicit Metal requests return an error for unsupported inputs.</p>
+        <p><code>Auto</code> can select CPU if Metal cannot handle the image or has no measured advantage. Metal follows CPU conversion rules for signed gray and color samples.</p>
         <p class="note">Benchmark results, with the hardware and commands used, are in the <a href="https://github.com/frames-sg/j2k/blob/main/book/performance.md">J2K Book</a>.</p>
       </div>
     </section>
   </main>
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>Metal JPEG2000 Rust documentation for J2K.</p>
+      <p>J2K on Apple GPUs.</p>
       <p><a href="../sitemap.xml">Sitemap</a></p>
     </div>
   </footer>

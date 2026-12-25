@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared-decoder resident batch eligibility inspection.
-
 use super::plan::rgb8_metal_output_dimensions_for_op;
 use crate::{Codec, Decoder, JpegMetalResidentBatchReport};
 use j2k_core::PixelFormat;

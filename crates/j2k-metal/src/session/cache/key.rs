@@ -59,28 +59,16 @@ impl Hash for PreparedPlanCacheKey<'_> {
     }
 }
 
-/// Bytes of an input's start that its digest covers: the main header of
-/// typical codestreams.
+/// Covers the main header of typical codestreams.
 const DIGEST_PREFIX_BYTES: usize = 4096;
-/// Bytes of an input's end that its digest covers.
 const DIGEST_SUFFIX_BYTES: usize = 1024;
-/// Evenly spaced windows of the rest of the input that its digest covers.
 const DIGEST_WINDOWS: usize = 64;
 const DIGEST_WINDOW_BYTES: usize = 64;
-/// Inputs up to this length are hashed whole.
 pub(crate) const DIGEST_SAMPLED_BYTES: usize =
     DIGEST_PREFIX_BYTES + DIGEST_SUFFIX_BYTES + DIGEST_WINDOWS * DIGEST_WINDOW_BYTES;
 
-/// Hashes the length and a bounded sample of `input`: its start, its end,
-/// and evenly spaced windows in between.
-///
-/// The digest only narrows the candidates a lookup compares; every hit
-/// still compares the whole input. Hashing a fixed sample instead of every
-/// byte keeps a lookup's cost independent of the codestream size; inputs
-/// that differ only outside the sample share a digest and are told apart by
-/// that comparison, which the cache makes for at most
-/// [`PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST`](super::PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST)
-/// entries per lookup.
+/// Sampling bounds hashing work on large inputs. The cache limits full
+/// comparisons per digest and input length because unsampled bytes can differ.
 fn hash_contents_sample<H: Hasher>(input: &[u8], state: &mut H) {
     input.len().hash(state);
     if input.len() <= DIGEST_SAMPLED_BYTES {
@@ -142,9 +130,8 @@ impl<'a> PreparedPlanCacheKey<'a> {
         }
     }
 
-    /// An exact operation's plan, keyed by its source identity, source region
-    /// and reduction so it never matches the source's own prepared plan.
-    /// Only the macOS resident batch decoder builds these.
+    /// Keyed by source identity, region and reduction so it never matches the
+    /// source's own prepared plan.
     #[cfg(target_os = "macos")]
     pub(crate) const fn prepared_operation(
         input: &'a Arc<[u8]>,
@@ -204,7 +191,6 @@ impl<'a> PreparedPlanCacheKey<'a> {
         }
     }
 
-    /// Length of the input this key compares or identifies.
     pub(super) fn compared_len(self) -> usize {
         match self.input {
             PreparedPlanInput::Contents(input) => input.len(),
@@ -212,7 +198,6 @@ impl<'a> PreparedPlanCacheKey<'a> {
         }
     }
 
-    /// The bytes a contents key compares, or `None` for an identity key.
     pub(super) const fn compared_contents(self) -> Option<&'a [u8]> {
         match self.input {
             PreparedPlanInput::Contents(input) => Some(input),
@@ -256,11 +241,6 @@ impl OwnedPreparedPlanCacheKey {
         Ok(Self::with_input(key, input))
     }
 
-    /// A contents key that shares `input`, an allocation the cached value
-    /// owns and counts in its weight, instead of copying the key's bytes.
-    ///
-    /// Returns `None` unless `key` is a contents key whose bytes equal
-    /// `input`.
     pub(super) fn sharing_value_contents(
         key: PreparedPlanCacheKey<'_>,
         input: Arc<[u8]>,
@@ -280,8 +260,6 @@ impl OwnedPreparedPlanCacheKey {
         }
     }
 
-    /// Whether the key's bytes belong to the cached value, so the entry
-    /// needs its own copy before that value is replaced.
     pub(super) const fn shares_value_contents(&self) -> bool {
         matches!(self.input, OwnedPreparedPlanInput::ValueContents(_))
     }
@@ -311,7 +289,6 @@ impl OwnedPreparedPlanCacheKey {
             && self.kind == key.kind
     }
 
-    /// Length of the input this key compares or identifies.
     pub(super) fn compared_len(&self) -> usize {
         match &self.input {
             OwnedPreparedPlanInput::Contents(input) => input.len(),

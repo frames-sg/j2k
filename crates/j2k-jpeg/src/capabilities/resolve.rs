@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Backend path resolution after correctness eligibility is known.
-
 use super::{output_geometry::output_rect_for_request, JpegCapabilityReport, JpegDecodeRequest};
 use crate::{JpegError, Rect};
 use j2k_core::BackendRequest;
@@ -72,8 +70,8 @@ impl JpegResolvedDecode {
 impl JpegCapabilityReport {
     /// Resolve a backend request using this report's correctness eligibility.
     ///
-    /// `Auto` remains on the portable CPU path here. Performance promotion is
-    /// owned by accelerator routing layers with measured workload context.
+    /// `Auto` remains on the portable CPU path here. Accelerator routing
+    /// layers own any device promotion for a workload.
     #[must_use]
     pub fn resolve_path(&self, backend: BackendRequest) -> JpegResolvedDecodePath {
         match backend {

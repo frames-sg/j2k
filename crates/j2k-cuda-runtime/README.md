@@ -6,10 +6,10 @@
 [![Documentation](https://docs.rs/j2k-cuda-runtime/badge.svg)](https://docs.rs/j2k-cuda-runtime)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-This crate shares CUDA runtime code between J2K's CUDA crates; use
+CUDA runtime support shared by J2K's CUDA crates. Use
 [`j2k-cuda`](https://crates.io/crates/j2k-cuda),
 [`j2k-jpeg-cuda`](https://crates.io/crates/j2k-jpeg-cuda), or
-[`j2k-transcode-cuda`](https://crates.io/crates/j2k-transcode-cuda) instead.
+[`j2k-transcode-cuda`](https://crates.io/crates/j2k-transcode-cuda) directly.
 It loads the NVIDIA driver at run time and manages device memory, streams,
 events, PTX modules, and kernel launches. Launch geometry is checked before it
 reaches the driver, and a pooled buffer is not reused until the GPU work that

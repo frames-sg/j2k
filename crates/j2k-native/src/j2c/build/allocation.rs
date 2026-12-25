@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate planning and reusable-capacity policy for decomposition storage.
-
 use super::{
     CodeBlockRecord, DecompositionLevelRecord, LayerRecord, PrecinctRecord, SegmentShareRecord,
     SubBandRecord, SCRATCH_PRECINCTS,
@@ -21,7 +19,6 @@ pub(super) use plan::tag_tree_node_count;
 pub(in crate::j2c) use plan::{global_code_block_count, IdwtWorkspaceTracker};
 pub(super) use reuse::push_preallocated;
 
-/// How sub-band coefficient ranges share [`TileRecords::coefficients_f32`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CoefficientLayout {
     /// Every component has its own ranges, and all are live together.
@@ -66,7 +63,6 @@ impl BuildWorkspace {
     }
 }
 
-/// Logical counts of the records every built tile owns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::j2c) struct RecordCounts {
     pub(in crate::j2c) tile_decompositions: usize,
@@ -79,7 +75,7 @@ pub(in crate::j2c) struct RecordCounts {
 }
 
 impl RecordCounts {
-    /// These records' exact bytes, independent of the decode allocation cap.
+    /// Independent of the decode allocation cap.
     pub(in crate::j2c) fn checked_bytes(self) -> Result<usize> {
         let mut total = 0usize;
         let mut include = |size: usize, count: usize| -> Result<()> {
@@ -180,10 +176,9 @@ impl DecompositionAllocationPlan {
         }
     }
 
-    /// Coefficient capacity reserved for `storage.coefficients`. In the
-    /// component layout, rounding up to `SIMD_WIDTH` (at most 7 floats) lets
-    /// `PaddedSamples::adopt_samples` / `swap_samples` adopt the coefficient buffer
-    /// zero-copy even when `width * height` is not a multiple of `SIMD_WIDTH`.
+    /// In the component layout, rounding up to `SIMD_WIDTH` lets
+    /// `PaddedSamples::adopt_samples` and `swap_samples` adopt the coefficient
+    /// buffer without copying.
     pub(super) fn coefficient_storage_capacity(&self) -> usize {
         let len = self.coefficient_storage_len();
         if self.workspace.coefficient_layout() == CoefficientLayout::Component
@@ -200,7 +195,6 @@ impl DecompositionAllocationPlan {
         matches!(self.workspace, BuildWorkspace::DecodePixels { .. }) && !self.defer_coefficients
     }
 
-    /// Plan one component's `count` coefficients under the layout.
     fn add_component_coefficients(&mut self, count: usize) -> Result<()> {
         self.coefficients = match self.workspace.coefficient_layout() {
             CoefficientLayout::Tile => self
@@ -231,7 +225,6 @@ impl DecompositionAllocationPlan {
         }
     }
 
-    /// Charge the unbuilt precincts' records and tag-tree roots.
     fn include_unbuilt_precincts(&self, total_bytes: &mut usize) -> Result<()> {
         checked_include_elements::<PrecinctRecord>(total_bytes, self.unbuilt_precincts)?;
         let roots = self
@@ -241,8 +234,6 @@ impl DecompositionAllocationPlan {
         checked_include_elements::<TagTreeNode>(total_bytes, roots)
     }
 
-    /// The bytes of precincts, code-blocks, layers and tag trees, whether
-    /// built or only charged.
     fn packet_structure_bytes(&self) -> Result<usize> {
         let mut total_bytes = self.record_counts().checked_bytes()?;
         checked_include_elements::<LayerRecord>(&mut total_bytes, self.parse_only_layers)?;
@@ -252,7 +243,6 @@ impl DecompositionAllocationPlan {
         Ok(total_bytes)
     }
 
-    /// Reject a logically impossible request before walking every precinct.
     fn validate_minimum_live_workspace(&self, idwt_workspace_elements: usize) -> Result<()> {
         let mut total_bytes = self.retained_baseline_bytes;
         checked_include_elements::<u8>(&mut total_bytes, self.packet_structure_bytes()?)?;
@@ -427,23 +417,10 @@ pub(crate) fn charge_data_checked_integer_idwt(records: &mut TileRecords<'_>) ->
     Ok(())
 }
 
-/// Allocate coefficient storage that region decode deferred until its ROI
-/// plan was built.
-///
-/// With a plan, each sub-band stores only the union of the code-blocks the
-/// plan requires; every other code-block would be left zero anyway, and
-/// [`super::SubBandRecord::stored_area`] readers treat samples outside the stored
-/// rectangle as zero. With `clip_to_idwt_windows`, that union is further
-/// clipped to the window the IDWT reads, so code-blocks on the window's edge
-/// keep only the samples inside it. A code-block decoder hook writes whole
-/// code-blocks, so hooked decodes keep the whole union. The windowed IDWT's
-/// peak buffers are charged in place of the whole-plane workspace. Without a
-/// plan, the whole tile is stored and the whole-plane IDWT workspace is
-/// charged as an ordinary decode would.
-///
-/// Like the whole-plane workspace, the windowed IDWT charge stays in
-/// `structural_workspace_bytes` for the rest of the tile, so packet parsing
-/// and Tier-1 budget against it before any IDWT buffer exists.
+/// Samples outside the stored rectangle read as zero. Keep only the blocks the ROI
+/// needs, clipped to the IDWT window unless a decoder hook writes whole blocks.
+/// Charge peak IDWT storage before packet parsing and Tier-1, even though the
+/// buffers are allocated later.
 pub(crate) fn allocate_deferred_coefficients(
     records: &mut TileRecords<'_>,
     skipped_resolution_levels: u8,
@@ -489,10 +466,9 @@ pub(crate) fn allocate_deferred_coefficients(
     Ok(())
 }
 
-/// Band slots each sub-band of the finest active level holds when Tier-1
-/// decodes bands ahead of the streamed IDWT on the worker pool, and each
-/// sub-band of the other levels. The finest level's bands are the most work
-/// and are each read for the shortest time, so they need the deepest ring.
+/// Band slots per sub-band when Tier-1 decodes bands ahead of the streamed
+/// IDWT on the worker pool. The finest level's bands are the most work and are
+/// each read for the shortest time, so they need the deepest ring.
 pub(crate) const FINEST_LEVEL_BAND_SLOTS: u32 = 3;
 pub(crate) const OTHER_LEVEL_BAND_SLOTS: u32 = 2;
 
@@ -506,11 +482,10 @@ const DEEP_RING_EXTRA_SLOTS: u32 = 1;
 /// into parts instead of waiting for whole bands further ahead.
 const SHALLOW_FINEST_LEVEL_BAND_SLOTS: u32 = 2;
 
-/// The band slots of each sub-band's ring with parallel bands, at the
-/// finest active level and at the others. With `shared_pool_band_rings` the
-/// finest level holds the shallow rings (and no ring the deep rings' extra
-/// band, which needs a larger pool): pool threads that find no band of the
-/// image to start take another image's bands instead of bands further ahead.
+/// Returns the slots for the finest active level and for the others. With
+/// `shared_pool_band_rings` the finest ring stays shallow because idle pool
+/// threads take another image's bands instead of bands further ahead. The deep
+/// rings' extra band needs a larger pool.
 fn pool_band_slots(records: &TileRecords<'_>) -> (u32, u32) {
     let finest = if records.shallow_band_rings || records.shared_pool_band_rings {
         SHALLOW_FINEST_LEVEL_BAND_SLOTS
@@ -612,7 +587,6 @@ fn lay_out_region_coefficients(
                 })
                 .max()
                 .unwrap_or(0);
-            // A ring never holds more rows than the whole window.
             band_rows
                 .checked_mul(slots)
                 .ok_or(ValidationError::ImageTooLarge)?
@@ -634,9 +608,8 @@ fn lay_out_region_coefficients(
     Ok(coefficient_count)
 }
 
-/// After a banded Tier-1 failed, or parallel bands declined, store every
-/// sub-band's whole rectangle again, within the cap, so Tier-1 can run the
-/// old way.
+/// Fallback to unbanded Tier-1 after a banded Tier-1 failed or parallel bands
+/// declined.
 pub(crate) fn lay_out_whole_region_coefficients(records: &mut TileRecords<'_>) -> Result<()> {
     records.banded_tier1 = false;
     records.parallel_bands = false;

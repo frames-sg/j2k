@@ -220,12 +220,10 @@ impl MetalEncodeStageAccelerator {
         }
     }
 
-    /// Create the host-output hybrid route without applying the Auto size gate.
-    ///
-    /// This is for reproducible route benchmarks and T.803 conformance runs. For supported lossless HT inputs it runs Metal
-    /// coefficient preparation and HT Tier-1 with CPU packetization, matching
-    /// the production host-output route without applying its size gate. It does
-    /// not change the public Auto policy.
+    /// Create the hybrid host-output route for benchmarks and T.803. It
+    /// bypasses the size gate without changing `Auto` policy. For supported
+    /// lossless HT inputs, Metal prepares coefficients and encodes Tier-1. The
+    /// CPU assembles packets.
     #[must_use]
     #[doc(hidden)]
     pub fn for_host_output_benchmark() -> Self {
@@ -273,121 +271,101 @@ impl MetalEncodeStageAccelerator {
         }
     }
 
-    /// Number of deinterleave stage attempts observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn deinterleave_attempts(&self) -> usize {
         self.deinterleave_attempts
     }
 
-    /// Number of combined input/MCT attempts observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn combined_input_mct_attempts(&self) -> usize {
         self.combined_input_mct_attempts
     }
 
-    /// Number of forward RCT stage attempts observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn forward_rct_attempts(&self) -> usize {
         self.forward_rct_attempts
     }
 
-    /// Number of forward ICT stage attempts observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn forward_ict_attempts(&self) -> usize {
         self.forward_ict_attempts
     }
 
-    /// Number of forward 5/3 DWT stage attempts observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn forward_dwt53_attempts(&self) -> usize {
         self.forward_dwt53_attempts
     }
 
-    /// Number of forward 9/7 DWT stage attempts observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn forward_dwt97_attempts(&self) -> usize {
         self.forward_dwt97_attempts
     }
 
-    /// Number of sub-band quantization stage attempts observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn quantize_subband_attempts(&self) -> usize {
         self.quantize_subband_attempts
     }
 
-    /// Number of classic Tier-1 code-block encode attempts observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn tier1_code_block_attempts(&self) -> usize {
         self.tier1_code_block_attempts
     }
 
-    /// Number of HT code-block encode attempts observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn ht_code_block_attempts(&self) -> usize {
         self.ht_code_block_attempts
     }
 
-    /// Number of packetization stage attempts observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn packetization_attempts(&self) -> usize {
         self.packetization_attempts
     }
 
-    /// Number of deinterleave Metal dispatches observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn deinterleave_dispatches(&self) -> usize {
         self.deinterleave_dispatches
     }
 
-    /// Number of combined input/MCT Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn combined_input_mct_dispatches(&self) -> usize {
         self.combined_input_mct_dispatches
     }
 
-    /// Number of forward RCT Metal dispatches observed by crate-local diagnostics.
     #[cfg(test)]
     pub(crate) fn forward_rct_dispatches(&self) -> usize {
         self.forward_rct_dispatches
     }
 
-    /// Number of forward ICT Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn forward_ict_dispatches(&self) -> usize {
         self.forward_ict_dispatches
     }
 
-    /// Number of forward 5/3 DWT Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn forward_dwt53_dispatches(&self) -> usize {
         self.forward_dwt53_dispatches
     }
 
-    /// Number of forward 9/7 DWT Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn forward_dwt97_dispatches(&self) -> usize {
         self.forward_dwt97_dispatches
     }
 
-    /// Number of sub-band quantization Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn quantize_subband_dispatches(&self) -> usize {
         self.quantize_subband_dispatches
     }
 
-    /// Number of classic Tier-1 Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn tier1_code_block_dispatches(&self) -> usize {
         self.tier1_code_block_dispatches
     }
 
-    /// Number of HT code-block Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn ht_code_block_dispatches(&self) -> usize {
         self.ht_code_block_dispatches
     }
 
-    /// Number of packetization Metal dispatches observed by crate-local diagnostics.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn packetization_dispatches(&self) -> usize {
         self.packetization_dispatches
@@ -458,8 +436,6 @@ fn counted_dispatch<T>(
     Ok(output)
 }
 
-/// Uploads `job`'s pixels through a pooled staging buffer, encodes the tile
-/// body, and returns the staging buffer to the pool once the encode is done.
 #[cfg(target_os = "macos")]
 fn encode_staged_resident_ht_tile(
     session: &crate::MetalBackendSession,
@@ -552,8 +528,8 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         self.parallel_cpu_code_block_fallback
     }
 
-    // Outside its measured cells Auto declines every stage hook after the
-    // whole-tile one, so the CPU encode may take its fused paths.
+    // Outside its routing cells Auto declines every stage hook after the
+    // whole-tile one, so the CPU encode may take fused paths.
     fn declines_every_stage(&self) -> bool {
         self.route_profile == MetalEncodeRouteProfile::AutoHostOutput
             && (self.auto_host_output_force_cpu_fallback || !self.host_output_stages_enabled)

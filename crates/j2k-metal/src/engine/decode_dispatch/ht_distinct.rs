@@ -76,7 +76,6 @@ pub(in crate::engine) struct DistinctHtBatch<'a> {
     pub(in crate::engine) output_base: usize,
     pub(in crate::engine) execution_owner:
         &'a std::sync::Arc<crate::engine::PreparedHtExecutionOwner>,
-    /// The batch's arena and the parts its jobs leave unwritten, when known.
     pub(in crate::engine) zero_layout: Option<HtZeroLayout<'a>>,
 }
 

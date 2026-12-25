@@ -4,7 +4,6 @@ use super::{DicomRleLayout, HEADER_LEN, MAX_SEGMENTS};
 use crate::TileCodecError;
 use j2k_core::BufferError;
 
-/// Longest literal or replicate run.
 const MAX_RUN: usize = 128;
 
 pub(super) fn encode_frame(
@@ -71,9 +70,7 @@ const fn allocation_failed(bytes: usize, what: &'static str) -> TileCodecError {
     TileCodecError::Buffer(BufferError::HostAllocationFailed { bytes, what })
 }
 
-/// Encode one row. Every group of two or more equal bytes becomes replicate
-/// runs, and the single bytes between them literal runs. A group of
-/// 128·k + 1 bytes ends with a one-byte literal run.
+/// A group of 128·k + 1 equal bytes ends with a one-byte literal run.
 fn encode_row(row: &[u8], out: &mut Vec<u8>) {
     let mut literal_start = 0;
     let mut position = 0;
@@ -108,7 +105,6 @@ fn push_replicate(byte: u8, count: usize, out: &mut Vec<u8>) {
     }
 }
 
-/// Header of a literal run of `len` bytes: `len - 1`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "literal runs hold 1 to 128 bytes, so the header is 0 to 127"
@@ -117,7 +113,7 @@ const fn literal_header(len: usize) -> u8 {
     (len - 1) as u8
 }
 
-/// Header of a replicate run of `count` bytes: `1 - count` as a signed byte.
+/// `1 - count` as a signed byte.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "replicate runs hold 2 to 128 bytes, so the header is 129 to 255"

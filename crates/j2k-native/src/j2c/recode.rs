@@ -1,5 +1,3 @@
-//! Coefficient-domain JPEG 2000 family recode helpers.
-
 use alloc::vec::Vec;
 
 use super::build::{self, DecompositionLevelRecord, SubBandRecord};
@@ -55,7 +53,6 @@ impl Reversible53CoefficientImage {
         )
     }
 
-    /// Return allocator-capacity bytes retained while this coefficient image is encoded.
     fn checked_retained_capacity_bytes(&self) -> EncodeResult<usize> {
         let mut bytes = checked_element_bytes::<PrecomputedHtj2k53Component>(
             self.image.components.capacity(),

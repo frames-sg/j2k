@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared typed orchestration for non-compact precomputed 9/7 packet plans.
-
 use alloc::vec::Vec;
 
 use super::allocation::{add_capacity, encode_params_retained_bytes, ConstructionTracker};
@@ -73,12 +71,8 @@ impl Prepared97PacketPlan {
     }
 }
 
-/// The options the 9/7 packet-input routes accept: prequantized and
-/// preencoded code blocks, and precomputed bands encoded as a batch. The
-/// compact preencoded route calls this and adds its own restrictions.
-///
-/// Beyond the checks every coefficient route shares, a packet-input image is
-/// one whole-image tile with one quality layer and no ROI shift.
+/// Packet input requires one full-image tile, one quality layer and no ROI shift.
+/// The compact route adds further restrictions.
 pub(in crate::j2c::encode) fn validate_legacy_packet_options(
     options: &EncodeOptions,
     image_sampling: impl ExactSizeIterator<Item = (u8, u8)>,

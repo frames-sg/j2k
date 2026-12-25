@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Malformed-input robustness harness for explicit Metal JPEG decodes.
-//!
-//! Each case is a deterministic mutation of a valid JPEG seed (see
-//! `j2k_test_support::malformed`). Every call must return `Ok` with a
-//! Metal-resident surface or a typed error within the time limits, must not
-//! panic, and must leave the session able to decode known-good images
-//! exactly as the CPU does. Every result is compared with the CPU decode of
-//! the same request: Metal must decode exactly what the CPU decodes, to the
-//! same bytes, except inputs it rejects as unsupported. The batch test
-//! decodes a valid image beside each malformed one in one RGB8 batch and
-//! compares both with the CPU.
+//! Explicit Metal must match the CPU on supported inputs, return typed errors
+//! within the timeout and keep the session usable. A valid batch neighbor
+//! detects cross-image corruption.
 //!
 //! ```text
 //! cargo test --profile gpu-quick -p j2k-jpeg-metal --test malformed_input -- --ignored --nocapture
 //! J2K_MALFORMED_CASE=jpeg/baseline-420-16x16/scan-bitflip/30 cargo test ...  # one case
 //! ```
-//!
 //! Without a Metal device the tests fail rather than skip.
 
 #![cfg(target_os = "macos")]
@@ -92,7 +83,6 @@ fn error_report(error: &Error) -> CaseReport {
     }
 }
 
-/// The reason, when `error` is one Metal documents as unsupported input.
 fn unsupported_reason(error: &Error) -> Option<String> {
     error.is_unsupported().then(|| short_label(error))
 }
@@ -291,10 +281,8 @@ impl MalformedTarget for Batch {
     }
 }
 
-/// The seeds batch cases use: every seed except those whose unmodified pair
-/// the RGB8 batch path rejects as unsupported, which are returned with the
-/// reason so the run reports them. A seed the batch path fails on for any
-/// other reason stays, so its identity case reports the failure.
+/// Seeds that fail for reasons other than being unsupported stay, so their
+/// identity cases report the failure.
 fn batch_seed_set(seeds: &SeedSet) -> (Arc<SeedSet>, Vec<SeedExclusion>) {
     let session = new_session().unwrap_or_else(|error| panic!("{error}"));
     let unsupported = |seed: &Seed| {

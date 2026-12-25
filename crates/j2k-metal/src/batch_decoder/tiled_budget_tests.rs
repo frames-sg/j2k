@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch groups of tiled images larger than a command buffer's device
-//! budget.
-
 use std::num::NonZeroUsize;
 
 use j2k::{BackendRequest, BatchDecodeOptions, BatchLayout, EncodedImage, PreparedImageOperation};
@@ -21,11 +18,8 @@ use crate::engine::{
 };
 use crate::{Error, J2kDecoder, MetalDecodeRequest};
 
-/// Tiles of each fixture image.
 const TILES: usize = 12;
 
-/// Sets the device budget of tile groups and batch runs on this thread
-/// until dropped.
 struct Budget;
 
 impl Budget {
@@ -49,8 +43,6 @@ const fn format(components: u16) -> PixelFormat {
     }
 }
 
-/// The device bytes the single-image route charges one fixture image as
-/// one group of all its tiles.
 fn whole_image_bytes(components: u16, ht: bool) -> usize {
     let bytes = tiled(components, ht, 0);
     reset_tile_groups_for_test();
@@ -69,8 +61,6 @@ fn whole_image_bytes(components: u16, ht: bool) -> usize {
     planned_group_bytes_for_test()
 }
 
-/// The most device bytes the direct single-tile fixture holds in one
-/// command buffer.
 fn single_image_bytes(components: u16, ht: bool) -> usize {
     let bytes = single_tile(components, ht, 0);
     reset_peak_direct_command_buffer_bytes_for_test();
@@ -96,7 +86,6 @@ fn decoder(layout: BatchLayout) -> MetalBatchDecoder {
     MetalBatchDecoder::system_default_with_options(options).expect("Metal decoder")
 }
 
-/// The images of a batch result's resident groups, by input index.
 fn resident_images(result: MetalBatchDecodeResult, count: usize) -> Vec<Vec<u8>> {
     let (groups, errors, group_errors) = result.into_parts();
     assert!(errors.is_empty(), "{errors:?}");
@@ -121,7 +110,6 @@ fn resident_images(result: MetalBatchDecodeResult, count: usize) -> Vec<Vec<u8>>
     images
 }
 
-/// A dense destination for `count` images of `dimensions` in `fmt`.
 fn destination(
     decoder: &MetalBatchDecoder,
     dimensions: (u32, u32),
@@ -142,7 +130,6 @@ fn destination(
     unsafe { MetalImageDestination::from_exclusive_buffer(buffer, layout) }.expect("destination")
 }
 
-/// The images of a completed `destination`.
 fn destination_images(destination: &MetalImageDestination) -> Vec<Vec<u8>> {
     let layout = destination.layout();
     // SAFETY: the decode writing the destination completed.
@@ -160,8 +147,6 @@ fn destination_images(destination: &MetalImageDestination) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Tile groups and the most device bytes one command buffer held, since
-/// the counters were last reset.
 fn counted() -> (usize, usize) {
     (
         tile_groups_for_test(),
@@ -174,12 +159,6 @@ fn reset_counters() {
     reset_peak_direct_command_buffer_bytes_for_test();
 }
 
-/// A batch whose tiled images are each over the device budget decodes
-/// every image a group of tiles at a time, in the batch layout, to the
-/// CPU's pixels, and no command buffer holds more than the budget. The
-/// group's one command buffer held every image's whole working set: 3 GiB
-/// for a 16384 x 16384 Gray8 image in 1024 x 1024 tiles, and as much again
-/// for each more image of the batch.
 #[test]
 fn tiled_batch_images_over_the_budget_decode_a_tile_group_at_a_time() {
     if !j2k_test_support::metal_runtime_gate(module_path!())
@@ -224,15 +203,11 @@ fn tiled_batch_images_over_the_budget_decode_a_tile_group_at_a_time() {
     }
 }
 
-/// A decode of the prepared batch through one resident entry point.
 type ResidentDecode<'a> = &'a dyn Fn(&mut MetalBatchDecoder) -> MetalBatchDecodeResult;
 
-/// The fixtures the entry-point tests decode: two images of each.
 const ENTRY_POINT_CASES: [(u16, bool, BatchLayout); 2] =
     [(1, false, BatchLayout::Nhwc), (3, true, BatchLayout::Nchw)];
 
-/// Every resident batch entry point decodes a tiled image over the budget
-/// a tile group at a time, to the CPU's pixels.
 #[test]
 fn every_resident_entry_point_decodes_tiled_images_over_the_budget_in_groups() {
     if !j2k_test_support::metal_runtime_gate(module_path!())
@@ -294,9 +269,6 @@ fn every_resident_entry_point_decodes_tiled_images_over_the_budget_in_groups() {
     }
 }
 
-/// Every batch entry point that decodes into a caller's destination decodes
-/// a tiled image over the budget a tile group at a time, to the CPU's
-/// pixels.
 #[test]
 fn every_destination_entry_point_decodes_tiled_images_over_the_budget_in_groups() {
     if !j2k_test_support::metal_runtime_gate(module_path!())
@@ -364,9 +336,6 @@ fn every_destination_entry_point_decodes_tiled_images_over_the_budget_in_groups(
     }
 }
 
-/// Tiled images that each fit the budget, but not together, decode in runs
-/// of whole images into their places in the group's output, no command
-/// buffer holding more than the budget.
 #[test]
 fn tiled_batch_images_that_fit_alone_decode_in_runs_under_the_budget() {
     if !j2k_test_support::metal_runtime_gate(module_path!())
@@ -378,7 +347,6 @@ fn tiled_batch_images_that_fit_alone_decode_in_runs_under_the_budget() {
         return;
     }
     for (components, ht) in [(1, false), (3, true)] {
-        // Two images fit together, three don't.
         let budget = whole_image_bytes(components, ht) * 5 / 2;
         let inputs = inputs(components, ht, 5);
         let expected = cpu_images_in(&inputs, BatchLayout::Nchw);
@@ -398,9 +366,6 @@ fn tiled_batch_images_that_fit_alone_decode_in_runs_under_the_budget() {
     }
 }
 
-/// A tile that alone needs more device memory than the budget fails its
-/// group with the allocation-size error, as it does for a single image,
-/// and before any of the image's tiles is decoded.
 #[test]
 fn a_tiled_batch_image_with_a_tile_over_the_budget_fails_cleanly() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {

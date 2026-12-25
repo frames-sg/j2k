@@ -85,9 +85,7 @@ fn explicit_cuda_odd_subsampled_dimensions_match_cpu_when_required() {
     }
 }
 
-/// h2v1 upsampling rounds even output columns down and odd ones up, so a
-/// textured 4:2:2 frame several chroma blocks wide decodes exactly as the CPU
-/// decodes it.
+/// h2v1 upsampling rounds even output columns down and odd ones up.
 #[cfg(feature = "cuda-runtime")]
 #[test]
 fn explicit_cuda_textured_422_matches_cpu_exactly_when_required() {

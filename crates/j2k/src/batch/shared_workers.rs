@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Worker workspaces the free batch functions keep between calls.
-//!
-//! Each decode allocates several image-sized buffers. Freeing them after
-//! every call lets the allocator return the memory to the kernel, so the next
-//! call page-faults and zero-fills it again; with many workers that churn
-//! dominates. The process keeps idle worker sets instead, bounded in bytes.
-//! A call takes a set (or starts an empty one), decodes on it and returns
-//! it, so concurrent calls never wait for each other and each keeps its
-//! workspaces.
+//! Reusing image-sized buffers avoids page faults and zero-filling between
+//! batches. Bound idle workspaces by bytes and give concurrent calls separate
+//! sets so they never wait for each other.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -25,7 +19,6 @@ use super::{
 };
 use crate::DecodeSettings;
 
-/// Workers whose allocations the free batch functions keep between calls.
 static SHARED_TILE_WORKERS: SharedWorkers = SharedWorkers::new();
 
 /// Workspace bytes the idle worker sets may keep together after a call.
@@ -99,7 +92,6 @@ impl SharedWorkers {
         self.retained_bytes.load(Ordering::Relaxed)
     }
 
-    /// Free the idle sets now; sets in use are freed when their call ends.
     fn release(&self) {
         let mut idle = self.lock_idle();
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -125,8 +117,6 @@ impl SharedWorkers {
         })
     }
 
-    /// Decode with `decode_chunk` on a retained set, as the region and
-    /// scaled batch functions do.
     fn decode_with<J, F>(
         &self,
         jobs: &mut [J],
@@ -151,8 +141,6 @@ impl SharedWorkers {
         })
     }
 
-    /// Run `decode` on a set grown to the planned worker count, then keep
-    /// the set unless a release came meanwhile or a worker panicked.
     fn with_set<T>(
         &self,
         job_count: usize,
@@ -166,7 +154,6 @@ impl SharedWorkers {
             let mut grown = match try_vec_with_capacity(worker_count, "J2K shared tile workers") {
                 Ok(grown) => grown,
                 Err(error) => {
-                    // The taken set is still whole: keep it for later calls.
                     self.keep_set(workers, generation, retention_cap_bytes);
                     return Err(error.into());
                 }
@@ -197,8 +184,6 @@ impl SharedWorkers {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An idle set, or an empty one, and the release generation it was
-    /// taken in.
     fn take_set(&self) -> (Vec<BatchWorker>, u64) {
         let mut idle = self.lock_idle();
         let set = idle.pop().unwrap_or_default();
@@ -240,7 +225,6 @@ impl SharedWorkers {
     }
 }
 
-/// The set and index of the worker holding the most workspace bytes.
 fn largest_worker(sets: &[Vec<BatchWorker>]) -> Option<(usize, usize, usize)> {
     sets.iter()
         .enumerate()
@@ -259,8 +243,6 @@ fn sets_workspace_bytes(sets: &[Vec<BatchWorker>]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// Decoded-component, Tier-1, IDWT and row-scratch bytes the workers keep
-/// allocated.
 fn retained_workspace_bytes(workers: &[BatchWorker]) -> usize {
     workers
         .iter()

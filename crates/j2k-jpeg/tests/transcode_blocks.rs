@@ -12,9 +12,8 @@ use j2k_jpeg::{
     JpegSubsampling, Rect, SofKind,
 };
 
-/// A lossless gray frame of `dimensions` whose scan restarts after every
-/// sample when `restart_every_sample` is set. Only the header matters: the
-/// extraction entry points reject the frame before reading its scan.
+/// Only the header matters because extraction rejects the frame before reading
+/// its scan.
 fn lossless_gray_header(dimensions: (u16, u16), restart_every_sample: bool) -> Vec<u8> {
     let encoded = encode_jpeg_lossless(
         JpegLosslessSamples::Gray8 {
@@ -38,9 +37,8 @@ fn lossless_gray_header(dimensions: (u16, u16), restart_every_sample: bool) -> V
     bytes
 }
 
-/// A lossless frame is not a DCT frame whatever its size: every extraction
-/// entry point says so before it sizes anything from the frame's MCU grid,
-/// which for a lossless frame counts samples, not 8x8 blocks.
+/// A lossless frame's MCU grid counts samples instead of 8x8 blocks, so
+/// extraction must reject the frame before sizing anything from it.
 #[test]
 fn lossless_frames_are_not_dct_frames_at_any_size() {
     for dimensions in [(8, 8), (2_000, 2_000), (65_500, 65_500)] {
@@ -649,12 +647,8 @@ fn extracts_progressive_ycbcr_420_dct_blocks_at_native_component_resolution() {
     assert!(image.restart_index.is_none());
 }
 
-/// Extraction decodes every scan of a progressive frame, each with its own
-/// restart interval, and indexes none of them: a restart index covers the
-/// one scan of a sequential frame. Extraction used to fail with
-/// `NotImplemented` whenever the frame-level interval was set, so whether a
-/// file extracted depended on which DRI that was. Its estimate counts no
-/// index either; it used to count one.
+/// A restart index covers the one scan of a sequential frame, so progressive
+/// extraction and its estimate have none.
 #[test]
 fn progressive_extraction_reads_any_restart_intervals() {
     let clean = fixtures::progressive_8x8_jpeg();

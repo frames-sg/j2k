@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit limits for opt-in profile text and retained summaries.
-
 use crate::{ProfileError, ProfileResult};
 
 const DEFAULT_INPUT_BYTES: usize = 64 * 1024;

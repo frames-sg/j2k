@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Runs a [`MalformedTarget`] on its own thread so a call that never returns
-//! can be abandoned: the caller waits with a deadline, and on timeout drops
-//! the worker and builds a fresh target on a new thread.
+//! can be abandoned.
 
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
@@ -13,7 +12,6 @@ use std::{
 
 use super::{harness::TargetFactory, CaseReport, CpuReference, DeviceMemory, MalformedCase};
 
-/// Work sent to the target thread.
 pub(super) enum Request {
     Decode(MalformedCase),
     CpuReference(MalformedCase),
@@ -21,25 +19,17 @@ pub(super) enum Request {
     Rebuild,
 }
 
-/// The target thread's answer to one [`Request`].
 pub(super) enum Reply {
-    /// A decode report, with the session's device memory after it.
     Report(CaseReport, Option<DeviceMemory>),
-    /// The CPU results for the same case.
     Cpu(CpuReference),
-    /// A health check or rebuild result, with the session's device memory.
     Checked(Result<(), String>, Option<DeviceMemory>),
 }
 
-/// Why a request produced no reply.
 pub(super) enum Stall {
-    /// The request was still running at the deadline.
     Timeout(Duration),
-    /// The target thread is gone.
     Gone,
 }
 
-/// The caller's handle on one target thread.
 pub(super) struct Worker {
     requests: Option<Sender<Request>>,
     /// `Err` carries a panic message or a failed target build.
@@ -48,7 +38,6 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    /// Start a thread, build the target there, and wait for it.
     pub(super) fn spawn(factory: &TargetFactory, timeout: Duration) -> Result<Self, String> {
         let (request_tx, request_rx) = mpsc::channel();
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -78,7 +67,6 @@ impl Worker {
         }
     }
 
-    /// Send `request` and wait up to `timeout` for the reply.
     pub(super) fn call(
         &self,
         request: Request,

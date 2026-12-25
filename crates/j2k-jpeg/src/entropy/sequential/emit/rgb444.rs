@@ -24,10 +24,8 @@ pub(in crate::entropy::sequential) struct FastRgbRowsEmitter<'p> {
 }
 
 impl FastRgbRowsEmitter<'_> {
-    /// Convert MCU row `stripe_index` of `stripe`. 4:2:2 chroma is
-    /// fancy-upsampled across the whole decoded window into `upsampled`, so
-    /// its edge columns see the same neighbours as a full-width decode, then
-    /// converted for the requested columns.
+    /// 4:2:2 chroma is upsampled across the whole decoded window so its edge
+    /// columns see the same neighbours as a full-width decode.
     pub(in crate::entropy::sequential) fn emit_stripe_rgb_rows<W>(
         self,
         stripe: &StripeBuffer,

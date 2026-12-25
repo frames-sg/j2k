@@ -12,8 +12,6 @@ use crate::{
     info::ColorSpace, internal::scratch::RgbGenericRows,
 };
 
-/// One output row of a stripe: its stripe-local index, the rows the stripe
-/// emits, and the output width.
 #[derive(Clone, Copy)]
 pub(super) struct FourComponentRow {
     pub(super) local_y: u32,

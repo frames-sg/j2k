@@ -99,8 +99,6 @@ fn lease_scratch_for_next_texture_group<'runtime, P: FastSubsampledMetal>(
     runtime.batch_scratch()
 }
 
-/// Checks the caller's texture set against every packet shape before any group
-/// is submitted.
 #[cfg(target_os = "macos")]
 fn check_grouped_texture_output<P: FastSubsampledMetal>(
     output: &crate::MetalBatchTextureOutput,

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reusable decoder workspace ownership, policy, and diagnostics.
-
 use super::{TileRecords, TileWorkspace, WantedOutput};
 #[cfg(feature = "parallel")]
 use crate::{HtCodeBlockDecodeWorkspace, J2kCodeBlockDecodeWorkspace};
 #[cfg(feature = "parallel")]
 use alloc::vec::Vec;
 
-/// A worker's slot in a retained bank of code-block decode workspaces.
 #[cfg(feature = "parallel")]
 pub(in crate::j2c::decode) struct TaskWorkspace<W> {
     pub(in crate::j2c::decode) workspace: W,
@@ -20,10 +17,8 @@ pub(in crate::j2c::decode) struct TaskWorkspace<W> {
 #[cfg(feature = "parallel")]
 pub(in crate::j2c::decode) type HtTaskWorkspace = TaskWorkspace<HtCodeBlockDecodeWorkspace>;
 
-/// A code-block decode workspace that a retained bank keeps per worker.
 #[cfg(feature = "parallel")]
 pub(in crate::j2c::decode) trait TaskScratch: Default + Send {
-    /// The bytes budgeted for blocks of up to `width` x `height`.
     fn planned_bytes(width: u32, height: u32) -> crate::Result<usize>;
     fn prepare_for(&mut self, width: u32, height: u32) -> crate::Result<()>;
     fn owned_bytes(&self) -> crate::Result<usize>;
@@ -446,7 +441,6 @@ impl DecoderContext<'_> {
         self.line_region_idwt = enabled;
     }
 
-    /// Allow the current call to use the row-streamed region IDWT.
     pub(crate) fn permit_line_region_idwt(&mut self, permitted: bool) {
         self.tile_decode_context.line_region_idwt_permitted = permitted;
     }

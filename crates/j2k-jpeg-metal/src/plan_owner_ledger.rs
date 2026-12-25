@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded owner-graph admission for collections of queued JPEG plans.
-
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 use j2k_jpeg::adapter::{JpegPlanCacheError, SharedJpegFastPacket, SharedJpegInput};
 
@@ -88,9 +86,8 @@ impl PlanOwnerLedger {
             .ok_or(JpegPlanCacheError::Invariant(
                 "JPEG Metal queued plan ledger overflow",
             ))?;
-        // Cache and queue handles can share the same Arc owner. Charging the
-        // complete graph to both domains is intentionally conservative and
-        // keeps the bound stable after an entry is evicted from the cache.
+        // Owners shared by the cache and queue are charged to both so the
+        // bound holds after cache eviction.
         let requested = cache_retained_bytes.checked_add(retained_bytes).ok_or(
             JpegPlanCacheError::Invariant("JPEG Metal queued and cached plan ledger overflow"),
         )?;

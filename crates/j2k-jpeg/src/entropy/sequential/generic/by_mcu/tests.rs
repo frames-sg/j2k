@@ -13,7 +13,6 @@ use crate::{DecodeRequest, Decoder, Downscale, JpegSubsampling, PixelFormat, Rec
 use alloc::format;
 use j2k_test_support::scaled_matrix_cases;
 
-/// Rows the by-MCU kernel decodes of `request` on `bytes`.
 fn rows_by_mcu(bytes: &[u8], request: DecodeRequest) -> usize {
     let before = ROWS_BY_MCU.get();
     Decoder::new(bytes)
@@ -84,7 +83,6 @@ fn full_size_regions_of_damaged_scans_fail_like_the_generic_kernel() {
                 usize::from(assert_routes_agree(damaged, rgba_region(region), label).is_err());
         }
     });
-    // The damage reached the entropy decoder's error paths.
     assert!(failures > 0);
 }
 

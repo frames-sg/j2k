@@ -270,8 +270,8 @@ inline bool jpeg_decode_planar_block(
         position.x, position.y, coefficients);
 }
 
-// Keep the full 4:2:0 and 4:4:4 batch kernels specialized. The shared
-// loop slowed small texture batches in the Metal decode benchmark.
+// Keep the full 4:2:0 and 4:4:4 batch kernels specialized to avoid shared-loop
+// overhead for small texture batches.
 template<uint Horizontal, uint Vertical, JpegPlaneDecodeMode Mode, typename Scan>
 inline void jpeg_decode_planar_scan(
     Scan scan, uint gid, device const uchar *bytes, device const JpegEntropyCheckpoint *checkpoints,

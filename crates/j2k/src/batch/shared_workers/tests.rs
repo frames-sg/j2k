@@ -13,7 +13,6 @@ use crate::J2kDecoder;
 const SIDE: u32 = 32;
 const TILE_BYTES: usize = (SIDE * SIDE * 3) as usize;
 
-/// Distinct 32x32 RGB HTJ2K tiles with two decomposition levels.
 fn rgb8_tiles(count: u8) -> Vec<Vec<u8>> {
     (0..count)
         .map(|tile| {
@@ -87,7 +86,6 @@ fn decode_shared(
     outputs
 }
 
-/// Sum of a per-worker counter across every idle worker set.
 fn worker_total(
     shared: &SharedWorkers,
     counter: fn(j2k_native::DecoderWorkspaceStats) -> u64,
@@ -266,7 +264,6 @@ fn a_panic_after_another_failure_still_drops_the_set() {
     let inputs = rgb8_tiles(4);
     decode_shared(&shared, &inputs, 2, usize::MAX);
     assert_eq!(idle_workers(&shared), [2]);
-    // Job 2 fails once job 5, claimed after it, has panicked.
     let panicking = AtomicBool::new(false);
     let mut jobs = (0_u8..8).collect::<Vec<_>>();
     let error = shared
@@ -314,8 +311,6 @@ fn monitoring_and_release_do_not_wait_for_a_running_batch() {
     let retained = shared.retained_bytes();
     assert!(retained > 0);
 
-    // A batch holds the set: reading and releasing return at once, and the
-    // set is dropped when the batch ends instead of being kept.
     let mut outputs = inputs
         .iter()
         .map(|_| core::iter::repeat_n(0_u8, TILE_BYTES).collect::<Vec<_>>())
@@ -334,7 +329,6 @@ fn monitoring_and_release_do_not_wait_for_a_running_batch() {
     };
     shared
         .with_set(jobs.len(), options, usize::MAX, |workers| {
-            // The running batch holds the only set; no idle bytes remain.
             assert_eq!(shared.retained_bytes(), 0);
             shared.release();
             assert_eq!(shared.retained_bytes(), 0);

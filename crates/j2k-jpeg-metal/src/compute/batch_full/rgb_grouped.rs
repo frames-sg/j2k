@@ -76,8 +76,7 @@ fn pending_full_rgb_group_live_bytes<P>(
     Ok(budget.live_bytes())
 }
 
-/// Waits for the oldest in-flight group and merges its results; the groups
-/// still in flight stay charged to the completion budget.
+/// Groups still in flight stay charged to the completion budget.
 #[cfg(target_os = "macos")]
 fn finish_oldest_full_rgb_group<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,

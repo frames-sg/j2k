@@ -151,8 +151,6 @@ fn rate_search_stops_at_the_component_profile_scale_ceiling() {
 
 #[test]
 fn explicit_lossy_max_decomposition_levels_selects_that_depth() {
-    // LRCP and RLCP default to one level; an explicit value selects that many,
-    // capped by geometry, as the lossless option does.
     let pixels = (0..256 * 256)
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect::<Vec<_>>();

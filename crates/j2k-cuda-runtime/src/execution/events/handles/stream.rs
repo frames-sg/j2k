@@ -2,7 +2,6 @@
 
 use crate::{context::CudaContext, driver::CuStream};
 
-/// CUDA stream RAII handle.
 #[derive(Debug)]
 pub(crate) struct CudaStream {
     pub(crate) context: CudaContext,
@@ -16,8 +15,6 @@ pub(crate) const CU_STREAM_DEFAULT: u32 = 0;
 const CU_STREAM_NON_BLOCKING: u32 = 1;
 
 impl CudaStream {
-    /// Stream whose transfers can overlap kernels already queued on the legacy
-    /// default stream.
     pub(crate) fn nonblocking(context: &CudaContext) -> Result<Self, crate::CudaError> {
         Self::with_flags(context, CU_STREAM_NON_BLOCKING)
     }

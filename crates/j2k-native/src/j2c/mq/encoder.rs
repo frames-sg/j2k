@@ -14,24 +14,12 @@ const FIRST_BYTE_SHIFTS: u32 = 12;
 const RESERVE: usize = 4;
 /// Bytes that are cleared at once to be written later.
 const CHUNK: usize = 1024;
-/// Unused bits at the top of a 32-bit register that holds A.
 const ABOVE_INTERVAL: u32 = u32::BITS - 16;
 
-/// Arithmetic encoder (C.2).
-///
-/// One encoder can write several codeword segments back to back: [`flush`] or
-/// [`flush_predictable`] terminates a segment and starts the next one.
-///
-/// In a hot loop, move the encoder into a local variable and store it back
-/// afterwards, so that the registers can stay in CPU registers. There,
-/// [`reserve_decisions`] now and then and [`encode_reserved`] for each decision
-/// are faster than [`encode`].
-///
-/// [`encode`]: Self::encode
-/// [`encode_reserved`]: Self::encode_reserved
-/// [`flush`]: Self::flush
-/// [`flush_predictable`]: Self::flush_predictable
-/// [`reserve_decisions`]: Self::reserve_decisions
+/// Each [`Self::flush`] or [`Self::flush_predictable`] ends one MQ segment
+/// (C.2) and starts the next. Keep state local in hot loops. For a known
+/// decision count, pair [`Self::reserve_decisions`] with
+/// [`Self::encode_reserved`].
 #[derive(Clone, Debug)]
 pub(crate) struct MqEncoder {
     /// The output, followed by bytes that are free to be written.
@@ -62,7 +50,7 @@ impl MqEncoder {
     /// How much room is kept behind the output, in bytes.
     pub(crate) const MARGIN: usize = RESERVE;
 
-    /// Creates an encoder with an empty output (INITENC, Figure C.10).
+    /// INITENC, Figure C.10.
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
@@ -76,7 +64,6 @@ impl MqEncoder {
         }
     }
 
-    /// Discards all output and starts over, keeping the allocation.
     pub(crate) fn clear(&mut self) {
         self.len = 0;
         self.start_segment();
@@ -162,10 +149,9 @@ impl MqEncoder {
         );
     }
 
-    /// Encodes the MPS of context `cx` as often as it needs no renormalization,
-    /// but at most `limit` times. Returns how often. The result is the same as
-    /// with single calls of [`encode`](Self::encode); the context does not
-    /// change.
+    /// Encodes the MPS of `cx` up to `limit` times while it needs no
+    /// renormalization and returns the count. Equivalent to single calls of
+    /// [`encode`](Self::encode).
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     pub(crate) fn put_mps_run(&mut self, cx: MqContext, limit: u32) -> u32 {
@@ -223,7 +209,6 @@ impl MqEncoder {
         Ok(self.finish_segment())
     }
 
-    /// Writes the last byte unless it is 0xFF, and starts another segment.
     fn finish_segment(&mut self) -> usize {
         if self.holding && self.held != 0xFF {
             self.write(self.held);
@@ -240,8 +225,7 @@ impl MqEncoder {
         self.buffer.get(..self.len).unwrap_or_default()
     }
 
-    /// Returns the output, dropping whatever was encoded since the last flush
-    /// and is not in [`bytes`](Self::bytes) yet.
+    /// Drops pending output that is not yet in [`bytes`](Self::bytes).
     #[must_use]
     #[cfg(test)]
     pub(crate) fn into_bytes(mut self) -> Vec<u8> {
@@ -249,14 +233,10 @@ impl MqEncoder {
         self.buffer
     }
 
-    /// A length `n` such that the first `n` bytes of the finished output are
-    /// enough to decode every decision encoded so far, for use as a coding pass
-    /// length (D.4.3).
-    ///
-    /// The value can exceed the final length by a few bytes when little or
-    /// nothing is encoded afterwards; use the smaller of the two. It is an upper
-    /// bound, not the shortest possible length. If the last byte within the
-    /// length is 0xFF it can be left to the next pass, as B.10.7 requires.
+    /// Upper bound on the bytes needed to decode every decision so far, for
+    /// use as a coding pass length (D.4.3). Clamp it to the final length,
+    /// which it can exceed by a few bytes. A last byte of 0xFF can be left to
+    /// the next pass, as B.10.7 requires.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn sufficient_len(&self) -> usize {
@@ -310,15 +290,13 @@ impl MqEncoder {
         (shifts / 15 * 2 + 2).checked_add(ends)
     }
 
-    /// The bytes allocated for the output.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.buffer.capacity()
     }
 
-    /// Makes sure that `bytes` more bytes can be written. Fails if some have been
-    /// lost already.
+    /// Also fails if bytes have already been lost.
     #[inline(always)]
     fn make_room(&mut self, bytes: usize) -> Result<(), Error> {
         if self.buffer.len().saturating_sub(self.len) < bytes {
@@ -331,7 +309,6 @@ impl MqEncoder {
         Ok(())
     }
 
-    /// Stores a byte at the end of the output, without counting it yet.
     #[inline(always)]
     fn write(&mut self, byte: u32) {
         if let Some(free) = self.buffer.get_mut(self.len) {
@@ -369,7 +346,6 @@ fn grow(mut buffer: Vec<u8>, used: usize, bytes: usize) -> (Vec<u8>, Result<(), 
         return (buffer, Err(Error::OutOfMemory));
     };
     if buffer.capacity() < needed {
-        // At least doubles the capacity.
         let additional = (needed - buffer.len()).max(buffer.len()).max(64);
         if let Err(error) = buffer.try_reserve(additional) {
             return (buffer, Err(error.into()));
@@ -393,7 +369,6 @@ mod tests {
     #[test]
     fn a_context_cannot_shift_much_more_than_six_per_decision() {
         let contexts: Vec<MqContext> = (0..47).map(|i| MqContext::new(i, 0).unwrap()).collect();
-        // The transitions with the most shifts they can take for any A.
         let mut edges = Vec::new();
         for (from, cx) in contexts.iter().enumerate() {
             let qe = cx.qe();

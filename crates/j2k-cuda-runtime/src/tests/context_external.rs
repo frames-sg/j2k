@@ -147,8 +147,6 @@ fn external_cuda_view_rejects_foreign_context_and_never_owns_memory_when_require
     assert_eq!(view.byte_len(), 16);
     drop(view);
 
-    // The external view has no ownership: the original allocation remains
-    // live and is still responsible for freeing its memory.
     assert_eq!(allocation.device_ptr(), ptr);
     assert_eq!(allocation.byte_len(), 16);
 

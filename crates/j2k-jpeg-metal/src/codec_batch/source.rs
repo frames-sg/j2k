@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Normalized raw/prepared RGB8 batch source values.
-
 use crate::batch;
 
 pub(super) struct ResolvedRgb8BatchSource {

@@ -68,9 +68,6 @@ fn session_runtime_fixture() -> Option<(Device, MetalBackendSession, usize, Rect
     ))
 }
 
-/// Runs `decode` under an unrelated ambient runtime and returns how many
-/// classic Tier-1 input buffers it built. Any it built must come from the
-/// explicit session runtime.
 #[cfg(target_os = "macos")]
 fn tier1_buffers_built_by_session_runtime(
     device: &Device,

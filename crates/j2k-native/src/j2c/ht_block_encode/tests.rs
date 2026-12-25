@@ -96,8 +96,6 @@ fn ht_strided_block_is_byte_exact_for_cleanup_and_refinement_passes() {
     }
 }
 
-/// Encode `coefficients` with `passes` coding passes. Returns the refinement
-/// bytes and what the decoder makes of the block.
 fn refinement_round_trip(
     coefficients: &[i32],
     width: u32,
@@ -545,9 +543,7 @@ fn refinement_without_content_is_short() {
     }
 }
 
-/// Encoder and decoder have to agree on which samples the refinement passes
-/// code. With three passes down to bit-plane 0, every sample decodes to its own
-/// value, but for a lone 1 or -1 that no pass codes. That one becomes 0.
+/// A lone 1 or -1 that no pass codes decodes to 0.
 #[test]
 fn refinement_passes_code_the_samples_that_the_decoder_expects() {
     // Few samples above 1, so that it matters which of the others have a

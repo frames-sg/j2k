@@ -141,7 +141,6 @@ fn depth_limits() {
     }
 }
 
-/// Runs a check in both directions of the grid.
 fn both_directions(values: [u32; 4], error: Option<SegmentError>) {
     let x = Fields::with(|f| f.x = values);
     let y = Fields::with(|f| f.y = values);
@@ -225,8 +224,6 @@ fn tile_count_limits() {
     }
 }
 
-/// Breaks rule `rule` of the description, where the rule has directions along
-/// X or along Y. Gives the error that belongs to it.
 fn break_rule(fields: &mut Fields, rule: u32, along_x: bool) -> SegmentError {
     let axis = if along_x {
         &mut fields.x
@@ -307,7 +304,8 @@ fn the_first_broken_rule_counts() {
 
 #[test]
 fn components_are_checked_in_turn() {
-    // Component 1 is too deep and component 2 is cut off, and the reverse.
+    // Component 1 is too deep in both cases. The first cut is in component 2
+    // and the second is in component 1.
     let deep_first = Fields::with(|f| {
         f.components[1][0] = 38;
         f.cut_to = 38 + 7;

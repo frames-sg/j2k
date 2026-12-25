@@ -97,7 +97,6 @@ pub(crate) fn submit_prepared_direct_color_plan_batch_into_group(
     )
 }
 
-/// One prepared color group of a multi-group submission.
 pub(crate) struct ColorGroupSubmission<'a> {
     pub(crate) plans: &'a [Arc<PreparedDirectColorPlan>],
     pub(crate) fmt: PixelFormat,
@@ -433,7 +432,6 @@ fn sampled_classic_cpu_tier1_workers(
     Some(max_workers)
 }
 
-/// Conservative eligibility and entropy work estimates; no pixel decoding or caching.
 pub(crate) fn cooperative_color_costs(
     plans: &[Arc<PreparedDirectColorPlan>],
 ) -> Result<Option<Vec<u64>>, Error> {

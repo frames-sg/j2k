@@ -109,7 +109,6 @@ fn dispatch_region_textures<'a, P: FastSubsampledMetal + 'a>(
 
 use super::common::decode_region_scaled_packet_surface;
 
-// The scratch allocation phase distinguishes 4:4:4 from the two subsampled formats.
 macro_rules! texture_phase {
     ($family:expr, $prefix:literal, $suffix:literal) => {
         if $family == "fast444" {

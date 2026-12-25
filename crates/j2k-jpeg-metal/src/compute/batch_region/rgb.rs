@@ -356,8 +356,6 @@ fn try_submit_compatible_region_scaled_rgb_batch<'runtime, P: FastRegionScaledMe
     }))
 }
 
-/// Encodes the windowed pack that upsamples and color-converts the decoded
-/// component planes into the batch's RGB output.
 #[cfg(target_os = "macos")]
 fn encode_subsampled_region_rgb_pack<P: FastRegionScaledMetal>(
     runtime: &MetalRuntime,

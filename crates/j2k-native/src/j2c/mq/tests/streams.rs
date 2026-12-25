@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Round trips and recorded streams.
-
 use crate::j2c::mq::{MqContext, MqDecoder, MqEncoder};
 use alloc::vec::Vec;
 
@@ -127,7 +125,6 @@ fn test_context_state_identical() {
         assert_eq!(decoded, b);
     }
 
-    // The decoder has followed every change of the encoder.
     assert_eq!(enc_ctx, dec_ctx);
 }
 
@@ -177,9 +174,7 @@ fn short_sequences_never_end_in_ff_and_round_trip() {
 
 #[test]
 fn encoded_bytes_match_recorded_reference_streams() {
-    // Rows: seed, ones per thousand, symbols, then the length and FNV-1a of
-    // the bytes from the bit-by-bit Annex C procedure; 19 contexts as in
-    // classic Tier-1.
+    // Lengths and FNV-1a digests come from the bit-by-bit Annex C procedure.
     for (seed, ones, symbols, expected) in [
         (1, 500, 4_000, (523, 0x4140_f6e8_7ab6_78ca)),
         (2, 50, 4_000, (158, 0x7732_5507_3388_6950)),
@@ -209,11 +204,9 @@ fn encoded_bytes_match_recorded_reference_streams() {
 #[test]
 fn codewords_stay_within_fifteen_bits_per_symbol_plus_the_flush() {
     // A symbol renormalizes by at most 15 bits and a byte carries at least 7,
-    // so N symbols give at most 15 N / 7 bytes plus two flush bytes. Patterns:
-    // every symbol the MPS, every symbol the LPS, alternating, random at one
-    // half and one in twenty, and an adversary that drives a context to the
-    // smallest Qe with MPS symbols and then codes its LPS, the costliest
-    // symbol there is.
+    // so N symbols give at most 15 N / 7 bytes plus two flush bytes. The last
+    // pattern drives a context to the smallest Qe with MPS symbols and then
+    // codes its LPS, the costliest symbol there is.
     for pattern in 0..6 {
         for symbols in [1_usize, 2, 7, 15, 100, 10_000, 200_000] {
             let mut encoder = MqEncoder::new();

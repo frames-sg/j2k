@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA dispatch boundary for the transcode accelerator.
-//!
-//! Each function uploads a DCT-grid job to the device, runs the ported kernel
-//! in `j2k-cuda-runtime`, and returns wavelet bands / prequantized
-//! components matching the `j2k-transcode` scalar oracle. Kernels are
-//! wired incrementally; until a path is wired its dispatch returns a typed
-//! [`CudaTranscodeError::UnsupportedJob`], which Auto mode treats as a scalar
-//! fallback and Explicit mode surfaces as an error.
-
 use j2k_transcode::{
     htj2k97_subband_delta, htj2k97_subband_total_bitplanes, DctGridI16ToHtj2k97CodeBlockBatch,
     DctGridI16ToHtj2k97CodeBlockJob, DctGridToDwt53Job, DctGridToDwt97Job,
@@ -71,7 +62,6 @@ use self::resident_encode::{
     validate_htj2k97_codeblock_options, Htj2k97ComponentJob, ResidentDeviceGroup,
 };
 
-/// Returned until a given kernel path is wired to `j2k-cuda-runtime`.
 const NOT_WIRED: CudaTranscodeError =
     CudaTranscodeError::UnsupportedJob("j2k-transcode-cuda kernel not yet wired");
 
@@ -90,7 +80,6 @@ type ResidentCompactPreencodedGroups = (
     usize,
 );
 
-/// Caller-owned CUDA runtime state reused across transcode dispatches.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CudaTranscodeSession {
     context: Option<CudaContext>,

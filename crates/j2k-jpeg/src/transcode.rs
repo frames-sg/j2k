@@ -414,11 +414,9 @@ pub struct JpegDctComponent {
     pub dequantized_blocks: Vec<[i16; 64]>,
 }
 
-/// Extract quantized and dequantized natural-order DCT blocks from a baseline
-/// sequential JPEG.
-///
-/// The returned data remains in JPEG component space. No IDCT, chroma upsample,
-/// RGB conversion, or color transform is performed.
+/// Extract quantized and dequantized DCT blocks in natural order from an 8-bit
+/// baseline or progressive JPEG. The result stays in JPEG component space
+/// without IDCT, chroma upsampling, RGB conversion or color transformation.
 pub fn extract_dct_blocks(
     bytes: &[u8],
     options: DctExtractOptions,
@@ -459,9 +457,8 @@ fn extract_from_decoder(
     dct_grid(decoder.info())?;
 
     let workspace_cap = decoder.decode_workspace_cap()?;
-    // Only the one scan of a sequential frame has a restart index. Every
-    // scan of a progressive or split frame is decoded with its own restart
-    // interval, and none is indexed.
+    // Progressive and split scans each have their own restart interval and are
+    // not indexed.
     let sequential = decoder.progressive_plan.is_none();
     let planned_restart_index_bytes = if sequential {
         restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?

@@ -159,7 +159,6 @@ fn openjpeg_decodes_into_a_caller_buffer_what_it_decodes_into_its_own() {
             .codestream;
         let owned = j2k_compare::openjpeg::decode_request(&codestream, request).expect("decode");
         assert_eq!(&owned, samples, "{bit_depth}-bit");
-        // A reused buffer holding other bytes ends up with the same pixels.
         let mut into = vec![0xA5_u8; owned.len()];
         j2k_compare::openjpeg::decode_request_into(&codestream, request, &mut into)
             .expect("decode into");

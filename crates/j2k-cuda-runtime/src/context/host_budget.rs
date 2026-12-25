@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Context-wide authority for simultaneously live host allocations.
-
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;

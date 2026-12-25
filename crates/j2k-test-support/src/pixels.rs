@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pixel conversion and region projection helpers for tests.
-
 /// Rectangle type used by test helper APIs without depending on `j2k-core`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PixelRect {

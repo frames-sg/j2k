@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free JP2/JPH color-specification resolution.
-
 use crate::{parse::ParsedImageInfo, J2kColorSpec, J2kError, J2kFileColorSpec};
 use j2k_core::{BufferError, Colorspace, Unsupported};
 

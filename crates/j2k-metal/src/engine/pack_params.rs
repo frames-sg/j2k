@@ -35,13 +35,8 @@ pub(super) fn j2k_u32_param(value: usize, message: &'static str) -> Result<u32, 
     })
 }
 
-/// The pitch of a caller-owned source as the 32-bit row stride its kernels
-/// index with.
-///
-/// The kernels read byte `row * stride + column bytes` in 32-bit arithmetic,
-/// so the pitch fitting `u32` is not enough: a caller allocation of 4 GiB or
-/// more can pad its rows until a later row's offset wraps and the kernel reads
-/// another row. `rows` and `row_bytes` describe the rows the kernels read.
+/// The kernels compute byte offsets in 32 bits. Even a valid pitch can wrap on a
+/// later row of a padded allocation.
 #[cfg(target_os = "macos")]
 pub(super) fn j2k_u32_source_row_stride(
     pitch_bytes: usize,
@@ -84,7 +79,6 @@ mod source_stride_tests {
         )
     }
 
-    /// Stride values alone decide these: no source allocation backs them.
     #[test]
     fn source_row_stride_rejects_rows_that_wrap_32_bit_byte_indices() {
         assert_eq!(j2k_u32_source_row_stride(48, 16, 48).ok(), Some(48));
@@ -94,7 +88,6 @@ mod source_stride_tests {
             3,
             48
         )));
-        // The last byte read is exactly `u32::MAX`, then one byte over.
         assert_eq!(
             j2k_u32_source_row_stride((1 << 31) - 24, 3, 48).ok(),
             Some((1 << 31) - 24)

@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic Tier-1 batches larger than one Metal allocation.
-
 use super::*;
 
-/// Encodes `pixels` with classic block coding on the CPU and through the
-/// Metal stage accelerator, requires the same codestream bytes, and returns
-/// the number of code blocks given to the Metal Tier-1 stage.
+/// Returns the number of code blocks sent to Metal Tier-1.
 fn assert_classic_lossless_rgb8_matches_cpu(width: u32, height: u32, pixels: &[u8]) -> usize {
     let cpu_options = lossless_options! {
         backend: EncodeBackendPreference::CpuOnly,
@@ -36,8 +32,6 @@ fn assert_classic_lossless_rgb8_matches_cpu(width: u32, height: u32, pixels: &[u
     accelerator.tier1_code_block_attempts()
 }
 
-/// Requires `actual` to equal the CPU's `expected` codestream, reporting the
-/// first differing byte rather than both buffers.
 fn assert_same_codestream(label: &str, actual: &[u8], expected: &[u8]) {
     if actual == expected {
         return;
@@ -54,7 +48,6 @@ fn assert_same_codestream(label: &str, actual: &[u8], expected: &[u8]) {
     );
 }
 
-/// Restores this thread's classic Tier-1 buffer limit when dropped.
 struct BufferLimitOverride;
 
 impl BufferLimitOverride {
@@ -85,9 +78,7 @@ fn metal_classic_lossless_rgb8_2048_encode_matches_cpu_codestream() {
     assert!(compute::classic_tier1_runs_for_test() > 1);
 }
 
-/// The irreversible encode of a 2048x2048 RGB image asks for even more output
-/// (about 1.2 GB) and must likewise encode in runs, byte for byte as the CPU
-/// does.
+/// The irreversible case needs about 1.2 GB of output, forcing multiple runs.
 #[test]
 fn metal_classic_lossy_rgb8_2048_encode_matches_cpu_codestream() {
     if !should_run_metal_runtime() {
@@ -126,8 +117,6 @@ fn metal_classic_lossy_rgb8_2048_encode_matches_cpu_codestream() {
     );
 }
 
-/// With a 1 MiB buffer limit a small image's batch splits into many runs,
-/// with edge blocks and uneven run lengths; the codestream must not change.
 #[test]
 fn metal_classic_tier1_runs_under_a_small_buffer_limit_match_cpu_codestream() {
     if !should_run_metal_runtime() {
@@ -141,7 +130,6 @@ fn metal_classic_tier1_runs_under_a_small_buffer_limit_match_cpu_codestream() {
     assert!(compute::classic_tier1_runs_for_test() > 4);
 }
 
-/// A batch that fits one allocation still runs as a single dispatch.
 #[test]
 fn metal_classic_tier1_batch_within_the_buffer_limit_is_one_run() {
     if !should_run_metal_runtime() {
@@ -154,8 +142,8 @@ fn metal_classic_tier1_batch_within_the_buffer_limit_is_one_run() {
     assert_eq!(compute::classic_tier1_runs_for_test(), 0);
 }
 
-/// With a limit below any one code block's buffers, every block runs alone
-/// (it still fits the real allocation cap) and the codestream must not change.
+/// The artificial limit forces one block per run. Each block must still fit
+/// the real allocation cap.
 #[test]
 fn metal_classic_code_blocks_past_the_buffer_limit_run_alone_and_match_cpu_codestream() {
     if !should_run_metal_runtime() {

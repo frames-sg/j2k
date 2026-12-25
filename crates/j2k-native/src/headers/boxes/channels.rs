@@ -47,7 +47,6 @@ impl View for ChannelMappings<'_> {
     }
 }
 
-/// Where a channel comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChannelMapping {
     /// `CMP`: the component, not checked.
@@ -122,7 +121,6 @@ impl View for ChannelDefinitions<'_> {
     }
 }
 
-/// What a channel means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChannelDefinition {
     /// `Cn`: the channel, not checked.

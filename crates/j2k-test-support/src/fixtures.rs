@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared byte fixtures and container builders for integration tests.
-
 /// `OpenJPEG` 2.5.3 PCRL and CPRL codestreams with several precincts per resolution.
 ///
 /// `fixtures/openjpeg_progression/README.md` documents how `generate.sh` makes
@@ -17,11 +15,10 @@ pub const OPENJPEG_CPRL_97X61_TILES_PLT: &[u8] =
 /// Interleaved RGB8 source samples for the `OpenJPEG` progression fixtures.
 pub const OPENJPEG_PROGRESSION_SOURCE_97X61_RGB: &[u8] =
     include_bytes!("../fixtures/openjpeg_progression/source_97x61.rgb");
-/// `OpenJPEG` 2.5.4 RGB8 codestream of a 23 x 17 image at reference-grid origin (3, 5).
-///
-/// The origin is odd at every resolution, with three decomposition levels.
-/// `fixtures/openjpeg_origin/README.md` documents how `generate.sh` makes it.
-/// It decodes losslessly to [`ORIGIN_SOURCE_23X17_RGB`].
+/// `OpenJPEG` 2.5.4 RGB8 codestream of a 23 × 17 image at origin (3, 5). The
+/// three reduced origins are (2, 3), (1, 2) and (1, 1). See
+/// `fixtures/openjpeg_origin/README.md` for generation details. Full
+/// resolution decodes losslessly to [`ORIGIN_SOURCE_23X17_RGB`].
 pub const OPENJPEG_ORIGIN_23X17_AT_3_5: &[u8] =
     include_bytes!("../fixtures/openjpeg_origin/rgb_23x17_origin_3_5.j2k");
 /// `OpenJPH` HTJ2K codestream of the image of

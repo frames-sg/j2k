@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared operation selection and CPU result formatting for adapter tests.
-
 use super::{CpuOutput, MalformedCase, SplitMix64};
 use j2k_core::Rect;
 

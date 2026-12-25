@@ -32,7 +32,6 @@ pub(crate) enum RouteDecision {
 /// samples of at most 16 bits.
 pub(crate) const MAX_METAL_DECODE_PRECISION: u8 = 16;
 
-/// Whether a codestream has a component wider than Metal decodes.
 pub(crate) fn exceeds_metal_decode_precision(bytes: &[u8]) -> bool {
     j2k::J2kDecoder::inspect_support(bytes).is_ok_and(|support| {
         support
@@ -42,10 +41,6 @@ pub(crate) fn exceeds_metal_decode_precision(bytes: &[u8]) -> bool {
     })
 }
 
-/// [`decide_route`] for an image whose widest component has
-/// `max_precision` bits: Metal declines planes wider than
-/// [`MAX_METAL_DECODE_PRECISION`], rejecting an explicit Metal request and
-/// leaving Auto on the CPU.
 pub(crate) fn decide_route_for_precision(
     backend: BackendRequest,
     fmt: PixelFormat,
@@ -93,25 +88,17 @@ pub(crate) fn decide_route(backend: BackendRequest, fmt: PixelFormat) -> RouteDe
     decision
 }
 
-/// The capability rejection for a component wider than
-/// [`MAX_METAL_DECODE_PRECISION`].
 #[cfg(target_os = "macos")]
 pub(crate) fn precision_rejection() -> Error {
     ExplicitMetalRejection::PrecisionAboveSixteen.error()
 }
 
-/// What `j2k_native` plan builders refuse a reversible stream with when its
-/// header doesn't prove the `f32` 5/3 and colour transforms exact: the
-/// image decoder then decodes it with integers, or checks its decoded
-/// coefficients, and the device transforms would return other samples.
-/// The native error carries it as an unsupported feature, which is not a
-/// `DirectPlanUnsupported` reason to try another route.
+/// The unsupported-feature message `j2k_native` plan builders return, matched
+/// by text. It is not a `DirectPlanUnsupported` reason to try another route.
 #[cfg(any(test, target_os = "macos"))]
 const NATIVE_PLAN_TRANSFORMS_NOT_EXACT: &str =
     "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
 
-/// Whether `error` is a native plan builder's refusal of a stream whose
-/// `f32` reversible transforms its header doesn't prove exact.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn is_native_transforms_not_exact(error: &j2k_native::DecodeError) -> bool {
     matches!(
@@ -124,8 +111,6 @@ pub(crate) fn is_native_transforms_not_exact(error: &j2k_native::DecodeError) ->
 #[cfg(any(test, target_os = "macos"))]
 const INEXACT_TRANSFORM_REASON: &str = "J2K Metal decode: reversible transform values may exceed 2^24; the device transforms are not exact for this stream";
 
-/// The capability rejection of an explicit Metal decode of a reversible
-/// stream whose header doesn't prove the device's `f32` transforms exact.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn reversible_transforms_rejection() -> Error {
     Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_bit_depth(

@@ -6,20 +6,16 @@
 [![Documentation](https://docs.rs/j2k/badge.svg)](https://docs.rs/j2k)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-J2K reads and writes JPEG 2000 (Part 1) and HTJ2K (Part 15) images on the CPU.
-It decodes whole images, regions, reduced resolutions, tiles, and batches,
-returns wavelet coefficients for selected bands, encodes lossless and lossy
-codestreams, recodes JPEG 2000 to lossless HTJ2K, and wraps codestreams in JP2
-or JPH files. It reads raw J2K/J2C and HTJ2K codestreams and JP2 and JPH files.
-JPEG 2000 Part 2 (JPX) extensions are not supported; the full list is in
-[Format support](https://github.com/frames-sg/j2k/blob/main/book/format-support.md).
-The API is safe Rust and is built to take untrusted files.
+Use the safe Rust API to read and write raw JPEG 2000 and HTJ2K codestreams,
+JP2, and JPH files. Decode images, regions, tiles, batches, or selected
+wavelet bands. Encode losslessly or with a quality target, or convert
+classic JPEG 2000 to lossless HTJ2K. See [format limits](https://github.com/frames-sg/j2k/blob/main/book/format-support.md)
+for the JP2-compatible subset of JPX.
 
-This is the crate most code needs. For GPU decoding, add
-[`j2k-cuda`](https://crates.io/crates/j2k-cuda) or
-[`j2k-metal`](https://crates.io/crates/j2k-metal). For regular JPEG, use
-[`j2k-jpeg`](https://crates.io/crates/j2k-jpeg), and to convert JPEG to HTJ2K,
-[`j2k-transcode`](https://crates.io/crates/j2k-transcode).
+Add [`j2k-cuda`](https://crates.io/crates/j2k-cuda) or
+[`j2k-metal`](https://crates.io/crates/j2k-metal) for GPU decoding.
+Use [`j2k-jpeg`](https://crates.io/crates/j2k-jpeg) for regular JPEG and
+[`j2k-transcode`](https://crates.io/crates/j2k-transcode) for JPEG to HTJ2K.
 
 ## Usage
 

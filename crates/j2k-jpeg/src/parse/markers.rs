@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Low-level marker-walker. Handles the raw byte-stream structure:
-//! SOI → sequence of `FFxx` markers with length-prefixed payloads, including
-//! one or more SOS segments (each followed by entropy-coded scan data) →
-//! terminating EOI.
-//!
-//! The walker treats EOI as the only terminator and returns SOS as a regular
-//! length-prefixed marker. After a caller parses the SOS payload the entropy
-//! decoder (`BitReader`) consumes the compressed scan bytes and surfaces the
-//! next non-RST marker; progressive streams resume marker enumeration there.
+//! Only EOI ends the marker walk. After SOS the entropy decoder consumes scan
+//! data and returns the next non-restart marker so progressive parsing can
+//! resume.
 
 use crate::error::{JpegError, MarkerKind};
 use memchr::memchr;
 
-/// One parsed marker plus a borrow of its payload bytes. For stand-alone
-/// markers (SOI, EOI, `RSTn`, TEM) the payload slice is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Marker<'a> {
     pub(crate) code: u8,
@@ -22,14 +14,12 @@ pub(crate) struct Marker<'a> {
     pub(crate) payload: &'a [u8],
 }
 
-/// Cursor over a JPEG byte stream that yields marker segments.
 pub(crate) struct MarkerWalker<'a> {
     bytes: &'a [u8],
     pos: usize,
     soi_seen: bool,
 }
 
-/// The next marker found in entropy-coded data by [`next_entropy_marker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntropyMarker {
     /// A marker other than `FF 00` stuffing. `code` sits at `code_pos`;
@@ -45,7 +35,6 @@ pub(crate) enum EntropyMarker {
     Unterminated { fill_start: usize },
 }
 
-/// Bytes [`skip_stuffed_blocks`] checks at a time.
 const STUFFED_BLOCK_BYTES: usize = 128;
 
 /// Find the next marker at or after `pos` in entropy-coded data, skipping
@@ -120,8 +109,6 @@ fn skip_stuffed_blocks_portable(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// Whether a `0xFF` among the first [`STUFFED_BLOCK_BYTES`] bytes of
-/// `window` is followed by anything but `0x00`.
 #[expect(
     clippy::inline_always,
     clippy::needless_bitwise_bool,
@@ -137,51 +124,30 @@ fn block_may_hold_marker(window: &[u8; STUFFED_BLOCK_BYTES + 1]) -> bool {
         })
 }
 
-/// Whether `code` is a standalone marker, one with no length field after it
-/// (T.81 B.1.1.3): SOI, EOI, `RSTm`, and TEM. Every marker reader frames
-/// segments by this.
+/// Markers with no length field (T.81 B.1.1.3), namely TEM, `RSTm`, SOI, and
+/// EOI.
 pub(crate) const fn is_standalone_marker(code: u8) -> bool {
     matches!(code, 0x01 | 0xD0..=0xD9)
 }
 
-/// Where a header walk meets a marker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MarkerPlace {
-    /// Before the first scan: the frame header and its tables.
     BeforeFirstScan,
-    /// Straight after a scan's entropy-coded data, or after TEM markers or
-    /// `APPn`, COM, or DNL segments that follow it there. This is where DNL
-    /// may appear. After the last scan of a one-scan or lossless frame,
-    /// what may stand in place of EOI is judged with the scan's end instead
-    /// (`may_follow_last_mcu`), and there TEM is an unexpected marker.
+    /// After scan data, including any following TEM, `APPn` or COM markers.
+    /// DNL may appear here. After the final MCU of a single-scan or lossless
+    /// frame, `may_follow_last_mcu` applies instead and rejects TEM.
     AfterScanData,
     /// After another segment between scans, up to the next scan or EOI.
     BetweenScans,
 }
 
-/// Checks that marker `code` at `offset` may appear at `place` in a JPEG
-/// header: the one table the header walk, the walk between scans, and TIFF
-/// tile preparation read.
+/// Keep header, between-scan and TIFF walks consistent. T.81 B.2.5 permits DNL
+/// directly after scan data. Skip standalone TEM like libjpeg-turbo, except
+/// that TEM in place of the final EOI of a single-scan or lossless frame is an
+/// error under either policy (see `may_follow_last_mcu`).
 ///
-/// DQT, DHT, DRI, SOS, `APPn`, COM, and EOI may appear anywhere, and so may
-/// TEM, a standalone marker T.81 reserves for arithmetic coding, which
-/// these walks skip, as libjpeg-turbo does; SOF only before the first scan;
-/// DNL only straight after a scan's data (T.81 B.2.5), where the end of a
-/// one-scan frame accepts it too. A second SOI is
-/// [`JpegError::DuplicateMarker`]. Anything else is
-/// [`JpegError::InvalidMarker`]: `RSTm` before the first scan, DAC, `JPGn`,
-/// and reserved codes.
-///
-/// One exception: in place of EOI after the last MCU of a one-scan frame,
-/// or of a lossless frame's last scan, TEM is
-/// [`JpegError::UnexpectedMarker`], under both policies. That place is
-/// judged with the scan's end (`may_follow_last_mcu`), which the scan-tail
-/// table the GPU routes share pins.
-///
-/// The walk between scans reads past restart markers. One straight after a
-/// scan's data is judged with that scan's end. One after a table segment,
-/// or after a TEM that ends a DCT scan's data, belongs to no scan and is
-/// skipped unjudged, as libjpeg-turbo skips it.
+/// A restart immediately after entropy data belongs to the scan tail. A restart
+/// after a table or a TEM ending a DCT scan belongs to no scan and is skipped.
 pub(crate) fn check_header_marker(
     code: u8,
     offset: usize,
@@ -215,7 +181,6 @@ pub(crate) const fn may_follow_last_mcu(code: u8) -> bool {
     matches!(code, 0xd0..=0xd7 | 0xd9 | 0xdc | 0xe0..=0xef | 0xfe)
 }
 
-/// How the entropy-coded data of a scan ends, as [`scan_data_end`] finds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanDataEnd {
     /// A marker other than a restart marker follows the data. The data ends
@@ -231,8 +196,6 @@ pub(crate) enum ScanDataEnd {
     EndOfInput { data_end: usize },
 }
 
-/// Where the entropy-coded data that starts at `pos` ends, read past its
-/// restart markers the way decoding reads a scan.
 pub(crate) fn scan_data_end(bytes: &[u8], mut pos: usize) -> ScanDataEnd {
     loop {
         match next_entropy_marker(bytes, pos) {
@@ -288,12 +251,10 @@ pub(crate) fn next_marker_after_entropy(
     }
 }
 
-/// Checks the restart markers in a scan's entropy-coded `data`, which ends
-/// where the scan does, from `RST0` in order (T.81 B.2.1), and calls `visit`
-/// with each one's code position in `data` and code. Stops at the first
-/// other marker or at the end. Returns how many there are and where the
-/// data before that marker ends. `base` is `data`'s offset in the input,
-/// for error offsets.
+/// Restart markers must run in order from `RST0` (T.81 B.2.1). `visit`
+/// receives each code position in `data` and the code. Returns the marker
+/// count and where the data before the first other marker ends. `base` is the
+/// offset of `data` in the input, for error offsets.
 pub(crate) fn walk_restart_markers(
     data: &[u8],
     base: usize,
@@ -365,16 +326,9 @@ impl<'a> MarkerWalker<'a> {
         Ok(())
     }
 
-    /// Read the next marker. Returns `None` only when EOI is reached. SOS is
-    /// returned as a normal length-prefixed marker — the entropy decoder is
-    /// responsible for consuming the scan bytes that follow before the next
-    /// marker can be read.
-    ///
-    /// Every marker must be preceded by at least one `0xFF` byte. If the next
-    /// byte is not `0xFF`, the walker returns `JpegError::InvalidMarker`
-    /// pointing at the unexpected byte — there is no "fall through to marker
-    /// code" path, which prevents a stray `0x00` or random byte from being
-    /// misinterpreted as a legal marker.
+    /// Only EOI returns `None`. After SOS the caller must consume the entropy
+    /// data before requesting another marker. Require a leading 0xFF so stray
+    /// data cannot be mistaken for a marker code.
     pub(crate) fn next_marker(&mut self) -> Result<Option<Marker<'a>>, JpegError> {
         debug_assert!(self.soi_seen, "read_soi must be called before next_marker");
 
@@ -418,7 +372,6 @@ impl<'a> MarkerWalker<'a> {
             0xD9 => {
                 return Ok(None);
             }
-            // Other standalone markers have no payload.
             code if is_standalone_marker(code) => {
                 return Ok(Some(Marker {
                     code,
@@ -460,8 +413,8 @@ impl<'a> MarkerWalker<'a> {
         }))
     }
 
-    /// Byte offset of the leading 0xFF of the most recently returned marker.
-    /// Valid after `next_marker()` returned `None` (EOI) or `Some(Marker)`.
+    /// Points past the consumed bytes. `Marker::offset` is the `0xFF` directly
+    /// before the code.
     pub(crate) fn position(&self) -> usize {
         self.pos
     }
@@ -642,7 +595,6 @@ mod tests {
         None
     }
 
-    /// Entropy-like bytes with a stuffed `FF 00` every `stride` bytes.
     fn stuffed_entropy(len: usize, stride: usize) -> Vec<u8> {
         let mut bytes: Vec<u8> = (1..=0xFE).cycle().take(len).collect();
         for at in (stride..len.saturating_sub(1)).step_by(stride) {
@@ -678,7 +630,6 @@ mod tests {
 
     type SkipFn = fn(&[u8], usize) -> usize;
 
-    /// Every block skip this CPU can run, the dispatching one first.
     fn skip_variants() -> Vec<(&'static str, SkipFn)> {
         let scalar: [(&'static str, SkipFn); 2] = [
             ("dispatch", skip_stuffed_blocks),

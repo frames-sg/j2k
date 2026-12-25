@@ -143,7 +143,6 @@ impl<'a> J2kView<'a> {
     /// Return a byte-preserving passthrough candidate when the native parser
     /// classified the compressed syntax and payload shape.
     pub fn passthrough_candidate(&self) -> Option<PassthroughCandidate<'a>> {
-        // Never pass through recovered metadata or an incomplete input.
         if self.image.used_lenient_metadata_recovery() || self.settings.is_partial_codestream() {
             return None;
         }
@@ -173,8 +172,6 @@ pub struct J2kDecoder<'a> {
     preparation_cache_stats: j2k_core::CacheStats,
     settings: DecodeSettings,
     native_context: j2k_native::DecoderContext<'a>,
-    /// Set by [`Self::set_full_decode_planes_budget`]; see
-    /// [`Self::full_decode_planes_budget`].
     full_decode_planes_budget: Option<usize>,
 }
 
@@ -606,20 +603,6 @@ impl<'a> J2kDecoder<'a> {
         self.decode_into_cached(out, stride, fmt)
     }
 
-    /// Whether a batch claim that may decode in parallel (see
-    /// `scheduler::claim_parallelism`) decodes this image into `fmt` on its
-    /// worker's thread instead: a 16-bit HTJ2K image whose rows stream on one
-    /// thread. On a pool such an image takes the planes, which allocate
-    /// whole-image planes and pack the 16-bit samples from them in a second
-    /// pass, or, on x86-64, streams on the pool's threads (see
-    /// `decode::route`). Either cost such images more than the pool's
-    /// threads gained: on an Apple M5 Max, a batch of 58 512 x 512 CT slices
-    /// with the codec's own worker count took 2.25 ms with its late images
-    /// on the planes and 2.08 ms with them on their workers' threads, on an
-    /// AMD Zen 3 with 16 threads 7.30 ms and 6.75 ms. Classic images keep the
-    /// pool, whose threads gain them more: the same slices coded classic
-    /// took 41 ms on the M5 Max with their late images on the planes and
-    /// 48 ms on their workers' threads.
     pub(crate) fn late_claim_decodes_alone(&mut self, fmt: PixelFormat) -> Result<bool, J2kError> {
         if !matches!(
             fmt,
@@ -646,8 +629,6 @@ impl<'a> J2kDecoder<'a> {
         Ok(full_image_route(image, request).streams())
     }
 
-    /// Decode like [`Self::decode_into`], borrowing the decoded-component,
-    /// Tier-1, and IDWT allocations of a retained worker workspace.
     pub(crate) fn decode_into_with_workspace(
         &mut self,
         workspace: &mut j2k_native::DecoderWorkspace,
@@ -675,8 +656,8 @@ impl<'a> J2kDecoder<'a> {
         self.decode_into_cached_beside(out, stride, fmt, 0, &J2kDecodeControl::default())
     }
 
-    /// Decode the full image on its planned route into `out`, under
-    /// `control`, beside `retained_capacity` codec-owned output bytes.
+    /// `retained_capacity` is the codec-owned output bytes charged against the
+    /// working limit.
     pub(super) fn decode_into_cached_beside(
         &mut self,
         out: &mut [u8],
@@ -721,8 +702,7 @@ impl<'a> J2kDecoder<'a> {
         drop(operation);
         let warnings = decode_warnings_for_image(image);
         if route.streams() {
-            // As after a region decode, release the decode buffers rather
-            // than hold them while the decoder is idle.
+            // Release decode buffers while the decoder is idle.
             self.native_context = self.fresh_native_context();
         }
         self.trim_preparation_cache();
@@ -1060,9 +1040,8 @@ impl<'a> J2kDecoder<'a> {
     }
 
     /// What a full-image decode's component planes may charge: the native
-    /// decode budget, past which the planes decode is refused, with
-    /// streaming wherever it was measured faster, or on one thread nearly as
-    /// fast in far less memory, unless a test set a fixed budget.
+    /// decode budget unless a test sets a fixed one. Default routing may choose
+    /// row streaming instead.
     fn full_decode_planes_budget(&self) -> PlanesBudget {
         self.full_decode_planes_budget
             .map_or(PlanesBudget::Default, PlanesBudget::Fixed)

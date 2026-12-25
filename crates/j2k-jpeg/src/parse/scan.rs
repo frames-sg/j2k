@@ -17,15 +17,11 @@ use core::ops::{Deref, Index};
 
 const MAX_SCAN_COMPONENTS: usize = 4;
 
-/// One entry in a scan's component list: which of the parsed components (by
-/// `component_id` from SOF) participates, and which Huffman tables it uses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ScanComponent {
     /// `Cs_i` from the SOS payload — must match a component id from SOF.
     pub(crate) id: u8,
-    /// DC Huffman table selector, 0..=3. `Td_i` from the high nibble.
     pub(crate) dc_table: u8,
-    /// AC Huffman table selector, 0..=3. `Ta_i` from the low nibble.
     pub(crate) ac_table: u8,
 }
 
@@ -221,7 +217,6 @@ mod tests {
 
     #[test]
     fn rejects_length_mismatch() {
-        // ns=2 declared but payload sized for ns=1
         let payload = vec![2u8, 1, 0x00, 0, 63, 0];
         let err = parse_scan_header(&payload, 0).unwrap_err();
         assert!(matches!(err, JpegError::InvalidSegmentLength { .. }));
@@ -229,7 +224,6 @@ mod tests {
 
     #[test]
     fn rejects_out_of_range_table_selector() {
-        // Ta=5 (>3)
         let payload = vec![1u8, 1, 0x05, 0, 63, 0];
         let err = parse_scan_header(&payload, 0).unwrap_err();
         assert!(matches!(err, JpegError::InvalidSegmentLength { .. }));

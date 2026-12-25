@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch decode sequential output must match parallel output byte-for-byte
-//! across a worker pool. Validates the tile primitive under
-//! `std::thread::scope`.
-
 use fixtures::{
     cmyk_16x16_420_jpeg, cmyk_16x8_422_jpeg, cmyk_8x8_jpeg, extended_12bit_cmyk_16x16_420_jpeg,
     extended_12bit_cmyk_16x8_422_jpeg, extended_12bit_cmyk_420_restart_32x16_jpeg,

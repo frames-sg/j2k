@@ -125,7 +125,6 @@ fn classic_tier1_cuda_matches_native_at_every_reversible_pass_count() {
     }
 }
 
-/// The code block as if its encoder had stopped after `passes` passes.
 fn truncate_coding_passes(
     encoded: &j2k_native::EncodedJ2kCodeBlock,
     passes: u8,
@@ -205,7 +204,6 @@ fn tier1_cases() -> [Tier1Case; 10] {
     ]
 }
 
-/// A 10-bitplane case; override `total_bitplanes` with struct update syntax.
 fn tier1_case(
     name: &'static str,
     (width, height): (u32, u32),

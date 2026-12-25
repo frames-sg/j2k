@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Session-accounted batch result ownership.
-
 use core::iter::FusedIterator;
 use core::ops::{Deref, DerefMut};
 

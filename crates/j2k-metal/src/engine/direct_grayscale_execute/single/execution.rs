@@ -50,8 +50,8 @@ pub(super) struct SingleGrayscaleExecution<'a> {
     pub(super) scratch_buffers: &'a mut Vec<DirectScratchBuffer>,
     pub(super) bands: Vec<DirectBandSlice>,
     pub(super) final_surface: Option<Surface>,
-    /// The new surface a gray store writes. A multi-tile plan has one store
-    /// per tile, and each writes its own rectangle of this one surface.
+    /// A multi-tile plan has one store per tile, and each writes its own
+    /// rectangle of this surface.
     pub(super) final_gray_output: Option<Buffer>,
     pub(super) destination: Option<&'a MetalImageDestination>,
     /// Whether a destination receives native-precision samples (batch
@@ -167,7 +167,6 @@ impl SingleGrayscaleExecution<'_> {
         Ok(())
     }
 
-    /// The four sub-band slices `idwt` reads, and its kernel parameters.
     fn idwt_inputs(
         &self,
         idwt: &PreparedDirectIdwt,
@@ -216,11 +215,8 @@ impl SingleGrayscaleExecution<'_> {
         Ok(())
     }
 
-    /// Encodes `idwt` and the grayscale `store` that reads its output as one
-    /// kernel that never writes the level's float plane, when the store reads
-    /// that whole plane row-aligned, nothing in `later_steps` reads it, and
-    /// the tile kernel supports the level. Returns `false`, having encoded
-    /// nothing, otherwise.
+    /// Fusion never writes the level's float plane, so no later step may read
+    /// it. Returns `false` with nothing encoded when fusion does not apply.
     pub(super) fn encode_idwt_into_store(
         &mut self,
         idwt: &PreparedDirectIdwt,
@@ -319,7 +315,6 @@ impl SingleGrayscaleExecution<'_> {
         (params, signing)
     }
 
-    /// Stores `source` into the destination, or into a new final surface.
     fn encode_gray_store(
         &mut self,
         source: GrayStoreSource<'_>,
@@ -363,7 +358,6 @@ impl SingleGrayscaleExecution<'_> {
         Ok(())
     }
 
-    /// Stores into an f32 plane, then packs it to a non-gray output format.
     fn encode_store_through_plane(
         &mut self,
         store: &J2kDirectStoreStep,

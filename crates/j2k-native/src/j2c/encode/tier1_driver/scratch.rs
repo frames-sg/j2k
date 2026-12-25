@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Schedule-independent Tier-1 worker-wave accounting.
-
 use super::super::allocation::checked_add_bytes;
 use super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::{

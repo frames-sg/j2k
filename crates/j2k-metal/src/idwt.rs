@@ -770,8 +770,6 @@ mod tests {
                     decode();
                     warm_iterations += 1;
                 }
-                // Fifty samples of roughly 200 ms, based on the three-second
-                // warmup. Raw batch durations permit external CI analysis.
                 let iterations = (warm_iterations / 15).max(1);
                 for sample in 0..50 {
                     crate::engine::reset_idwt_host_transfer_counters_for_test();

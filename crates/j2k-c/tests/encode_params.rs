@@ -40,7 +40,6 @@ fn message(error: &J2kCError) -> String {
         .into_owned()
 }
 
-/// What `j2k_encode` returned: its status, bytes, report, and diagnostic.
 struct Outcome {
     status: u32,
     bytes: Vec<u8>,
@@ -114,7 +113,6 @@ fn lossy(samples: &[u8], options: J2kLossyEncodeOptions) -> j2k::EncodedLossyJ2k
     encode_j2k_lossy(input, &options.with_cpu_only_backend()).unwrap()
 }
 
-/// Whether `bytes` contains the two-byte marker `code`.
 fn has_marker(bytes: &[u8], code: u16) -> bool {
     bytes.windows(2).any(|pair| pair == code.to_be_bytes())
 }

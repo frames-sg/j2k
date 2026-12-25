@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Coefficient-preserving classic JPEG 2000 to HTJ2K route.
-
 use super::{
     map_native_decode_error, native_decode_error_is_unsupported, output, pixel, recode_report,
     J2kToHtj2kMode, J2kToHtj2kOptions, ReencodedHtj2k,

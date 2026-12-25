@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only Tier-1 orchestration under one retained allocation phase.
-
 use super::allocation::checked_add_bytes;
 use super::tier1_allocation::{
     prepared_subbands_ownership, public_classic_blocks_ownership, public_ht_blocks_ownership,

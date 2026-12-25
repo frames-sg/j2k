@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact-AVX2 capability token and safe kernel bridge.
-
 use j2k_core::CpuFeatures;
 
 /// Proof that AVX2 and the operating-system AVX register state are available.

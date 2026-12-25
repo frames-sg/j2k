@@ -24,8 +24,7 @@ use staging::{copy_file_as, shared_crate_manifest, SHARED_CRATE_EDITION, STAGED_
 const REQUIRE_CUDA_OXIDE_BUILD_ENV: &str = "J2K_REQUIRE_CUDA_OXIDE_BUILD";
 const REBUILD_ENV: &str = "J2K_CUDA_OXIDE_REBUILD";
 const ARCH_ENV: &str = "J2K_CUDA_OXIDE_ARCH";
-/// Compile-time variable that tells the crate which architecture its kernels
-/// target, so the runtime can turn away older GPUs.
+/// Lets the runtime reject GPUs older than the kernel target.
 const KERNEL_ARCH_ENV: &str = "J2K_CUDA_KERNEL_ARCH";
 const CODEC_MATH_MANIFEST_DIR_ENV: &str = "DEP_J2K_CODEC_MATH_MANIFEST_DIR";
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -44,7 +43,8 @@ pub struct CudaOxideProject {
     pub display_name: &'static str,
     /// Rust sources beyond the standard staged project files.
     pub extra_sources: &'static [&'static str],
-    /// Rust cfg emitted when the real CUDA-Oxide build succeeds.
+    /// Rust cfg emitted when fresh prebuilt or newly compiled PTX is
+    /// available.
     pub built_cfg: &'static str,
 }
 
@@ -99,14 +99,10 @@ pub fn build_cuda_oxide_projects(
     Ok(())
 }
 
-/// Build settings read from the environment.
 #[derive(Debug)]
 struct BuildSettings {
-    /// `cargo oxide build --arch` value.
     arch: String,
-    /// Build from source even when fresh prebuilt PTX exists.
     rebuild: bool,
-    /// Make a failed build an error instead of writing placeholder PTX.
     require_cuda_oxide: bool,
 }
 
@@ -120,8 +116,6 @@ impl BuildSettings {
     }
 }
 
-/// The `j2k-codec-math` and `j2k-types` source directories that the device
-/// crates depend on.
 #[derive(Debug)]
 struct SharedCrates {
     codec_math: PathBuf,

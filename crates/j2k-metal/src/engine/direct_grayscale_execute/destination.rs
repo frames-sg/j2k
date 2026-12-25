@@ -40,9 +40,8 @@ pub(crate) fn submit_completed_direct_destination(
     commit_direct_destination(runtime, command_buffer, metadata, consumer_ordering, scrub)
 }
 
-/// `result`, with the pixels of `destination` zeroed when it is an error, for
-/// a decode that writes the destination in several parts. All work committed
-/// against the destination must have completed.
+/// All work committed against this destination must finish before any pixels are
+/// cleared.
 pub(crate) fn fail_destination_closed<T>(
     runtime: &MetalRuntime,
     destination: &MetalImageDestination,
@@ -54,8 +53,7 @@ pub(crate) fn fail_destination_closed<T>(
     FailedDecodeScrub::new(destination)?.fail_closed(runtime, result)
 }
 
-/// Zeroes the pixels of `destination`, against which all committed work has
-/// completed.
+/// All work committed against `destination` must have completed.
 pub(crate) fn clear_destination(
     runtime: &MetalRuntime,
     destination: &MetalImageDestination,

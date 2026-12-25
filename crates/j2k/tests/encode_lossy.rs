@@ -1205,9 +1205,8 @@ fn accelerator_facade_htj2k_lossy_multilayer_require_device_checks_supported_sta
     assert_eq!(decode_native(&encoded.codestream).num_components, 1);
 }
 
-/// Packet-header markers and tile-part limits that keep packetization on the
-/// CPU do not count as missing device stages, as PLT, PLM, SOP and EPH
-/// already did not: the native encoder packetizes them on the CPU itself.
+/// The native encoder handles packet-header markers and tile-part limits on
+/// the CPU. These options do not imply a missing device stage.
 #[test]
 fn accelerator_facade_lossy_require_device_accepts_cpu_packetization_options() {
     let pixels: Vec<u8> = (0..32 * 32)

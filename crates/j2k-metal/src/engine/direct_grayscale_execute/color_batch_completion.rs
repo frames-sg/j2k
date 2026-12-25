@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Completion timing and retained-resource retirement for direct color batches.
-
 use std::time::Instant;
 
 use crate::profile_env::{hybrid_stage_signpost, SIGNPOST_DECODE_HYBRID_COMMAND_WAIT};

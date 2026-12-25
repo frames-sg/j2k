@@ -43,16 +43,12 @@ pub(super) fn new_private_buffer(device: &Device, bytes: usize) -> Result<Buffer
     checked_private_buffer(device, bytes).map_err(buffer_allocation_error)
 }
 
-/// Bytes of the buffer [`new_shared_buffer_with_slice`] creates for `data`:
-/// its bytes, or one element when it is empty.
 pub(super) fn slice_buffer_bytes<T>(data: &[T]) -> usize {
     size_of_val(data).max(size_of::<T>()).max(1)
 }
 
-/// Copy `data` into a new shared buffer. An empty slice gets one zeroed
-/// element instead, so the buffer still binds to a kernel's `T` argument:
-/// Metal API validation, which Xcode enables for debug runs, rejects a
-/// binding shorter than one element even when the kernel reads none.
+/// An empty slice gets one zeroed element because Metal API validation rejects
+/// a binding shorter than one element even when the kernel reads none.
 pub(super) fn new_shared_buffer_with_slice<T: GpuAbi>(
     device: &Device,
     data: &[T],
@@ -235,8 +231,6 @@ pub(super) fn copied_recyclable_shared_slice_buffer<T: GpuAbi>(
 }
 
 pub(super) fn zeroed_shared_buffer(device: &Device, bytes: usize) -> Result<Buffer, Error> {
-    // Keep zero-byte callers on the shared helper path instead of
-    // early-returning with a bespoke placeholder.
     let bytes = bytes.max(1);
     let buffer = new_shared_buffer(device, bytes)?;
     // SAFETY: The new buffer has not been submitted to Metal and has no other

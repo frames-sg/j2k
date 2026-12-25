@@ -241,7 +241,6 @@ fn words() {
     check(Block { passes: 0, ..block }, &[0, 0]);
 }
 
-/// All errors there are, and damage that is none.
 #[expect(clippy::too_many_lines, reason = "one list of damaged blocks")]
 #[test]
 fn violations() {
@@ -350,7 +349,7 @@ fn violations() {
         Some(Error::SuffixLength),
     );
 
-    // The second quad of the second example has U_q = 5.
+    // The second quad has U_q = 5.
     let two = Block {
         width: 4,
         bitplanes: 4,
@@ -411,7 +410,7 @@ fn violations() {
         },
         None,
     );
-    // The third example has significant samples in both columns and in the last line.
+    // Both columns and the last line contain significant samples.
     let four = Block {
         width: 2,
         height: 4,
@@ -425,7 +424,6 @@ fn violations() {
     check(Block { height: 3, ..four }, None);
 }
 
-/// `refine` without the cleanup pass before it gives some words, but no panic.
 #[test]
 fn refine_alone() {
     let block = Block {
@@ -459,7 +457,6 @@ fn refine_alone() {
         ),
         Err(Error::Bitplanes)
     );
-    // Nothing happens without refinement passes.
     let before = out;
     for passes in [0, 1] {
         d.refine(&Block { passes, ..block }, &mut out, 63).unwrap();
@@ -548,7 +545,6 @@ fn annex_c() {
     for table in [&TABLE_0[..], &TABLE_1[..]] {
         for c in 0..8 {
             let rows: Vec<&Row> = table.iter().filter(|r| r.0 == c).collect();
-            // Every seven bits start with exactly one codeword.
             for bits in 0..128u8 {
                 let matches = rows
                     .iter()

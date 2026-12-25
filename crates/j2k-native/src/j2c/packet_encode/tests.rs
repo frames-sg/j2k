@@ -11,8 +11,6 @@ use crate::{EncodeError, J2kPacketizationProgressionOrder};
 /// Reads the number of coding passes of a block from a packet header (T.800 Table B.4).
 /// `None` if the header ends before that, or if the number does not fit.
 fn read_pass_count(reader: &mut BitCursor<'_>) -> Option<u8> {
-    // Each row of the table is a field of some bits, added to the number that the row starts
-    // with. If all of them are 1, the next row counts instead.
     for (first, bits) in [(1, 1), (2, 1), (3, 2), (6, 5)] {
         let field = reader.take_header_bits(bits)?;
         if field != (1 << bits) - 1 {
@@ -453,7 +451,6 @@ fn test_multi_subband_packet() {
     };
 
     let packet = form_packet(&mut resolution).expect("valid test packet");
-    // A header and the five bytes.
     assert!(packet.len() >= 5);
 }
 
@@ -806,9 +803,6 @@ fn implicit_progression_rejects_multidimensional_packetization() {
     );
 }
 
-/// `count` packets of three subbands with `side` x `side` classic code blocks
-/// each. Block bodies vary in length around `block_len`, and every seventh
-/// block has no coding passes.
 #[cfg(feature = "parallel")]
 fn grid_packets(count: u32, side: u32, block_len: usize) -> Vec<PacketContents> {
     let block = |index: u32| PacketCodeBlock {

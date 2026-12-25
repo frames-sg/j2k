@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The two literal transcriptions agree with each other.
 use super::support::{annex_f, reference, Rng};
 use std::prelude::rust_2021::*;
 use std::vec;

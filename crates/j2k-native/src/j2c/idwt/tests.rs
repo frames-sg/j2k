@@ -498,17 +498,15 @@ fn public_idwt_function_signatures_stay_stable() {
         apply_single_decomposition_idwt_job;
 }
 
-/// The coefficients each transform's bands hold, as `(transform, integral)`:
-/// integers for an unquantized 5/3 component, fractions for a 9/7 one and
-/// for a 5/3 one with scalar quantization (T.803 codes such streams, e.g.
-/// `p0_03` and `p0_15`), whose lifting floors fractional sums.
+/// The flag marks integral coefficients. A 5/3 component with scalar
+/// quantization dequantizes to fractions (T.803 streams such as `p0_03` and
+/// `p0_15`).
 const COEFFICIENT_KINDS: [(Transformation, bool); 3] = [
     (Transformation::Reversible53, true),
     (Transformation::Reversible53, false),
     (Transformation::Irreversible97, false),
 ];
 
-/// Deterministic xorshift values: small integers, or sevenths of them.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the drawn value is at most 10000 in magnitude and exact in f32"
@@ -527,7 +525,6 @@ fn pseudo_random_coefficients(count: usize, seed: u64, integral: bool) -> Vec<f3
         .collect()
 }
 
-/// Deterministic xorshift integers in `-magnitude..=magnitude`.
 #[expect(
     clippy::cast_possible_wrap,
     reason = "the drawn value is below 2 * magnitude + 1, which fits i64"
@@ -619,13 +616,8 @@ fn reversible_53_lifting_terms_floor_fractional_sums_like_the_simd_lanes() {
     }
 }
 
-/// An unquantized 5-3 component holds integer-valued coefficients. Where
-/// `f32` holds them exactly, its horizontal and vertical lifting must equal
-/// the exact integer reference sample for sample, at every origin parity.
-///
-/// A lone sample at an odd origin is not lifted but halved (F.3.7). The
-/// `f32` path keeps that half as a fraction and the integer reference
-/// floors it, so those one-sample dimensions are left out.
+/// A lone odd-origin sample uses the special F.3.7 scaling rule. This
+/// comparison covers the ordinary lifting steps.
 #[test]
 #[expect(
     clippy::cast_possible_truncation,
@@ -779,9 +771,8 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 .expect("serial banded level");
                 assert_eq!(bits(&serial), bits(&plain), "serial {label}");
 
-                // The direct single-level entry point takes the banded path
-                // for packed bands; both normalizations must match the
-                // windowed interleave and plain filters.
+                // Packed bands take the banded path through the direct
+                // single-level entry point.
                 let packed = super::banded::packed_band_rects(rect);
                 let band_data = [
                     ll.as_slice(),
@@ -873,7 +864,6 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
     }
 }
 
-/// Sub-bands for the streamed IDWT, each stored in its own rectangle.
 struct StoredBands {
     bands: Vec<(Vec<f32>, Rect)>,
 }
@@ -889,8 +879,6 @@ impl super::lines::SubBandRows for StoredBands {
     }
 }
 
-/// `rect` grown by `[left, top, right, bottom]` samples; negative values
-/// shrink it.
 #[expect(
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation,
@@ -904,9 +892,8 @@ fn adjusted(rect: Rect, [left, top, right, bottom]: [i64; 4]) -> Rect {
     )
 }
 
-/// The rows `copy` of the streamed IDWT of `windows`, each taken through
-/// `LineReconstruction::next_row_mut` and overwritten with NaN as soon as it
-/// is read, so a row a later step still read would poison the rows after it.
+/// Overwrites each row with NaN once read, so a later step that still reads it
+/// poisons the rows after it.
 fn streamed_rows_overwritten(
     rows: &mut StoredBands,
     sub_bands: &[[usize; 3]],
@@ -930,8 +917,6 @@ fn streamed_rows_overwritten(
     out
 }
 
-/// Band rows a reconstruction of one component asks for, logged in the
-/// order every component asks.
 struct LoggedBands<'a> {
     bands: &'a StoredBands,
     component: usize,
@@ -950,12 +935,9 @@ impl super::lines::SubBandRows for LoggedBands<'_> {
     }
 }
 
-/// A streamed tile finishes each row of its components in place, which
-/// needs one arrival more than a final row; taking every component's row
-/// final first must keep the band rows they ask for, and so the bands they
-/// decode, in the order that handing the rows over final asks for them:
-/// over three components, both transforms, two levels, up to four skipped
-/// first rows, and the window's bottom edge or rows short of it.
+/// Finishing rows in place needs one arrival more than a final row. Taking
+/// every component's row final first must keep the order in which bands are
+/// decoded.
 #[test]
 fn rows_finished_in_place_ask_for_bands_as_final_rows_do() {
     use super::banded::packed_band_rects;
@@ -1037,7 +1019,6 @@ fn rows_finished_in_place_ask_for_bands_as_final_rows_do() {
     }
 }
 
-/// The whole-window region IDWT of one level, as `roi::fill_level_roi` runs it.
 fn whole_window_level(
     sources: [CoefficientSource<'_>; 4],
     window: Rect,
@@ -1061,15 +1042,9 @@ fn whole_window_level(
     output
 }
 
-/// The streamed IDWT synthesizes a row from its two band rows in place with
-/// the banded SIMD kernel when their stored rectangles hold them whole, and
-/// otherwise through the windowed interleave. Every row must match the
-/// whole-window region IDWT, which reads every sample through
-/// `CoefficientSource::get` and filters with the scalar `filter_row`, bit for
-/// bit: both transforms, both column and row parities, every height up to a
-/// few wraps of the level's ring, stored rectangles wider than the window's
-/// bands and clipped on either side, sub-bands with nothing stored, and a
-/// second level reading the first one's rows.
+/// Clipped or missing bands force windowed interleaving. Use scalar
+/// whole-window reconstruction as the reference for both wavelets, origin
+/// parities and ring wraparound.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one table-driven equivalence sweep")]
 fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
@@ -1180,8 +1155,6 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                         );
                     }
 
-                    // A second level whose LL is the first level's window,
-                    // clipped or grown the same way.
                     let next = Rect::with_size(2 * x0 + 1, 2 * y0, 2 * width - 3, 2 * height);
                     let next_bands = packed_band_rects(next);
                     let first = adjusted(next_bands[0], clip);
@@ -1275,10 +1248,8 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
     }
 }
 
-/// Band rows wider than 4096 samples that hold no code-block, as in the
-/// chroma of an 18000-wide image, read as zero rows through the banded SIMD
-/// kernel like narrower ones; every row still matches the whole-window region
-/// IDWT bit for bit, with either high band empty.
+/// Empty band rows wider than 4096 samples, as in the chroma of an 18000-wide
+/// image, must read as zeros through the banded SIMD kernel.
 #[test]
 fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
     use super::lines::{reconstruct_rows, ring_samples};
@@ -1335,11 +1306,9 @@ fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
     }
 }
 
-/// A tile streaming from pool bands with deep band rings holds one batch of
-/// rows instead of two, so its batch takes half the rows unless that leaves
-/// fewer than 128; two pipelined batches keep to 256 rows each; tiles too
-/// short for full batches still split their rows into at least four
-/// batches, and a row wider than a batch is a batch of its own.
+/// Deep band rings hold one batch instead of two pipelined ones. That batch
+/// takes half the rows that fit unless fewer than 128 would remain, while each
+/// pipelined batch is capped at 256 rows.
 #[test]
 fn deep_band_rings_halve_the_streamed_row_batch() {
     use super::roi::streamed_batch_rows;
@@ -1349,16 +1318,13 @@ fn deep_band_rings_halve_the_streamed_row_batch() {
     // of deep rings.
     assert_eq!(streamed_batch_rows(5661, 8287, false), 256);
     assert_eq!(streamed_batch_rows(5661, 8287, true), 185);
-    // 4096 wide: 256 rows either way (512 fit, or half of them).
     assert_eq!(streamed_batch_rows(4096, 4096, false), 256);
     assert_eq!(streamed_batch_rows(4096, 4096, true), 256);
-    // 1024 wide: 256 rows in each of two batches, 512 in one.
     assert_eq!(streamed_batch_rows(1024, 1 << 16, false), 256);
     assert_eq!(streamed_batch_rows(1024, 1 << 16, true), 512);
     for deep_band_rings in [false, true] {
         // 18000 wide: 116 rows, too few to halve.
         assert_eq!(streamed_batch_rows(18000, 12000, deep_band_rings), 116);
-        // 8200 wide: 255 rows, too few to halve.
         assert_eq!(streamed_batch_rows(8200, 12000, deep_band_rings), 255);
         assert_eq!(streamed_batch_rows(256, 200, deep_band_rings), 50);
         assert_eq!(streamed_batch_rows(256, 3, deep_band_rings), 1);

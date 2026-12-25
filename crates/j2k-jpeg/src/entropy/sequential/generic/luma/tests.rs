@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The luma row kernel against the generic row kernel, which decodes every
-//! component: gray output of whole images and regions of every shape at full
-//! size and at every scale, with and without restart intervals, and of
-//! damaged scans.
+//! Use the generic kernel as a reference because it reconstructs every
+//! component.
 
 use super::super::scaled::tests::{assert_routes_agree, for_each_damaged_scan, regions, SCALES};
 use super::LumaRowKernel;
@@ -15,14 +13,12 @@ use alloc::format;
 use alloc::vec::Vec;
 use j2k_test_support::scaled_matrix_cases;
 
-/// Full size and the three reduced sizes.
 fn sizes() -> Vec<(Downscale, DownscaleFactor)> {
     let mut sizes = Vec::from([(Downscale::None, DownscaleFactor::Full)]);
     sizes.extend(SCALES);
     sizes
 }
 
-/// Whether a luma-only decode of `bytes` at `scale` has the kernel.
 fn has_kernel(bytes: &[u8], scale: DownscaleFactor) -> bool {
     let decoder = Decoder::new(bytes).expect("fixture parses");
     let scaled = ScaledSampling::new(decoder.plan.sampling, scale, decoder.plan.dimensions);
@@ -87,14 +83,12 @@ fn luma_kernel_decodes_the_reference_matrix_layouts_it_covers() {
         if case.precision != 8 || !matches!(case.coding, "baseline" | "restart") {
             continue;
         }
-        // Every three-component layout whose chroma is coded 1x1.
         let expected = matches!(
             case.layout,
             "444" | "422" | "440" | "420" | "411" | "410" | "1x4"
         );
         for (scale, factor) in sizes() {
             assert_eq!(has_kernel(case.jpeg, factor), expected, "{}", case.name);
-            // Layouts without the kernel still decode, by the generic one.
             assert_routes_agree(case.jpeg, gray(scale), case.name).expect("reference case decodes");
             if !expected {
                 continue;
@@ -106,7 +100,6 @@ fn luma_kernel_decodes_the_reference_matrix_layouts_it_covers() {
             }
         }
     }
-    // Each of the seven layouts appears at every size.
     assert!(covered >= 28, "only {covered} covered decodes");
 }
 
@@ -125,6 +118,5 @@ fn luma_kernel_reports_damaged_scans_like_the_generic_kernel() {
             assert_routes_agree(damaged, gray_region(region, scale), label).ok();
         }
     });
-    // The damage reached the entropy decoder's error paths.
     assert!(failures > 0);
 }

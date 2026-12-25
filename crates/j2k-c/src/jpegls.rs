@@ -16,7 +16,6 @@ use j2k_jpegls::{
     encode_jpegls, DecodeOptions, Decoder, InterleaveMode, JpegLsEncodeOptions, JpegLsSamples,
 };
 
-/// The header metadata of `input`, and the layout a decode writes.
 pub(crate) fn inspect(input: &[u8]) -> Result<J2kCJpegLsInfo> {
     let info = Decoder::inspect(input).map_err(|error| Error::jpegls(&error))?;
     let (row_bytes, buffer_bytes) = info
@@ -38,7 +37,6 @@ pub(crate) fn inspect(input: &[u8]) -> Result<J2kCJpegLsInfo> {
     })
 }
 
-/// Decode `input` into `output` with rows `stride` bytes apart.
 pub(crate) fn decode(input: &[u8], output: &mut [u8], stride: usize) -> Result<()> {
     // Decoding writes only into the caller's buffer, which bounds the image;
     // the codec's default output limit guards allocations this call never makes.
@@ -48,7 +46,6 @@ pub(crate) fn decode(input: &[u8], output: &mut [u8], stride: usize) -> Result<(
         .map_err(|error| Error::jpegls(&error))
 }
 
-/// Encode interleaved samples as a JPEG-LS codestream.
 pub(crate) fn encode(samples: &[u8], options: &J2kCJpegLsEncodeOptions) -> Result<Vec<u8>> {
     if options.reserved != 0 {
         return Err(Error::argument("nonzero reserved field"));
@@ -97,7 +94,6 @@ pub(crate) fn encode(samples: &[u8], options: &J2kCJpegLsEncodeOptions) -> Resul
         .map_err(|error| Error::jpegls_encode(&error))
 }
 
-/// Two-byte little-endian samples as `u16` values.
 fn little_endian_words(bytes: &[u8]) -> Result<Vec<u16>> {
     if !bytes.len().is_multiple_of(2) {
         return Err(Error::argument(

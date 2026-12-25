@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-//! Proptest-driven bit-exact parity between the scalar ISLOW IDCT and every
-//! SIMD backend variant.
-//!
-//! The test only exercises the SIMD variant the host CPU can actually run —
-//! we do not cross-compile to the other arch. CI runs on both aarch64 and
-//! `x86_64` so each backend is exercised at least once.
+//! Each host exercises only its own SIMD backend. CI covers both aarch64 and
+//! `x86_64`.
 
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
@@ -59,7 +55,6 @@ fn shaped_blocks(
 }
 
 fn small_coefficients() -> impl Strategy<Value = [i16; 64]> {
-    // Typical JPEG space after dequantization: DC up to ~1024, AC small.
     shaped_blocks(8, 8, -512i16..512)
 }
 
@@ -109,8 +104,8 @@ fn within_16_bit_bound(rows: i16) -> core::ops::RangeInclusive<i16> {
     -max..=max
 }
 
-/// One nonzero column: every first-pass row is DC-only, which the scalar row
-/// transform shortcuts.
+/// When the nonzero column is column 0, every first-pass row is DC-only, which
+/// the scalar row transform shortcuts.
 #[cfg(target_arch = "x86_64")]
 fn single_column_blocks() -> impl Strategy<Value = [i16; 64]> {
     (0usize..8, prop::array::uniform8(any::<i16>())).prop_map(|(col, column)| {
@@ -147,8 +142,6 @@ fn columns_at_the_16_bit_bound() -> impl Strategy<Value = [i16; 64]> {
         .prop_map(|columns| core::array::from_fn(|index| columns[index % 8][index / 8]))
 }
 
-/// Each x86 sparse entry point and the dispatch equal scalar on a block of
-/// that entry point's shape.
 #[cfg(target_arch = "x86_64")]
 fn assert_avx2_shape_matches_scalar(rows: usize, cols: usize, input: &[i16; 64]) {
     assert_avx2_matches_scalar(input);

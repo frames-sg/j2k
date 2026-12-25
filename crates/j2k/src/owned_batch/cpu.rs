@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Persistent CPU batch session and public native output owners.
-
 use super::{
     decode_cpu_group, fmt, prepare_batch_from_images_for, prepare_batch_with_workers,
     BatchDecodeOptions, BatchDecoder, BatchGroupInfo, BatchInfrastructureError, BatchWorker,
@@ -203,7 +201,6 @@ impl CpuBatchDecoder {
         self.options
     }
 
-    /// Threads of the session's streamed-group pool, once a group used it.
     #[cfg(test)]
     pub(super) fn stream_pool_threads(&mut self) -> Option<usize> {
         self.stream_pool
@@ -212,8 +209,6 @@ impl CpuBatchDecoder {
             .threads()
     }
 
-    /// Offset-plan executions of this session's workers with nested
-    /// parallelism.
     #[cfg(test)]
     pub(super) fn parallel_plan_decodes(&mut self) -> u64 {
         self.workers
@@ -496,9 +491,8 @@ impl CpuBatchDecoder {
     }
 }
 
-/// Images whose dense outputs fit one per-allocation-capped buffer together
-/// (at least one). An image whose own output exceeds the cap still fails in
-/// its own group, as before.
+/// An oversized image still needs its own group so its allocation error can be
+/// reported.
 fn output_images_per_group(group: &PreparedBatchGroup) -> usize {
     group
         .info
@@ -508,8 +502,6 @@ fn output_images_per_group(group: &PreparedBatchGroup) -> usize {
         })
 }
 
-/// How many images of `image_bytes` one buffer of at most `cap` bytes holds,
-/// never fewer than one.
 fn images_within_cap(image_bytes: usize, cap: usize) -> usize {
     cap.checked_div(image_bytes).unwrap_or(usize::MAX).max(1)
 }
@@ -559,10 +551,8 @@ mod output_group_tests {
     #[test]
     fn groups_above_the_cap_split_into_buffers_within_it() {
         const MIB: usize = 1024 * 1024;
-        // Eight 5792² RGB8 images (96 MiB each) under a 512 MiB cap.
         assert_eq!(images_within_cap(96 * MIB, 512 * MIB), 5);
         assert_eq!(images_within_cap(512 * MIB, 512 * MIB), 1);
-        // An image above the cap keeps a group of its own.
         assert_eq!(images_within_cap(768 * MIB, 512 * MIB), 1);
         assert_eq!(images_within_cap(3 * MIB, 512 * MIB), 170);
         assert_eq!(images_within_cap(0, 512 * MIB), usize::MAX);

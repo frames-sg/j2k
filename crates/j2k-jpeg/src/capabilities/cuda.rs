@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Correctness eligibility for the J2K-owned CUDA JPEG path.
-
 use super::{JpegBackendEligibility, JpegCapabilityRequest, JpegDecodeOp};
 use crate::{ColorSpace, DeviceBatchSummary, Info, SofKind};
 use j2k_core::PixelFormat;

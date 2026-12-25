@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The decode guard's table, its comparison with the baseline, and the
-//! summary of a run.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -13,7 +10,6 @@ use super::{Case, NOISY_REPEATS, POOL_REPEATS, POOL_THREADS, SLACK_BYTES};
 pub(super) struct Row {
     pub(super) id: String,
     pub(super) measured: Measured,
-    /// Highest less lowest peak over the repeats.
     pub(super) spread: usize,
     pub(super) expected: Outcome,
 }
@@ -32,7 +28,6 @@ const ACCEPTED_CHANGES: &[&str] = &[
     "never more than the smaller of that output and the kept buffers, the largest this decoder has used.",
 ];
 
-/// The table in the baseline's format: a header and one line per case.
 pub(super) fn table(rows: &[Row]) -> String {
     let mut table = String::new();
     let _ = writeln!(
@@ -82,7 +77,6 @@ pub(super) fn table(rows: &[Row]) -> String {
     table
 }
 
-/// The target and profile a table is measured on, as its header names them.
 fn target() -> String {
     format!(
         "{}-{}, {} profile",
@@ -206,7 +200,6 @@ fn parse_baseline_row(
     Ok((id.to_string(), (outcome.to_string(), peak, spread)))
 }
 
-/// What the run found besides byte mismatches, for the summary.
 #[derive(Default)]
 pub(super) struct Findings {
     pub(super) outcome_changes: Vec<String>,
@@ -378,7 +371,6 @@ pub(super) fn write_report(table: &str, summary: &str) {
     println!("{table}\n{summary}\nwritten to {}", dir.display());
 }
 
-/// What one run found, for its summary.
 pub(super) struct Report<'a> {
     pub(super) rows: &'a [Row],
     pub(super) fixtures: &'a [Fixture],

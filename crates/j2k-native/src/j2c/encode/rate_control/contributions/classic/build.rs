@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible construction of one classic quality-layer contribution.
-
 use super::super::super::super::allocation::checked_add_bytes;
 use super::super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::super::{

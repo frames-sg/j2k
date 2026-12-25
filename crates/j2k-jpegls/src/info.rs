@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Header metadata and decode options.
-
 use crate::params::PresetCodingParameters;
 
-/// Default limit on the decoded image size: 512 MiB.
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
 
 /// How a scan interleaves its components (the SOS `ILV` field).
@@ -117,7 +114,6 @@ impl Info {
             .checked_mul(usize::try_from(self.dimensions.1).ok()?)
     }
 
-    /// Exact decoded size in bytes, saturated at `u64::MAX`.
     pub(crate) fn output_bytes_u64(&self) -> u64 {
         u64::from(self.dimensions.0)
             .saturating_mul(u64::from(self.dimensions.1))

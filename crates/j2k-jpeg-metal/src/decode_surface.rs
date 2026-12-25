@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Unified JPEG surface routing, CPU fallback, and Metal upload operations.
-
 use crate::{
     batch, routing, session, Error, JpegFastPackets, SharedJpegFastPacket, SharedJpegInput,
     Storage, Surface,
@@ -18,12 +16,8 @@ use j2k_jpeg::{
     ScratchPool as CpuScratchPool,
 };
 
-/// Reject a source rectangle that has no pixels or leaves the image, with the
-/// error the CPU decoder returns for the same request.
-///
 /// The Metal kernels write only the part of a region that lies inside the
-/// image, so an unchecked region would hand back whatever its output buffer
-/// held before. Every route validates the region before it plans a decode.
+/// image, so an unchecked region would return stale output buffer contents.
 pub(crate) fn ensure_decodable_region(roi: Rect, dimensions: (u32, u32)) -> Result<(), Error> {
     if roi.w == 0 || roi.h == 0 || !roi.is_within(dimensions) {
         return Err(JpegError::RectOutOfBounds {

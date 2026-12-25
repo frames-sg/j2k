@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG header parsing and compact progressive-script ownership.
-
 mod markers;
 mod progressive;
 mod types;

@@ -2,7 +2,6 @@
 
 use crate::kernels::CudaKernel;
 
-/// Bundled CUDA kernel identifiers that can be preloaded by runtime internals.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum CudaKernelName {
     CopyU8,
@@ -22,7 +21,6 @@ impl CudaKernelName {
     }
 }
 
-/// Metadata for a preloaded CUDA kernel module entry point.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CudaKernelModule {
     pub(crate) entrypoint: &'static str,

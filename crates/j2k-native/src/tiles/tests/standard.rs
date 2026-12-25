@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The worked examples of the standard.
-
 use crate::tiles::tests::common::{OwnedTile, Parameters};
 use crate::tiles::tests::header::{TestBits, TestTree};
 use crate::tiles::{
@@ -71,8 +69,7 @@ fn different_numbers_of_levels() {
     assert_eq!(found, expected);
 }
 
-/// As in the note to Figure B.14, with other numbers: first RLCP for some layers
-/// and resolution levels, then LRCP for the rest.
+/// Follows the note to Figure B.14 with other numbers.
 #[test]
 fn two_volumes() {
     let area = Rect::new(0, 0, 8, 8).unwrap();
@@ -106,7 +103,7 @@ fn two_volumes() {
         (0, 0),
         (1, 0),
         (0, 1),
-        (1, 1), // first volume
+        (1, 1),
         (0, 2),
         (1, 2),
         (2, 0),

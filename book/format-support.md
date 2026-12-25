@@ -1,10 +1,8 @@
 # Format support
 
-This page lists which parts of JPEG 2000 Part 1 and HTJ2K (Part 15) J2K
-implements, and their limits. It is a feature list, not a conformance
-statement: results from the ISO/IEC 15444-4 test suite are in
-[Conformance](conformance.md). [Other formats](#other-formats) covers JPEG-LS
-and DICOM RLE.
+The matrix covers JPEG 2000 Part 1 and HTJ2K (Part 15). See
+[Conformance](conformance.md) for ISO/IEC 15444-4 results and
+[Other formats](#other-formats) for JPEG-LS and DICOM RLE.
 
 ## Support matrix
 
@@ -79,9 +77,8 @@ bits, in both encode and decode.
 
 ## Test coverage
 
-Each feature above is tested by J2K's own tests. Where an external test suite
-or reference decoder covers it too, the support inventory in
-`corpus/j2k-conformance/support-inventory.tsv` records that. Its rows:
+The [support inventory](../corpus/j2k-conformance/support-inventory.tsv)
+lists external comparisons alongside J2K's own tests.
 
 | Inventory row | Features | Covered by |
 | --- | --- | --- |
@@ -97,18 +94,13 @@ or reference decoder covers it too, the support inventory in
 
 ## Decoding features
 
-Region and reduced-resolution planning, 8-bit sRGB output, and their limits
-are described in [Regions and reduced
-resolutions](decoding.md#regions-and-reduced-resolutions). Working-memory
-limits and cancellation are in [Limits and
-cancellation](decoding.md#limits-and-cancellation), owned CPU, CUDA, and Metal
-batches in [Batch decoding](decoding.md#batch-decoding), wavelet band
-output in [Wavelet coefficients](decoding.md#wavelet-coefficients), and
-decoding a codestream that has only partly arrived in [Partial
-codestreams](decoding.md#partial-codestreams).
+- [Region planning, reductions, and sRGB](decoding.md#regions-and-reduced-resolutions)
+- [Memory limits and cancellation](decoding.md#limits-and-cancellation)
+- [CPU and GPU batches](decoding.md#batch-decoding)
+- [Wavelet coefficients](decoding.md#wavelet-coefficients)
+- [Partial codestreams](decoding.md#partial-codestreams)
 
-`cargo xtask public-support` checks this page against the support inventory;
-see [Testing](../contributor-book/testing.md).
+See [Testing](../contributor-book/testing.md) for the support matrix check.
 
 ## Other formats
 

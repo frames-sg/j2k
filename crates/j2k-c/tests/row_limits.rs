@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row streaming refuses a row larger than the output limit before it
-//! allocates one. A forged header can declare a row of gigabytes in a few
-//! hundred bytes of input, so these tests forge such headers and watch every
-//! allocation this test binary makes.
+//! A tiny header can claim a multi-gigabyte row. Reject it before allocation.
 
 use j2k_c::*;
 use std::{
@@ -13,18 +10,13 @@ use std::{
     ptr,
 };
 
-/// Largest single allocation this test binary allows. A regression that
-/// sizes a buffer from a forged header gets a failed allocation here rather
-/// than gigabytes of memory.
+/// Bound allocations even if the decoder trusts a forged width.
 const MAX_ALLOCATION: usize = 64 << 20;
 
 thread_local! {
-    /// Largest allocation the current thread requested since its last reset.
     static LARGEST: Cell<usize> = const { Cell::new(0) };
 }
 
-/// The system allocator, refusing any single allocation above
-/// [`MAX_ALLOCATION`] and recording the largest each thread requests.
 struct Guarded;
 
 impl Guarded {
@@ -71,18 +63,15 @@ unsafe impl GlobalAlloc for Guarded {
 #[global_allocator]
 static ALLOCATOR: Guarded = Guarded;
 
-/// Run `call` and return its result with the largest allocation it made on
-/// this thread. With `workers` zero, row streaming allocates its row
-/// buffers on the calling thread.
+/// With zero workers, row buffers count toward the calling thread's largest
+/// allocation.
 fn largest_allocation<T>(call: impl FnOnce() -> T) -> (T, usize) {
     LARGEST.with(|largest| largest.set(0));
     let result = call();
     (result, LARGEST.with(Cell::get))
 }
 
-/// A codestream whose header declares `width` x 8 pixels of 16-bit gray in
-/// one tile, with an empty packet for every precinct. It is a few hundred
-/// bytes plus one byte per 32768 columns.
+/// Empty packets cost one byte per 32,768 columns.
 fn forged_wide_gray16(width: u32) -> Vec<u8> {
     use j2k::{
         encode_j2k_lossless, J2kBlockCodingMode, J2kLosslessEncodeOptions, J2kLosslessSamples,
@@ -105,7 +94,6 @@ fn forged_wide_gray16(width: u32) -> Vec<u8> {
         .position(|marker| marker == [0xFF, 0x90])
         .expect("an SOT marker");
     let packets = usize::try_from(width.div_ceil(32_768)).unwrap();
-    // Keep the main header and the SOT segment; replace the tile data.
     let mut forged = honest;
     forged.truncate(sot + 12);
     forged[8..12].copy_from_slice(&width.to_be_bytes()); // Xsiz
@@ -166,7 +154,6 @@ impl Handle {
         (status, message(&error))
     }
 
-    /// Stream rows, counting them: the status, message and row count.
     fn decode_rows(&self) -> (u32, String, u32) {
         let mut rows = 0_u32;
         let mut error = J2kCError::default();
@@ -202,7 +189,6 @@ unsafe extern "C" fn count_row(user_data: *mut c_void, _: u32, _: *const u8, _: 
 
 #[test]
 fn a_row_over_max_output_bytes_fails_before_its_buffer_is_allocated() {
-    // 16 Mi columns of 16-bit gray: a 32 MiB row from about 900 bytes.
     let width = 1 << 24;
     let row_bytes = 2 * width as usize;
     let max_output_bytes = 1 << 20;
@@ -228,8 +214,7 @@ fn a_row_over_max_output_bytes_fails_before_its_buffer_is_allocated() {
 
 #[test]
 fn a_row_within_max_output_bytes_still_streams() {
-    // 64 Ki columns of 16-bit gray: 128 KiB rows under a 256 KiB limit,
-    // with a whole image (1 MiB) over it.
+    // Two rows fit the limit, but the whole image does not.
     let encoded = forged_wide_gray16(1 << 16);
     let handle = Handle::open(&encoded, 256 << 10);
     let (status, text, rows) = handle.decode_rows();
@@ -239,8 +224,7 @@ fn a_row_within_max_output_bytes_still_streams() {
 
 #[test]
 fn the_default_limit_refuses_a_forged_row_from_header_values_alone() {
-    // A 1 GiB row: the width alone passes the default 512 MiB limit at one
-    // byte per pixel, so the refusal comes from the probed 16-bit layout.
+    // Only the probed 16-bit layout exceeds the limit.
     let width = 1 << 29;
     let encoded = forged_wide_gray16(width);
     let handle = Handle::open(&encoded, 0);
@@ -259,8 +243,6 @@ fn the_default_limit_refuses_a_forged_row_from_header_values_alone() {
         "decode_rows allocated {largest} bytes"
     );
 
-    // A width over the limit at one byte per pixel is refused before the
-    // layout probe plans anything.
     let handle = Handle::open(&forged_wide_gray16(width + 1), 0);
     assert_eq!(handle.row_info().0, J2K_RESOURCE_LIMIT);
     assert_eq!(handle.decode_rows().0, J2K_RESOURCE_LIMIT);
@@ -268,9 +250,8 @@ fn the_default_limit_refuses_a_forged_row_from_header_values_alone() {
 
 #[test]
 fn a_row_the_codec_cannot_stripe_is_refused_before_the_byte_row_is_allocated() {
-    // A 512 MiB row passes the default limit, but the codec's own stripe and
-    // 16-bit scratch for it cannot both fit its 512 MiB budget. The codec
-    // refuses it before the library allocates its little-endian byte row.
+    // The row alone fits. Its stripe and 16-bit scratch together exceed the codec
+    // budget.
     let width = 1 << 28;
     let handle = Handle::open(&forged_wide_gray16(width), 0);
     let ((status, text, rows), largest) = largest_allocation(|| handle.decode_rows());

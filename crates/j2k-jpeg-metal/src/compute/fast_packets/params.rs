@@ -234,12 +234,8 @@ pub(in crate::compute) fn fast444_params(
     })
 }
 
-/// Whether `roi` has pixels and lies wholly inside `dims`.
-///
-/// The decode kernels write only the samples of a window that fall inside the
-/// image and the pack kernels skip pixels outside the decoded window, so a
-/// window that leaves `dims` would return unwritten plane or output bytes.
-/// Every region parameter builder checks this before a kernel is planned.
+/// A window outside `dims` can expose unwritten bytes because the decode and
+/// pack kernels skip out-of-range pixels.
 fn window_is_inside(roi: j2k_jpeg::Rect, dims: (u32, u32)) -> bool {
     roi.w != 0 && roi.h != 0 && roi.is_within(dims)
 }
@@ -299,9 +295,7 @@ pub(in crate::compute) fn fast444_scaled_params(
     })
 }
 
-/// Decode parameters for `roi`, a rectangle of the image scaled by `scale`.
-/// `None` when the scale is unsupported or `roi` is empty or leaves the
-/// scaled image.
+/// `roi` is in scaled image coordinates.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn fast444_scaled_region_params(
     packet: &JpegFast444PacketV1,
@@ -322,11 +316,8 @@ pub(in crate::compute) fn fast444_scaled_region_params(
 }
 
 #[cfg(target_os = "macos")]
-/// Pack parameters for the `roi` of a decoded `dims` window whose chroma
-/// planes have the geometry `chroma`.
-///
-/// The decoded window is clamped to the image, so a `roi` that leaves it is a
-/// request for pixels outside the image and is rejected.
+/// `roi` is relative to the decoded `dims` window. That window is clamped to
+/// the image, so a `roi` that leaves it asks for pixels outside the image.
 pub(in crate::compute) fn fast_subsampled_windowed_pack_params_for_dims<P: FastSubsampledPacket>(
     dims: (u32, u32),
     chroma: ScaledChroma,
@@ -458,14 +449,10 @@ pub(in crate::compute) fn checked_entropy_segment_count(
     })
 }
 
-/// The restart intervals that cover `first_mcu..end_mcu`: the MCU the first
-/// one starts at, their entropy offsets, and the entropy length that bounds
-/// them.
-///
-/// The decode kernels end each interval at the next uploaded offset and the
-/// last one at the entropy length in their parameters. The returned length is
-/// therefore the start of the first interval left out, so the last selected
-/// interval cannot read the bytes of the interval after it.
+/// Returns `(first interval's start MCU, covering offsets, entropy length)`.
+/// The decode kernels end the last interval at the returned length, so it
+/// stops at the first omitted interval and the last selected one cannot read
+/// the next one's bytes.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn restart_work_for_mcu_range(
     restart_offsets: &[u32],
@@ -536,19 +523,14 @@ pub(in crate::compute) fn entropy_decode_thread_count(
     )
 }
 
-/// The restart intervals a region decode reads.
 pub(in crate::compute) struct RegionRestarts<'a> {
-    /// First MCU of the first interval.
     pub(in crate::compute) start_mcu: u32,
-    /// Entropy segments to decode.
     pub(in crate::compute) count: u32,
-    /// Byte offset of each interval in the entropy payload.
     pub(in crate::compute) offsets: &'a [u32],
     /// Where the last interval ends in the payload.
     pub(in crate::compute) entropy_len: u32,
 }
 
-/// Restrict entropy work to restart segments overlapping the requested MCU window.
 pub(in crate::compute) fn region_restarts<P: FastSubsampledPacket>(
     packet: &P,
     roi: j2k_jpeg::Rect,

@@ -19,7 +19,6 @@ use crate::j2c::ht::tables::{
 };
 use crate::j2c::ht::Error;
 
-/// What to encode, and how.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Parameters {
     /// 1 to 1024.
@@ -39,7 +38,6 @@ pub(crate) struct Parameters {
     pub(crate) vertically_causal: bool,
 }
 
-/// An encoded block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Encoded<'a> {
     /// The bit-planes above the one that the cleanup pass codes, `S_blk` of B.3. For a block with
@@ -49,9 +47,7 @@ pub(crate) struct Encoded<'a> {
     /// would be empty or if `missing` is 29 or more, because the decoder leaves out refinement
     /// passes then.
     pub(crate) passes: u8,
-    /// The HT cleanup segment.
     pub(crate) cleanup: &'a [u8],
-    /// The HT refinement segment.
     pub(crate) refinement: &'a [u8],
     /// How many bytes of the refinement segment are from `SigProp`. Alone they are a segment for
     /// two passes. The others are from `MagRef`.
@@ -74,7 +70,6 @@ pub(crate) trait Sample: Copy + sealed::Sealed + 'static {
     const ZEROS: &'static [Self; 1024];
     #[doc(hidden)]
     fn bits(self) -> u32;
-    /// Magnitudes, for lanes that are `bits` of samples.
     #[doc(hidden)]
     fn magnitudes<L: Lanes>(l: L, bits: L::V) -> L::V;
     #[doc(hidden)]
@@ -89,7 +84,6 @@ impl Sample for i32 {
     }
     #[inline(always)]
     fn magnitudes<L: Lanes>(l: L, bits: L::V) -> L::V {
-        // Two's complement, for those that are negative.
         let sign = l.sub(l.splat(0), l.shr::<31>(bits));
         l.sub(l.xor(bits, sign), sign)
     }
@@ -131,7 +125,6 @@ pub(crate) struct Encoder {
     /// The VLC and `MagRef` byte-streams, in the order in which they are read.
     backward: Vec<u8>,
     cleanup: Vec<u8>,
-    /// Only for refinement passes.
     refinement: Vec<u8>,
 }
 
@@ -139,7 +132,6 @@ pub(crate) struct Encoder {
 /// can have.
 type Vlc = [u8; (1 << 12) + MARGIN];
 
-/// The most memory that each part of an encoder can have for blocks of up to so many quads.
 struct Lengths {
     backward: usize,
     cleanup: usize,
@@ -173,7 +165,6 @@ struct State<V> {
     left: u32,
     /// `y` for the last four columns, see `cleanup::Adjacent`.
     before: V,
-    /// All magnitudes combined with OR, and all `y`.
     any: V,
     any_coded: V,
 }
@@ -202,15 +193,12 @@ struct Buffers<'a, B: ?Sized> {
     vlc: &'a mut Vlc,
 }
 
-/// Four samples of a line.
 struct Line<V> {
-    /// Magnitudes, before the shift to the bit-plane that is coded.
     all: V,
     /// `2 * magnitude - 1` for significant samples, 0 for others.
     y: V,
     /// The `MagSgn` value `v_n` of 7.3.2 for significant samples, 0 for others.
     v: V,
-    /// All ones for significant samples.
     significant: V,
 }
 
@@ -222,7 +210,6 @@ fn line<L: Lanes, T: Sample>(l: L, bits: L::V, plane: L::V) -> Line<L::V> {
     let magnitude = l.shr_by(all, plane);
     let significant = l.not_zero(magnitude);
     let y = l.add(l.add(magnitude, magnitude), significant);
-    // y - 1 + sign
     let v = l.add(l.add(y, significant), l.and(l.shr::<31>(bits), significant));
     Line {
         all,
@@ -313,7 +300,6 @@ fn pair<L: Lanes, T: Sample, B: Bits + ?Sized, const FIRST: bool, const LOADS: u
 struct Quad {
     /// `v_n` for the four samples, 32 bits each.
     v: [u64; 2],
-    /// The largest y.
     largest: u32,
     /// `rho_q`, and in the next four bits the samples with the largest exponent.
     flags: u32,
@@ -323,8 +309,7 @@ struct Quad {
     context: u32,
 }
 
-/// Codes the `MagSgn` fields of a quad and its MEL symbol. Returns the entry with the codeword,
-/// and `u_q`.
+/// Returns the table entry with the codeword, and `u_q`.
 #[inline(always)]
 fn quad<const LOADS: u8, V, B: Bits + ?Sized>(
     s: &mut State<V>,
@@ -377,7 +362,6 @@ fn quad<const LOADS: u8, V, B: Bits + ?Sized>(
     (entry, residual)
 }
 
-/// The samples of a line after the last whole group of four.
 #[inline(always)]
 fn some_lanes<L: Lanes, T: Sample>(l: L, line: &[T]) -> L::V {
     let mut four = [0; 4];
@@ -387,7 +371,6 @@ fn some_lanes<L: Lanes, T: Sample>(l: L, line: &[T]) -> L::V {
     l.array(four)
 }
 
-/// `pair` for the end of a row that has no whole pair there, as a function of its own.
 #[inline(always)]
 fn last_pair<L: Lanes, T: Sample, B: Bits + ?Sized, const LOADS: u8>(
     l: L,
@@ -499,7 +482,6 @@ fn are_small<T: Sample>(parameters: &Parameters, samples: &[T], stride: usize) -
     })
 }
 
-/// Checks everything but the samples.
 pub(crate) fn check(parameters: &Parameters, samples: usize, stride: usize) -> Result<(), Error> {
     let Parameters {
         width,
@@ -521,7 +503,6 @@ pub(crate) fn check(parameters: &Parameters, samples: usize, stride: usize) -> R
 }
 
 impl Encoder {
-    /// Allocates nothing.
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
@@ -566,8 +547,6 @@ impl Encoder {
         extend(&mut self.refinement, lengths.refinement, 0)
     }
 
-    /// The most that each part of the memory can have for blocks up to a size: `first`, and the
-    /// parts that depend on the number of quads.
     fn lengths(width: usize, height: usize, passes: u8) -> Result<(usize, Lengths), Error> {
         check_size(width, height)?;
         if passes > 3 {
@@ -581,8 +560,6 @@ impl Encoder {
         Ok((buffer_length(field_bytes(quads, 31)), lengths))
     }
 
-    /// Allocates what every block needs before its cleanup segment can be put together. Nothing
-    /// changes if that has been done before.
     #[inline(always)]
     fn extend(&mut self, first: usize, lengths: &Lengths) -> Result<(), Error> {
         extend(&mut self.first, first, 0)?;
@@ -654,7 +631,6 @@ impl Encoder {
         } = *parameters;
         let mut planes = u32::from(bitplanes - plane);
         if planes > loads::ONE_LOAD && are_small(parameters, samples, stride) {
-            // Less memory, and a faster version.
             planes = loads::ONE_LOAD;
         }
         let quads = quads(width, height);
@@ -906,8 +882,7 @@ impl Encoder {
             out[length] = rest.bits;
             length += 1;
         }
-        // The segment must not end with 0xFF (7.1.1). This is the only case in which it is longer
-        // than the bits need.
+        // The segment must not end in 0xFF (7.1.1).
         if out[length - 1] == 0xFF {
             out[length] = 0;
             length += 1;

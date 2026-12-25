@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checkpoint cadence, count, and aggregate phase preflight.
-
 use super::allocation::checked_checkpoint_phase_bytes;
 use super::eoi::ValidatedScanBytes;
 use crate::entropy::sequential::{sequential_mcu_grid, PreparedDecodePlan};

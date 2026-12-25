@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The decoded components as interleaved 8-bit samples.
-
 use alloc::vec::Vec;
 
 use super::convert::{self, Plane, Window};
@@ -15,7 +13,6 @@ use crate::{try_reserve_decode_elements, DecodeError, DecodingError, Result, Val
 /// The most components packed without a list on the heap.
 const FEW: usize = 4;
 
-/// Fail unless `buf` has a byte for every sample of `image`.
 pub(crate) fn validate_interleaved_output_buffer(
     image: &DecodedImage<'_, '_>,
     buf: &[u8],
@@ -75,7 +72,6 @@ pub(crate) fn interleave_and_convert_after_mct(
     interleave_and_convert(image, buf)
 }
 
-/// Pack all samples of `image` into the start of `buf`.
 pub(crate) fn interleave_and_convert(
     image: &mut DecodedImage<'_, '_>,
     buf: &mut [u8],
@@ -94,8 +90,6 @@ pub(crate) fn interleave_and_convert(
     pack(image.decoded_components, whole, buf)
 }
 
-/// Pack the region `roi` (x, y, width, height) of an image of `image_width`
-/// columns into the start of `buf`.
 pub(crate) fn interleave_and_convert_region(
     image: &mut DecodedImage<'_, '_>,
     image_width: usize,
@@ -136,7 +130,6 @@ fn pack(components: &[DecodedComponentPlane], window: Window, buf: &mut [u8]) ->
     Ok(())
 }
 
-/// The samples that every component has.
 fn shortest(components: &[DecodedComponentPlane]) -> usize {
     let lengths = components
         .iter()

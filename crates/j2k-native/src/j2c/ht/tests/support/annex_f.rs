@@ -142,7 +142,6 @@ fn exponent(mu: u64) -> u32 {
     }
 }
 
-/// The cleanup segment for the magnitudes `mu`.
 pub(crate) fn cleanup(
     w: usize,
     h: usize,
@@ -345,7 +344,6 @@ pub(crate) fn refinement(
                             continue;
                         }
                         mbr |= sigma(nx, ny);
-                        // Not coded yet: still false.
                         mbr |= r[ny * w + nx];
                     }
                     if mbr {

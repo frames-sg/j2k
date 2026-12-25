@@ -19,7 +19,6 @@ fn layout(rows: u32, columns: u32, samples_per_pixel: u32, bits_allocated: u32) 
     }
 }
 
-/// Decode through the C ABI into `output`, returning the status and report.
 fn decode(input: &[u8], layout: &J2kCRleLayout, output: &mut [u8]) -> (u32, J2kCRleReport) {
     let mut report = J2kCRleReport {
         overlong_segments: u32::MAX,
@@ -46,7 +45,6 @@ fn decode(input: &[u8], layout: &J2kCRleLayout, output: &mut [u8]) -> (u32, J2kC
     (status, report)
 }
 
-/// Encode through the C ABI, returning an owned copy or the failing status.
 fn encode(samples: &[u8], layout: &J2kCRleLayout) -> Result<Vec<u8>, u32> {
     let (mut data, mut length) = (ptr::dangling_mut::<u8>(), usize::MAX);
     // SAFETY: Every pointer is live, aligned and disjoint for this call.
@@ -94,7 +92,6 @@ fn rust_layout(layout: &J2kCRleLayout) -> DicomRleLayout {
     .unwrap()
 }
 
-/// Native bytes with runs and literals.
 fn frame_samples(len: usize) -> Vec<u8> {
     (0..len)
         .map(|i| {
@@ -127,7 +124,6 @@ fn every_layout_round_trips_and_matches_the_rust_codec() {
                     "{context}: the C encode matches the crate's"
                 );
 
-                // A longer buffer is accepted; only the frame is written.
                 let mut output = vec![0xA5_u8; frame_len + 8];
                 let (status, report) = decode(&encoded, &layout, &mut output);
                 assert_eq!(status, J2K_OK, "{context}");
@@ -247,7 +243,6 @@ fn non_conformant_frames_fail_strict_and_are_reported_lenient() {
     );
     assert_eq!(output, source);
 
-    // A report is optional.
     let mut error = J2kCError::default();
     // SAFETY: Every pointer is live, aligned and disjoint; the report is null.
     let status = unsafe {
@@ -264,7 +259,6 @@ fn non_conformant_frames_fail_strict_and_are_reported_lenient() {
     assert_eq!((status, error.code), (J2K_OK, J2K_OK));
 }
 
-/// A 4x6 16-bit gray layout, its samples and its frame.
 fn small_frame() -> (J2kCRleLayout, Vec<u8>, Vec<u8>) {
     let base = layout(4, 6, 1, 16);
     let source = frame_samples(48);
@@ -401,7 +395,6 @@ fn invalid_headers_pointers_buffers_and_frames_are_rejected() {
     assert_eq!(status, J2K_INVALID_ARGUMENT);
     assert!(data.is_null() && length == 0);
 
-    // Frames that are not RLE, or are cut off.
     assert_eq!(decode(&[0_u8; 64], &base, &mut output).0, J2K_INVALID_INPUT);
     for cut in [0, 10, 64, encoded.len() - 4] {
         assert_eq!(

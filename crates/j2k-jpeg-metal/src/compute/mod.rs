@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG Metal compute domains and their controlled crate-facing entry points.
 #[cfg(target_os = "macos")]
 use crate::metal_types::{Buffer, CommandBuffer, CommandBufferRef, ComputePipelineState, Device};
 #[cfg(test)]

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Facade-owned views over retained HTJ2K preparation metadata.
-
 use alloc::sync::Arc;
 
 /// Arc data and its two reference counters, as charged by the native packet cache.

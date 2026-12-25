@@ -30,7 +30,6 @@ pub(crate) fn validate_tier1_code_block_geometry(
     Ok(samples)
 }
 
-/// Validated borrowed coefficient rectangle with an explicit source row stride.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoefficientBlockView<'a, T> {
     values: &'a [T],

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only construction of packet contributions and descriptors.
-
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
     J2kPacketizationPacketDescriptor, LayeredPreparedPacket, NativeEncodePipelineResult,

@@ -57,7 +57,6 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// What the compressor writes.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TurboV3Mode {
     /// Baseline with libjpeg's two-pass optimal Huffman tables.
@@ -145,7 +144,6 @@ impl TurboV3Encoder {
             * channels
     }
 
-    /// Compress 8-bit samples and return a copy of the JPEG bytes.
     pub(super) fn encode8(&mut self, input: &[u8]) -> Vec<u8> {
         assert_eq!(input.len(), self.samples());
         self.run(|handle, output, size, width, height, format| {
@@ -166,7 +164,7 @@ impl TurboV3Encoder {
         })
     }
 
-    /// Compress 9- to 12-bit samples and return a copy of the JPEG bytes.
+    /// Takes 9- to 12-bit samples.
     pub(super) fn encode12(&mut self, input: &[i16]) -> Vec<u8> {
         assert_eq!(input.len(), self.samples());
         self.run(|handle, output, size, width, height, format| {
@@ -186,7 +184,7 @@ impl TurboV3Encoder {
         })
     }
 
-    /// Compress 13- to 16-bit samples and return a copy of the JPEG bytes.
+    /// Takes 13- to 16-bit samples.
     pub(super) fn encode16(&mut self, input: &[u16]) -> Vec<u8> {
         assert_eq!(input.len(), self.samples());
         self.run(|handle, output, size, width, height, format| {

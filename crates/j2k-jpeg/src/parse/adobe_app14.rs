@@ -27,9 +27,7 @@ pub(crate) enum AdobeTransform {
     Reserved, // 3.. — libjpeg-turbo warns and assumes YCbCr (3) or YCCK (4)
 }
 
-/// Whether an APP0 payload is a JFIF header, as libjpeg-turbo's
-/// `examine_app0` detects it: the `JFIF\0` identifier and at least the
-/// 14-byte JFIF APP0 body.
+/// Matches libjpeg-turbo's `examine_app0`, including the 14-byte minimum.
 pub(crate) fn is_jfif_app0(payload: &[u8]) -> bool {
     payload.len() >= 14 && payload.starts_with(b"JFIF\0")
 }
@@ -42,7 +40,7 @@ pub(crate) fn parse_adobe_app14(payload: &[u8]) -> Option<AdobeTransform> {
         1 => Some(AdobeTransform::YCbCr),
         2 => Some(AdobeTransform::Ycck),
         0 => Some(AdobeTransform::Unknown),
-        _ => Some(AdobeTransform::Reserved), // emit warning at caller
+        _ => Some(AdobeTransform::Reserved),
     }
 }
 

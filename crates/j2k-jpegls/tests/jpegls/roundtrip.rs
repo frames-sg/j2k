@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Encoder round trips across the parameter space, and encoder input
-//! validation.
-
 use j2k_jpegls::{
     encode_jpegls, Decoder, InterleaveMode, JpegLsEncodeError, JpegLsEncodeOptions,
     JpegLsEncodeValidation, JpegLsSamples, PresetCodingParameters,
@@ -38,7 +35,6 @@ fn content(width: u32, height: u32, components: u8, max_value: u16) -> Vec<u16> 
     out
 }
 
-/// Encode with round-trip validation, decode, and check every sample.
 fn round_trip(
     samples: &[u16],
     width: u32,
@@ -120,7 +116,7 @@ fn every_interleave_mode_and_component_count_round_trips() {
             }
         }
     }
-    // Interleave mode 0 codes any number of components, one scan each.
+    // Mode 0 allows all 255 components by giving each its own scan.
     let samples = content(3, 2, 255, 255);
     round_trip(&samples, 3, 2, 255, &JpegLsEncodeOptions::new(8));
 }

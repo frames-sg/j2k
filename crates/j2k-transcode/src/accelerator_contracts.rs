@@ -747,8 +747,6 @@ pub fn idct_blocks_to_signed_samples_rayon(
     Ok(output)
 }
 
-/// Compute one exact reversible integer 5/3 level from already decoded
-/// block-local signed samples.
 pub(crate) fn reversible_dwt53_first_level_from_block_samples(
     block_samples: &[[i32; 64]],
     block_cols: usize,
@@ -991,14 +989,9 @@ mod allocation_tests {
 
 #[cfg(test)]
 mod ground_truth_tests {
-    //! Independent ground truth for the reversible integer 5/3.
-    //!
-    //! The CUDA 5/3 kernel is parity-tested against the lifting in this module,
-    //! so a boundary/indexing/band-split bug here would be faithfully copied by
-    //! the kernel and pass parity. Validate the lifting against the canonical
-    //! JPEG2000 reversible 5/3 (ISO/IEC 15444-1 Annex F.3.8.1) evaluated per
-    //! output index from a whole-sample-symmetrically extended signal — a
-    //! structurally different implementation than the in-place two-pass loops.
+    //! Evaluate the forward 5/3 filter (ISO/IEC 15444-1 F.4.8.1) per output
+    //! index with whole-sample symmetric extension. This catches boundary and
+    //! band-split errors shared by the in-place and CUDA implementations.
 
     use super::{
         reversible_dwt53_first_level_from_block_samples, reversible_lift_53_i32,
@@ -1097,9 +1090,6 @@ mod ground_truth_tests {
         }
     }
 
-    /// Pack a flat `width x height` sample plane into the block-major
-    /// `[[i32; 64]]` layout `reversible_dwt53_first_level_from_block_samples`
-    /// consumes (local index `(y % 8) * 8 + (x % 8)`).
     fn pack_plane(plane: &[i32], width: usize, height: usize) -> (Vec<[i32; 64]>, usize, usize) {
         let block_cols = width.div_ceil(8);
         let block_rows = height.div_ceil(8);
@@ -1195,7 +1185,6 @@ mod ground_truth_tests {
 
     #[test]
     fn reversible_lift_53_kills_dc_and_linear_detail() {
-        // Constant -> low = constant, detail exactly zero.
         let mut constant = vec![7i32; 32];
         reversible_lift_53_i32(&mut constant);
         assert!(
@@ -1219,7 +1208,6 @@ mod ground_truth_tests {
 
     #[test]
     fn reversible_dwt53_2d_separates_horizontal_and_vertical_detail() {
-        // Varies only along x -> no vertical detail (LH and HH vanish).
         let (width, height) = (16usize, 16usize);
         let varies_in_x: Vec<i32> = (0..width * height)
             .map(|i| 3 * i32::try_from(i % width).unwrap() - 7)
@@ -1236,7 +1224,6 @@ mod ground_truth_tests {
             "x-only plane produced HH detail"
         );
 
-        // Varies only along y -> no horizontal detail (HL and HH vanish).
         let varies_in_y: Vec<i32> = (0..width * height)
             .map(|i| 3 * i32::try_from(i / width).unwrap() - 7)
             .collect();

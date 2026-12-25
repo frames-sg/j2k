@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared checked host-allocation accounting for native encode phases.
-//!
-//! The ledger is concurrency-safe so later transform and Tier-1 lanes can
-//! preclaim or allocate from the same encode domain before spawning workers.
-//! Heap owners retain inseparable claims until the ledger is sealed for final
-//! handoff; no allocation may begin after sealing.
+//! Heap owners keep their claims until the ledger is sealed for final handoff.
+//! No allocation may begin after sealing.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -17,7 +13,6 @@ use crate::{EncodeError, EncodeResult, DEFAULT_MAX_CODEC_BYTES};
 
 const SEALED_BIT: usize = 1usize << (usize::BITS - 1);
 const LIVE_BYTES_MASK: usize = !SEALED_BIT;
-/// Largest cap a ledger can hold; larger caller requests are clamped to it.
 pub(crate) const MAX_ENCODE_ALLOCATION_CAP: usize = LIVE_BYTES_MASK;
 
 /// Atomic accounting domain for simultaneously live native encode bytes.
@@ -258,7 +253,6 @@ impl EncodeAllocationLedger {
     }
 }
 
-/// Scoped claim released atomically when its owner is dropped.
 #[derive(Debug)]
 pub(crate) struct EncodeAllocationClaim<'a> {
     ledger: &'a EncodeAllocationLedger,
@@ -369,7 +363,6 @@ impl<'a, T> BudgetedVec<'a, T> {
         &mut self.values
     }
 
-    /// Move this vector's capacity claim into a longer-lived aggregate owner.
     pub(crate) fn transfer_to(
         self,
         aggregate: &mut EncodeAllocationClaim<'a>,
@@ -522,8 +515,8 @@ pub(super) fn try_tracked_vec<T>(
     Ok(values)
 }
 
-/// Allocate an untracked vector fallibly after its caller has charged the
-/// complete owner to a phase or concurrent-worker bound.
+/// The caller must already have charged the allocation to a phase or
+/// concurrent-worker bound.
 pub(crate) fn try_untracked_vec<T>(count: usize, what: &'static str) -> EncodeResult<Vec<T>> {
     let requested = checked_element_bytes::<T>(count, what)?;
     let mut values = Vec::new();
@@ -533,9 +526,8 @@ pub(crate) fn try_untracked_vec<T>(count: usize, what: &'static str) -> EncodeRe
     Ok(values)
 }
 
-/// Grow an already-accounted vector geometrically without exceeding its
-/// checked element limit. Byte-emitting hot paths use this instead of an exact
-/// one-element reserve on every output byte.
+/// Grows an already-accounted vector geometrically so byte-emitting hot paths
+/// avoid an exact reserve per output byte.
 pub(crate) fn try_reserve_untracked_bounded<T>(
     values: &mut Vec<T>,
     additional: usize,

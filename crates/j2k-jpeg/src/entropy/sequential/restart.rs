@@ -26,9 +26,8 @@ pub(crate) fn finish_scan(
     scan_end_warnings(br.input(), br.data_end())
 }
 
-/// Where the `APPn` and COM segments that lie straight after `from` in `bytes`
-/// end: `from` when no such segment starts there, after any `0xFF` fill
-/// bytes. A segment that runs past the end of the input isn't skipped.
+/// Skips `APPn` and COM segments straight after `from`, allowing `0xFF` fill
+/// before each. A segment that runs past the end of the input isn't skipped.
 fn skip_metadata_segments(bytes: &[u8], from: usize) -> usize {
     let mut end = from;
     while let Some(EntropyMarker::Marker {
@@ -53,20 +52,10 @@ fn skip_metadata_segments(bytes: &[u8], from: usize) -> usize {
     end
 }
 
-/// The warnings left by what follows a scan's last MCU, whose entropy-coded
-/// data ends at `data_end` in `bytes`, or the error it is.
-///
-/// T.81 B.2.1 puts EOI there, after any `0xFF` fill bytes (B.1.1.2): that
-/// leaves no warning, and an input that ends first leaves
-/// [`Warning::MissingEoi`]. `APPn` and COM segments straight after the data
-/// are metadata that doesn't affect samples, as libjpeg-turbo reads them:
-/// they are skipped, and what follows them is judged in their place. Other
-/// bytes before the marker, or a marker other than EOI, are
-/// [`Warning::ExtraneousData`], a recovery, when the marker is one
-/// [`may_follow_last_mcu`] accepts; any other marker is an
-/// [`JpegError::UnexpectedMarker`] error. Every route judges the bytes from
-/// the same `data_end`, wherever its reader's prefetch stopped, so all of
-/// them accept and reject the same streams.
+/// Judge the tail from `data_end` regardless of prefetch. Allow 0xFF fill
+/// before EOI (T.81 B.1.1.2 and B.2.1) and skip trailing `APPn` and COM
+/// metadata like libjpeg-turbo. EOF without EOI warns. Extraneous bytes are
+/// recoverable only for markers accepted by [`may_follow_last_mcu`].
 pub(crate) fn scan_end_warnings(bytes: &[u8], data_end: usize) -> Result<Vec<Warning>, JpegError> {
     let data_end = skip_metadata_segments(bytes, data_end);
     let (extraneous_end, marker) = match next_entropy_marker(bytes, data_end) {
@@ -169,28 +158,11 @@ fn reader_from_checkpoint<'a>(
     (BitReader::new(scan_bytes), [0; 4], 0)
 }
 
-/// Position an [`EntropyCursor`] at or before `target_mcu`, and return the
-/// MCU it is at; the caller skips the remaining MCUs. Every sequential route
-/// seeks through here, inside [`enter_scan_at_mcu`] or
-/// [`enter_scan_at_mcu_with`].
-///
-/// A consumer that has a decoder asks `Decoder::checkpoint_for_mcu` for the
-/// resume point of the first MCU it needs and hands it in as `checkpoint`:
-/// for restart-coded scans the checkpoint at the start of that MCU's restart
-/// interval (from the decoder's cached restart index), otherwise the
-/// decoder's row-start or span checkpoint at or before it (from its lazily
-/// filled checkpoint grid). Without one, the position comes from a scan for
-/// the restart marker, or is the scan start. A resumed cursor yields the same
-/// symbols, values, and errors as one that decoded every earlier MCU.
-///
-/// Restart-coded scans (`restart != 0`) resume just after the restart marker
-/// that opens the interval holding `target_mcu`: at `checkpoint` when it is
-/// that interval's restart-boundary checkpoint (from the decoder's cached
-/// restart index, see [`restart_checkpoint_from_index`]), else by scanning
-/// the entropy data for that marker. Either way the reader starts on the
-/// bytes after the marker, so results and error offsets do not depend on
-/// which source answered. Other scans resume at `checkpoint` when it does not
-/// pass the target, else at the scan start.
+/// Restart checkpoints must point just past the marker opening the target
+/// interval. Scan for that marker if the index has no matching entry. This
+/// keeps symbols and error offsets independent of caching. Without restarts,
+/// resume from a checkpoint no later than the target or from the scan start.
+/// The caller skips the remaining MCUs.
 pub(super) fn scan_position_before_mcu<'a>(
     scan_bytes: &'a [u8],
     restart: u16,
@@ -321,9 +293,6 @@ pub(crate) fn skip_mcu<const N: usize>(
     Ok(())
 }
 
-/// [`skip_mcu`] with every component's Huffman tables resolved once, for
-/// loops that skip many MCUs. A single MCU skip should stay on [`skip_mcu`]:
-/// resolving four components up front costs more than one MCU's lookups.
 #[derive(Clone, Copy)]
 pub(crate) struct McuSkipper<'a, const N: usize> {
     /// Tables, plane index, and blocks per MCU of each scan component.
@@ -346,9 +315,6 @@ impl<'a, const N: usize> McuSkipper<'a, N> {
         })
     }
 
-    /// The tables [`decode_mcu`] skips this scan's MCUs with and their luma
-    /// block count, when it serves them: three components in output order
-    /// with one block of each of the last two.
     fn mcu_tables(&self) -> Option<McuSkipTables<'a, N>> {
         let [(y, 0, luma_blocks), (cb, 1, 1), (cr, 2, 1)] = self.components[..self.component_count]
         else {
@@ -381,25 +347,21 @@ pub(super) type McuSkipTables<'a, const N: usize> = ([BlockTables<'a, N>; 3], u3
 /// are skipped an MCU at a time.
 const MCU_SKIP_MIN_BYTES_PER_BLOCK: u64 = 3;
 
-/// An MCU's index in scan order and the scan's MCU count.
 #[derive(Clone, Copy)]
 pub(crate) struct McuPosition {
     pub(crate) current: u32,
     pub(crate) total: u32,
 }
 
-/// Restart-interval bookkeeping of a scan with MCUs in a fixed order: the
-/// sequential routes and the extended 12-bit decoders.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RestartState {
-    /// MCUs per restart interval; zero for a scan without restart markers.
+    /// In MCUs, or zero for a scan without restart markers.
     pub(super) interval: u16,
     mcus_since_restart: u32,
     expected_rst: u8,
 }
 
 impl RestartState {
-    /// Bookkeeping at the start of a scan.
     pub(crate) const fn new(interval: u16) -> Self {
         Self {
             interval,
@@ -408,11 +370,9 @@ impl RestartState {
         }
     }
 
-    /// Before the MCU at `position`: when a restart interval ends there,
-    /// consume its marker and restart the interval count. Returns whether it
-    /// did, in which case the caller resets its DC predictors. They stay with
-    /// the caller because the fast row kernels keep them in registers; a
-    /// slice reset in here measurably defeats that (+1–3 % decode time).
+    /// Returns whether a restart marker was consumed, in which case the caller
+    /// must reset its DC predictors. They stay with the caller so the fast row
+    /// kernels can keep them in registers.
     #[expect(
         clippy::inline_always,
         reason = "the due check runs once per MCU and must inline so callers' local readers stay in registers"
@@ -436,7 +396,6 @@ impl RestartState {
         Ok(true)
     }
 
-    /// After an MCU, decoded or skipped.
     #[expect(
         clippy::inline_always,
         reason = "runs once per MCU next to the inlined restart check"
@@ -456,7 +415,6 @@ pub(super) struct EntropyCursor<'a> {
 }
 
 impl EntropyCursor<'_> {
-    /// Skip MCUs `mcus` of a scan of `total_mcus` with `skip_one_mcu`.
     fn skip_mcus(
         &mut self,
         mcus: core::ops::Range<u32>,
@@ -479,9 +437,6 @@ impl EntropyCursor<'_> {
         Ok(())
     }
 
-    /// [`Self::skip_mcus`], an MCU at a time with the tables of `by_mcu`
-    /// where [`decode_mcu`] is built and takes the scan, and with
-    /// `skip_one_mcu` otherwise.
     fn skip_mcus_either<'t, const N: usize>(
         &mut self,
         mcus: core::ops::Range<u32>,
@@ -577,9 +532,6 @@ pub(super) fn enter_scan_at_mcu<'a, const N: usize>(
     Ok(cursor)
 }
 
-/// [`enter_scan_at_mcu`] with a route's own single-MCU skip, for decoders
-/// whose component layout is fixed and whose skip is specialized for it, and
-/// the route's tables for skipping an MCU at a time, when it has them.
 pub(super) fn enter_scan_at_mcu_with<'a, 't, const N: usize>(
     plan: &PreparedDecodePlan,
     scan_bytes: &'a [u8],
@@ -630,7 +582,6 @@ mod tests {
                 scanned.map(|seek| (seek.scan_offset, seek.mcu_index, seek.expected_rst)),
                 "{target}"
             );
-            // A checkpoint for another interval is ignored: the scan decides.
             let other = restart_checkpoint_from_index(&index, target + 2);
             let (_, mcu_index) = scan_position_before_mcu(scan, restart, other.as_ref(), target);
             assert_eq!(

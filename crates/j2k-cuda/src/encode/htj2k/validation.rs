@@ -60,16 +60,7 @@ pub(super) fn validate_cuda_htj2k_tile_job(
             "CUDA HTJ2K tile encode does not support component subsampling != (1, 1)",
         ));
     }
-    // Native treats `use_mct = options.use_mct && num_components >= 3`, applying the
-    // color transform to component planes 0,1,2 and passing any 4th plane through
-    // unchanged. The resident path mirrors this: RCT/ICT runs on the first three
-    // planes (see `j2k_forward_rct_resident`/`j2k_forward_ict_resident`), and every
-    // component — including the passthrough 4th — still flows through the per-component
-    // DWT → quantize → HT code-block → packetization loop below.
-    //
-    // Only `{1, 3, 4}` component counts are in scope. Reject any other count with a
-    // typed hard error rather than `Ok(None)` (a silent CPU fallback is forbidden for
-    // in-scope inputs).
+    // The fourth plane bypasses the color transform but still needs its own DWT.
     if !matches!(job.input.num_components(), 1 | 3 | 4) {
         return Err(J2kEncodeStageError::unsupported(
             "CUDA HTJ2K tile encode supports 1, 3, or 4 components",
@@ -178,7 +169,6 @@ mod tests {
         // past the 2048 bound; 38x38 needs 1944.
         assert!(!cuda_tile_tag_trees_fit(job(156, 156, 0, 4)));
         assert!(cuda_tile_tag_trees_fit(job(152, 152, 0, 4)));
-        // One level halves the bands: 80x80 high bands of 20x20 blocks fit.
         assert!(cuda_tile_tag_trees_fit(job(160, 160, 1, 4)));
         // 64x64 blocks at five levels: 2048-wide finest bands hold 32x32
         // grids, which fit; 4096-wide ones hold 64x64 grids, which do not.

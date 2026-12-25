@@ -25,7 +25,6 @@ use j2k::{
     J2kRateTarget, ReversibleTransform,
 };
 
-/// `j2k_encode_params` with its arrays borrowed as slices.
 #[derive(Default)]
 pub(crate) struct EncodeParams<'a> {
     pub(crate) fields: J2kCEncodeParams,
@@ -33,13 +32,11 @@ pub(crate) struct EncodeParams<'a> {
     pub(crate) icc_profile: Option<&'a [u8]>,
 }
 
-/// Encoded bytes and what the codec measured on their codestream.
 pub(crate) struct Encoded {
     pub(crate) bytes: Vec<u8>,
     pub(crate) report: J2kCEncodeReport,
 }
 
-/// The sample layout `options` describes.
 struct Geometry {
     width: u32,
     height: u32,
@@ -82,7 +79,6 @@ impl Geometry {
     }
 }
 
-/// The options both coding modes share, translated from ABI fields.
 struct Coding {
     block_mode: J2kBlockCodingMode,
     progression: J2kProgressionOrder,
@@ -151,9 +147,8 @@ fn progression(value: u32) -> Result<J2kProgressionOrder> {
     })
 }
 
-/// The lossy targets `rate` and `targets` describe, in codec units.
 fn rate_targets(rate: u32, targets: &[f64]) -> Result<Vec<J2kRateTarget>> {
-    // The largest byte count an f64 represents exactly.
+    // 2^53, up to which f64 represents every integer exactly.
     const MAX_EXACT_BYTES: f64 = 9_007_199_254_740_992.0;
     if (rate == J2K_RATE_NONE) != targets.is_empty() {
         return Err(Error::argument(
@@ -183,9 +178,8 @@ fn rate_targets(rate: u32, targets: &[f64]) -> Result<Vec<J2kRateTarget>> {
         .collect()
 }
 
-/// Encode `samples` as `options` and `params` describe: a raw codestream, or a
-/// JP2/JPH file with `J2K_ENCODE_FILE`. The CPU encoder decodes its own output
-/// before returning it: lossless output must reproduce `samples` exactly.
+/// The CPU encoder decodes its own output before returning it. Lossless output
+/// must reproduce `samples` exactly.
 pub(crate) fn encode(
     samples: &[u8],
     options: &J2kCEncodeOptions,

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Header inspection and decoding answer the same for the same bytes: each
-//! input either inspects and decodes, or is rejected by both, and what
-//! inspection reports is what the decoder uses.
-
 use j2k::{wrap_j2k_codestream, J2kDecoder, J2kFileWrapOptions, J2kView, PixelFormat};
 use j2k_core::{Colorspace, CompressedPayloadKind, CompressedTransferSyntax};
 use j2k_native::{encode, encode_htj2k, EncodeOptions};
@@ -24,7 +20,6 @@ fn marker_offset(bytes: &[u8], marker: u8) -> usize {
         .unwrap_or_else(|| panic!("missing marker FF{marker:02X}"))
 }
 
-/// The offset just past the marker segment at `at`.
 fn segment_end(bytes: &[u8], at: usize) -> usize {
     at + 2 + usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]))
 }
@@ -64,8 +59,6 @@ fn decode(bytes: &[u8], components: usize) -> Vec<u8> {
     out
 }
 
-/// Inspection and decoder construction accept or reject `bytes` together,
-/// and agree on the image summary when they accept it.
 fn assert_same_answer(label: &str, bytes: &[u8]) -> bool {
     let support = J2kDecoder::inspect_support(bytes);
     let info = J2kDecoder::inspect(bytes);
@@ -162,9 +155,7 @@ fn ht_by_tile_part_cod() -> (Vec<u8>, Vec<u8>) {
     (source, codestream)
 }
 
-/// A codestream whose CAP declares Part 15 is HTJ2K whatever its main-header
-/// coding styles: inspection says so, it wraps as JPH and opens there, and it
-/// does not belong in a JP2 file.
+/// CAP can require JPH even when COD selects classic coding.
 #[test]
 fn a_cap_that_declares_part_15_makes_the_codestream_htj2k() {
     for (label, (source, codestream)) in [
@@ -209,8 +200,6 @@ fn a_part_1_codestream_is_not_htj2k() {
     assert!(!assert_same_answer("JPH", &with_brand(&jp2, *b"jph ")));
 }
 
-/// Recoding an HTJ2K codestream to a raw HTJ2K codestream keeps it as it is,
-/// whatever its code-block styles.
 #[test]
 fn recoding_a_cap_declared_codestream_passes_it_through() {
     let (source, codestream) = cap_over_classic();
@@ -281,7 +270,6 @@ fn a_coc_with_the_9_7_wavelet_makes_the_codestream_lossy() {
 fn a_codestream_must_open_with_soc_then_siz() {
     let source = pixels(16 * 16);
     let codestream = encode(&source, 16, 16, 1, 8, false, &reversible_options()).expect("encode");
-    // A COM segment between SOC and SIZ.
     let mut com_first = codestream[..2].to_vec();
     com_first.extend_from_slice(&[0xFF, 0x64, 0x00, 0x04, 0xAA, 0xBB]);
     com_first.extend_from_slice(&codestream[2..]);
@@ -356,15 +344,12 @@ fn inspection_rejects_precision_the_decoder_rejects() {
     assert!(!assert_same_answer("raw", &codestream));
 }
 
-/// `codestream` with `segment` placed right after its SIZ.
 fn after_siz(codestream: &[u8], segment: &[u8]) -> Vec<u8> {
     let mut codestream = codestream.to_vec();
     insert_after(&mut codestream, SIZ, segment);
     codestream
 }
 
-/// Main headers with POC, PLM, PPM, TLM, CRG, RGN and QCC segments inspect
-/// as the decoder opens them, and decode to the source.
 #[test]
 fn main_header_segments_inspect_and_decode_alike() {
     let source = pixels(16 * 16 * 3);

@@ -16,8 +16,6 @@ pub(crate) struct CellSize {
 }
 
 impl CellSize {
-    /// Cells of 2^`x_exponent` by 2^`y_exponent`, or `None` if an exponent is
-    /// over 15.
     #[must_use]
     pub(crate) const fn new(x_exponent: u8, y_exponent: u8) -> Option<Self> {
         if x_exponent <= 15 && y_exponent <= 15 {
@@ -30,32 +28,28 @@ impl CellSize {
         }
     }
 
-    /// The exponent of the width.
     #[must_use]
     pub(crate) const fn x_exponent(self) -> u8 {
         self.x
     }
 
-    /// The exponent of the height.
     #[must_use]
     pub(crate) const fn y_exponent(self) -> u8 {
         self.y
     }
 
-    /// The width, 2^x.
     #[must_use]
     pub(crate) const fn width(self) -> u32 {
         1 << self.x
     }
 
-    /// The height, 2^y.
     #[must_use]
     pub(crate) const fn height(self) -> u32 {
         1 << self.y
     }
 
-    /// Cells of half the width and height: a precinct of resolution level
-    /// r >= 1 as its sub-bands see it (B.7). There the exponents are at least 1.
+    /// Precinct size in sub-band coordinates for resolution level r >= 1,
+    /// where exponents are at least 1 (B.7).
     pub(crate) const fn halved(self) -> Self {
         Self {
             x: self.x.saturating_sub(1),
@@ -63,7 +57,6 @@ impl CellSize {
         }
     }
 
-    /// The smaller of both sizes on each axis.
     pub(crate) fn min(self, other: Self) -> Self {
         Self {
             x: self.x.min(other.x),
@@ -76,14 +69,12 @@ impl CellSize {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Cells {
     exponent: u8,
-    /// Number of the first cell, counted from coordinate 0.
     first: u32,
     count: u32,
 }
 
 impl Cells {
-    /// The cells that meet `span`: none if it is empty, otherwise the
-    /// difference in Equation (B-16).
+    /// Equation (B-16), with no cells for an empty span.
     pub(crate) fn meeting(span: Span, exponent: u8) -> Self {
         let first = span.start() >> exponent;
         let count = if span.is_empty() {
@@ -102,7 +93,6 @@ impl Cells {
         self.count
     }
 
-    /// Where the first cell starts, even if there is none.
     pub(crate) const fn corner(self) -> u32 {
         self.first << self.exponent
     }
@@ -112,9 +102,8 @@ impl Cells {
         Self { exponent, ..self }
     }
 
-    /// Cell `index`, counted from the first one here. A cell that ends at 2^32
-    /// is made one shorter, which loses nothing: no sample has the coordinate
-    /// 2^32 - 1, because the end of a rectangle fits in 32 bits.
+    /// A cell ending at 2^32 is shortened by one. No sample has coordinate
+    /// 2^32 - 1 because rectangle ends fit in 32 bits.
     pub(crate) fn get(self, index: u32) -> Option<Span> {
         if index >= self.count {
             return None;

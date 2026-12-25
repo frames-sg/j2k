@@ -57,7 +57,6 @@ pub struct CudaJpegHuffmanTable {
     pub(crate) val_offset: [i32; 17],
     /// Huffman values in canonical order.
     pub(crate) values: [u8; 256],
-    /// Number of valid entries in `values`.
     pub(crate) values_len: u32,
 }
 
@@ -411,7 +410,6 @@ impl Default for CudaJpegBaselineEncodeHuffmanTable {
     }
 }
 
-/// CUDA baseline JPEG entropy encode status for one tile.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct CudaJpegBaselineEncodeStatus {

@@ -21,14 +21,10 @@ struct RegionDecode {
     peak_coefficients: usize,
 }
 
-/// Decode `roi` with Auto parallelism on the current pool, in bands on the
-/// pool unless `whole_windows`.
 fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), whole_windows: bool) -> RegionDecode {
     decode_with(image, roi, whole_windows, None, 0)
 }
 
-/// [`decode`], with every pool band split into `parts` parts as far as its
-/// blocks allow.
 fn decode_in_parts(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),
@@ -49,7 +45,6 @@ fn decode_with_cutoff(
     decode_with(image, roi, whole_windows, None, band_work_cutoff)
 }
 
-/// [`decode_in_parts`] and [`decode_with_cutoff`] at once.
 fn decode_with(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),
@@ -224,7 +219,6 @@ fn rgb_fixture() -> Vec<u8> {
     rgb_fixture_coded(false)
 }
 
-/// The noisy RGB image in 16 x 16 code-blocks, HTJ2K ones when `ht`.
 fn rgb_fixture_coded(use_ht_block_coding: bool) -> Vec<u8> {
     let pixels = noisy_pixels(3);
     encode(
@@ -246,18 +240,14 @@ fn rgb_fixture_coded(use_ht_block_coding: bool) -> Vec<u8> {
     .expect("encode rgb fixture")
 }
 
-/// Discards the rows a decode streams.
 struct DiscardRows;
 
 impl crate::ComponentRowSink for DiscardRows {
     fn write_rows(&mut self, _x: u32, _y: u32, _planes: &[crate::ComponentPlane<'_>]) {}
 }
 
-/// A tile whose rows stream from pool bands holds every component's plan at
-/// once, beside the scratch of the threads that serve them all, and its
-/// workspace peak counts them together: the three plans add up to the ones
-/// a region decode into planes holds one after another, and the peak holds
-/// all of them.
+/// All components' plans are live at once, so the workspace peak must include
+/// all three and the scratch of the threads that serve them.
 #[test]
 fn streamed_pool_bands_record_every_live_plan() {
     let bytes = rgb_fixture();
@@ -393,8 +383,6 @@ fn concurrent_pool_band_decodes_inside_the_pool_finish() {
     }
 }
 
-/// Outcome of an Auto region decode on a two-thread pool: the pixels' hash,
-/// or the error.
 fn outcome(bytes: &[u8], strict: bool, roi: (u32, u32, u32, u32), whole_windows: bool) -> String {
     let settings = DecodeSettings {
         strict,
@@ -483,11 +471,8 @@ fn pool_bands_reject_corrupt_code_blocks_as_serial_whole_window_tier1_does() {
     }
 }
 
-/// A band left running with no worker to finish it, as an earlier build's
-/// fuzz once found, must not hang the decode: the component gives up the
-/// pool and decodes over whole windows, with the same output. The first
-/// component's first band task strands whichever thread starts it, so the
-/// fallback does not depend on when the pool's threads get to run.
+/// A band marked running without a worker must fall back to whole windows.
+/// Stranding the first task makes the failure independent of scheduling.
 #[test]
 fn a_stranded_band_falls_back_to_whole_windows() {
     let bytes = rgb_fixture();
@@ -510,10 +495,8 @@ fn a_stranded_band_falls_back_to_whole_windows() {
     assert_eq!(counters.pool_band_components, 0);
 }
 
-/// Generate tall, narrow HT images to expose per-band scheduling costs.
-/// Compare seven interleaved timings after warming both routes, with the
-/// same four-thread pool and a fresh decoder context for every decode.
-/// There is no timing assertion: the report is for optimized, quiet runs.
+/// Tall, narrow HT images expose per-band scheduling costs. Use a quiet,
+/// optimized build for timings.
 #[test]
 #[ignore = "timing probe; run optimized with --ignored --nocapture --test-threads=1"]
 fn pool_bands_tall_region_timing_report() {
@@ -671,10 +654,8 @@ fn pool_band_parts_decode_where_only_clipped_code_block_rows_code() {
     )
     .expect("encode clipped-rows fixture");
     let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse clipped-rows fixture");
-    // The regions clip the first row of code-blocks of every sub-band, to
-    // 20 down to 12 of the finest sub-bands' 32 rows: 96 rows laid out for
-    // three slots then hold four to eight bands of the clipped rows, five
-    // and seven of which leave rows over.
+    // Clipping the first row of code blocks lets more bands fit in the same
+    // ring. Exercise wrapping with both two and four parts per band.
     for top in (40..=56).step_by(2) {
         let roi = (0, top, width, height - top);
         let serial = pool(1).install(|| decode(&image, roi, false));

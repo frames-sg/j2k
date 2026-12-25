@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CPU reference decodes and seed selection for j2k-jpeg adapter tests.
-
 use super::reference::{error_label, region_of, Op};
 use super::{
     jpeg_case_by_id, jpeg_cases, jpeg_fixture_seed_bytes, select_cases, JpegSeed, MalformedCase,
@@ -132,8 +130,8 @@ pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
     )
 }
 
-/// Baseline JPEGs with more MCUs than the fixtures, with and without restart
-/// intervals, in each chroma layout the fast kernels handle.
+/// Baseline JPEGs with and without restart intervals for each fast-kernel
+/// chroma layout.
 fn generated_seed_bytes() -> Vec<(String, Vec<u8>)> {
     use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
     let specs = [

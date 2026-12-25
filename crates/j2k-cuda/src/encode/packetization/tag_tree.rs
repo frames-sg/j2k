@@ -38,8 +38,6 @@ pub(super) fn cuda_htj2k_packetization_block_xy(
     Ok((index % num_cbs_x, index / num_cbs_x))
 }
 
-/// Whether the CUDA packetizer can hold the tag trees of a `width` x `height`
-/// code-block grid: at most 16 levels and 2048 nodes per tree.
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::encode) fn cuda_htj2k_tag_tree_fits(width: u32, height: u32) -> bool {
     width == 0 || height == 0 || for_each_tag_tree_level(width, height, |_, _, _| {}).is_ok()

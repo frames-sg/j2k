@@ -536,8 +536,6 @@ fn single_decomposition_job<'a>(
     }
 }
 
-/// Reconstruct one level of the stored bands into the first samples of
-/// `coefficients`, which grows if it is too short.
 pub(super) fn filter_2d(
     input: SubBandSamples<'_>,
     coefficients: &mut Vec<f32>,
@@ -558,7 +556,6 @@ pub(super) fn filter_2d(
     Ok(ReconstructedLevel { area: rect })
 }
 
-/// Reconstruct one level from `input`, its LL band, and the stored others.
 fn synthesize_stored(
     input: SubBandSamples<'_>,
     decomposition: &DecompositionLevelRecord,

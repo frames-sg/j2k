@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained-capacity decode and typed error mapping for generated output.
-
 use alloc::{string::String, vec::Vec};
 
 use j2k_native::{

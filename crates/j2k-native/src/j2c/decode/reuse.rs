@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Capacity-accounted reuse of decoded component owners across image calls.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -36,11 +34,9 @@ impl DecoderContext<'_> {
         retained_image_bytes: usize,
         cap: usize,
     ) -> Result<ReusedDecodeBaseline> {
-        // Parsed graphs borrow the previous input and are never reused.
-        // Component, Tier-1, IDWT and decomposition owners are lifetime-free
-        // and their exact capacities can be carried explicitly across
-        // unrelated inputs: the decomposition owners wait in the tile context,
-        // charged as retained scratch, until `reset` hands them to storage.
+        // Parsed graphs borrow the previous input and are never reused. Kept
+        // decomposition buffers wait in the tile context, charged as retained
+        // scratch, until `reset` hands them to storage.
         self.storage.release_all_allocations();
 
         let retained_channel_bytes = match self.tile_decode_context.retained_channel_bytes() {
@@ -90,8 +86,6 @@ impl DecoderContext<'_> {
         }
         match first_result {
             Err(error) if is_capacity_error(&error) => {
-                // A retained cache is never allowed to turn a request that
-                // fits a fresh decoder into a resource-cap failure.
                 self.storage.release_all_allocations();
                 self.tile_decode_context.release_tile_scratch_allocations();
                 self.record_scratch_capacity_retry();
@@ -116,12 +110,8 @@ impl DecoderContext<'_> {
         }
     }
 
-    /// Run `operation`: a decode and what it then builds beside the decoded
-    /// planes. The decode keeps its decomposition buffers for the next one,
-    /// charged as retained scratch, so a later step near the memory limit can
-    /// be refused for them alone; a failed decode keeps none. Then they are
-    /// released and the operation runs once more without keeping them:
-    /// buffers kept for reuse never refuse a request that fits without them.
+    /// Retries `operation` once without kept decomposition buffers, so buffers
+    /// kept for reuse never refuse a request that fits without them.
     pub(crate) fn without_kept_buffers_on_capacity<T>(
         &mut self,
         mut operation: impl FnMut(&mut Self) -> Result<T>,
@@ -146,11 +136,9 @@ impl DecoderContext<'_> {
         }
     }
 
-    /// A decode that streams rows can't be rerun once a row has reached the
-    /// sink, so before the first row it gives up the retained scratch, and the
-    /// retained component planes it never uses. From then on its budget is a
-    /// fresh context's, and a capacity failure is one a fresh context hits
-    /// too. Returns the structural bytes and baseline without them.
+    /// Rows that reached the sink cannot be rerun, so streaming first drops to
+    /// a fresh context's budget. Returns the structural bytes and baseline
+    /// without the released buffers.
     pub(super) fn release_retained_before_streaming(
         &mut self,
         structural_workspace_bytes: usize,
@@ -211,7 +199,6 @@ impl DecoderContext<'_> {
 }
 
 impl TileWorkspace {
-    /// The decode budget the component planes are charged against.
     pub(super) fn planes_budget(&self) -> usize {
         #[cfg(test)]
         return self.planes_budget.unwrap_or(DEFAULT_MAX_DECODE_BYTES);
@@ -263,7 +250,6 @@ impl TileWorkspace {
             ),
             super::WantedOutput::dimensions,
         );
-        // A decode that streams its rows to a sink keeps no planes.
         let sample_count = if self.stream_rows {
             0
         } else {
@@ -291,10 +277,9 @@ impl TileWorkspace {
             0
         };
         self.stored_plane_samples = 0;
-        // A fused RGB8 or single-component grayscale decode moves the last
-        // component's coefficients into its plane, so a fresh plane allocated
-        // now would only be freed unused: leave it to that move, or to
-        // `prepare_deferred_plane`.
+        // Fused RGB8 and grayscale decodes move coefficients into the last
+        // plane, so allocating it here would be wasted. Otherwise
+        // `prepare_deferred_plane` allocates it.
         let defer_last_plane = store_overwrites_planes
             && main_header.grid.tiles_across() == 1
             && main_header.grid.tiles_down() == 1
@@ -343,8 +328,7 @@ impl TileWorkspace {
         Ok(bytes)
     }
 
-    /// Allocate the last component's plane, zeroed, when `reset` deferred it
-    /// and the decode stores samples into it. Its bytes were charged then.
+    /// `reset` already charged these bytes.
     pub(super) fn prepare_deferred_plane(&mut self) -> Result<()> {
         let Some(samples) = self.deferred_plane.take() else {
             return Ok(());
@@ -429,10 +413,8 @@ fn reset_channel_data(
     }
 
     if !exact_integer_decode {
-        // Release every now-unneeded exact sidecar before growing any SIMD
-        // owner. A high-bit-depth image followed by a larger low-bit-depth
-        // image should not discard otherwise reusable component allocations
-        // merely because soon-to-be-released i64 capacity occupied the cap.
+        // Release integer sidecars first so their bytes do not force reusable
+        // component allocations to be discarded.
         for component in components.iter_mut() {
             if let Some(values) = component.samples_i64.take() {
                 budget.release_elements::<i64>(values.capacity())?;

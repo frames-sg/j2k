@@ -1,10 +1,9 @@
 # Independent OpenJPH batch fixtures
 
-This directory contains small HTJ2K fixtures encoded independently of this
-workspace with OpenJPH 0.27.0. The compressed fixtures use a 19 x 13 image,
-11 x 7 tiles, 8 x 8 code blocks, and two wavelet decompositions. This gives
-odd image, tile, edge-code-block, and multi-tile geometry without making the
-checked-in corpus large.
+OpenJPH 0.27.0 encoded 19 × 13 images with 8 × 8 code blocks and two
+wavelet decompositions. The 11 × 7 tiles exercise odd edges. Signed RGB
+5/3 also has single-tile variants, and the higher-precision 9/7 fixtures
+use one tile.
 
 The reversible 5/3 matrix covers signed and unsigned Gray and RGB at 8, 12,
 and 16 bits. The irreversible 9/7 matrix adds unsigned RGB8 plus unsigned and
@@ -55,10 +54,9 @@ ojph_compress -i "$work/sources/gray_s${precision}_53.source.raw" \
   -block_size '{8,8}' -tile_size '{11,7}'
 ```
 
-OpenJPH 0.27.0's CLI YUV reader loads samples into unsigned containers even
-when signed component metadata is requested. Signed RGB is therefore encoded
-through the public OpenJPH library, supplying actual negative `i32` component
-lines instead of accepting invalid CLI-YUV output:
+OpenJPH 0.27.0's CLI reads YUV samples as unsigned even with signed
+metadata. Encode signed RGB through the library so it receives negative
+`i32` values.
 
 ```sh
 c++ -std=c++17 -Wall -Wextra -Werror \

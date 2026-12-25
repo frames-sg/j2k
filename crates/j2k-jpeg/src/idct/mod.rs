@@ -21,45 +21,27 @@ mod simd_bounds {
         islow_gain_bounds, ISLOW_GAINS, PASS1_ROUNDING, PASS1_SHIFT, PASS2_ROUNDING, PASS2_SHIFT,
     };
 
-    /// Largest gain magnitude of any input in any 1-D output (11,363), and
-    /// the largest L1 norm of one output's gains (61,214).
     const MAX_GAIN: i32 = islow_gain_bounds().0;
     const MAX_GAIN_L1: i32 = islow_gain_bounds().1;
 
-    /// Second-pass rounding with the +128 level shift folded in: adding
-    /// `128 << PASS2_SHIFT` before the arithmetic shift adds exactly 128
-    /// after it.
+    /// Adding `128 << PASS2_SHIFT` before the arithmetic shift adds exactly
+    /// 128 after it.
     pub(crate) const PASS2_ROUNDING_LEVEL_SHIFTED: i32 = PASS2_ROUNDING + (128 << PASS2_SHIFT);
 
-    /// Largest per-column `sum(|coefficient|)` the 16-bit AVX2 and NEON
-    /// kernels accept (5,905).
+    /// The 16-bit kernels narrow only after pass 1. For a column with absolute
+    /// sum `S`, the unshifted result has magnitude at most `11,363 * S`.
     ///
-    /// Derivation. Every 1-D output of both passes is the exact integer
-    /// linear form `sum_k ISLOW_GAINS[j][k] * p[k]`, rounded and shifted:
+    /// (1) The gain L1 norm is at most 61,214. The worst-case bound
+    /// `61,214 * 32,768 + PASS2_ROUNDING_LEVEL_SHIFTED` fits in `i32`, so
+    /// both passes and their partial sums are exact for `i16` inputs.
     ///
-    /// 1. Nothing leaves `i32`. Each `i16 * i16` product is exact in `i32`.
-    ///    Any output's gains have L1 norm at most `MAX_GAIN_L1` = 61,214, and
-    ///    `61,214 * 32,768 + PASS2_ROUNDING_LEVEL_SHIFTED < 2^31`, so no
-    ///    first- or second-pass sum, partial or whole, overflows for any `i16`
-    ///    inputs (asserted below). The scalar's wrapping `i32` sums are
-    ///    therefore the exact integers as well.
-    /// 2. The first-pass outputs fit in `i16`, the only narrowing. For column
-    ///    `c`, `|sum_k gain[k] * x[k][c]| <= MAX_GAIN * S_c`, where `MAX_GAIN`
-    ///    = 11,363 and `S_c = sum_k |x[k][c]|`. The output is
-    ///    `floor((sum + 2^10) / 2^11)`; `S_c <= 5,905` gives
-    ///    `|sum| <= 67,098,515 <= 32,767 * 2^11 - 2^10`, so it lies in
-    ///    `[-32,764, 32,763]`. The bound is tight: `x[1][c] = 5,906` alone
-    ///    (gain 11,363 into output row 0) gives 32,769.
-    /// 3. The scalar's DC-only row shortcut `(p0 + 16) >> 5` equals the full
-    ///    row transform `(p0 * 2^13 + 2^17) >> 18` whenever `p0 * 2^13 + 2^17`
-    ///    fits in `i32`, which (2) guarantees; its column shortcuts always
-    ///    equal the full transform.
+    /// (2) For `S <= 5,905`, the sum is bounded by 67,098,515. Adding 1,024 and
+    /// shifting right 11 yields a value in `[-32,763, 32,763]`. A lone 5,906 in
+    /// input row 1 gives 32,768 in output row 0, one above `i16::MAX`.
     ///
-    /// The second pass needs no further bound: its inputs are `i16` by
-    /// construction, and narrowing its results to `u8` with saturation is the
-    /// monotone clamp `clamp(v + 128, 0, 255)` the scalar applies. Decoded
-    /// photographs stay far below the bound; a block above it is still
-    /// exact, it only takes the 32-bit kernel.
+    /// Within this bound the DC shortcut `(p0 + 16) >> 5` equals
+    /// `(p0 * 2^13 + 2^17) >> 18`. Pass 2 saturates to `u8` like the scalar clamp
+    /// after adding 128. Larger columns use the 32-bit kernel.
     pub(crate) const MAX_COLUMN_ABS_SUM: i32 =
         (32_767 * (1 << PASS1_SHIFT) - PASS1_ROUNDING) / MAX_GAIN;
     #[expect(

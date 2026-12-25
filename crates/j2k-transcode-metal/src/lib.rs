@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal acceleration for coefficient-domain JPEG to HTJ2K transcode stages.
+//! Convert JPEG DCT coefficients to one level of 5/3 or 9/7 wavelets on
+//! Metal. The scalar implementation in `j2k-transcode` is the reference.
 //!
-//! The supported targets are direct DCT-grid to one-level 5/3 and 9/7 wavelet
-//! projections used by `j2k-transcode`'s HTJ2K paths. CPU scalar code
-//! remains the oracle and fallback.
+//! Automatic routing favors batches. Both single-job thresholds default to
+//! `usize::MAX`, keeping single tiles on CPU. To change them, use
+//! `with_auto_reversible_min_samples` or `with_auto_dwt97_min_samples`.
 //!
-//! Auto routing is intentionally batch-first for the expensive Metal transcode
-//! paths: the default single-job reversible 5/3 and 9/7 thresholds are
-//! `usize::MAX`, so single-tile requests stay on the CPU unless callers opt in
-//! with `with_auto_reversible_min_samples` or `with_auto_dwt97_min_samples`.
-//!
-//! Constructors that take a device take a retained `objc2-metal`
-//! `ProtocolObject<dyn MTLDevice>`. `metal-rs` types are not accepted.
+//! Device constructors take a retained `objc2-metal`
+//! `ProtocolObject<dyn MTLDevice>`.
 
 #![warn(clippy::non_send_fields_in_send_ty)]
 

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Main-header coding-style inspection and the T.800 decode area of a region.
-
 use j2k::{J2kDecoder, J2kError, J2kProgressionOrder};
 use j2k_core::Rect;
 use j2k_native::{encode, EncodeOptions, EncodeProgressionOrder};
@@ -178,10 +176,8 @@ fn reduced_area_rejects_empty_outside_and_overdeep_requests() {
     );
 }
 
-/// A main header the strict header parser rejects but the native parser
-/// reads, here a COD segment whose length counts one byte too many, has the
-/// grid a decoder of the same input reports; the GPU region and scaled
-/// planners inspect it before decoding.
+/// GPU planners need the decoder's grid even when an extra byte in the COD
+/// length makes the strict parser reject the header.
 #[test]
 fn inspected_grid_matches_the_decoder_when_the_native_parser_reads_the_header() {
     let mut bytes = encode_gray(48, 40, &EncodeOptions::default());
@@ -195,12 +191,8 @@ fn inspected_grid_matches_the_decoder_when_the_native_parser_reads_the_header() 
     assert_eq!(grid, decoder.reference_grid());
 }
 
-/// The same holds when every component shares one sampling: the recovered
-/// header reports the image area, not the smaller grid decodes write, so
-/// regions map onto the component grid once, as for a header the strict
-/// parser reads. The native parser's dimensions, already divided by the
-/// sampling, were reported as the image area, which halved every region
-/// again.
+/// Use the image area for recovered headers. Using the sampled grid would
+/// apply subsampling twice.
 #[test]
 fn a_recovered_header_of_a_shared_sampling_image_reports_the_image_area() {
     let (clean, pixels) = j2k_test_support::shared_sampling_j2k_fixture(1, (2, 2), (22, 18), false);

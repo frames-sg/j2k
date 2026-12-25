@@ -27,7 +27,6 @@ use crate::internal::bit_reader::BitReader;
 #[cfg(test)]
 mod tests;
 
-/// What follows a lossless scan, which decides how its end is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LosslessScanEnd {
     /// Another scan of a split frame, after the markers the header walk
@@ -61,29 +60,23 @@ pub(crate) fn append_scan_end_warnings(
     Ok(())
 }
 
-/// One component of a lossless scan, in scan order.
 #[derive(Clone, Copy)]
 pub(crate) struct LosslessComponentSpec<'t> {
-    /// Horizontal sampling factor from the frame header.
     pub(crate) h: u8,
-    /// Vertical sampling factor from the frame header.
     pub(crate) v: u8,
     pub(crate) table: DcHuffmanTable<'t>,
 }
 
-/// Frame and scan parameters of a lossless scan.
 #[derive(Clone, Copy)]
 pub(crate) struct LosslessScanSpec {
     pub(crate) dimensions: (u32, u32),
-    /// Predictor selection value `Ss`, 1..=7.
     pub(crate) predictor: u8,
     /// Sample precision `P`, 2..=16.
     pub(crate) precision: u8,
-    /// Point transform `Pt` (`Al`), below `P`.
     pub(crate) point_transform: u8,
     pub(crate) restart_interval: Option<u16>,
-    /// The frame's `(Hmax, Vmax)`. A scan of a component subset (a split
-    /// frame) still sizes its components and MCUs from the whole frame.
+    /// The whole frame's `(Hmax, Vmax)`, even when the scan covers a component
+    /// subset.
     pub(crate) frame_max_sampling: (u8, u8),
 }
 
@@ -104,13 +97,11 @@ struct ComponentRows<'t> {
     first_row: bool,
 }
 
-/// Decoder state for one lossless scan; see the module docs.
 pub(crate) struct LosslessScan<'a, 't> {
     br: BitReader<'a>,
     components: Vec<ComponentRows<'t>>,
     predictor: u8,
     initial_predictor: u16,
-    /// Largest valid sample, or `u16::MAX` when every value is valid.
     sample_limit: u16,
     point_transform: u8,
     mcus_per_row: usize,
@@ -122,7 +113,6 @@ pub(crate) struct LosslessScan<'a, 't> {
     expected_rst: u8,
 }
 
-/// Buffer layout of one scan component.
 struct ComponentLayout {
     /// Samples per MCU; 1x1 in a single-component (non-interleaved) scan.
     mcu_h: usize,
@@ -135,9 +125,8 @@ struct ComponentLayout {
     sample_len: usize,
 }
 
-/// MCU grid of a scan: `(MCUs per row, MCU rows)`, plus each component's
-/// layout. A single-component scan is non-interleaved, so its MCU is one
-/// sample. Sizes follow the frame's `(Hmax, Vmax)` (T.81 A.1.1, A.2).
+/// Returns the `(MCUs per row, MCU rows)` grid and component layouts, sized
+/// from the frame's `(Hmax, Vmax)` (T.81 A.1.1, A.2).
 fn scan_layout(
     dimensions: (u32, u32),
     sampling: &[(u8, u8)],
@@ -301,18 +290,15 @@ impl<'a, 't> LosslessScan<'a, 't> {
         self.point_transform
     }
 
-    /// Predictor selection value `Ss`.
     pub(crate) fn predictor(&self) -> u8 {
         self.predictor
     }
 
-    /// First component row held by the last decoded MCU row.
     pub(crate) fn row_base(&self, component: usize) -> usize {
         let c = &self.components[component];
         self.mcu_row.saturating_sub(1) * c.mcu_v
     }
 
-    /// Rows of `component` the last decoded MCU row reconstructed.
     pub(crate) fn rows_ready(&self, component: usize) -> usize {
         self.components[component].rows_ready
     }
@@ -381,12 +367,10 @@ impl<'a, 't> LosslessScan<'a, 't> {
         Ok(())
     }
 
-    /// Validate the end of the scan once every MCU row is decoded.
     pub(crate) fn finish(self) -> Result<Vec<Warning>, JpegError> {
         self.finish_at(LosslessScanEnd::Frame)
     }
 
-    /// End the scan, judging what follows its last MCU as `end` says.
     pub(crate) fn finish_at(self, end: LosslessScanEnd) -> Result<Vec<Warning>, JpegError> {
         let (bytes, data_end) = (self.br.input(), self.br.data_end());
         if end == LosslessScanEnd::NextScan {
@@ -407,7 +391,6 @@ impl<'a, 't> LosslessScan<'a, 't> {
         (c.width, c.height, self.restart_rows * c.mcu_v)
     }
 
-    /// Seed of the 1-D predictor and the largest valid sample.
     pub(crate) fn device_reconstruction_limits(&self) -> (u16, u16) {
         (self.initial_predictor, self.sample_limit)
     }
@@ -462,7 +445,6 @@ impl<'a, 't> LosslessScan<'a, 't> {
     }
 }
 
-/// Entropy pass: every difference of one MCU row, in MCU order.
 #[expect(
     clippy::inline_always,
     reason = "keeps the caller's local bit reader in registers across the row"
@@ -522,7 +504,6 @@ fn decode_sampled_differences(
     Ok(())
 }
 
-/// Reconstruction pass for one component's rows of an MCU row.
 fn reconstruct_component(
     component: &mut ComponentRows<'_>,
     mcu_row: usize,
@@ -532,7 +513,6 @@ fn reconstruct_component(
 ) -> Result<(), JpegError> {
     let width = component.width;
     if mcu_row > 0 {
-        // Carry the last row of the previous MCU row into the predictor slot.
         let last = component.rows_ready * width;
         component.samples.copy_within(last..last + width, 0);
     }
@@ -570,7 +550,6 @@ fn undifference_first_row(diff: &[u16], out: &mut [u16], initial_predictor: u16)
     }
 }
 
-/// Any later row: Rb for the first sample, then the scan's predictor.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

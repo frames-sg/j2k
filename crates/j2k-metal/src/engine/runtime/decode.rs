@@ -42,8 +42,8 @@ pub(in crate::engine) struct DecodeKernels {
     /// indexed by `GrayStoreKind`.
     pub(in crate::engine) idwt53_gray_store: [ComputePipelineState; 4],
     pub(in crate::engine) idwt97_gray_store: [ComputePipelineState; 4],
-    /// Batched last-level kernels writing a stacked `Gray8`, `Gray16`, or `GrayI16`
-    /// group, indexed by `GrayStoreKind`.
+    /// Indexed by `GrayStoreKind`, for `Gray8`, `Gray16` and `GrayI16` groups
+    /// only.
     pub(in crate::engine) idwt53_stacked_gray_store: [ComputePipelineState; 3],
     pub(in crate::engine) idwt97_stacked_gray_store: [ComputePipelineState; 3],
     pub(in crate::engine) idwt_irreversible97_fused_2d_batched: ComputePipelineState,

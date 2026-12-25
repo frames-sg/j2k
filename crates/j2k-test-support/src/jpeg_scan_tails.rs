@@ -42,8 +42,7 @@ pub struct ScanTailCase {
 
 const EOI: &[u8] = &[0xff, 0xd9];
 
-/// Markers that may follow the last MCU in a stream lenient decoding
-/// accepts, with a segment where the marker has one: RST3, APP1, COM, DNL.
+/// RST3, APP1, COM and DNL, which lenient decoding accepts after the last MCU.
 const ACCEPTED_MARKERS: &[(u8, &[u8])] = &[
     (0xd3, &[0xff, 0xd3]),
     (0xe1, &[0xff, 0xe1, 0x00, 0x04, b'a', b'b']),
@@ -51,8 +50,7 @@ const ACCEPTED_MARKERS: &[(u8, &[u8])] = &[
     (0xdc, &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x30]),
 ];
 
-/// Markers that are an error there under either policy: DHT, SOF0, a
-/// reserved code, and TEM.
+/// DHT, SOF0, a reserved code and TEM.
 const REJECTED_MARKERS: &[(u8, &[u8])] = &[
     (0xc4, &[0xff, 0xc4, 0x00, 0x04, 0x00, 0x00]),
     (0xc0, &[0xff, 0xc0, 0x00, 0x04, 0x00, 0x00]),
@@ -155,7 +153,6 @@ pub fn jpeg_scan_tail_cases() -> Vec<ScanTailCase> {
     cases
 }
 
-/// Tails that start with `APPn` or COM segments straight after the data.
 /// What follows the segments is judged as if it followed the data, and a
 /// segment the input cuts off is no segment.
 fn metadata_segment_cases() -> Vec<ScanTailCase> {

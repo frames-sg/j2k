@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device-resident immutable arenas for an exact ordered prepared HT group.
-
 pub(super) mod cache;
 
 use crate::metal_types::Buffer;
@@ -53,8 +51,6 @@ impl PreparedMetalHtExecution {
                 source,
             })?;
         for chunk_index in 0..plan.chunk_count() {
-            // Payload bytes are written once, straight into the shared buffer
-            // the kernels read; no host copy is packed or retained.
             let (packed, coded_buffer) = plan.pack_chunk_into_buffer(chunk_index, inputs)?;
             validate_pass_homogeneous_jobs(packed.bucket, &packed.jobs)?;
             #[cfg(test)]

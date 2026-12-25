@@ -95,23 +95,14 @@ name = "neon_hot_paths"
 required-features = ["bench-internals"]
 
 [lints.rust]
-# Audited SIMD unsafe is confined to the private feature/memory boundaries in
-# `src/simd/`; entropy deposit code, benchmark statistics pointers, FFI, and
-# allocator instrumentation retain their separately audited boundaries. Keep
-# every unsafe operation explicit and lint each unsafe block.
+# SIMD, entropy writes, benchmark instrumentation and FFI require explicit
+# unsafe operations. Each block must document its safety assumptions.
 unsafe_code     = "allow"
 unsafe_op_in_unsafe_fn = "deny"
 unreachable_pub = "warn"
-# `missing_docs` remains disabled for now because CI uses `-D warnings` and the
-# public surface is still being documented crate-by-crate after the 1.0
-# workspace integration.
 
 [lints.clippy]
 pedantic                     = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks  = "warn"
-# JPEG equations, component planes, and matched scalar/SIMD kernels use the
-# normative names `x`/`y`, `dc`/`ac`, and `cb`/`cr`. A forced audit found 155
-# unique production sites; per-function attributes or asymmetric renames would
-# obscure parity review. Revisit if this lint begins firing in non-codec policy
-# or orchestration modules rather than representation-matched codec code.
+# JPEG notation pairs x/y, DC/AC and Cb/Cr across scalar and SIMD kernels.
 similar_names                = "allow"

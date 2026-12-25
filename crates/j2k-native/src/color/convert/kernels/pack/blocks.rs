@@ -76,7 +76,6 @@ pub(crate) fn four<S: Simd>(simd: S, planes: [&[f32]; 4], out: &mut [u8]) {
     }
 }
 
-/// Eight pixels of [`pack_3`](crate::color::convert::pack_3), for a loop that computes them.
 #[cfg_attr(
     not(any(test, target_arch = "aarch64", target_arch = "x86_64")),
     expect(dead_code, reason = "only these targets have such a loop")
@@ -144,10 +143,8 @@ fn every_block<S: Simd, const N: usize, const M: usize>(
     }
 }
 
-/// One vector of every plane. `samples` returns the eight samples of a plane.
-///
-/// `array::map` would be shorter, but the compiler does not always inline it, and then it is
-/// compiled without the instructions of the token.
+/// `array::map` is not always inlined, and then it is compiled without the
+/// token's target features.
 #[inline(always)]
 fn load<'a, S: Simd, const N: usize>(
     simd: S,

@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A region that is empty or leaves its image never reaches a kernel.
-//!
-//! The decode kernels write only the samples of a window that lie inside the
-//! image and the pack kernels skip pixels outside the decoded window, so an
-//! unchecked window returns whatever its planes or output held before.
+//! The kernels skip pixels outside the image. An unchecked window could expose
+//! stale buffer contents.
 
 use super::*;
 
-/// A region far larger than the 64x64 images these tests plan against.
 const OUTSIDE: j2k_jpeg::Rect = j2k_jpeg::Rect {
     x: 0,
     y: 0,
@@ -84,7 +80,6 @@ fn fast444_region_params_reject_windows_that_leave_the_image() {
 
 #[test]
 fn fast444_scaled_region_params_reject_windows_that_leave_the_scaled_image() {
-    // Half scale of 64x64 is 32x32.
     let packet = minimal_fast444_packet((64, 64));
     let scale = j2k_core::Downscale::Half;
 
@@ -222,7 +217,6 @@ fn single_decode_kernels_refuse_regions_outside_the_image() {
     let runtime = MetalRuntime::new().expect("runtime");
     let fmt = PixelFormat::Rgb8;
     let scale = j2k_core::Downscale::Half;
-    // Scaled coordinates of `OUTSIDE` at half scale.
     let scaled_outside = rect(0, 0, 1024, 512);
 
     let jpeg444 = solid_jpeg((64, 64), jpeg_encoder::SamplingFactor::F_1_1);

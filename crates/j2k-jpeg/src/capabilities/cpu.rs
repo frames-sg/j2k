@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Correctness eligibility for portable CPU decode.
-
 use super::{JpegBackendEligibility, JpegCapabilityRequest};
 use crate::{ColorSpace, Info, SofKind};
 use j2k_core::PixelFormat;
@@ -164,7 +162,6 @@ fn is_supported_extended12_four_component_sampling(info: &Info) -> bool {
     info.sampling.len() == 4 && info.sampling.has_integral_ratios()
 }
 
-/// Three-component direct and plane-based routes support every whole-ratio layout.
 fn is_supported_three_component_sampling(info: &Info) -> bool {
     info.sampling.len() == 3 && info.sampling.has_integral_ratios()
 }

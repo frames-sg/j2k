@@ -64,7 +64,6 @@ pub(in crate::j2c::decode) use self::tile_parallel::{
     BandRouting, BlockScratch, PayloadSource, LOCK_BYTES,
 };
 
-/// Decode the code-blocks of the tile's `components` into their sub-bands.
 #[expect(
     clippy::too_many_arguments,
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
@@ -113,7 +112,6 @@ pub(crate) fn decode_component_tile_bit_planes<'a>(
         .get(components.clone())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     for (component, component_parameters) in components.zip(component_list) {
-        // The finest levels aren't needed for an image of reduced size.
         let needed = component_parameters.resolution_levels() - main_header.omitted_resolutions;
         for resolution in 0..needed {
             let sub_bands = records.tile_components[component]
@@ -248,7 +246,6 @@ pub(super) fn decode_sub_band_bitplanes(
     )
 }
 
-/// Where `code_block` lands in `sub_band`'s stored rectangle.
 pub(super) fn stored_placement(
     code_block: &CodeBlockRecord,
     sub_band: &SubBandRecord,
@@ -256,14 +253,9 @@ pub(super) fn stored_placement(
     BlockPlacement::new(code_block.area, sub_band.stored_area)
 }
 
-/// Before the serial Tier-1 writes `placement` into `sub_band`'s band in a
-/// band decode that left the band unzeroed: zero the band's columns between
-/// the `written` ones (see [`TileRecords::tier1_band_columns`],
-/// passed with its `coefficients`) and the block's first. A column a block
-/// writes was zeroed or written by no earlier block, so the block's samples
-/// are final, and once the band decode zeroes the columns after the last,
-/// no column holds a previous band's samples. The band decode checked that
-/// every block of the band spans all its rows.
+/// Blocks span the band's full height and write disjoint columns. Clear gaps
+/// before each block and after the final one so no column exposes samples from
+/// the previous band.
 pub(super) fn cover_band_block(
     coefficients: &mut [f32],
     written: &mut Option<u32>,

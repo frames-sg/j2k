@@ -94,19 +94,15 @@ impl QuantizationStyle {
         }
     }
 
-    /// The step size of `band` in a component with `levels` decomposition
-    /// levels. `levels` matters only for derived step sizes.
-    ///
-    /// `signalled` gives the step size at an index of the segment's list, if
-    /// there is one. It is asked at most once, so the lookup takes constant
-    /// time. The list can be the segment's own or a copy:
+    /// Only derived steps depend on `levels`. Query `signalled` at most once
+    /// for constant-time lookup.
     ///
     /// # Errors
     ///
-    /// [`MissingStep`](SegmentError::MissingStep) if the list has no step size
-    /// for the band, or if the step sizes are derived and the band does not
-    /// exist; [`DerivedExponent`](SegmentError::DerivedExponent) if the step
-    /// sizes are derived and the signalled exponent is less than `levels`.
+    /// [`MissingStep`](SegmentError::MissingStep) indicates a missing entry or
+    /// nonexistent derived band.
+    /// [`DerivedExponent`](SegmentError::DerivedExponent) means the signalled
+    /// exponent is below `levels`.
     pub(crate) fn step(
         self,
         band: SubBand,
@@ -129,9 +125,7 @@ impl QuantizationStyle {
 /// mantissa (Table A.30).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StepSize {
-    /// The exponent, 0 to 31.
     pub(crate) exponent: u8,
-    /// The mantissa, 0 to 2047; 0 without quantization.
     pub(crate) mantissa: u16,
 }
 
@@ -172,19 +166,16 @@ impl StepSize {
 /// up (`r` in clause B.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SubBand {
-    /// The LL band, the whole of resolution level 0.
     Ll,
     /// Horizontal high-pass.
     Hl(u8),
     /// Vertical high-pass.
     Lh(u8),
-    /// High-pass in both directions.
     Hh(u8),
 }
 
 impl SubBand {
-    /// The place of the sub-band in the order of clause F.3.1: LL, then HL, LH
-    /// and HH of each resolution level. `None` for a high-pass band of level 0.
+    /// Place in the order of clause F.3.1.
     fn index(self) -> Option<usize> {
         let (resolution, place) = match self {
             Self::Ll => return Some(0),
@@ -210,7 +201,6 @@ impl SubBand {
     }
 }
 
-/// The step sizes of a component and how they are given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Quantization<'a> {
     style: QuantizationStyle,
@@ -246,7 +236,6 @@ impl<'a> Quantization<'a> {
         })
     }
 
-    /// How the step sizes are given.
     #[must_use]
     pub(crate) const fn style(&self) -> QuantizationStyle {
         self.style
@@ -265,7 +254,6 @@ impl<'a> Quantization<'a> {
     }
 }
 
-/// Takes `count` 16-bit step sizes.
 fn pairs<'a>(reader: &mut Reader<'a>, count: usize) -> Option<&'a [[u8; 2]]> {
     let (pairs, _) = reader.take(count.checked_mul(2)?)?.as_chunks();
     Some(pairs)

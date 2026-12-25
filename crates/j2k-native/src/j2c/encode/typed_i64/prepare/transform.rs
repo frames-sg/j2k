@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! In-place exact-i64 forward transform with retained scratch ownership.
-
 use alloc::vec::Vec;
 
 use super::I64ComponentPrepareRequest;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch metadata planning and contiguous source grouping.
-
 use super::jpeg_baseline_gpu_encode_tile_plan;
 use crate::adapter::baseline_encode::allocation::try_encode_metadata_vec;
 use crate::adapter::baseline_encode::types::{
@@ -11,11 +9,7 @@ use crate::adapter::baseline_encode::types::{
 use crate::encoded_output::checked_jpeg_baseline_frame_capacity;
 use crate::encoder::{JpegBackend, JpegEncodeOptions};
 
-/// Build validated backend-neutral GPU baseline JPEG encode parameters for a batch span.
-///
-/// The caller is responsible for passing only tiles that share the same backend
-/// input allocation. This helper validates each tile, computes per-tile entropy
-/// offsets, and returns the combined entropy capacity for the backend batch job.
+/// All `tiles` must share one backend input allocation.
 #[cfg(test)]
 pub(in crate::adapter::baseline_encode) fn jpeg_baseline_gpu_encode_batch_plan(
     tiles: &[JpegBaselineGpuEncodeTile],
@@ -64,7 +58,6 @@ pub(in crate::adapter::baseline_encode) fn jpeg_baseline_gpu_encode_batch_plan_w
     })
 }
 
-/// Return the end index of a contiguous same-source-buffer batch span.
 pub(in crate::adapter::baseline_encode) fn same_source_buffer_batch_end<T, K>(
     tiles: &[T],
     start: usize,

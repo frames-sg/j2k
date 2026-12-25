@@ -1,18 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fixed coefficients for the baseline entropy-stage tests.
-//!
-//! A GPU backend's entropy stage codes these coefficients from a buffer,
-//! skipping its colour conversion and forward DCT; the CPU encoder's frame of
-//! the same samples codes exactly the same coefficients, because they are the
-//! shared integer transform of `j2k_codec_math::jpeg::fdct` applied to the
-//! CPU's own component samples. So the stage's bytes must equal the entropy
-//! segment of the CPU's frame.
-//!
-//! A test crate that cannot depend on j2k-jpeg, such as the CUDA engine's,
-//! takes the tables from [`jpeg_standard_tables`] and checks its segments
-//! against [`JPEG_ENTROPY_STAGE_SHA256`]. j2k-jpeg's tests tie both to the
-//! CPU encoder.
+//! Fixed coefficients from `j2k_codec_math::jpeg::fdct` isolate GPU entropy
+//! coding from color conversion and the forward DCT. The bytes must match the
+//! CPU frame's entropy segment. Crates without `j2k-jpeg` use
+//! [`jpeg_standard_tables`] and [`JPEG_ENTROPY_STAGE_SHA256`], both checked
+//! against the CPU encoder.
 
 use j2k_codec_math::jpeg::{derive_canonical_huffman, fdct::fdct_quantize, ycbcr};
 use sha2::{Digest, Sha256};

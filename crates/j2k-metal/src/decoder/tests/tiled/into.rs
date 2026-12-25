@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `decode_into_metal` of multi-tile codestreams.
-
 use super::*;
 use j2k_metal_support::{MetalImageDestination, MetalImageLayout};
 
-/// Bytes before the image in the destination buffer, and past each row.
 const OFFSET: usize = 64;
 const ROW_PADDING: usize = 6;
 const FILL: u8 = 0x5A;
 
-/// Decodes `bytes` into a padded destination at an offset, and returns
-/// the buffer's bytes and the command buffers the decode committed.
 fn decode_into_padded(
     bytes: &[u8],
     fmt: PixelFormat,
@@ -41,10 +36,6 @@ fn decode_into_padded(
     (contents, command_buffers)
 }
 
-/// A tiled image decodes into the caller's destination a group of tiles at
-/// a time: the image's rows match the CPU and bytes outside them are not
-/// written, in one group or several. `decode_into_metal` rejected every
-/// tiled image with `MetalDirectFallback`.
 #[test]
 fn tiled_decode_into_metal_writes_the_destination_rows() {
     if !should_run_metal_runtime()

@@ -14,7 +14,6 @@ use std::vec;
 /// The bytes used and all fields as numbers, in the order of the standard.
 pub(crate) type Reading = (usize, Vec<u128>);
 
-/// The number in `size` bytes at `at`.
 fn number(bytes: &[u8], at: usize, size: usize) -> Option<u128> {
     let mut result = 0;
     for place in at..at + size {
@@ -27,7 +26,6 @@ fn small(value: u128) -> usize {
     usize::try_from(value).unwrap()
 }
 
-/// The smallest number that is `value` or more after multiplying by `step`.
 fn divide_up(value: u128, step: u128) -> u128 {
     let below = value / step;
     if below * step < value {
@@ -37,7 +35,6 @@ fn divide_up(value: u128, step: u128) -> u128 {
     }
 }
 
-/// Depth and sign of a sample format.
 fn depth(byte: u128) -> Option<[u128; 2]> {
     let bits = byte % 128 + 1;
     (bits <= 38).then_some([bits, byte / 128])
@@ -97,7 +94,6 @@ pub(crate) fn siz(bytes: &[u8]) -> Result<Reading, SegmentError> {
     Ok((38 + 3 * small(count), fields))
 }
 
-/// The rectangle of a tile, from a reading of SIZ.
 pub(crate) fn tile(siz: &[u128], index: u128) -> [u128; 4] {
     let (across, column, row) = (siz[9], index % siz[9], index / siz[9]);
     assert!(column < across && row < siz[10]);
@@ -109,7 +105,6 @@ pub(crate) fn tile(siz: &[u128], index: u128) -> [u128; 4] {
     ]
 }
 
-/// The samples of a component in a rectangle.
 pub(crate) fn samples([x0, y0, x1, y1]: [u128; 4], x: u128, y: u128) -> [u128; 4] {
     [
         divide_up(x0, x),
@@ -119,7 +114,6 @@ pub(crate) fn samples([x0, y0, x1, y1]: [u128; 4], x: u128, y: u128) -> [u128; 4
     ]
 }
 
-/// A component index and its size.
 fn component(bytes: &[u8], at: usize, count: u16) -> Option<(u128, usize)> {
     let size = if count < 257 { 1 } else { 2 };
     let index = number(bytes, at, size)?;
@@ -178,8 +172,7 @@ pub(crate) fn coc(bytes: &[u8], count: u16) -> Option<Reading> {
     Some((used, fields))
 }
 
-/// The style at `at`, then exponent and mantissa of each step. `left` is what
-/// remains of the length after the style.
+/// `left` is what remains of the length after the style.
 fn quantization(bytes: &[u8], at: usize, left: u128) -> Option<Reading> {
     let byte = number(bytes, at, 1)?;
     let (style, guard_bits) = (byte % 32, byte / 32);
@@ -342,7 +335,6 @@ pub(crate) fn next_box(data: &[u8], start: usize) -> Result<BoxPlace, BoxError> 
     Ok((kind, contents, small(end)))
 }
 
-/// The codestream box at `start` if it goes beyond the data.
 pub(crate) fn cut_off_codestream(data: &[u8], start: usize) -> Option<BoxPlace> {
     let kind = number(data, start + 4, 4)?;
     let contents = match next_box(data, start) {
@@ -438,7 +430,6 @@ pub(crate) fn palette(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// cmap: the three fields of each channel.
 pub(crate) fn component_mapping(bytes: &[u8]) -> Option<Vec<u128>> {
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
@@ -452,7 +443,6 @@ pub(crate) fn component_mapping(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// cdef: the three fields of each definition.
 pub(crate) fn channel_definition(bytes: &[u8]) -> Option<Vec<u128>> {
     let count = small(number(bytes, 0, 2)?);
     let fields: Option<Vec<_>> = (0..3 * count)

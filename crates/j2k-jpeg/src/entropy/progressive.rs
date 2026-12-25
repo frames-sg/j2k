@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive JPEG decode facade over focused metadata, allocation, scan,
-//! and rendering owners.
-
 use alloc::vec::Vec;
 
 use crate::backend::Backend;
@@ -28,20 +25,16 @@ pub(crate) use self::scan::decode_progressive_dct_blocks;
 use self::allocation::checked_phase_capacity;
 use self::render::{render_progressive, RenderLayout, RenderRows};
 
-/// The rows a progressive decode passes to its writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProgressiveRows {
-    /// Rows of every component, in the image's color space.
     Components,
-    /// For a YCbCr image, its Y rows as gray rows; the chroma scans are
-    /// entropy-decoded but not rendered. Other images as [`Self::Components`].
+    /// For YCbCr images, Y rows as gray rows. Other images behave as
+    /// [`Self::Components`].
     Luma,
 }
 
-/// Decodes a progressive image at `downscale`, applying libjpeg-turbo's
-/// reduced IDCTs to the completed coefficients. Every scan is decoded; only
-/// the output rows covering `decoded`, a source rectangle, are written, as
-/// `output_rows` selects.
+/// Every scan is decoded, but only output rows covering the source rectangle
+/// `decoded` are written.
 pub(crate) fn decode_progressive<W: OutputWriter>(
     plan: &PreparedProgressivePlan,
     backend: Backend,

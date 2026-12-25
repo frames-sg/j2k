@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exactness of the AVX2 reduced IDCTs against the scalar transforms in
-//! `idct::downscale`: the dispatch on every block, the 16-bit kernels on the
-//! blocks their range check accepts, and the check itself against the scalar
-//! first pass.
-
 use j2k_codec_math::jpeg::idct::{descale, islow_1d_2, islow_1d_4};
 
 use super::{
@@ -35,8 +30,6 @@ fn fits_i16(value: i32) -> bool {
     i16::try_from(value).is_ok()
 }
 
-/// Whether the 4-point first pass of every column stays in the `i16` range,
-/// the condition the 4x4 kernel checks.
 fn first_pass_4_fits(input: &[i16; 64]) -> bool {
     (0..8).all(|col| {
         islow_1d_4(column(input, col))
@@ -45,8 +38,6 @@ fn first_pass_4_fits(input: &[i16; 64]) -> bool {
     })
 }
 
-/// Whether the 2-point first pass of every column stays in the `i16` range,
-/// the condition the 2x2 kernel checks.
 fn first_pass_2_fits(input: &[i16; 64]) -> bool {
     (0..8).all(|col| {
         islow_1d_2(column(input, col))
@@ -104,7 +95,6 @@ fn next_random(state: &mut u64) -> u64 {
     *state
 }
 
-/// A value in `-magnitude..=magnitude`.
 fn random_coefficient(state: &mut u64, magnitude: i32) -> i16 {
     let span = u64::try_from(2 * magnitude + 1).expect("positive span");
     let offset = i32::try_from(next_random(state) % span).expect("span fits i32");
@@ -209,7 +199,6 @@ fn reduced_kernels_match_scalar_on_sparse_random_blocks() {
     for magnitude in [16, 1_024, 6_000, 12_000, 32_767] {
         for _ in 0..4_000 {
             let mut input = [0i16; 64];
-            // A DC and a few AC coefficients, like most decoded blocks.
             input[0] = random_coefficient(&mut state, magnitude);
             let count = next_random(&mut state) % 6;
             for _ in 0..count {

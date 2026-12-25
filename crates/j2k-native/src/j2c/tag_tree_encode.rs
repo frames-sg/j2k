@@ -14,7 +14,6 @@ struct Node {
     sent: TagTreeNode,
 }
 
-/// Writes the values of a tag tree's leaves a threshold at a time.
 #[derive(Debug)]
 pub(crate) struct TagTreeEncoder<'a> {
     shape: Shape,
@@ -22,8 +21,6 @@ pub(crate) struct TagTreeEncoder<'a> {
 }
 
 impl<'a> TagTreeEncoder<'a> {
-    /// A tree of `width` by `height` leaves, all zero. A tree without leaves
-    /// is allowed.
     pub(crate) fn try_new(
         width: u32,
         height: u32,
@@ -52,8 +49,7 @@ impl<'a> TagTreeEncoder<'a> {
         Ok(Self { shape, nodes })
     }
 
-    /// Give the leaves their values, in raster order, and every node above
-    /// them the smallest value below it.
+    /// `values` are in raster order.
     pub(crate) fn set_leaves(
         &mut self,
         values: impl ExactSizeIterator<Item = u32>,
@@ -65,7 +61,6 @@ impl<'a> TagTreeEncoder<'a> {
                 what: "tag-tree leaf count differs from its grid",
             });
         }
-        // The leaves are the last level.
         let mut level_start = nodes.len() - leaves;
         for (leaf, value) in nodes[level_start..].iter_mut().zip(values) {
             leaf.value = value;
@@ -169,9 +164,7 @@ mod tests {
     fn test_new_tree_dimensions() {
         let allocations = EncodeAllocationLedger::new(0).expect("test allocation ledger");
         let tree = TagTreeEncoder::try_new(4, 4, &allocations).expect("valid tree");
-        // With 4, 2 and 1 nodes to a side.
         assert_eq!(tree.shape.levels(), 3);
-        // 16 + 4 + 1 = 21 nodes
         assert_eq!(tree.nodes.len(), 21);
     }
 

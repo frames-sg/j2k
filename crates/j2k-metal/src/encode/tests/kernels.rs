@@ -636,7 +636,6 @@ fn metal_htj2k_lossy_rgb_facade_reports_forward_ict_dispatch() {
     assert_eq!(encoded.dispatch_report.forward_dwt97, 0);
     assert!(encoded.dispatch_report.quantize_subband > 0);
     assert_eq!(accelerator.combined_input_mct_attempts(), 1);
-    // The resident lossy route fuses input deinterleave and ICT on the GPU.
     assert_eq!(accelerator.combined_input_mct_dispatches(), 1);
     assert_eq!(accelerator.deinterleave_attempts(), 1);
     assert_eq!(accelerator.deinterleave_dispatches(), 1);
@@ -1240,7 +1239,6 @@ fn metal_ht_code_blocks_match_cpu_bytes_with_one_to_three_passes() {
     }
     j2k_test_support::ht_parity::assert_ht_blocks_match_cpu(|jobs| {
         let batch = compute::encode_ht_code_blocks(jobs).expect("Metal HT batch encode");
-        // The single-block kernel, on some of them.
         for (job, expected) in jobs.iter().zip(&batch).step_by(7) {
             let single = compute::encode_ht_code_block(*job).expect("Metal HT encode");
             assert_eq!(single.data, expected.data);

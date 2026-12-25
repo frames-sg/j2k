@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public [`Decoder`] entry points.
-
 use crate::backend::Backend;
 use crate::context::DecoderContext;
 use crate::entropy::block::{decode_block_with_activity, BlockActivity, CoefficientBlock};
@@ -333,7 +331,6 @@ struct PreparedLosslessPlan {
 }
 
 impl PreparedLosslessPlan {
-    /// Scans in the frame: one, or every scan of a split frame.
     fn scan_count(&self) -> usize {
         self.split_scans.len().max(1)
     }
@@ -345,10 +342,8 @@ impl PreparedLosslessPlan {
     }
 }
 
-/// One scan of a split lossless frame.
 #[derive(Debug, Clone, Copy)]
 struct PreparedLosslessScan {
-    /// First of this scan's components in the decode plan, and their count.
     component_start: usize,
     component_len: usize,
     predictor: u8,
@@ -359,7 +354,6 @@ struct PreparedLosslessScan {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LosslessColorSampling {
-    /// Every component at full resolution.
     S444,
     /// Any other layout whose factors divide the maximum factors; output
     /// replicates each component by its ratio, as libjpeg-turbo's lossless

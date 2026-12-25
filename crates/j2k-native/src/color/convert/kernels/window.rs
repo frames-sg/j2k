@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Interleaved bytes from a window of any number of planes of any precision.
-
 use crate::color::convert::kernels::bytes::to_byte;
 use crate::color::convert::kernels::pack::{pack_1, pack_2, pack_3, pack_4};
 use crate::color::convert::kernels::planes::largest;
@@ -12,10 +10,8 @@ use core::ops::Range;
 /// The most components that a codestream can have (Rec. ITU-T T.800, Table A.9).
 const MOST_PLANES: usize = 16_384;
 
-/// One plane of an image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Plane<'a> {
-    /// The samples, row by row.
     pub(crate) samples: &'a [f32],
     /// The precision in bits, 1 to 38.
     pub(crate) precision: u8,
@@ -28,18 +24,12 @@ impl<'a> Plane<'a> {
     }
 }
 
-/// The part of the planes that is wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
-    /// The first column.
     pub(crate) column: usize,
-    /// The first row.
     pub(crate) row: usize,
-    /// The number of columns.
     pub(crate) width: usize,
-    /// The number of rows.
     pub(crate) height: usize,
-    /// Samples from one row of a plane to the next.
     pub(crate) stride: usize,
 }
 
@@ -48,8 +38,6 @@ impl Window {
         self.width == 0 || self.height == 0
     }
 
-    /// The index after the last sample of the window in a plane, or `None` if there is no such
-    /// number.
     fn end(self) -> Option<usize> {
         if self.is_empty() {
             return Some(0);
@@ -60,12 +48,10 @@ impl Window {
             .checked_add(self.column + self.width)
     }
 
-    /// The index of the first sample.
     fn start(self) -> usize {
         self.row * self.stride + self.column
     }
 
-    /// The same samples in as few rows as possible.
     fn joined(self) -> Self {
         if self.width == self.stride {
             let width = self.width * self.height;
@@ -82,20 +68,9 @@ impl Window {
     }
 }
 
-/// Writes the samples of a window as bytes: row by row, and for each pixel all planes in order.
-///
-/// If all precisions are 8, a byte is the rounded sample. Otherwise the range of every plane is
-/// scaled to 0 to 255 first. Bytes of `out` beyond the needed ones are left as they are.
-///
-/// # Errors
-///
-/// Nothing is written if there is an error:
-///
-/// - [`Error::PlaneCount`] if there are no planes or more than 16384,
-/// - [`Error::Precision`] if a precision is not in 1 to 38,
-/// - [`Error::LengthMismatch`] if the planes are not equally long,
-/// - [`Error::InvalidWindow`] if a row of the window is not within a row of the planes,
-/// - [`Error::PlaneTooShort`] or [`Error::OutputTooShort`].
+/// Pack pixels in plane order. Unless all planes have eight bits of precision,
+/// scale each to 0–255. Validate every plane and the window before writing.
+/// Preserve trailing output bytes.
 #[inline(always)]
 pub(crate) fn pack_window<S: Simd>(
     simd: S,
@@ -116,7 +91,6 @@ pub(crate) fn pack_window<S: Simd>(
     }
 }
 
-/// Checks everything but the length of the output, which it returns.
 fn needed_bytes(planes: &[Plane<'_>], window: Window) -> Result<usize, Error> {
     if !(1..=MOST_PLANES).contains(&planes.len()) {
         return Err(Error::PlaneCount);
@@ -147,7 +121,6 @@ fn needed_bytes(planes: &[Plane<'_>], window: Window) -> Result<usize, Error> {
         .ok_or(Error::OutputTooShort)
 }
 
-/// Calls `f` with the place of every row in the planes and with its bytes.
 #[inline(always)]
 fn for_each_row(
     count: usize,
@@ -188,7 +161,6 @@ fn rounded<S: Simd>(
     )
 }
 
-/// At least one precision is not 8.
 #[inline(always)]
 fn scaled(planes: &[Plane<'_>], window: Window, out: &mut [u8]) -> Result<(), Error> {
     for_each_row(
@@ -214,8 +186,6 @@ fn scaled(planes: &[Plane<'_>], window: Window, out: &mut [u8]) -> Result<(), Er
     )
 }
 
-/// Writes the bytes of a row, one plane after the other. `conversion` returns the function that
-/// a plane needs.
 #[inline(always)]
 fn every_plane<F: Fn(f32) -> u8>(
     planes: &[Plane<'_>],

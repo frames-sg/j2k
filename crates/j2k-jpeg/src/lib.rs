@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG inspect, decode, and encode.
+//! Read and write JPEG in Rust.
 //!
-//! The primary decode entry point is [`Decoder`]; start with
-//! [`Decoder::inspect`] to read the headers without decoding: it parses
-//! through the first scan header, and for progressive and multi-scan images
-//! also counts the scans after it. [`Decoder::new`] reads on, so it can
-//! still reject a file that `inspect` accepts. The crate also has baseline,
-//! 12-bit extended, and lossless encoders, ICC profile helpers, and a dense
-//! batch decoder.
+//! [`Decoder::inspect`] reads through the first scan header and counts later
+//! scans in progressive or multi-scan images. [`Decoder::new`] reads further
+//! and can reject files that inspection accepts.
+//!
+//! The crate includes a dense batch decoder, ICC profile helpers, and
+//! encoders for baseline, 12-bit extended, and lossless JPEG.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(unreachable_pub)]
-// `missing_docs` remains staged crate-by-crate; see Cargo.toml for rationale.
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("j2k-jpeg currently supports only x86_64 and aarch64 targets");
@@ -102,14 +100,12 @@ mod dct_contract;
 mod optimal_huffman;
 mod standard_huffman;
 
-/// Baseline, Huffman-optimized baseline, and 12-bit extended JPEG encoder API.
 mod encoder;
 pub use encoder::{
     encode_jpeg_baseline, encode_jpeg_baseline_optimized, encode_jpeg_extended12, EncodedJpeg,
     JpegBackend, JpegEncodeError, JpegEncodeOptions, JpegSamples, JpegSamples12, JpegSubsampling,
 };
 
-/// Lossless (SOF3) JPEG encoder API.
 mod lossless_encode;
 pub use lossless_encode::{encode_jpeg_lossless, JpegLosslessEncodeOptions, JpegLosslessSamples};
 

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact operations prepared for accelerators whose prepared routes consume
-//! offset plans.
-
 use alloc::sync::Arc;
 use core::mem::size_of;
 

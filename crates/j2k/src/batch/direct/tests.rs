@@ -38,8 +38,7 @@ fn htj2k_eligibility_accepts_raw_and_jp2_wrapped_inputs() {
     assert!(!input_declares_htj2k(&malformed_jp2[..8]));
 }
 
-/// `codestream` with every exponent of its main no-quantization QCD raised
-/// by `raise`.
+/// Requires a no-quantization QCD in the main header.
 fn with_raised_qcd_exponents(codestream: &[u8], raise: u8) -> Vec<u8> {
     let mut bytes = codestream.to_vec();
     let mut at = 2;
@@ -57,8 +56,6 @@ fn with_raised_qcd_exponents(codestream: &[u8], raise: u8) -> Vec<u8> {
     }
 }
 
-/// The direct colour plan's `f32` reversible transforms need the header to
-/// bound them; a stream whose header doesn't decodes without the plan.
 #[test]
 fn direct_color_plans_need_a_header_that_bounds_the_reversible_transforms() {
     let pixels = (0..64 * 64 * 3)

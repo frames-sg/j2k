@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One-shot tile and batch facade functions.
-
 use super::warning_ownership::merged_warning_capacity_bytes;
 use super::{
     additional_decode_scratch_bytes, ensure_decodable_rect, output_format_from_parts,
@@ -112,10 +110,8 @@ pub(crate) fn decode_prepared_jpeg_tile_rgb8_in_context(
     })
 }
 
-/// Plan the conservative codec-owned live set for one batch tile without
-/// retaining a decoder. The claim covers the decoder's parsed/prepared
-/// metadata and context reservation, reusable or direct decode scratch, and
-/// the largest possible ROI entropy checkpoint cache for this image.
+/// Conservative live-byte claim covering decoder metadata, the context
+/// reservation, decode scratch and the largest possible ROI checkpoint cache.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PlannedJpegTileDecode {
     pub(crate) worker_live_bytes: usize,

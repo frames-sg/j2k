@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode one `opj_decompress` request through the `j2k` facade.
-//!
-//! The facade plans and decodes every region; this module only maps the
-//! `-d` rectangle onto the facade's request, chooses the output
-//! interpretation and keeps the samples `opj_decompress` would write.
-
 use std::fmt;
 
 use j2k::{
@@ -15,8 +9,6 @@ use j2k::{
 
 use super::args::DecodeArea;
 
-/// Memory for image samples, sized from the image header, could not be
-/// allocated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AllocationError {
     bytes: usize,
@@ -38,9 +30,7 @@ impl From<AllocationError> for String {
     }
 }
 
-/// An empty vector with room for `len` values. Sample buffers are sized from
-/// the image header, so they are reserved fallibly: a size this host can't
-/// allocate is an error rather than an abort. No size limit is applied.
+/// Image headers control the size. Reject allocation failures instead of aborting.
 pub(super) fn try_vec<T>(len: usize) -> Result<Vec<T>, AllocationError> {
     let mut values = Vec::new();
     values.try_reserve_exact(len).map_err(|_| AllocationError {
@@ -49,14 +39,12 @@ pub(super) fn try_vec<T>(len: usize) -> Result<Vec<T>, AllocationError> {
     Ok(values)
 }
 
-/// `len` zero bytes, fallibly, zeroed by the allocator. Fresh memory comes
-/// zeroed from the system untouched, so a header-sized buffer costs nothing
-/// until the decoder writes it, and nothing at all if the decode is refused.
+/// Allocator-zeroed memory stays untouched, so a header-sized buffer costs
+/// nothing until the decoder writes it.
 fn try_zeroed_bytes(len: usize) -> Result<Vec<u8>, AllocationError> {
     bytemuck::allocation::try_zeroed_vec(len).map_err(|()| AllocationError { bytes: len })
 }
 
-/// Collect `values` into a vector reserved with [`try_vec`].
 pub(super) fn try_collect<T>(
     values: impl ExactSizeIterator<Item = T>,
 ) -> Result<Vec<T>, AllocationError> {
@@ -65,13 +53,12 @@ pub(super) fn try_collect<T>(
     Ok(collected)
 }
 
-/// Why the native route returned no image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NativeError {
     /// The native route doesn't decode this image; the 8-bit sRGB route may.
     Route(String),
-    /// Its samples could not be allocated. No other route is tried: one that
-    /// fits in memory would write different samples.
+    /// No other route is tried, because one that fits in memory would write
+    /// different samples.
     Allocation(AllocationError),
 }
 
@@ -81,26 +68,19 @@ impl From<AllocationError> for NativeError {
     }
 }
 
-/// Decoded samples ready for an output writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DecodedImage {
     pub(crate) width: u32,
     pub(crate) height: u32,
-    /// Interleaved channels: 1 gray, 3 RGB or 4 RGBA.
     pub(crate) channels: usize,
-    /// Significant bits per sample.
     pub(crate) precision: u8,
     pub(crate) signed: bool,
-    /// Row-major interleaved sample values.
     pub(crate) samples: Vec<i32>,
 }
 
-/// Decode `area` (the whole image when `None`) after discarding `reduce`
-/// resolution levels. Notes collects warnings for stderr.
-///
-/// Images with native Gray, RGB or RGBA samples keep their precision and
-/// signedness; palette, ICC, sYCC, channel-definition and other colour
-/// interpretations take the facade's explicit 8-bit sRGB output.
+/// Native Gray, RGB and RGBA samples keep their precision and signedness.
+/// Palette, ICC, sYCC, channel-definition and other colour interpretations
+/// become 8-bit sRGB.
 pub(crate) fn decode(
     bytes: &[u8],
     area: Option<DecodeArea>,
@@ -176,8 +156,8 @@ fn check_components(components: &[J2kComponentInfo]) -> Result<(), String> {
     Ok(())
 }
 
-/// The full-resolution image rectangle `-d` selects, clamped to the image
-/// area with a warning where `opj_set_decode_area` clamps it.
+/// Full-resolution image coordinates, clamped where `opj_set_decode_area`
+/// clamps.
 fn source_region(
     grid: J2kReferenceGrid,
     area: Option<DecodeArea>,
@@ -251,7 +231,6 @@ fn area_axis(
     Ok((start, end))
 }
 
-/// Native Gray, RGB or RGBA samples, and the reduced rectangle they cover.
 fn decode_native(
     decoder: &mut J2kDecoder<'_>,
     region: Rect,
@@ -317,11 +296,8 @@ fn decode_native(
     ))
 }
 
-/// Native component planes of samples shorter than 8 bits or signed 8-bit,
-/// and the reduced rectangle they cover, on the grid the decode writes. The
-/// facade decodes these planes for a region at full resolution and for the
-/// whole image at a reduction, so a reduced region decodes the whole reduced
-/// image and the caller crops it.
+/// For a reduced region, the facade returns the whole reduced image. The
+/// caller crops it on the output grid.
 fn decode_planes(
     decoder: &mut J2kDecoder<'_>,
     region: Rect,
@@ -359,7 +335,6 @@ fn decode_planes(
     Ok((covering, image))
 }
 
-/// Interleave `channels` same-shaped planes of `decoded`.
 fn interleave(
     decoded: &J2kDecodedNativeComponents,
     channels: usize,
@@ -431,7 +406,6 @@ fn plane_samples(data: &[u8], bytes: u8, signed: bool) -> Result<Vec<i32>, Nativ
     })
 }
 
-/// The facade's explicit 8-bit sRGB output, and the reduced rectangle it covers.
 fn decode_srgb8(
     decoder: &mut J2kDecoder<'_>,
     region: Rect,
@@ -473,8 +447,7 @@ fn decode_srgb8(
     ))
 }
 
-/// Keep `window` of `image`, which covers `covering`; both are reduced image
-/// rectangles, and the facade's covering contains the decode area.
+/// Both rectangles use reduced image coordinates.
 fn crop(image: DecodedImage, covering: Rect, window: Rect) -> Result<DecodedImage, String> {
     if window == covering {
         return Ok(image);
@@ -542,7 +515,6 @@ mod tests {
             assert!(error.contains("components differ"), "{error}");
         }
         assert!(check_components(&[]).is_err());
-        // Components that all share one sampling are decoded on their grid.
         let subsampled = [component(8, false, (2, 1)); 3];
         assert_eq!(check_components(&subsampled), Ok(()));
     }
@@ -576,7 +548,6 @@ mod tests {
                 h: 17
             })
         );
-        // The image area spans x 3..26 and y 5..22 of the reference grid.
         assert_eq!(
             source_region(grid, Some(area(4, 6, 10, 9)), &mut notes),
             Ok(Rect {
@@ -615,8 +586,6 @@ mod tests {
         }
     }
 
-    /// A one-pixel 8-bit gray codestream whose SIZ declares `side` x `side`
-    /// pixels in one tile.
     fn forged_size(side: u32) -> Vec<u8> {
         let samples = j2k::J2kLosslessSamples::new(&[7], 1, 1, 1, 8, false).expect("samples");
         let mut codestream =

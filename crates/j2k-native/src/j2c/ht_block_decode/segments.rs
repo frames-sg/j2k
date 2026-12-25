@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The codeword segments of a code-block that are decoded: the cleanup and the
-//! refinement segment of its last HT set. Segments of earlier sets are not
-//! needed.
+//! Only the cleanup and refinement segments of a code-block's last HT set are
+//! decoded.
 
 use alloc::vec::Vec;
 
@@ -12,7 +11,6 @@ use crate::j2c::decode::{DecodeAllocationBudget, TileRecords};
 use crate::measures::HtSegmentLengths;
 use crate::try_reserve_decode_elements;
 
-/// The segments of an HT set one after the other, joined from all packets.
 pub(crate) struct JoinedHtSegments {
     pub(crate) bytes: Vec<u8>,
     pub(crate) lengths: HtSegmentLengths,
@@ -25,8 +23,6 @@ pub(crate) struct HtCodeBlockSegments<'a> {
 }
 
 impl<'a> HtCodeBlockSegments<'a> {
-    /// The segments from `data`, where the refinement segment follows the
-    /// cleanup segment. Bytes after them are left out.
     pub(crate) fn from_combined_payload(
         data: &'a [u8],
         cleanup_length: u32,
@@ -48,18 +44,13 @@ pub(crate) enum HtCodeBlockSegmentKind {
     Refinement,
 }
 
-/// Why the segments of a code-block can't be put together.
 enum Fault {
-    /// A second piece of the cleanup segment.
     FragmentedCleanup,
-    /// A refinement segment before the cleanup segment.
     EarlyRefinement,
-    /// There is no HT set, no cleanup segment, or a segment of a later set.
     Inconsistent,
 }
 
-/// Call `visit` with the segments of the last HT set, in packet order. The
-/// refinement segment can come in several pieces.
+/// Visits in packet order. The refinement segment can come in several pieces.
 fn visit_selected<'a>(
     code_block: &CodeBlockRecord,
     records: &'a TileRecords<'a>,
@@ -100,7 +91,6 @@ fn visit_selected<'a>(
     }
 }
 
-/// Call `visit` with each piece of the segments that are decoded.
 pub(crate) fn visit_code_block_segments<'a>(
     code_block: &CodeBlockRecord,
     records: &'a TileRecords<'a>,
@@ -120,7 +110,6 @@ pub(crate) fn visit_code_block_segments<'a>(
     })
 }
 
-/// The lengths of the cleanup and of the refinement segment.
 pub(crate) fn selected_code_block_segment_lengths(
     code_block: &CodeBlockRecord,
     records: &TileRecords<'_>,
@@ -162,7 +151,6 @@ pub(super) fn gather(
     Ok(cleanup_length)
 }
 
-/// A copy of the segments of `code_block`, charged to `budget`.
 pub(crate) fn collect_code_block_data<'a>(
     code_block: &CodeBlockRecord,
     records: &'a TileRecords<'a>,

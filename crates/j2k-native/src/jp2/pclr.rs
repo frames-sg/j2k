@@ -9,16 +9,13 @@ use crate::headers::boxes::Palette;
 use crate::headers::{BitDepth, View};
 use crate::jp2::{allocation::Jp2AllocationBudget, Jp2BoxContents};
 
-/// The Palette box.
 #[derive(Debug)]
 pub(crate) struct PaletteTable {
-    /// One row for each entry, with a value for each column.
     pub(crate) entries: Vec<Vec<u64>>,
     pub(crate) column_depths: Vec<BitDepth>,
 }
 
 impl PaletteTable {
-    /// The value that `column` gives for the palette index `entry`.
     pub(crate) fn value(&self, entry: usize, column: usize) -> Option<u64> {
         self.entries.get(entry)?.get(column).copied()
     }

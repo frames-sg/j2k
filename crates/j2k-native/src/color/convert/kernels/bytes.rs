@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Rounding to a byte.
-
-/// Whether to use the code for x86.
 pub(crate) const X86: bool = cfg!(any(target_arch = "x86", target_arch = "x86_64"));
 
 /// The largest number below one half. For any `x` from 0 to 255, dropping the fraction of
@@ -24,7 +21,6 @@ pub(crate) fn to_byte(x: f32) -> u8 {
     }
 }
 
-/// The casts limit the value and turn NaN into 0.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the cast is meant to limit the value"

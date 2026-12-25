@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared lossless JPEG decode helpers.
-
 pub(crate) mod scan;
 
 /// Output container for reconstructed lossless samples, as libjpeg-turbo's
@@ -10,19 +8,16 @@ pub(crate) mod scan;
 pub(crate) trait LosslessSample: Copy + Default {
     const BYTES: usize;
 
-    /// Whether this container holds `precision`-bit samples.
     fn holds_precision(precision: u8) -> bool;
 
     /// Narrow a reconstructed sample. [`scan::LosslessScan`] has already
     /// rejected values wider than the image precision.
     fn from_sample(sample: u16) -> Self;
 
-    /// Widen a stored sample back to the reconstruction type.
     fn to_sample(self) -> u16;
 
     fn write_le(self, dst: &mut [u8]);
 
-    /// Store one component row, shifted left by the point transform.
     #[expect(
         clippy::chunks_exact_to_as_chunks,
         reason = "`Self::BYTES` is generic over the sample type, so it cannot be a const generic argument"
@@ -33,7 +28,6 @@ pub(crate) trait LosslessSample: Copy + Default {
         }
     }
 
-    /// Interleave three component rows into one pixel row.
     #[expect(
         clippy::chunks_exact_to_as_chunks,
         reason = "`Self::BYTES` is generic over the sample type, so it cannot be a const generic argument"

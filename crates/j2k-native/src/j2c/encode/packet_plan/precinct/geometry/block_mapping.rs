@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Intersections of absolute subband, precinct, and code-block grids (T.800 B.6/B.7).
-
 use super::{PrecinctSubbandGeometry, PreparedSubbandShape, SubbandPrecinctGrid};
 use crate::j2c::encode::{NativeEncodePipelineError, NativeEncodePipelineResult};
 

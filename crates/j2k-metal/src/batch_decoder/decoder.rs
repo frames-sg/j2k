@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Persistent shared-contract Metal batch decoder.
-
 use j2k::PreparedImageOperation;
 
 #[cfg(target_os = "macos")]
@@ -295,8 +293,6 @@ impl MetalBatchDecoder {
         )
     }
 
-    /// Prepare and commit homogeneous groups, keeping indexed preparation
-    /// errors and per-group failures in group order.
     #[cfg(target_os = "macos")]
     fn submit_group_views<'g>(
         &mut self,

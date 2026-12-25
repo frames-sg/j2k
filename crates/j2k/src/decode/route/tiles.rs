@@ -1,20 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The streamed full-image route for images of several tiles: workers
-//! decode one tile each at a time, as a region decode of that tile into a
-//! tile-sized buffer, and copy it into the output.
-//!
-//! A region decode of one tile decodes that tile alone, and tiles do not
-//! share samples, so each output sample comes from exactly one tile decode
-//! whichever worker runs it and whenever it finishes. A worker holds one
-//! tile's decode buffers and its output rows, so the decode's memory grows
-//! with the workers and the tile size, never with the image.
-//!
-//! The workers share one native decode budget: each tile decode runs beside
-//! the shares of the others and its own tile buffer, so the decodes in
-//! flight together stay within it. A tile its share cannot hold decodes
-//! again once the others finish, alone with the whole budget, as a serial
-//! decode of it would.
+//! Tile workers own disjoint output samples but share one decode budget. A tile
+//! too large for its share retries alone with the full budget. Peak scratch
+//! scales with tile size and worker count.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -26,13 +14,9 @@ use crate::backend::Image;
 use crate::decode::decode_image_region_rows_into_beside;
 use crate::J2kError;
 
-/// Decode the tiles at `tiles`, output rectangles that cover `image` once,
-/// on `workers` threads into `out`: the calling thread and `workers - 1`
-/// scoped ones. Each tile decodes serially on its worker's thread.
-///
-/// The error is the one of the first tile, in raster order, that failed:
-/// tiles are claimed in that order and every claimed tile finishes, so the
-/// first failing tile is always among them.
+/// `tiles` must cover `image` once. Tiles are claimed in raster order and
+/// every claimed tile finishes, so the reported error is the first failing
+/// tile's.
 #[cfg(test)]
 pub(crate) fn decode_tiles_into(
     image: &Image<'_>,
@@ -92,7 +76,6 @@ pub(crate) fn decode_tiles_into_with_control(
                 )
             }) {
                 Ok(()) => {}
-                // Its share could not hold the tile: decode it alone later.
                 Err(J2kError::ResourceLimit { .. }) if workers > 1 => {
                     native_context = j2k_native::DecoderContext::default();
                     native_context.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
@@ -156,7 +139,6 @@ struct TileShares {
     others: usize,
 }
 
-/// Test-only count of tiles refused by their share, in every test.
 #[cfg(test)]
 pub(crate) static REFUSED_TILES: AtomicUsize = AtomicUsize::new(0);
 
@@ -192,8 +174,6 @@ impl TileShares {
     }
 }
 
-/// Decode `tile` beside `baseline` bytes into `buffer` and copy it into the
-/// output.
 fn decode_and_copy<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -217,9 +197,8 @@ fn decode_and_copy<'a>(
     Ok(())
 }
 
-/// Region-decode `tile` into the start of `buffer`, grown to fit it, and
-/// return its stride. The decode writes every byte it covers, so what an
-/// earlier tile left there is overwritten.
+/// Returns the tile stride. The decode overwrites every byte it covers, so
+/// stale data in `buffer` is harmless.
 fn decode_tile<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -282,7 +261,6 @@ fn decode_tile<'a>(
     Ok(tile_stride)
 }
 
-/// Copy a decoded tile's rows from `buffer` into `out` at the tile.
 fn copy_tile(
     buffer: &[u8],
     tile_stride: usize,

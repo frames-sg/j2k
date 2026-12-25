@@ -610,8 +610,6 @@ fn push_box(bytes: &mut Vec<u8>, box_type: [u8; 4], payload: &[u8]) {
     bytes.extend_from_slice(payload);
 }
 
-/// Options every encode route rejects are rejected by the precomputed 9/7
-/// route too, during option validation rather than after block coding.
 #[test]
 fn precomputed_97_encode_rejects_invalid_common_options() {
     let image = PrecomputedHtj2k97Image {

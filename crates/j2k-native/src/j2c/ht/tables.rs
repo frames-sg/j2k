@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoding tables, computed at compile time from the rows of Annex C and from Tables 2 and 3.
+//! Derived from Annex C and Tables 2 and 3.
 
 use crate::j2c::ht::annex_c::{Row, TABLE_0, TABLE_1};
 
@@ -10,9 +10,7 @@ const CODES: usize = 1 << CODE_BITS;
 
 // Entry for a quad. The codeword length is alone in the low six bits, so that the entry can
 // serve as a shift amount and lengths can be added up without taking them out first.
-/// Every entry in this file has its length here.
 pub(crate) const LENGTH: u32 = 63;
-/// `u_off`.
 pub(crate) const U_OFF: u32 = 1 << 6;
 /// What the quad contributes to the context of the next quad, at the place the context has
 /// in an index: all of it in the first row of quads, one bit in the other rows.
@@ -49,7 +47,6 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// Without the two samples on the right.
     pub(crate) fn left_column(&self) -> Self {
         let left = |four: [u64; 2]| [four[0], 0];
         // What m_0 + m_1 has is all there is.
@@ -205,7 +202,6 @@ pub(crate) const JOINT_GAMMA_2_SHIFT: u32 = 11;
 pub(crate) const JOINT_PATTERN_1_SHIFT: u32 = 12;
 pub(crate) const JOINT_PATTERN_2_SHIFT: u32 = 20;
 
-/// The entry for two quads from those for each of them.
 pub(crate) const fn join(e1: u32, e2: u32) -> u32 {
     ((e1 & LENGTH) + (e2 & LENGTH))
         | e2 & LEFT_OTHER
@@ -422,7 +418,6 @@ const fn encoding(rows: &[Row], first_row: bool) -> [u32; 1 << 11] {
 pub(crate) static ENCODE_FIRST_ROW: [u32; 1 << 11] = encoding(&TABLE_0, true);
 pub(crate) static ENCODE_OTHER_ROWS: [u32; 1 << 11] = encoding(&TABLE_1, false);
 
-/// The pattern EMB^k in an entry of these tables.
 pub(crate) fn known_bits(entry: u32) -> u8 {
     KEYS[(entry >> ENCODE_PATTERN_SHIFT) as usize % PATTERN_COUNT].1
 }

@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fast sequential RGB output and horizontal MCU rows for full-size 4:4:4
-//! (YCbCr or identity RGB) and 4:2:2 scans.
-//!
-//! Whole images and regions, with or without restart intervals, decode one
-//! MCU row of the requested MCU columns into a single stripe and convert it
-//! to the output right away. Neither shape needs vertical upsampling context,
-//! so the stripe has no halo row; 4:2:2's horizontal context comes from the
-//! decoded window's margin columns.
+//! Neither shape needs vertical upsampling context, so the stripe has no halo
+//! row. 4:2:2 takes its horizontal context from the decoded window's margin
+//! columns.
 
 use super::deposit::{
     assert_stripe_deposit_capacity, deposit_block, FastRowState, FastTile420Components,
@@ -150,12 +145,8 @@ pub(super) fn decode_mcu_row_fast_rgb<const N: usize, const LUMA_H: u32>(
     mcu_y: u32,
     stripe: &mut StripeBuffer,
 ) -> Result<(), JpegError> {
-    // The kernel takes the caller's `state` beside the local copy, and the
-    // caller's pixel block. Through a state rebuilt around the local, as the
-    // 4:2:0 kernel decodes, the coefficient-block and restart pointers stay
-    // live for the whole row and this kernel spills (aarch64: +7 %
-    // instructions, +7-30 % stack accesses); a kernel-local pixel block made
-    // x86 4:4:4 decodes 2-4 % slower.
+    // Rebuilding `state` around the local would keep the coefficient-block and
+    // restart pointers live for the whole row and cause register spills.
     let mut local = state.take_local();
     let result = decode_mcu_row_fast_rgb_local::<N, LUMA_H>(
         context, state, &mut local, pixels, mcu_y, stripe,

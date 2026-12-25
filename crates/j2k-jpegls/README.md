@@ -6,24 +6,21 @@
 [![Documentation](https://docs.rs/j2k-jpegls/badge.svg)](https://docs.rs/j2k-jpegls)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Inspect, decode, and encode JPEG-LS (ISO/IEC 14495-1, ITU-T T.87)
-codestreams, the format of DICOM's JPEG-LS lossless (1.2.840.10008.1.2.4.80)
-and near-lossless (1.2.840.10008.1.2.4.81) transfer syntaxes. It handles 2 to
-16 bits per sample, any number of components, all three interleave modes,
-restart intervals, and preset coding parameters. Decoding returns samples
-interleaved by pixel whatever the file's interleave mode. The encoder writes
-lossless and near-lossless codestreams and by default checks its output by
-decoding it again. For the same parameters, its output matches CharLS byte
-for byte.
+Pass a JPEG-LS codestream (ISO/IEC 14495-1, ITU-T T.87) or the encoded
+frame from a DICOM file. Both lossless (`1.2.840.10008.1.2.4.80`) and
+near-lossless (`1.2.840.10008.1.2.4.81`) transfer syntaxes are supported.
 
-The crate reads and writes the codestream only; pass it the pixel data of a
-DICOM file, not the file itself. Mapping tables, subsampled components,
-point transforms, HP color transforms, and images larger than 65535 pixels on
-a side are not supported and return an error. Decoding is strict: truncated
-or malformed data is an error, never a partial image.
+- Use 2–16 bits per sample and 1–255 components. Line- and sample-interleaved
+  scans carry at most four components. Output is interleaved by pixel.
+- Restart intervals and preset coding parameters work in both directions.
+  The encoder checks its output by default. Tests compare bytes with
+  CharLS on configurations both encoders support.
+- Mapping tables, subsampling, point transforms, HP color transforms, and
+  sides over 65,535 pixels return errors. Malformed or truncated input
+  never returns a partial image.
 
-For JPEG, use [`j2k-jpeg`](https://crates.io/crates/j2k-jpeg); for JPEG 2000,
-[`j2k`](https://crates.io/crates/j2k).
+See [`j2k-jpeg`](https://crates.io/crates/j2k-jpeg) for JPEG or
+[`j2k`](https://crates.io/crates/j2k) for JPEG 2000.
 
 ## Usage
 

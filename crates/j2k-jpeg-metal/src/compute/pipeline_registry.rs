@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG Metal shader source and immutable compute-pipeline registry.
-
 #[cfg(test)]
 mod tests;
 
@@ -58,8 +56,8 @@ impl PipelineRegistryCache {
             if let Some(slot) = slots.get(&device_registry_id) {
                 Arc::clone(slot)
             } else {
-                // Pipeline reuse is an optimization. If cache metadata cannot
-                // grow, preserve decode availability through an uncached load.
+                // An uncached load keeps decode available when the cache
+                // cannot grow.
                 if slots.try_reserve(1).is_err() {
                     drop(slots);
                     return load().map(Arc::new);
@@ -76,18 +74,14 @@ impl PipelineRegistryCache {
             return Ok(Arc::clone(registry));
         }
 
-        // Construction is transactional: `load` builds every pipeline in a
-        // local value, and the cache publishes it only after complete success.
-        // An error or panic cannot expose a partially initialized registry. A
-        // panic poisons this slot, so later callers safely bypass the cache.
+        // Publish only after `load` succeeds. A panic poisons this slot, so
+        // later callers bypass the cache.
         let registry = Arc::new(load()?);
         *cached = Some(Arc::clone(&registry));
         Ok(registry)
     }
 }
 
-/// The shader source. It opens with the constants `build.rs` renders from
-/// `j2k_codec_math::jpeg`.
 pub(in crate::compute) const SHADER_SOURCE: &str = concat!(
     include_str!(concat!(env!("OUT_DIR"), "/jpeg_codec_math.metal")),
     include_str!("../shaders_shared.metal"),
@@ -103,7 +97,6 @@ pub(in crate::compute) const SHADER_SOURCE: &str = concat!(
     include_str!("../shaders_lossless_encode.metal"),
 );
 
-/// Lossless (SOF3) encode stages, `shaders_lossless_encode.metal`.
 pub(in crate::compute) struct LosslessEncodePipelines {
     pub(in crate::compute) classify: ComputePipelineState,
     pub(in crate::compute) read_sample: ComputePipelineState,

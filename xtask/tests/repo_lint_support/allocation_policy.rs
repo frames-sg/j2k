@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Enforce one codec-neutral host phase-budget implementation.
-
 use std::{collections::BTreeMap, collections::BTreeSet, fs};
 
 use super::{repo_root, rust_sources};

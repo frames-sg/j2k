@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Regression for frames-sg/j2k#328.
-//!
-//! The seed is a 53x2 Gray8 reversible 5/3 codestream at origin (0, 14).
-//! It contains tile 0 of four tile columns, so only tile 0 is complete.
-//! Reversible decoding must return integers, and every decode route must
-//! agree on tile 0.
+//! Only tile 0 of the four columns is complete in this 53 × 2 Gray8 stream at (0,
+//! 14). Compare reversible output on that tile.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;

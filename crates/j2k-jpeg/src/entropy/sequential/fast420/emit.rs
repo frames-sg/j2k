@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! RGB emission for the streaming fast 4:2:0 route.
-//!
-//! The decoder keeps a single MCU-row stripe. Each plane carries two halo rows
-//! above the MCU row's samples holding the previous MCU row's last two rows,
-//! so the stripe alone supplies the vertical context of fancy h2v2
-//! upsampling: an output row needs its own chroma row and the nearer
-//! neighbouring one. Right after MCU row `m` is decoded its pass emits output
-//! rows `16m - 2 ..= 16m + 13` as eight row pairs that share a chroma row,
-//! while the stripe is still in cache. Rows `16m + 14` and `16m + 15` wait for
-//! the next pass, because the lower one needs the next MCU row's first chroma
-//! row; the image's last MCU row emits through the bottom edge.
-//! Every pixel comes from the same per-row 4:2:0 kernels, window rows, and
-//! edge rules a stripe-at-a-time pass uses.
+//! Fancy h2v2 upsampling needs a neighboring chroma row. Keep two halo rows
+//! from the preceding MCU row. Pass `m` emits rows `16m - 2 ..= 16m + 13`. The
+//! last pair needs chroma from the next MCU row, except at the bottom edge.
 
 use super::super::emit::{rgb420_chroma_rows, valid_component_rows};
 use super::super::layout::CropWindow;
@@ -23,7 +13,6 @@ use crate::error::JpegError;
 use crate::info::Rect;
 use crate::output::InterleavedRgbWriter;
 
-/// Output rows the pass over one MCU row emits.
 #[derive(Clone, Copy)]
 pub(super) struct Fast420RowPass {
     mcu_y: u32,
@@ -36,9 +25,8 @@ pub(super) struct Fast420RowPass {
 }
 
 impl Fast420RowPass {
-    /// `halo_valid`: the previous MCU row was decoded, so the halo rows hold
-    /// its last rows. `final_row`: this is the image's last MCU row, which
-    /// emits through the bottom edge.
+    /// `halo_valid` means the halo holds the previous MCU row's last rows.
+    /// `final_row` means the image's last MCU row.
     pub(super) fn new(
         roi: Rect,
         image_height: u32,
@@ -55,7 +43,6 @@ impl Fast420RowPass {
         };
         let y_start = first.max(roi.y);
         let y_end = end.min(roi.y + roi.h).max(y_start);
-        // The top output row of an MCU row reads the chroma row above it.
         if y_start < y_end && y_start == top && mcu_y > 0 && !halo_valid {
             return Err(JpegError::InternalInvariant {
                 reason: "4:2:0 stream emits a row whose upper chroma row was not decoded",
@@ -71,8 +58,7 @@ impl Fast420RowPass {
         })
     }
 
-    /// Visit the pass's rows as aligned pairs, which share a chroma row, and
-    /// single rows at either end.
+    /// Aligned pairs share a chroma row.
     fn for_each_row_group(
         self,
         mut visit: impl FnMut(RowGroup) -> Result<(), JpegError>,
@@ -100,8 +86,6 @@ enum RowGroup {
     Single(u32),
 }
 
-/// Window rows of the output rows on one chroma row: their luma rows and the
-/// chroma rows above, at, and below it.
 struct RowSources<'s> {
     stripe: &'s StripeBuffer,
     pass: Fast420RowPass,
@@ -110,7 +94,6 @@ struct RowSources<'s> {
 }
 
 impl<'s> RowSources<'s> {
-    /// The sources of output row `y` and of the other row on its chroma row.
     fn new(stripe: &'s StripeBuffer, crop: CropWindow, pass: Fast420RowPass, y: u32) -> Self {
         let halo = HALO_ROWS as usize;
         // At the image's top edge the halo holds nothing; leaving it out of
@@ -190,8 +173,6 @@ impl<'s> RowSources<'s> {
     }
 }
 
-/// Convert a decoded pass's rows through `writer`, cropped to the requested
-/// window columns.
 pub(super) fn emit_pass_rows<W: InterleavedRgbWriter>(
     backend: Backend,
     crop: CropWindow,

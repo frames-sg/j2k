@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One guarded decode: the request, output, parallelism and planes budget of
-//! a case, the peak heap it holds, and the hash of what it wrote.
-
 use std::convert::Infallible;
 
 use j2k::{
@@ -11,7 +8,6 @@ use j2k::{
 };
 use j2k_core::{DecodeRowsError, Downscale, PixelFormat, Rect, RowSink};
 
-/// Rows a bounded rows decode holds at once: several stripes per image.
 const STRIPE_ROWS: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,7 +33,6 @@ pub(super) enum Budget {
     Planes(usize),
 }
 
-/// What a decode wrote, or the class of the error it returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Outcome {
     Bytes(u64),
@@ -89,7 +84,6 @@ pub(super) fn hash(bytes: &[u8]) -> u64 {
     hash.finish()
 }
 
-/// The hash of native planes: each plane's geometry, precision and bytes.
 pub(super) fn native_hash(planes: &[NativePlane]) -> u64 {
     let mut hash = Hash::new();
     for plane in planes {
@@ -128,7 +122,6 @@ pub(super) fn native_planes(decoded: &J2kDecodedNativeComponents) -> Vec<NativeP
         .collect()
 }
 
-/// The variant of `error`, without the sizes and messages it carries.
 pub(super) fn error_class(error: &J2kError) -> String {
     let debug = format!("{error:?}");
     debug
@@ -138,8 +131,6 @@ pub(super) fn error_class(error: &J2kError) -> String {
         .to_string()
 }
 
-/// Bytes per row and rows of the output of `request` on an image of
-/// `size`, at `scale`'s resolution for scaled requests.
 pub(super) fn output_rect(request: Request, size: (u32, u32), region: Rect) -> Rect {
     let scaled = |scale: Downscale| {
         let divisor = scale.denominator();
@@ -153,7 +144,6 @@ pub(super) fn output_rect(request: Request, size: (u32, u32), region: Rect) -> R
     }
 }
 
-/// The 8- or 16-bit row layout of the bounded rows API for `components`.
 pub(super) const fn row_format(components: u16, sixteen: bool) -> Option<PixelFormat> {
     Some(match (components, sixteen) {
         (1, false) => PixelFormat::Gray8,
@@ -166,7 +156,6 @@ pub(super) const fn row_format(components: u16, sixteen: bool) -> Option<PixelFo
     })
 }
 
-/// A row sink that hashes the rows in order, as little-endian bytes.
 struct HashRows {
     hash: Hash,
     next: u32,

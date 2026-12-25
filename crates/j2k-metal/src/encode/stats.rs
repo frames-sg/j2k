@@ -450,9 +450,6 @@ pub struct MetalLosslessEncodeStageStats {
     pub code_block_count: usize,
 }
 
-/// Combine rule for one stage-stat field in
-/// [`MetalLosslessEncodeStageStats::add_assign`]: `dur` and `count` add with
-/// saturation, `max` keeps the per-batch maximum, `xor` folds hashes.
 macro_rules! stage_stat_combine {
     (dur, $self:ident, $other:ident, $field:ident) => {
         $self.$field = $self.$field.saturating_add($other.$field);
@@ -468,8 +465,6 @@ macro_rules! stage_stat_combine {
     };
 }
 
-/// Contribution of one stage-stat field to
-/// [`MetalLosslessEncodeStageStats::has_timings`]: only `dur` fields count.
 macro_rules! stage_stat_timing_flag {
     (dur, $any:ident, $self:ident, $field:ident) => {
         $any = $any || $self.$field > Duration::ZERO;
@@ -500,9 +495,8 @@ macro_rules! stage_stat_from_resident {
     (local, $out:ident, $stats:ident, $field:ident) => {};
 }
 
-/// Generate the per-field `MetalLosslessEncodeStageStats` impls from the
-/// field table. The destructuring check at the end makes the table
-/// exhaustive: adding a struct field without a table entry fails to compile.
+/// The destructuring check at the end makes adding a struct field without a
+/// table entry fail to compile.
 macro_rules! j2k_metal_stage_stats_impls {
     ($(($field:ident, $class:ident, $source:ident)),* $(,)?) => {
         #[allow(deprecated, reason = "Preserve accumulation of caller-owned compatibility fields")]
@@ -520,12 +514,12 @@ macro_rules! j2k_metal_stage_stats_impls {
                 any
             }
 
-            /// Accumulate another stage-stats value using saturating duration and counter additions.
+            /// Add durations and counts with saturation, retain maxima and XOR
+            /// hashes.
             pub fn add_assign(&mut self, other: Self) {
                 $(stage_stat_combine!($class, self, other, $field);)*
             }
 
-            /// Every field as profile-row fields, in table order.
             #[cfg(any(target_os = "macos", test))]
             pub(crate) fn profile_fields(&self) -> StageStatProfileFields {
                 let mut out = StageStatProfileFields::new();
@@ -534,7 +528,6 @@ macro_rules! j2k_metal_stage_stats_impls {
             }
         }
 
-        /// Number of fields in the stage-stat table.
         #[cfg(any(target_os = "macos", test))]
         pub(super) const STAGE_STAT_FIELD_COUNT: usize = [$(stringify!($field)),*].len();
 
@@ -745,7 +738,6 @@ impl StageStatProfileFields {
             .unwrap_or_default()
     }
 
-    /// Counters, maxima and hashes.
     pub(crate) fn counters(&self) -> &[(&'static str, u128)] {
         self.counters.get(..self.counter_count).unwrap_or_default()
     }
@@ -786,7 +778,6 @@ pub(super) fn emit_stage_stats_profile_rows(stats: &MetalLosslessEncodeStageStat
     );
 }
 
-/// Takes the formatted stage-stat summary rows this thread recorded.
 #[cfg(all(target_os = "macos", test))]
 pub(super) fn take_stage_stats_summary_rows_for_test() -> Vec<String> {
     METAL_ENCODE_STAGE_SUMMARY.with(|summary| {

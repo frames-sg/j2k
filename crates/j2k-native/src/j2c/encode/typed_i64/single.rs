@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Single-tile typed high-bit orchestration.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed};
@@ -117,8 +115,6 @@ pub(super) fn encode_typed_component_planes_53_i64_single(
     write_typed_single_tile(execution, &packetized_tile, tile_part_packet_limit, session)
 }
 
-/// Write the codestream of a packetized typed single tile, with the HT
-/// magnitude bound the packetized code blocks require.
 fn write_typed_single_tile(
     execution: TypedI64ExecutionPlan,
     packetized_tile: &crate::j2c::packet_encode::WrittenTilePackets,

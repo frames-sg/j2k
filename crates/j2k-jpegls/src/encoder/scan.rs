@@ -12,24 +12,20 @@ use crate::info::InterleaveMode;
 use crate::markers::RST0;
 use crate::params::CodingParameters;
 
-/// Interleaved input samples.
 #[derive(Clone, Copy)]
 pub(crate) enum SourceSamples<'a> {
     U8(&'a [u8]),
     U16(&'a [u16]),
 }
 
-/// The input image and the scan being coded.
 pub(crate) struct ScanSource<'a> {
     pub(crate) samples: SourceSamples<'a>,
     pub(crate) width: usize,
     pub(crate) height: u32,
-    /// Components per pixel in `samples`.
     pub(crate) components: usize,
 }
 
 impl ScanSource<'_> {
-    /// Copy one line of one component into `out`.
     fn load_line(&self, line: u32, component: usize, out: &mut [i32]) {
         let row_len = self.width * self.components;
         let start = line as usize * row_len;
@@ -56,7 +52,6 @@ impl ScanSource<'_> {
     }
 }
 
-/// One scan's coding choices.
 pub(crate) struct ScanPlan<'c> {
     pub(crate) components: &'c [usize],
     pub(crate) interleave: InterleaveMode,
@@ -65,8 +60,6 @@ pub(crate) struct ScanPlan<'c> {
     pub(crate) restart_interval: u32,
 }
 
-/// Append the entropy-coded data of one scan, with restart markers, to the
-/// writer's output.
 pub(crate) fn encode_scan(
     writer: &mut BitWriter,
     source: &ScanSource<'_>,
@@ -167,7 +160,6 @@ fn encode_sample_interleaved_line(
     }
 }
 
-/// Code a regular-mode sample and return its reconstruction.
 fn encode_regular(
     state: &mut ScanState,
     writer: &mut BitWriter,
@@ -223,8 +215,6 @@ fn encode_run_length(
     }
 }
 
-/// Code a run and its interruption sample in one component. Returns the
-/// number of samples coded.
 fn encode_run(
     state: &mut ScanState,
     writer: &mut BitWriter,
@@ -260,7 +250,6 @@ fn encode_run(
     length + 1
 }
 
-/// Code a run over whole pixels and its interruption pixel (`ILV` 2).
 fn encode_pixel_run(
     state: &mut ScanState,
     writer: &mut BitWriter,

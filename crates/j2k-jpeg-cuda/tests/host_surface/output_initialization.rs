@@ -21,8 +21,8 @@ fn caller_owned_pitched_decode_initializes_every_addressable_output_byte() {
     let output_len = pitch_bytes * (dimensions.1 - 1) + row_bytes;
     let mut session = CudaSession::default();
 
-    // Bootstrap the session context without placing another candidate in the
-    // output pool, then seed that pool with a known nonzero allocation.
+    // Bootstrap the context without adding another candidate to the output
+    // pool.
     let bootstrap = session
         .take_owned_cuda_output_buffer(0)
         .expect("bootstrap CUDA context");

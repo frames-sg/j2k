@@ -3,7 +3,6 @@
 //! Preset coding parameters (T.87 C.2.4.1.1) and the coding variables
 //! derived from them (T.87 A.2.1).
 
-/// Default context reset threshold `RESET`.
 const DEFAULT_RESET: u16 = 64;
 /// Default thresholds for `MAXVAL = 255`, `NEAR = 0` (T.87 Table C.3).
 const BASIC_T1: i32 = 3;
@@ -75,7 +74,6 @@ fn saturate_u16(value: i32) -> u16 {
     u16::try_from(value.max(0)).unwrap_or(u16::MAX)
 }
 
-/// Why preset coding parameters or `NEAR` are invalid for a scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParameterError {
     MaxValue,
@@ -99,7 +97,6 @@ impl ParameterError {
     }
 }
 
-/// The coding variables of one scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CodingParameters {
     pub(crate) max_value: i32,
@@ -113,13 +110,11 @@ pub(crate) struct CodingParameters {
     pub(crate) qbpp: u32,
     /// `LIMIT`: the longest Golomb code in bits.
     pub(crate) limit: u32,
-    /// Initial value of the `A` context counters.
     pub(crate) a_init: i64,
 }
 
 impl CodingParameters {
-    /// Resolve the parameters of a scan from the LSE values in effect (zero
-    /// fields take defaults), as T.87 C.2.4.1.1 specifies.
+    /// Zero `preset` fields take the defaults (T.87 C.2.4.1.1).
     pub(crate) fn resolve(
         preset: Option<PresetCodingParameters>,
         bit_depth: u8,
@@ -165,7 +160,6 @@ impl CodingParameters {
         })
     }
 
-    /// The parameters with defaults filled in, as reported to callers.
     pub(crate) fn preset(&self) -> PresetCodingParameters {
         PresetCodingParameters {
             max_value: saturate_u16(self.max_value),
@@ -176,7 +170,6 @@ impl CodingParameters {
         }
     }
 
-    /// Clamp a prediction to `[0, MAXVAL]`.
     pub(crate) fn clamp_sample(&self, value: i32) -> i32 {
         value.clamp(0, self.max_value)
     }
@@ -241,7 +234,6 @@ impl CodingParameters {
     }
 }
 
-/// Use `value` if nonzero and within `low..=high`, the default if zero.
 fn pick(value: u16, default: u16, low: i32, high: i32) -> Option<i32> {
     if value == 0 {
         return Some(i32::from(default));
@@ -250,7 +242,6 @@ fn pick(value: u16, default: u16, low: i32, high: i32) -> Option<i32> {
     (low..=high).contains(&value).then_some(value)
 }
 
-/// Smallest `x` with `2^x >= n`.
 const fn ceil_log2(n: i32) -> u32 {
     let mut x = 0;
     while x < 31 && (1_i32 << x) < n {

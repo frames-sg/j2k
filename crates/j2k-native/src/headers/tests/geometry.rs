@@ -9,7 +9,6 @@ use std::vec;
 use crate::headers::segments::{Rect, Siz};
 use crate::headers::View;
 
-/// One direction of a small grid: image, tile start, tile size.
 #[derive(Clone, Debug)]
 struct Line {
     image: Range<u32>,
@@ -18,7 +17,6 @@ struct Line {
 }
 
 impl Line {
-    /// All valid lines with an image that ends at `limit` or before.
     fn all(limit: u32) -> Vec<Self> {
         let mut lines = Vec::new();
         for end in 1..=limit {
@@ -37,7 +35,6 @@ impl Line {
         lines
     }
 
-    /// The image points of each tile, found by walking along the line.
     fn tiles(&self) -> Vec<Vec<u32>> {
         let mut tiles = vec![Vec::new()];
         let mut left_in_tile = self.tile_size;
@@ -70,12 +67,10 @@ fn siz_bytes(x: &Line, y: &Line, separation: [u8; 2]) -> Vec<u8> {
     bytes
 }
 
-/// Checks that `found` holds exactly the points of `expected`.
 fn assert_points(found: Range<u32>, expected: &[u32]) {
     assert_eq!(found.collect::<Vec<_>>(), expected);
 }
 
-/// The numbers of the samples that lie on one of the points.
 fn samples_on(points: &[u32], separation: u8) -> Vec<u32> {
     let on_point = |sample: &u32| points.contains(&(sample * u32::from(separation)));
     (0..100).filter(on_point).collect()

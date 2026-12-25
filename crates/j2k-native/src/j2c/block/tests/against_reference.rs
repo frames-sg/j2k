@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The decoder against the plain one in `support::reference`, on valid,
-//! truncated and arbitrary data.
-
 use super::support::check::{all_passes, compare, cut_segments, Segments, ORIENTATIONS};
 use super::support::data::{content, wavelet_like, Content, CONTENTS};
 use super::support::{reference, Rng};
@@ -118,8 +115,6 @@ fn every_height_and_width_up_to_one_word_and_more() {
     }
 }
 
-/// Stops after every number of passes, both with all segments and with only the
-/// data of the passes that are decoded.
 #[test]
 fn every_pass_count() {
     let mut decoder = BlockDecoder::new();
@@ -198,7 +193,6 @@ fn truncated_segments() {
     }
 }
 
-/// Data that no encoder wrote.
 #[test]
 fn arbitrary_bytes() {
     let mut decoder = BlockDecoder::new();
@@ -220,7 +214,6 @@ fn arbitrary_bytes() {
                 0 => rng.bytes(len),
                 1 => rng.stuffing_heavy_bytes(len),
                 2 => vec![0xFF; len],
-                // Ones of low probability, which make long runs.
                 _ => vec![0; len],
             }
         });
@@ -228,8 +221,7 @@ fn arbitrary_bytes() {
     }
 }
 
-/// Full-size blocks of random data, where every coefficient becomes significant
-/// early and the contexts reach unusual states.
+/// Early significance drives the contexts into unusual states.
 #[test]
 fn arbitrary_bytes_in_large_blocks() {
     let mut decoder = BlockDecoder::new();
@@ -260,7 +252,6 @@ fn arbitrary_bytes_in_large_blocks() {
     }
 }
 
-/// One wrong bit anywhere.
 #[test]
 fn corrupted_data() {
     let mut decoder = BlockDecoder::new();

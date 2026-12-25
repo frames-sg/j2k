@@ -90,7 +90,6 @@ pub(in crate::engine) struct MetalHtChunkPlan<'a> {
     plan: HtGpuJobChunkPlan,
 }
 
-/// A packed chunk with a host payload arena; tests compare kernels on it.
 #[cfg(test)]
 pub(in crate::engine) struct PackedMetalHtChunk {
     pub(in crate::engine) bucket: HtGpuJobPassBucket,
@@ -130,8 +129,6 @@ struct PackedMetalHtChunkOwners {
     source_indices: Vec<usize>,
 }
 
-/// Allocate a chunk's job and source-index arenas (plus, in tests, a host
-/// payload arena of `payload_bytes`).
 fn allocate_packed_metal_ht_chunk(
     payload_bytes: usize,
     job_count: usize,
@@ -230,8 +227,6 @@ pub(in crate::engine) fn plan_metal_ht_chunks<'a>(
 }
 
 impl MetalHtChunkPlan<'_> {
-    /// Pack one chunk's jobs, writing its payload bytes once, directly into a
-    /// new shared Metal buffer instead of through a host arena.
     #[cfg(target_os = "macos")]
     pub(in crate::engine) fn pack_chunk_into_buffer(
         &self,
@@ -377,8 +372,6 @@ impl MetalHtChunkPlan<'_> {
     }
 }
 
-/// Where packed code-block payload bytes go: a host arena, or straight into
-/// the shared Metal buffer the kernels read.
 pub(in crate::engine) trait PackedPayloadSink {
     fn packed_len(&self) -> usize;
     fn append(&mut self, bytes: &[u8]) -> Result<(), Error>;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pure aggregate live-set planning and concurrency reduction.
-
 use core::mem::size_of;
 
 use j2k_core::BatchInfrastructureError;
@@ -20,7 +18,6 @@ pub(super) struct BatchPlan {
     /// Workers that claim jobs as they finish earlier ones, so every one
     /// stays busy while jobs remain.
     pub(super) worker_count: usize,
-    /// Parallelism each worker uses inside one decode.
     pub(super) inner_parallelism: crate::CpuDecodeParallelism,
     pub(super) live_bytes: usize,
     pub(super) metadata_bytes: usize,
@@ -41,8 +38,8 @@ pub(super) fn select_batch_plan(
     )
 }
 
-/// Plan only bounded scheduler metadata. Direct and fallback decode allocations
-/// are admitted against the unchanged aggregate execution cap at runtime.
+/// Direct and fallback decode allocations are admitted at runtime, so this
+/// plan claims only metadata.
 pub(super) fn select_direct_batch_plan(
     job_count: usize,
     desired_workers: usize,

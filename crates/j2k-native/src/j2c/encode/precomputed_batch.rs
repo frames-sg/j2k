@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible preparation for shared Tier-1 precomputed 9/7 batches.
-
 use j2k_types::encode_geometry::code_block_dimension;
 
 use super::precomputed::allocation::ConstructionTracker;

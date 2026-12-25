@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Codec-neutral CUDA Driver API runtime used by J2K CUDA engines and adapters.
+//! CUDA Driver API support for device memory, copies, synchronization,
+//! PTX loading, launch validation, and completion tracking.
 //!
-//! Provides device memory and copies, streams and events, PTX module loading,
-//! launch validation, and resource completion tracking. Codec kernels and stage
-//! dispatch belong to the engine crates, which supply [`CudaKernelSpec`] values;
-//! this crate retains the generic byte-copy kernel.
+//! The runtime includes a byte-copy kernel. Codec engines supply their own
+//! kernels and [`CudaKernelSpec`] values.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(missing_docs)]

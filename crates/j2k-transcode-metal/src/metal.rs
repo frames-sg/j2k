@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal runtime for direct DCT-grid to one-level wavelet projection.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -40,8 +38,6 @@ type ComputeCommandEncoderRef = ProtocolObject<dyn MTLComputeCommandEncoder>;
 type ComputePipelineState = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 
-/// Checked shader-binding vocabulary for support-created retaining command
-/// buffers.
 trait TranscodeComputeEncoderExt {
     fn set_buffer(
         &self,

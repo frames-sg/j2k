@@ -1,51 +1,40 @@
 # Metal JPEG decoder
 
-`j2k-jpeg-metal` decodes every JPEG that the CPU decoder in `j2k-jpeg`
-accepts, and returns the same bytes in a Metal-resident surface. It has two
-routes:
-
-- **Fast-packet kernels** decode baseline 4:2:0, 4:2:2, and 4:4:4 JPEGs
-  entirely on the GPU, entropy decoding included.
-- **Hybrid decode** runs the serial entropy stage on the CPU and everything
-  after it on Metal: IDCT or lossless reconstruction, upsampling, color
-  conversion, and packing. nvJPEG's hybrid backend splits the work the same
-  way.
+`j2k-jpeg-metal` returns the same bytes as `j2k-jpeg` on a Metal surface.
 
 ## Routing
 
-The routing decision is in `src/routing.rs` and `src/compute/batch_plan.rs`.
+See [request routing](../crates/j2k-jpeg-metal/src/routing.rs) and
+[batch planning](../crates/j2k-jpeg-metal/src/compute/batch_plan.rs).
 
-An explicit `BackendRequest::Metal` request takes:
+### Explicit Metal
 
-- the fast-packet kernels for baseline or extended 8-bit 4:2:0 or 4:2:2 more
-  than 4 pixels wide, and 4:4:4, to `Gray8`, `Rgb8`, or `Rgba8`, when the
-  `j2k-jpeg` fast-packet builders produce a packet;
-- hybrid decode for every other request CPU decode accepts, including 16-bit
-  output for 12-bit and lossless JPEG;
-- an error, before any kernel launches, for requests CPU decode rejects,
-  unsupported output formats or backends, and an unavailable Metal runtime.
+`BackendRequest::Metal` rejects unsupported formats, backends, requests the
+CPU rejects, and unavailable hardware before launching a kernel.
 
-`BackendRequest::Auto` is narrower, and stays on the CPU unless a benchmark
-showed Metal winning:
+- **Fast packets** run entirely on the GPU, including entropy decoding.
+  The packet builder must accept the input. Eligible cases are baseline
+  or extended 8-bit JPEGs with 4:4:4 sampling, or 4:2:0 and 4:2:2 wider
+  than four pixels. Outputs are `Gray8`, `Rgb8` and `Rgba8`.
+- **Hybrid** handles all other supported requests, including 16-bit output
+  for 12-bit and lossless JPEG. The CPU decodes entropy once per tile.
+  Metal handles IDCT or lossless reconstruction, upsampling, color
+  conversion, packing and viewport composition.
 
-- Single-image full, region, scaled, and region-scaled requests use the CPU,
-  even when a fast packet exists.
-- Full `Rgb8` batches use Metal when there are at least 16 compatible 4:2:0 or
-  4:2:2 tiles of at least 256x256 without restart markers, distinct inputs
-  included. Dimensions, tables, and checkpoint counts must match across the
-  batch.
-- Smaller, mixed-table, restart-coded, and scaled tile batches use the CPU.
-- JPEGs that need hybrid decode use the CPU, because hybrid decode runs at
-  about CPU speed (below).
-- Sparse viewports use the CPU for scheduled surface output. Contiguous
-  restart-coded fast-packet viewports may use Metal. Reusable resident
-  viewport outputs may use direct contiguous decode or resident composition.
+### Automatic selection
 
-With an explicit Metal request, a viewport of JPEGs that need hybrid decode
-entropy-decodes each tile once and composes them all through hybrid decode.
+`BackendRequest::Auto` keeps single images, scaled tile batches and hybrid
+workloads on the CPU. Hybrid performance is close to CPU speed.
 
-Don't widen `Auto` for a workload class unless the matching
-[benchmark group](#benchmarks) shows a repeatable win for it.
+- Full `Rgb8` batches use Metal for at least 16 compatible 4:2:0 or 4:2:2
+  tiles of at least 256 × 256 without restart markers. Distinct inputs
+  qualify if dimensions, tables and checkpoint counts match.
+- Sparse scheduled viewports use CPU surfaces. Contiguous restart-coded
+  fast packets can use Metal. Reusable resident output supports direct
+  contiguous decode or resident composition.
+
+Expand `Auto` only after a repeatable win in the corresponding
+[benchmark group](#benchmarks).
 
 ## Fast-packet batches
 
@@ -145,11 +134,10 @@ fast batch kernels decline.
   precision) and `jpeg_lossless_pack16` point-sample for scaled output,
   replicate subsampled components by their sampling ratios as libjpeg-turbo
   does, and convert YCbCr at the frame precision.
-- **Errors.** Malformed streams fail in the same CPU entropy code that CPU
-  decode uses. When lossless reconstruction reports an error or an
-  out-of-range sample, the CPU decoder's own error is returned. So explicit
-  Metal never succeeds where CPU decode fails, and never fails with a
-  different error.
+- **Errors.** The CPU entropy decoder reports malformed streams. On lossless
+  reconstruction errors or out-of-range samples, Metal returns the CPU
+  decoder's error. Device, capability and allocation failures can still
+  prevent Metal from decoding an image the CPU accepts.
 - **Composition.** Viewports and mixed RGB8 tile batches without fast packets
   pack several source rectangles into one zero-filled pooled output. Reusable
   batch buffers and RGBA textures decode each tile through hybrid decode, then
@@ -255,3 +243,8 @@ To compare kernel changes against a saved copy of the shaders in one process,
 set `J2K_JPEG_HARNESS_BASELINE_SHADERS` and run the ignored
 `decode_kernel_stage_profile` test (see
 [Environment variables](environment-variables.md#benchmark-harnesses)).
+
+```bash
+J2K_REQUIRE_METAL_RUNTIME=1 cargo test --profile gpu-quick -p j2k-jpeg-metal --lib \
+    -- decode_kernel_harness --include-ignored --nocapture --test-threads=1
+```

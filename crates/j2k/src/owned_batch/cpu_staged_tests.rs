@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The staged route, which groups no longer take by default (see
-//! `cpu_execute::STAGES_ENTROPY_ACROSS_IMAGES`): its retained arena, its
-//! cross-image dispatch and its pass buckets still decode what each image
-//! decodes on its own.
-
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -49,9 +44,6 @@ fn htj2k_gray8(width: u32, height: u32, num_layers: u8, reversible: bool) -> Arc
     Arc::from(encoded)
 }
 
-/// Repeated decodes of one staged group share one retained compressed arena,
-/// dispatch every flattened code-block as scheduler work in one window per
-/// decode, and allocate one dense output per group.
 #[test]
 fn staged_group_uses_one_flattened_arena_and_one_direct_output_allocation() {
     let options = one_worker(BatchLayout::Nchw);
@@ -109,9 +101,6 @@ fn staged_group_uses_one_flattened_arena_and_one_direct_output_allocation() {
     );
 }
 
-/// Cleanup-only, `SigProp` and `MagRef` code-blocks, generated and from
-/// `OpenHTJ2K`, decode on the staged route's pass buckets to the samples each
-/// image decodes to on its own.
 #[test]
 fn staged_pass_buckets_decode_what_each_image_decodes_alone() {
     let options = one_worker(BatchLayout::Nhwc);

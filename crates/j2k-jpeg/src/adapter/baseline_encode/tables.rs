@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sampling, quality scaling, quantization, and Huffman table planning.
-
 use super::types::{JpegBaselineEncodeTables, JpegBaselineSampling};
 use super::validation::validate_jpeg_baseline_restart_interval;
 use crate::encoder::{JpegEncodeError, JpegEncodeOptions, JpegSubsampling};
@@ -32,7 +30,6 @@ pub fn baseline_encode_tables(
     })
 }
 
-/// Return JPEG component sampling factors for a public subsampling mode.
 pub(super) fn jpeg_baseline_sampling_for(subsampling: JpegSubsampling) -> JpegBaselineSampling {
     match subsampling {
         JpegSubsampling::Gray => JpegBaselineSampling {

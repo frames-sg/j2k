@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared Metal batch result and metadata contracts.
-
 #[cfg(target_os = "macos")]
 use super::ResidentMetalImage;
 use super::{

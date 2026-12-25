@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact nested-vector capacity accounting for shared fast packets.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 

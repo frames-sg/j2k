@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Memory available to this process, used to size aggregate batch admission.
-
 use std::sync::OnceLock;
 
 /// Physical memory, lowered by the Linux cgroup memory limit of this process
@@ -43,8 +41,6 @@ const fn cgroup_memory_limit_bytes() -> Option<u64> {
     None
 }
 
-/// Smallest limit set on the cgroup at `path` or any of its ancestors.
-///
 /// Inside a cgroup namespace the process sees its own cgroup as `/`, so the
 /// root file holds the container limit.
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CPU homogeneous-group execution and final materialization.
-
 use super::cpu_materialize::{
     decode_image_16, decode_image_u8, decode_planned_u8, ensure_batch_output_within_cap,
     try_zeroed_vec,
@@ -115,10 +113,6 @@ pub(super) fn decode_cpu_group(
         .images
         .iter()
         .any(|image| image.cpu_execution().streams());
-    // Payloads are flattened only for the staged route, and only within the
-    // flattening and staged-window caps (see `classic_staging_fits`): a
-    // classic group beyond them decodes its plans one image at a time
-    // instead of failing.
     #[cfg(test)]
     let staged = STAGE_ENTROPY_FOR_TEST.with(core::cell::Cell::get)
         && !streams_rows
@@ -305,13 +299,9 @@ pub(super) fn image_policy(
     )
 }
 
-/// Whether the images of a group of `job_count` that decode on a stream pool
-/// of `pool_threads` share it (see `DecoderContext::set_shared_pool`): the
-/// batch plans at least as many workers at once as the pool has threads, so
-/// each thread starts with an image of its own and an idle one takes the
-/// bands of other images still in flight. The images that finish last keep
-/// those rings with fewer images beside them. With fewer workers planned
-/// than threads, each image holds the rings of a decode alone on the pool.
+/// With at least one worker per pool thread, idle workers can take bands from
+/// the last images in flight. With fewer workers, budget each image for the
+/// rings it would hold alone on the pool.
 pub(super) fn shares_stream_pool(
     job_count: usize,
     tile_options: TileBatchOptions,
@@ -320,28 +310,18 @@ pub(super) fn shares_stream_pool(
     Ok(retained_worker_count(job_count, tile_options)? >= pool_threads)
 }
 
-/// The encoded bytes up to which an image of a group that shares its stream
-/// pool holds the shared rings, from the encoded lengths of the group's
-/// images: one and a half times their mean. Tier-1 work follows the coded
-/// bytes, so a larger image is the likeliest to decode last with few other
-/// images beside it, and keeps the rings of a decode alone on the pool.
+/// Tier-1 work follows coded bytes, so an image above one and a half times the
+/// mean encoded length is likely to decode last with few others beside it and
+/// keeps the rings of a decode alone on the pool.
 pub(super) fn shared_ring_bytes(lengths: impl ExactSizeIterator<Item = usize>) -> usize {
     let count = lengths.len().max(1);
     let mean = lengths.fold(0_usize, usize::saturating_add) / count;
     mean.saturating_add(mean / 2)
 }
 
-/// The threads a group's streamed images decode on when the caller set the
-/// worker count, created on first use and kept by the session.
-///
-/// A streamed image hands its Tier-1 bands to the rayon pool it decodes in.
-/// An explicit worker count used to keep each image serial on its worker
-/// thread instead, so `M` images on `N` workers kept
-/// `ceil(M / ceil(M / N))` threads busy (8 images on 6 workers: 4) and the
-/// last images alone at the end. In a pool of exactly `N` threads idle
-/// threads take bands of the images still in flight, so the group keeps all
-/// `N` busy and never runs more: the worker threads only wait for their
-/// images, and the images in flight stay one per worker.
+/// A shared pool lets idle threads decode Tier-1 bands of unfinished images. Its
+/// size caps parallelism at the requested worker count even when the last batch
+/// has fewer images than workers.
 #[derive(Default)]
 pub(super) struct CpuStreamPool {
     /// The pool and the process that built it.
@@ -372,7 +352,6 @@ impl CpuStreamPool {
         Ok(&self.pool.insert((pid, pool)).1)
     }
 
-    /// Threads of the pool, once a group has used it.
     #[cfg(test)]
     pub(super) fn threads(&self) -> Option<usize> {
         self.pool

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parameters that must be refused.
-
 use crate::tiles::tests::common::Parameters;
 use crate::tiles::{
     CellSize, CodeBlockGrid, Component, ComponentParameters, GeometryError, Rect, Span, Tile,
@@ -88,7 +86,6 @@ fn rectangles_and_tiles() {
     assert_eq!(error(area, &many, 1), Some(TileError::TooManyComponents));
 }
 
-/// A precinct and a sub-band that are not of the same resolution level.
 #[test]
 fn precinct_outside_the_sub_band() {
     let size = CellSize::new(2, 2).unwrap();
@@ -97,7 +94,6 @@ fn precinct_outside_the_sub_band() {
         let precinct = Rect::new(precinct.0, 0, precinct.1, 8).unwrap();
         let across = CodeBlockGrid::new(band, precinct, size)?;
 
-        // The same downwards.
         let turn = |rect: Rect| Rect {
             x: rect.y,
             y: rect.x,
@@ -111,7 +107,6 @@ fn precinct_outside_the_sub_band() {
     };
     let outside = Err(GeometryError::PrecinctOutsideSubBand);
     assert_eq!(grid((5, 15), (0, 8)), Ok((1, 2)));
-    // They touch.
     assert_eq!(grid((8, 15), (0, 8)), Ok((0, 2)));
     // Apart, but not more than up to the next code-block boundary.
     assert_eq!(grid((7, 15), (0, 5)), Ok((0, 2)));

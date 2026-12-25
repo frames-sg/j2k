@@ -4,7 +4,6 @@ use super::{
     types::CudaJ2kIdwtMultiKernelJob, CudaJ2kIdwtBatchKernelMode, CudaJ2kIdwtBatchStageProfile,
     CudaJ2kIdwtBatchTraceRow,
 };
-/// Largest batch dimension the cooperative 5/3 and 9/7 IDWT kernels accept.
 pub(crate) const MAX_COOPERATIVE_IDWT_DIMENSION: u32 = 512;
 
 pub(crate) fn idwt_batch_kernel_mode(

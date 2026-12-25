@@ -15,9 +15,6 @@ use super::fixtures::{
 use super::oracles::{decoded_samples_for_source, native_request_oracle};
 use super::payload_plan::native_prepared_classic_plan;
 
-/// A group of prepared images decodes each image on its own, into one dense
-/// output allocation per decode; no entropy work is staged across images
-/// (the `flattened_*` stats read 0).
 #[test]
 fn cpu_group_decodes_each_image_alone_into_one_direct_output_allocation() {
     let options = {
@@ -341,7 +338,6 @@ fn cpu_session_retained_workspace_stabilizes_during_thousand_batch_soak() {
     );
 }
 
-/// Distinct 32x32 RGB HTJ2K tiles with two decomposition levels.
 fn htj2k_rgb8_tiles(count: u8) -> Vec<Vec<u8>> {
     (0..count)
         .map(|tile| {
@@ -368,7 +364,6 @@ fn htj2k_rgb8_tiles(count: u8) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Zeroed 32x32 RGB8 output buffers, one per tile.
 fn rgb8_outputs(count: usize) -> Vec<Vec<u8>> {
     (0..count)
         .map(|_| std::iter::repeat_n(0_u8, 32 * 32 * 3).collect())
@@ -416,10 +411,8 @@ fn cpu_session_decodes_tiles_into_caller_buffers_and_reuses_workspaces_across_ca
         assert_eq!(outputs, expected, "session call {call}");
     }
 
-    // Every decode after a retained worker's first reuses that worker's
-    // owners, across both calls. Workers take tiles as they finish earlier
-    // ones, so one of the two may decode none: at most one first use per
-    // worker, never one per call.
+    // One worker may take all the tiles. Count at most one first use per
+    // worker across both calls.
     let stats = session.workspace_stats();
     assert_eq!(stats.decode_calls(), 8);
     for (owners, reuses) in [

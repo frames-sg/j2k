@@ -12,7 +12,6 @@ use crate::tiles::Rect;
 
 const SHIFTS: [i16; 3] = [128, 128, 128];
 
-/// The coefficients of each band of a level: `fill(band, index)`.
 fn bands(rect: Rect, fill: impl Fn(usize, usize) -> f32) -> [Vec<f32>; 4] {
     let rects = packed_band_rects(rect);
     core::array::from_fn(|band| {
@@ -50,8 +49,6 @@ fn reference(rect: Rect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> V
     output
 }
 
-/// The narrow pack's output at every SIMD level, which must agree, or
-/// `None` where it declines the level.
 fn narrow(rect: Rect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Option<Vec<u8>> {
     let levels = components.each_ref().map(|bands| {
         Level2d::new(
@@ -77,7 +74,6 @@ fn narrow(rect: Rect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Opti
     native
 }
 
-/// Deterministic coefficients within `limit` in magnitude.
 fn noise(seed: u32, limit: i16) -> impl Fn(usize, usize) -> f32 {
     move |band, index| {
         let mut state = seed ^ (u32::try_from(band * 1_000_003 + index).expect("index") << 1) | 1;
@@ -153,8 +149,6 @@ fn narrow_last_level_matches_the_f32_level_rct_and_pack() {
     }
 }
 
-/// A coefficient past the limit in any band, or a level the path doesn't
-/// take, leaves the level to the `f32` path.
 #[test]
 fn narrow_last_level_declines_large_coefficients_and_other_levels() {
     let rect = Rect::with_size(0, 0, 96, 75);
@@ -174,7 +168,6 @@ fn narrow_last_level_declines_large_coefficients_and_other_levels() {
     let mut components = [0, 1, 2].map(|component| bands(rect, noise(5 + component, 100)));
     components[1][3][0] = 1.0e9;
     assert_eq!(narrow(rect, &components, SHIFTS), None);
-    // Odd origins and large level shifts.
     let components = [0, 1, 2].map(|component| bands(rect, noise(5 + component, 100)));
     for odd in [Rect::with_size(1, 0, 96, 75), Rect::with_size(0, 1, 96, 75)] {
         let components = [0, 1, 2].map(|component| bands(odd, noise(5 + component, 100)));
@@ -184,10 +177,7 @@ fn narrow_last_level_declines_large_coefficients_and_other_levels() {
     assert_eq!(narrow(rect, &components, [0, shift, 0]), None);
 }
 
-/// With every band within the limit, the largest operand sum and result of
-/// one level of the inverse 5/3 transform (bounded as in
-/// `reversible_range`), and of the inverse RCT and level shift after it,
-/// fit `i16`.
+/// Bounds follow `reversible_range`.
 #[test]
 fn narrow_limit_keeps_every_value_in_i16() {
     let limit = u64::from(INPUT_LIMIT.unsigned_abs());

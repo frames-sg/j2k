@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Clone-shared lazy CUDA context and output-pool ownership.
-
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex, TryLockError,

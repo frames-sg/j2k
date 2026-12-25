@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned, selected coefficient output before inverse DWT and color conversion.
-
 use alloc::vec::Vec;
 
 use super::build::{self, SubBandKind};
@@ -46,8 +44,7 @@ pub(crate) fn extract<'a>(
     context: &mut DecoderContext<'a>,
     selection: &WaveletSelection,
 ) -> Result<WaveletImage> {
-    // Pixel scratch is not part of a coefficient-only decode's budget. Retire
-    // it on entry and retire partial wavelet scratch on both success and error.
+    // Pixel scratch is not part of a coefficient-only decode's budget.
     context.release_reusable_allocations();
     let result = extract_inner(data, main_header, retained_image_bytes, context, selection);
     context.release_reusable_allocations();

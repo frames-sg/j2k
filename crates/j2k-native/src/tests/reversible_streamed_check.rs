@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible streams whose headers allow transform values `f32` can't hold
-//! decode to the integer transforms' samples on every row-streamed route:
-//! the line route over whole-window Tier-1, banded Tier-1 serially and on
-//! the pool into planes, and rows streamed to a sink from serial or pool
-//! bands, as component rows and as packed RGB8.
-//!
-//! The streams are those of `reversible_data_check`. A level of the
-//! streamed IDWT bounds what it has read before each row, and switches to
-//! integers, with every finer level, once that bound passes the `f32`
-//! range. Noise in the bottom half of an otherwise flat image makes the
-//! levels switch partway down, after they have streamed rows in `f32`.
+//! Noise starts halfway down a flat image to force a switch from `f32` to
+//! integers after rows have already reached the sink. Compare with the same
+//! integer reference as `reversible_data_check`.
 
 use alloc::vec::Vec;
 
@@ -81,12 +73,9 @@ impl ComponentRowSink for Rows {
     }
 }
 
-/// A streamed route: how the decode is set up, and whether it hands its
-/// rows to a sink.
 struct Route {
     label: &'static str,
     parallelism: CpuDecodeParallelism,
-    /// The pool the decode runs on, for the bands on the pool.
     threads: Option<usize>,
     whole_window_tier1: bool,
     rows: bool,
@@ -130,7 +119,6 @@ const ROUTES: [Route; 5] = [
     },
 ];
 
-/// What a route decodes from a region, and what it counts.
 struct Streamed {
     /// Native samples from planes, or the sink's RGB8 pixels.
     native: Vec<u8>,
@@ -288,8 +276,6 @@ struct Switches {
     lanes: usize,
 }
 
-/// Every streamed route decodes `bytes` as the integer path does, over the
-/// whole image and a region inside it, and each takes the route it names.
 fn assert_streams_match_integer_decode(bytes: &[u8], label: &str) -> Switches {
     assert_regions_match_integer_decode(bytes, label, &[(17, 9, 40, 33)], true)
 }
@@ -337,8 +323,6 @@ fn assert_regions_match_integer_decode(
     switches
 }
 
-/// The RCT of the samples kept as integers runs in integers too, on the
-/// planes and on rows streamed to a sink, and matches the integer path.
 fn assert_wide_samples_match_integer_decode(bytes: &[u8], label: &str) -> Switches {
     // The data check keeps the wide samples, which the lanes skip.
     let switches = with_integer_lanes(false, || {
@@ -353,8 +337,8 @@ fn assert_wide_samples_match_integer_decode(bytes: &[u8], label: &str) -> Switch
 
 #[test]
 fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_path() {
-    // Each decode runs with the `i32` lanes off and on; the switches
-    // are the data check's, which the lanes skip where they run.
+    // The `i32` lanes bypass the data check, so switch counts cover only the
+    // remaining work.
     for lanes in [false, true] {
         with_integer_lanes(lanes, || {
             let everywhere = |_, _| true;
@@ -407,7 +391,6 @@ fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_pat
                         }
                     }
                 }
-                // One component switches to integers, the others stay on `f32`.
                 for mct in [false, true] {
                     let source =
                         codestream((WIDTH, HEIGHT), 3, mct, high_throughput, None, everywhere);
@@ -430,8 +413,6 @@ fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_pat
 /// row they made.
 #[test]
 fn streamed_levels_switch_to_integers_partway_down_the_image() {
-    // Each decode runs with the `i32` lanes off and on; the switches
-    // are the data check's, which the lanes skip where they run.
     for lanes in [false, true] {
         with_integer_lanes(lanes, || {
             for high_throughput in [false, true] {
@@ -491,8 +472,6 @@ fn streamed_tiles_switch_on_their_own_data() {
     }
 }
 
-/// 8-bit RGB streams packed straight into a sink's RGB8 region, the inverse
-/// RCT fused into the pack, serially and with the tiles on workers.
 #[test]
 fn streamed_rgb8_rows_past_the_f32_range_pack_like_the_integer_path() {
     for high_throughput in [false, true] {

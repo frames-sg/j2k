@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact transactional formatting for retained profile summaries.
-
 use alloc::string::String;
 use alloc::vec::Vec;
 

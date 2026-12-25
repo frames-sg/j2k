@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tier-1 coding-mode and packet-owner layout planning.
-
 use super::super::allocation::checked_add_bytes;
 use super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::{

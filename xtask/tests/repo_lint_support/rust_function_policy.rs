@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Syntax-aware call-order checks for the few ordering policies that survive triage.
-
 use syn::{
     visit::{self, Visit},
     Block, ExprCall, ExprMacro, ExprMethodCall, ExprTry, ImplItem, Item,

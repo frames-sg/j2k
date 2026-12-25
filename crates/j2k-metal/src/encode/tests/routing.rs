@@ -72,8 +72,6 @@ fn auto_lossy_host_output_thresholds_match_verified_external_cells() {
         false
     )));
 
-    // Lossy RGB8 encode measured slower on Metal at every size up to
-    // 2048x2048, so no size dispatches under Auto.
     for pixels in [640 * 480, 2048 * 2048, 2592 * 1944, 8192 * 8192] {
         assert!(
             !auto_host_output_should_dispatch(context(pixels, 3, false, 8, false)),
@@ -163,8 +161,6 @@ fn auto_host_output_declines_every_stage_without_a_measured_cell() {
     auto.begin_encode(context(2592 * 1944, true))
         .expect("begin lossless encode");
     assert!(auto.declines_every_stage());
-    // No lossy RGB8 size measured faster on Metal, so lossy encodes decline
-    // every stage too.
     auto.begin_encode(context(2592 * 1944, false))
         .expect("begin lossy encode");
     assert!(auto.declines_every_stage());
@@ -174,7 +170,6 @@ fn auto_host_output_declines_every_stage_without_a_measured_cell() {
         .expect("begin explicit encode");
     assert!(!explicit.declines_every_stage());
 
-    // The CPU encodes Auto then takes its fused paths with unchanged bytes.
     let (width, height) = (96u32, 80u32);
     let pixels: Vec<u8> = (0..width * height * 3)
         .map(|i| u8::try_from((i * 37 + i / 7) & 0xff).expect("masked pixel fits u8"))
@@ -656,7 +651,6 @@ fn auto_resident_host_output_policy_requires_batched_work() {
             1024,
         )
     );
-    // RGB8 1024x1024 measured no faster on Metal; 2048x2048 qualifies.
     assert!(
         !super::super::should_try_auto_resident_lossless_host_format(
             PixelFormat::Rgb8,

@@ -82,7 +82,6 @@ fn published_crate_dirs(root: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Says why `copy` is not a usable copy of `original`, or `None` if it is.
 fn license_copy_problem(original: &Path, copy: &Path) -> Option<String> {
     let metadata = match fs::symlink_metadata(copy) {
         Ok(metadata) => metadata,

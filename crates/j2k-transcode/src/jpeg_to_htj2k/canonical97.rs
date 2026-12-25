@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Default-precision (canonical binary32) 9/7 coefficient production.
-//!
-//! The first decomposition level comes from an accelerator or from the CPU
-//! canonical transform; later levels, quantization, and code-block layout are
-//! always computed here, so every backend hands the native encoder identical
-//! quantized coefficients.
+//! Only the first binary32 9/7 level may run on an accelerator. Computing
+//! later levels here keeps coefficients identical across backends. If the
+//! prequantized route declines the options, the native encoder quantizes the
+//! bands.
 
 use j2k_codec_math::transcode97::{quantize97, quantize97_inv_delta};
 
@@ -30,7 +28,7 @@ use crate::{
     PrequantizedHtj2k97Component, PrequantizedHtj2k97Resolution, PrequantizedHtj2k97Subband,
 };
 
-/// Canonical binary32 wavelet of one component; `levels[0]` is the finest.
+/// `levels[0]` is the finest.
 pub(super) struct ComponentWavelet97F32 {
     pub(super) final_ll: Vec<f32>,
     pub(super) final_ll_width: usize,
@@ -69,8 +67,7 @@ pub(super) fn canonical_encode_component(
     }))
 }
 
-/// Canonical coefficients rounded to integers in validation order: final LL,
-/// then HL, LH and HH from the deepest level to the finest.
+/// Validation order is final LL, then HL, LH and HH from deepest to finest.
 pub(super) fn rounded_wavelet97_f32_i32(
     wavelet: &ComponentWavelet97F32,
 ) -> Result<Vec<i32>, JpegToHtj2kError> {
@@ -192,7 +189,6 @@ pub(super) fn canonical_bands_from_accelerator(
     })
 }
 
-/// Canonical later decomposition levels over the previous LL band.
 pub(super) fn decompose_97_f32_from_first_level(
     first_level: Dwt97TwoDimensional<f32>,
     decomposition_levels: usize,

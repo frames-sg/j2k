@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA packet headers and tag trees must reproduce the CPU encoder's bytes on
-//! tiles with several precincts per resolution and several code blocks per
-//! precinct, and on tiles whose code-block grids exceed the CUDA packetizer.
-
 #[cfg(feature = "cuda-runtime")]
 use super::{
     encode_with_cuda_test_accelerator, CudaEncodeStageAccelerator, CudaTestEncodeRequest,

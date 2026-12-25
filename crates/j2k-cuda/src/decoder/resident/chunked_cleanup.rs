@@ -47,7 +47,6 @@ impl ChunkedHtj2kCleanup {
             .map_or(0, CudaQueuedHtj2kCleanupGroup::status_count)
     }
 
-    /// Number of bounded compressed/descriptor arenas submitted for this group.
     #[cfg(test)]
     pub(in crate::decoder) fn chunk_count(&self) -> usize {
         self.chunk_count

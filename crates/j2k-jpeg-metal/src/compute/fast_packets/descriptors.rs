@@ -26,17 +26,13 @@ impl ScaledChroma {
     }
 }
 
-/// Chroma geometry for the subsampled families that share the
-/// `JpegFast420Params` kernel ABI (4:2:0 halves chroma rows, 4:2:2 keeps
-/// them; both halve chroma columns).
+/// Packet families share the `JpegFast420Params` ABI. Chroma is half-size on
+/// both axes for 4:2:0, half-width for 4:2:2 and full-size for 4:4:4.
 pub(in crate::compute) trait FastSubsampledPacket {
-    /// Family name used in backend diagnostics.
     const FAMILY_NAME: &'static str;
-    /// Luma MCU width in pixels.
     const MCU_WIDTH: u32;
     /// Luma MCU height in pixels (4:2:0 MCUs are 16 rows, 4:2:2 are 8).
     const MCU_HEIGHT: u32;
-    /// Whether the full-RGB batch path may group restart-interval packets.
     const FULL_RGB_BATCH_SUPPORTS_RESTART: bool;
     /// Whether region windows need a neighbouring pixel on each side for
     /// chroma smoothing (the subsampled families).
@@ -284,8 +280,8 @@ fn subsampled_chroma_mode(image_chroma_width: u32, smoothing_scale: bool) -> u32
     }
 }
 
-/// Scratch-pool cache keys for one batch driver's buffers; keys stay
-/// per-family so pooled buffers are never shared across kernel families.
+/// Keys are per family so pooled buffers are never shared across kernel
+/// families.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) struct FastScratchKeys {
     pub(in crate::compute) y: &'static str,
@@ -298,8 +294,7 @@ pub(in crate::compute) struct FastScratchKeys {
     pub(in crate::compute) status: &'static str,
 }
 
-/// Per-family vertical chroma-repair scratch layout for the direct-to-texture
-/// full-frame path (4:2:0 only; 4:2:2 has no vertical MCU chroma boundary).
+/// Only 4:2:0 needs this, since 4:2:2 has no vertical MCU chroma boundary.
 #[cfg(all(target_os = "macos", test))]
 pub(in crate::compute) struct FastVerticalRepairSpec {
     pub(in crate::compute) meta_words: usize,
@@ -308,17 +303,12 @@ pub(in crate::compute) struct FastVerticalRepairSpec {
     pub(in crate::compute) samples_key: &'static str,
 }
 
-/// Metal-side hooks for the subsampled families: per-family pipelines,
-/// scratch keys, and batched-packet extraction.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     const REGION_SCALED_KEYS: FastScratchKeys;
     const REGION_SCALED_TEXTURE_KEYS: FastScratchKeys;
-    /// Scratch keys for the full-frame RGB batch driver.
     const FULL_BATCH_KEYS: FastScratchKeys;
-    /// Scratch keys for the full-frame RGBA texture batch driver.
     const TEXTURE_KEYS: FastScratchKeys;
-    /// Profile tag for the full-RGB batch timing rows.
     const FULL_RGB_BATCH_TIMING_TAG: &'static str;
     #[cfg(test)]
     const TEXTURE_BOUNDARY_META_WORDS: usize;
@@ -364,40 +354,31 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     fn rgba_texture_batch_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
     #[cfg(test)]
     fn rgba_texture_boundary_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
-    /// Whether the full-RGB batch driver should record per-stage timing rows.
     fn full_rgb_batch_timing_enabled() -> bool;
-    /// Per-MCU dispatch width for the texture repair passes (4:2:0 only;
-    /// 4:2:2 repairs per entropy segment instead).
+    /// Only 4:2:0 repairs per MCU. 4:2:2 repairs per entropy segment.
     fn texture_mcu_dispatch_threads(total_mcus: usize) -> Result<Option<u32>, Error>;
-    /// Repair record count for the direct-to-texture boundary scratch.
     #[cfg(test)]
     fn texture_repair_record_count(
         tile_count: usize,
         total_mcus: usize,
         total_decode_threads: u32,
     ) -> Result<usize, Error>;
-    /// Thread count for the horizontal boundary repair pass, or `None` when
-    /// the pass is not needed for this batch shape.
     #[cfg(test)]
     fn horizontal_repair_threads(
         first: &Self,
         segment_count_u32: u32,
         mcu_threads: Option<u32>,
     ) -> Option<u32>;
-    /// Encode any family-specific repair passes beyond the shared horizontal
-    /// pass (4:2:0 adds vertical and corner passes).
     #[cfg(test)]
     fn encode_extra_texture_repair_passes(
         runtime: &MetalRuntime,
         ctx: &FastTextureRepairCtx<'_>,
     ) -> Result<(), Error>;
-    /// Pipelines for the split coeff/IDCT debug decode mode, when supported.
     #[cfg(test)]
     fn split_coeff_idct_pipelines(
         runtime: &MetalRuntime,
     ) -> Option<(&ComputePipelineState, &ComputePipelineState)>;
-    /// Scratch keys (coeff blocks, DC-only flags) for the split decode mode
-    /// in the texture driver.
+    /// `(coefficient blocks, DC-only flags)`
     #[cfg(test)]
     const SPLIT_TEXTURE_SCRATCH_KEYS: (&'static str, &'static str);
 }
@@ -416,7 +397,6 @@ pub(in crate::compute) trait FastRegionScaledMetal:
     fn pack_windowed_rgb_batch_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
 }
 
-/// Shared context handed to the family-specific texture repair hooks.
 #[cfg(all(target_os = "macos", test))]
 pub(in crate::compute) struct FastTextureRepairCtx<'a> {
     pub(in crate::compute) command_buffer: &'a CommandBufferRef,

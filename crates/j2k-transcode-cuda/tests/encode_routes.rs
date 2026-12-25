@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit CUDA accepts and rejects encode options as the CPU does, picks a
-//! native encoder route that takes them, and rejects what no route takes
-//! before any CUDA work.
-//!
-//! The tests need the `cuda-runtime` feature and a CUDA device; set
-//! `J2K_REQUIRE_CUDA_RUNTIME=1` to fail instead of skipping without one.
+//! Set `J2K_REQUIRE_CUDA_RUNTIME=1` to fail if no device is available.
 
 #![cfg(feature = "cuda-runtime")]
 
@@ -18,7 +13,6 @@ use j2k_transcode::{
 use j2k_transcode_cuda::CudaDctToWaveletStageAccelerator;
 use j2k_transcode_test_support::transcode97_matrix::lossy_97_scale_needing_bitplanes;
 
-/// An edit of the transcode options that a test case applies.
 type OptionsEdit = fn(&mut JpegToHtj2kOptions);
 
 /// An encode accelerator with the trait defaults: a batch of float bands is
@@ -90,7 +84,6 @@ fn assert_cuda_matches_cpu(jpeg: &[u8], options: &JpegToHtj2kOptions, context: &
     resident_ht_dispatches
 }
 
-/// Every explicit CUDA path fails as the CPU does, before any CUDA work.
 fn assert_cuda_rejects_like_cpu(jpeg: &[u8], options: &JpegToHtj2kOptions, context: &str) {
     let expected = cpu(jpeg, options).expect_err(context);
     for (route, mut accelerator) in accelerators() {
@@ -128,10 +121,7 @@ fn assert_cuda_rejects_like_cpu(jpeg: &[u8], options: &JpegToHtj2kOptions, conte
     }
 }
 
-/// Report input (b): with resident HT encode, packet markers or a tile-part
-/// limit used to select the compact payload route, which the native encoder
-/// refuses for them. The owned preencoded route takes them, still encoding
-/// on the device.
+// Packet markers and tile-part limits require owned preencoded blocks.
 #[test]
 fn explicit_cuda_resident_writes_packet_markers_when_required() {
     if !cuda_runtime_gate(module_path!()) {
@@ -158,8 +148,6 @@ fn explicit_cuda_resident_writes_packet_markers_when_required() {
     }
 }
 
-/// Report input (a) on CUDA: the JPEG's own sampling, requested explicitly,
-/// used to make the CUDA code-block routes fail.
 #[test]
 fn explicit_cuda_accepts_requested_sampling_equal_to_the_jpeg_when_required() {
     if !cuda_runtime_gate(module_path!()) {
@@ -179,8 +167,6 @@ fn explicit_cuda_accepts_requested_sampling_equal_to_the_jpeg_when_required() {
     }
 }
 
-/// Report input (c) on CUDA: a whole-image tile or one byte target used to
-/// fail in a batch whose encode accelerator shares Tier-1 across tiles.
 #[test]
 fn explicit_cuda_batch_encodes_a_whole_image_tile_and_a_byte_target_when_required() {
     if !cuda_runtime_gate(module_path!()) {
@@ -195,11 +181,8 @@ fn explicit_cuda_batch_encodes_a_whole_image_tile_and_a_byte_target_when_require
     assert_cuda_matches_cpu(JPEG_GRAYSCALE_8X8, &target, "byte target");
 }
 
-/// Finding 2 on CUDA: 31 coded bitplanes, which the native encoder takes,
-/// used to be refused by the shared validator. The resident HT kernel takes
-/// at most 30, so at 31 CUDA quantizes on the device and the CPU HT-encodes;
-/// at 30 the device still HT-encodes. Options the encoder refuses fail before
-/// any CUDA work.
+// The resident HT kernel supports 30 bitplanes. At 31 the device still
+// quantizes, but the CPU must HT-encode the blocks.
 #[test]
 fn explicit_cuda_bitplane_limits_match_the_cpu_when_required() {
     if !cuda_runtime_gate(module_path!()) {

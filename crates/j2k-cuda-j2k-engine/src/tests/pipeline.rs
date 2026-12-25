@@ -28,7 +28,6 @@ fn j2k_inverse_dwt_mixed_column_tails_match_single_when_runtime_required() {
         (513, 17, 1, 0),
         (129, 769, 1, 1),
     ];
-    // Exercise both the whole-line and wide tiled horizontal routes.
     for shapes in [
         &shapes[..shapes.len() - 2],
         &shapes[..shapes.len() - 1],
@@ -92,7 +91,6 @@ struct MixedTailCase {
     expected: Vec<f32>,
 }
 
-/// Uploads one tail-shape case and reads its single-job IDWT result as the oracle.
 fn mixed_tail_case(
     context: &CudaContext,
     engine: &crate::J2kCudaEngine<'_>,
@@ -906,7 +904,6 @@ fn j2k_inverse_dwt_batch_2592_wide_matches_single_for_both_transforms_when_runti
         .upload(super::super::f32_slice_as_bytes(&hh_values))
         .expect("upload wide HH");
     for irreversible97 in [0, 1] {
-        // The output starts at (1, 1): low bands start at 1, high bands at 0.
         let band_rect = |x0, y0| CudaJ2kRect {
             x0,
             y0,

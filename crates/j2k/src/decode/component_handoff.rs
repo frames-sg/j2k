@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-bounded handoff from native decoded component owners.
-
 use crate::{backend::ColorSpace, J2kError};
 use alloc::vec::Vec;
 use core::mem::size_of;

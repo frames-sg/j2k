@@ -293,8 +293,8 @@ fn prepared_classic_rgb_matches_cpu_for_native_types_requests_and_layouts() {
     }
 }
 
-/// Six by six pixels in five by five tiles: the edge tiles are one pixel
-/// wide or high, so several of their resolution levels are empty.
+/// The edge tiles are one pixel wide or high, so several of their resolution
+/// levels are empty.
 const EMPTY_COARSE_LEVELS: &[u8] = include_bytes!(
     "../../j2k-test-support/fixtures/empty_coarse_levels/openjpeg_rgb_6x6_tile5x5_97.j2k"
 );

@@ -1,5 +1,3 @@
-//! Consolidated production-feature command plan for quick CUDA validation.
-
 use super::CUDA_RUNTIME_TEST_TARGETS;
 
 const QUICK_CUDA_FEATURES: &str = "j2k-cuda-runtime/cuda-oxide,j2k-jpeg-cuda/cuda-runtime,j2k-cuda/cuda-runtime,j2k-transcode-cuda/cuda-runtime,j2k-ml/cuda";

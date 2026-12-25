@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Identity and retained-byte accounting for one prepared HT cache entry.
-
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
@@ -135,9 +133,7 @@ impl PreparedMetalHtExecutionCacheEntry {
             })
     }
 
-    /// Whether every plan this entry was prepared for still exists. Once one
-    /// is dropped, no later lookup can present its owner, so the entry can
-    /// never be used again.
+    /// Once any owner is dropped, no later lookup can match this entry.
     pub(super) fn is_live(&self) -> bool {
         self.inputs.iter().all(|key| key.owner.strong_count() > 0)
     }

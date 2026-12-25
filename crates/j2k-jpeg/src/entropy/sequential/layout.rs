@@ -38,16 +38,13 @@ impl StripeRegionLayout {
     }
 }
 
-/// Whether a scan of `scan_bytes` and `coded_mcus` MCUs holds at least
-/// `bytes_per_mcu` for each of them; see [`McuColumns::codes_at_least`].
 #[inline]
 pub(super) fn scan_codes_at_least(scan_bytes: usize, coded_mcus: u64, bytes_per_mcu: u64) -> bool {
     let scan_bytes = u64::try_from(scan_bytes).unwrap_or(u64::MAX);
     scan_bytes >= coded_mcus.saturating_mul(bytes_per_mcu)
 }
 
-/// The MCU grid of a scan and the MCU columns a decode deposits into its
-/// stripe; MCUs in the other columns are entropy-skipped.
+/// MCU columns outside the stripe are entropy-skipped.
 #[derive(Clone, Copy)]
 pub(super) struct McuColumns {
     pub(super) mcus_per_row: u32,
@@ -68,12 +65,10 @@ impl McuColumns {
         }
     }
 
-    /// Every MCU column of a scan of `grid` MCUs.
     pub(super) const fn whole_rows(grid: (u32, u32)) -> Self {
         Self::new(grid, 0, grid.0)
     }
 
-    /// The columns of `region` in a scan of `grid` MCUs.
     pub(super) const fn for_region(grid: (u32, u32), region: StripeRegionLayout) -> Self {
         Self::new(grid, region.stripe_mcu_start, region.stripe_mcus_per_row)
     }
@@ -83,14 +78,11 @@ impl McuColumns {
         mcu_x >= self.stripe_mcu_start && mcu_x < self.stripe_mcu_start + self.stripe_mcus_per_row
     }
 
-    /// Stripe column of MCU column `mcu_x` when [`Self::contains`] it, else
-    /// zero for a column left of the window.
     #[inline]
     pub(super) const fn local(self, mcu_x: u32) -> u32 {
         mcu_x.saturating_sub(self.stripe_mcu_start)
     }
 
-    /// Scan position of the MCU at column `mcu_x` of row `mcu_y`.
     #[inline]
     pub(super) const fn mcu_position(self, mcu_x: u32, mcu_y: u32) -> McuPosition {
         McuPosition {
@@ -101,9 +93,8 @@ impl McuColumns {
 
     /// Whether a scan of `scan_bytes` holds at least `bytes_per_mcu` for each
     /// MCU of the grid. The row kernels that decode an MCU at a time take the
-    /// scans this holds for: in a sparser scan most blocks hold a few
-    /// symbols, and the call per MCU costs more than the coefficient loop it
-    /// shares between blocks saves. Like the wide lookup, the estimate counts
+    /// scans this holds for; sparser scans use the coefficient loop shared
+    /// between blocks. Like the wide lookup, the estimate counts
     /// restart stuffing and any trailer, and changes only the strategy, never
     /// a decoded value.
     #[inline]
@@ -112,23 +103,18 @@ impl McuColumns {
         scan_codes_at_least(scan_bytes, coded_mcus, bytes_per_mcu)
     }
 
-    /// Whether every MCU column is decoded.
     pub(super) const fn is_whole_row(self) -> bool {
         self.stripe_mcu_start == 0 && self.stripe_mcus_per_row == self.mcus_per_row
     }
 }
 
-/// The columns of a decoded window that reach the writer.
 #[derive(Clone, Copy)]
 pub(super) struct CropWindow {
-    /// Visible luma width of the decoded window.
     pub(super) row_width: usize,
-    /// The output columns within the window.
     pub(super) crop: Rgb420Crop,
 }
 
 impl CropWindow {
-    /// The columns of `roi` in the decoded `region`.
     pub(super) const fn new(region: StripeRegionLayout, roi: Rect) -> Self {
         Self {
             row_width: region.source_width_usize(),
@@ -140,12 +126,10 @@ impl CropWindow {
         self.crop.start..self.crop.start + self.crop.width
     }
 
-    /// Whether the writer takes the decoded window's whole rows.
     pub(super) const fn is_full_width(self) -> bool {
         self.crop.start == 0 && self.crop.width == self.row_width
     }
 
-    /// Visible 2:1 chroma width of the decoded window.
     pub(super) const fn chroma_width(self) -> usize {
         self.row_width.div_ceil(2)
     }
@@ -214,10 +198,8 @@ pub(super) fn fast420_first_decode_mcu_row(roi: Rect, mcu_height_px: u32) -> u32
     }
 }
 
-/// End of the MCU rows a fancy 4:2:0 region decode reads when an MCU row's
-/// last `trailing_rows` output rows are emitted with the next MCU row (one
-/// for stripe-at-a-time emission, which needs the next chroma row only for
-/// the very last row).
+/// `trailing_rows` is how many of an MCU row's last output rows are emitted
+/// with the next MCU row. Stripe-at-a-time emission needs one.
 #[inline]
 pub(super) fn fast420_decode_mcu_row_end(
     roi: Rect,

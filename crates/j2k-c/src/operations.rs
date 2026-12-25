@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact operations over the existing owned decoder and CPU session.
-
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -94,8 +92,6 @@ impl OperationRequest {
         })
     }
 
-    /// The exact operation of this request over `image`, under the request's
-    /// control when it has one.
     fn operation<'a>(&'a self, image: &'a PreparedImage) -> PreparedImageOperation<'a> {
         let operation = PreparedImageOperation::new(image, self.roi, self.levels);
         if self.has_execution_control() {
@@ -131,10 +127,8 @@ impl OperationRequest {
 }
 
 impl Decoder {
-    /// Prepare the native source for `request`. An unprepared source is
-    /// prepared under a controlled request's working limit and cancellation;
-    /// its output limit applies to the operation's output, not to source
-    /// preparation.
+    /// The request's output limit applies to the operation's output, not to
+    /// source preparation.
     fn prepare_operation_source(&mut self, request: &OperationRequest) -> Result<()> {
         if !request.has_execution_control() {
             return self.prepare_operations();
@@ -147,8 +141,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// The native-sample output of `request`, as the session plans the
-    /// operation its decode prepares, and the source's largest reduction.
     fn plan_native_operation(
         &mut self,
         request: &OperationRequest,
@@ -169,7 +161,6 @@ impl Decoder {
                 "requested reduction exceeds a component or tile resolution ladder",
             ));
         }
-        // The session plans the operation exactly as its decode prepares it.
         let operation = request.operation(&source.image);
         let plans = in_pool(pool.as_ref(), || session.plan_operations(&[operation]))
             .map_err(Error::infrastructure)?;
@@ -185,7 +176,6 @@ impl Decoder {
         Ok((info, source.max_reduction))
     }
 
-    /// The explicit sRGB output of `request` and the source's largest reduction.
     fn plan_srgb8_operation(
         &self,
         request: &OperationRequest,

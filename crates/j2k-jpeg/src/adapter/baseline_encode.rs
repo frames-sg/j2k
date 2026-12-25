@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Baseline JPEG adapter planning, orchestration, and frame assembly.
-
 mod allocation;
 mod frame;
 mod orchestrate;

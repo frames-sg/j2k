@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integration tests for `Decoder::decode_into`.
-
 use j2k_jpeg::{DecodeRequest, Decoder, Downscale, JpegError, PixelFormat, Rect, SofKind};
 
 use fixtures::{

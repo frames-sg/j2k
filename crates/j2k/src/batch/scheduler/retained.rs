@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Scoped scheduling over worker contexts retained by an owned batch session.
-
 use alloc::vec::Vec;
 
 use j2k_core::{BatchInfrastructureError, PixelFormat, TileBatchOptions};
@@ -14,8 +12,6 @@ use crate::batch::worker::BatchWorker;
 use crate::batch::{BatchOutcome, J2kBatchResultSlot, TileBatchError, TileDecodeJob};
 use crate::DecodeSettings;
 
-/// Parallelism each retained worker uses inside one image decode for a batch
-/// of `job_count` jobs; see `with_inner_parallelism`.
 #[cfg(test)]
 pub(crate) fn retained_inner_parallelism(
     job_count: usize,
@@ -24,8 +20,6 @@ pub(crate) fn retained_inner_parallelism(
     Ok(plan_batch(job_count, options)?.inner_parallelism)
 }
 
-/// Workers that [`run_retained_chunks`] runs at once for a batch of
-/// `job_count` jobs.
 pub(crate) fn retained_worker_count(
     job_count: usize,
     options: TileBatchOptions,
@@ -33,20 +27,17 @@ pub(crate) fn retained_worker_count(
     Ok(plan_batch(job_count, options)?.worker_count)
 }
 
-/// How the jobs of a retained batch may parallelize inside one job.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RetainedInner {
     /// Never: the jobs don't decode, as in preparation. A lone worker stays
     /// on the caller's thread.
     Never,
-    /// With the batch plan's parallelism.
     Planned,
     /// With the plan's parallelism, and the batch's last claims in parallel
     /// once workers start to go idle (see [`super::claim_parallelism`]).
     PlannedWithTail,
 }
 
-/// Run disjoint jobs without destroying worker-owned scratch after each call.
 pub(crate) fn run_retained_chunks<J, R, F>(
     workers: &mut [BatchWorker],
     jobs: &mut [J],
@@ -70,8 +61,6 @@ where
     )
 }
 
-/// [`run_retained_chunks`] for jobs that never decode in parallel, such as
-/// preparation.
 pub(crate) fn run_retained_serial_chunks<J, R, F>(
     workers: &mut [BatchWorker],
     jobs: &mut [J],
@@ -95,7 +84,6 @@ where
     )
 }
 
-/// Run jobs on retained workers that parallelize as `inner` says.
 pub(crate) fn run_retained_jobs<J, R, F>(
     workers: &mut [BatchWorker],
     jobs: &mut [J],
@@ -165,8 +153,6 @@ where
     result
 }
 
-/// Decode full-tile jobs on retained workers with the one-shot path's
-/// admission plan, capacity checks, and ordered result collection.
 pub(crate) fn decode_retained_tiles(
     workers: &mut [BatchWorker],
     jobs: &mut [TileDecodeJob<'_, '_>],
@@ -179,8 +165,6 @@ pub(crate) fn decode_retained_tiles(
     })
 }
 
-/// Decode jobs with `decode_chunk` on retained workers, with the one-shot
-/// path's admission plan, capacity checks, and ordered result collection.
 pub(crate) fn decode_retained_jobs<J, F>(
     workers: &mut [BatchWorker],
     jobs: &mut [J],

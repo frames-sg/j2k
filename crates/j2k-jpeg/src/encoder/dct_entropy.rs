@@ -34,25 +34,21 @@ pub(super) struct DctComponent<'a> {
     pub(super) table: usize,
 }
 
-/// One sequential scan over every component of a frame.
 pub(super) struct DctScan<'a> {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) components: &'a [DctComponent<'a>],
-    /// Restart interval in MCUs.
     pub(super) restart_interval: Option<u16>,
     /// Largest DC difference category the frame precision allows (11 at 8
     /// bits, 15 at 12 bits); AC categories may be one less.
     pub(super) max_dc_category: u8,
 }
 
-/// The table sets a scan uses, with their optimal tables.
 pub(super) struct DctTables {
     pub(super) dc: [Option<HuffmanSpec>; 2],
     pub(super) ac: [Option<HuffmanSpec>; 2],
 }
 
-/// Entropy-coded scan data and the tables it was coded with.
 pub(super) struct DctEntropy {
     pub(super) bytes: Vec<u8>,
     pub(super) tables: DctTables,

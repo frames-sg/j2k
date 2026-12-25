@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed kernel launches for staged CUDA baseline JPEG encode.
-
 use super::encode_launch::CudaJpegBaselineHuffmanLaunch;
 use crate::{
     error::CudaError,

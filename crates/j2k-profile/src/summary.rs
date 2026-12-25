@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded deterministic profile summaries.
-
 mod output;
 mod record;
 

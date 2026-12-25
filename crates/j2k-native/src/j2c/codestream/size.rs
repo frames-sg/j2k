@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SIZ (T.800 A.5.1), with its components in memory the decode pays for.
+//! SIZ (T.800 A.5.1).
 
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -14,8 +14,6 @@ use crate::measures::{Dimensions, GridDivisor, Position};
 use crate::reader::BitCursor;
 use crate::try_reserve_decode_elements;
 
-/// Read SIZ. Its components may take `max_component_bytes`, which is checked
-/// before any of them is read.
 pub(super) fn size_marker(
     reader: &mut BitCursor<'_>,
     max_component_bytes: usize,
@@ -62,17 +60,15 @@ pub(super) fn size_marker(
             rows: 1,
         },
     };
-    // When all components share one separation, the image is their grid. It
-    // has no samples if the image area holds no multiple of the separation.
+    // A shared separation can leave the image area with no samples.
     if grid.checked_output_size()?.is_empty() {
         return Err(ValidationError::InvalidDimensions.into());
     }
     Ok(grid)
 }
 
-/// The sample separation (`XRsiz`, `YRsiz`) that all components have, or 1 if
-/// they differ. Components that are all subsampled alike make an image that is
-/// smaller than the reference grid, so the output shrinks with them.
+/// Output dimensions shrink with `XRsiz` and `YRsiz` only when every component
+/// shares them.
 fn shared_separation(components: &[SizComponent]) -> GridDivisor {
     let of = |component: &SizComponent| GridDivisor {
         columns: component.separation_x.get().into(),

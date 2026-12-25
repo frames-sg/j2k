@@ -487,8 +487,6 @@ fn bench_context_reused_distinct_inputs(c: &mut Criterion) {
         let mut context = DecoderContext::new();
         let mut scratch = ScratchPool::new();
 
-        // Warm the first header, then prove the second entropy payload uses the
-        // same cached plan without inspecting JPEG headers in the benchmark.
         decode_tile_into_in_context_with_options(
             &inputs[0],
             &mut context,

@@ -1,24 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Malformed-input robustness harness for explicit Metal JPEG 2000 / HTJ2K
-//! decodes.
-//!
-//! Each case is a deterministic mutation of a valid seed (see
-//! `j2k_test_support::malformed`). Every call must return `Ok` with a
-//! Metal-resident surface or a typed error within the time limits, must not
-//! panic, and must leave the session able to decode known-good images
-//! exactly as the CPU does. Every result is compared with the CPU decode of
-//! the same request: Metal must decode exactly what the CPU decodes, to the
-//! same bytes, except inputs it rejects as unsupported. The batch test also
-//! decodes a valid image beside each malformed one and compares it with the
-//! CPU.
-//!
-//! A single-image case's request follows from its id alone: the operation
-//! (full, region, or half size) from `op_for`, and, from a second draw in
-//! `output_for`, its output: the seed's format in a new surface, RGBA8 for a
-//! colour seed, or, for a full decode, `decode_into_metal` into a caller
-//! buffer surrounded by canary bytes (see `destination`), where a write
-//! outside the image window is an `OutOfBoundsWrite` finding.
+//! A case ID determines the mutation, operation and output. Metal must match the
+//! CPU on supported inputs and remain usable after an error. Batch cases include a
+//! valid neighbor to detect cross-image corruption. A write outside the caller's
+//! window counts as `OutOfBoundsWrite`.
 //!
 //! ```text
 //! cargo test --profile gpu-quick -p j2k-metal --test malformed_input -- --ignored --nocapture
@@ -56,15 +41,12 @@ mod destination;
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
 const DEFAULT_BATCH_CASES: usize = 800;
-/// Seeds the session check decodes after errors and periodically.
 const HEALTH_SEEDS: &[&str] = &[
     "gen-ht-rgb8-53",
     "gen-classic-rgb8-97",
     "gen-ht-gray16-53",
     "gen-classic-gray8-53",
 ];
-/// Tiled seeds the single-image session check also decodes to RGBA8 and
-/// into a caller's destination.
 const RGBA8_HEALTH_SEED: &str = "gen-classic-rgb8-53-tiles";
 const DESTINATION_HEALTH_SEED: &str = "gen-ht-rgb8-53-tiles";
 
@@ -113,12 +95,10 @@ fn error_report(error: &Error) -> CaseReport {
     }
 }
 
-/// The reason, when `error` is one Metal documents as unsupported input.
 fn unsupported_reason(error: &Error) -> Option<String> {
     error.is_unsupported().then(|| error_kind(error))
 }
 
-/// What the GPU returned for one batch input that failed.
 fn failed_output(error: &Error, failed_as_group: bool) -> GpuOutput {
     let unsupported = if failed_as_group {
         Some(format!(
@@ -139,21 +119,14 @@ fn new_session() -> Result<MetalBackendSession, String> {
         .map_err(|error| format!("a Metal device is required for this harness: {error}"))
 }
 
-/// Where a single-image case's output goes.
 #[derive(Clone, Copy, Debug)]
 enum Output {
-    /// A new surface in the seed's format.
     Native,
-    /// A new surface in RGBA8.
     Rgba8,
-    /// The caller's Metal buffer, through `decode_into_metal`.
     Destination(destination::Shape),
 }
 
-/// A case's output, from its id and the format of the seed it names, drawn
-/// apart from `op_for` so every id keeps its operation: an eighth of the
-/// cases of colour seeds decode to RGBA8, and an eighth of the full decodes
-/// go into a destination.
+/// Drawn apart from `op_for` so every id keeps its operation.
 fn output_for(case: &MalformedCase, seed_fmt: PixelFormat) -> Output {
     let mut rng = SplitMix64::from_id(&format!("{}#output", case.id));
     match rng.below(8) {
@@ -165,9 +138,6 @@ fn output_for(case: &MalformedCase, seed_fmt: PixelFormat) -> Output {
     }
 }
 
-/// The output a case decodes to for an image of `dims`: a destination too
-/// large for the harness becomes a new surface (see
-/// `destination::within_harness_limit`).
 fn effective_output(case: &MalformedCase, seed_fmt: PixelFormat, dims: (u32, u32)) -> Output {
     match output_for(case, seed_fmt) {
         Output::Destination(shape) if !destination::within_harness_limit(shape, dims) => {
@@ -177,8 +147,6 @@ fn effective_output(case: &MalformedCase, seed_fmt: PixelFormat, dims: (u32, u32
     }
 }
 
-/// The surface format of a surface `output` for a seed that decodes to
-/// `seed_fmt`.
 const fn surface_format(output: Output, seed_fmt: PixelFormat) -> PixelFormat {
     match output {
         Output::Rgba8 => PixelFormat::Rgba8,
@@ -201,8 +169,6 @@ fn surface_bytes(surface: &j2k_metal::Surface) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("read Metal surface: {error}"))
 }
 
-/// A finding when an explicit Metal request produced a surface that did not
-/// come from Metal decode.
 fn fallback_finding(surface: &j2k_metal::Surface) -> Option<String> {
     (surface.backend_kind() != BackendKind::Metal
         || surface.residency() != SurfaceResidency::MetalResidentDecode)
@@ -234,8 +200,6 @@ fn check_known_good(session: &MetalBackendSession, seeds: &SeedSet) -> Result<()
     Ok(())
 }
 
-/// The single-image session check: [`check_known_good`], then a tiled seed
-/// decoded to RGBA8 and another into a caller's destination.
 fn check_known_good_outputs(session: &MetalBackendSession, seeds: &SeedSet) -> Result<(), String> {
     check_known_good(session, seeds)?;
     let seed = seeds.get(RGBA8_HEALTH_SEED);
@@ -272,7 +236,6 @@ struct SingleImage {
 }
 
 impl SingleImage {
-    /// Decode `case`'s operation in `fmt` to a new surface.
     fn decode_surface(
         &self,
         decoder: &mut J2kDecoder<'_>,
@@ -328,7 +291,6 @@ impl MalformedTarget for SingleImage {
 
     fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
         let seed_fmt = self.seeds.get(&case.seed).fmt;
-        // An input the CPU can't parse fails every request the same way.
         let output = j2k::J2kDecoder::new(&case.bytes).map_or(Output::Native, |cpu| {
             effective_output(case, seed_fmt, cpu.info().dimensions)
         });
@@ -350,9 +312,7 @@ struct Batch {
 }
 
 impl Batch {
-    /// What the batch returned for input `index`, and whether it failed in
-    /// a group with the other input. `None` when the input is in no group,
-    /// error, or group error.
+    /// The flag is true when the input failed in a group with the other input.
     fn output_of(
         result: &j2k_metal::MetalBatchDecodeResult,
         index: usize,
@@ -393,7 +353,6 @@ impl Batch {
         ))
     }
 
-    /// What happened to input 0, the malformed one.
     fn malformed_report(result: &j2k_metal::MetalBatchDecodeResult) -> CaseReport {
         let Some((output, _)) = Self::output_of(result, 0) else {
             return CaseReport::error(
@@ -541,8 +500,6 @@ impl MalformedTarget for Batch {
     }
 }
 
-/// The cases of the single-image and batch runs; the banded test runs the
-/// ids that name its seeds.
 fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
     select_from(config, seeds, |id| !banded::names_banded_seed(id))
 }

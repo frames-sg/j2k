@@ -134,7 +134,6 @@ fn compact_request_rejects_every_ignored_output_option() {
     options.roi_component_shifts.push(0);
     assert!(validate_compact_request(&image, &options).is_err());
     options.roi_component_shifts.clear();
-    // Sampling may restate the compact image's own SIZ sampling, and nothing else.
     options.component_sampling = Some(vec![(2, 2)]);
     assert_eq!(
         compact_request(&image, &options),
@@ -155,8 +154,6 @@ fn compact_request(
     validate_compact_request(image, options).map_err(NativeEncodePipelineError::into_encode_error)
 }
 
-/// The compact route accepts exactly what the packet-input routes accept,
-/// less packet markers and tile-part limits.
 #[test]
 fn compact_request_accepts_the_packet_input_options_without_markers() {
     let image = basic_compact_request_image();

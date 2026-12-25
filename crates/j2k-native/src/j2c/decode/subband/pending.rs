@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible collection of owned code-block inputs for batched decoding.
-
 use super::{
     add_roi_shift_to_bitplanes, collect_classic_code_block_data, ht_block_decode,
     ht_code_block_has_decodable_passes, stored_placement, BlockPlacement, ComponentParameters,

@@ -1,25 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Huffman decoder with fused symbol-and-magnitude lookups.
+//! A scan selects an 8-, 12- or 15-bit primary lookup once. Small baseline
+//! tables omit wider entries. Full tables keep an 8-bit companion so a cached
+//! table can serve narrower requests. Progressive tables limit their raw prefix
+//! to the longest code.
 //!
-//! Small baseline scans use a 256-entry table indexed by the next 8 bits.
-//! Larger sequential scans use a 4096-entry 12-bit table, and densely coded AC
-//! scans can also select 32768 entries and 15 bits. The prepared plan chooses
-//! the primary width once; all tables remain immutable and cache-shareable.
-//!
-//! Full decode tables retain the fixed 15-bit raw-symbol and fused lookups.
-//! Small baseline images use 8-bit raw-symbol fallbacks and the 8-bit primary
-//! lookup, omitting wider lookups they cannot select. Full tables also retain
-//! a 256-entry primary companion so a stronger cached table satisfies a later
-//! narrow request without another allocation.
-//! Progressive-only tables compact their raw-symbol prefix lookup to the
-//! longest code; every path preserves input and error behavior.
-//!
-//! AC primary entries are 64 bits: the single-symbol entry and a pair
-//! extension; `drive_ac_fast_with_width` explains when the AC loop uses it.
-//!
-//! Built once from [`crate::parse::tables::RawHuffmanTable`]; read many times
-//! by [`crate::entropy::block::decode_block_with_activity`].
+//! The upper half of a 64-bit AC entry describes a possible second symbol. See
+//! `drive_ac_fast_with_width` for the conditions on consuming it.
 
 use crate::allocation::{checked_add_allocation_bytes, try_vec_filled_with_live_budget};
 use crate::error::{HuffmanFailure, JpegError};
@@ -33,7 +20,6 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{mem::size_of, num::NonZeroU32};
 
-/// Number of fast-lookup entries. One per possible 15-bit peek value.
 const FAST_BITS: u8 = 15;
 const FAST_ENTRIES: usize = 1 << FAST_BITS;
 const NARROW_RAW_BITS: u8 = 8;
@@ -93,12 +79,9 @@ pub(crate) struct CompiledHuffmanTable {
     /// Raw-symbol prefix lookup. The paired metadata shift selects its width;
     /// `bit_length == 0` means the canonical fallback must continue decoding.
     fast: Vec<(u8, u8)>,
-    /// Slow path, indexed by code length `l` ∈ `1..=16`:
-    /// - `min_code[l]`: smallest `l`-bit code; `i32::MAX` if no `l`-bit code.
-    /// - `max_code[l]`: largest `l`-bit code; `-1` if no `l`-bit code.
-    /// - `val_offset[l]`: index into `values` where `l`-bit symbols begin,
-    ///   pre-adjusted by subtracting `min_code[l]` so
-    ///   `symbol = values[code + val_offset[l]]`.
+    /// Canonical bounds indexed by code length `1..=16`. Absent lengths hold
+    /// `i32::MAX` in `min_code` and `-1` in `max_code`.
+    /// Lookup uses `symbol = values[code + val_offset[len]]`.
     metadata: HuffmanMetadata,
     /// DC primary lookup; AC tables leave it and `primary8` empty.
     primary: Vec<u32>,
@@ -194,13 +177,11 @@ pub(crate) struct AcLookup {
     peek: usize,
 }
 
-/// Checked handle into the one compiled-table arena retained by a decoder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PreparedHuffmanTableId(NonZeroU32);
 
-/// Compiled table handles are immutable and shared by contexts and plans. The
-/// handle arena and each referenced payload are charged conservatively per
-/// owner so cache eviction cannot make a live plan disappear from accounting.
+/// The handle arena and each shared payload are charged in full to every owner
+/// so cache eviction cannot drop a live plan from accounting.
 #[derive(Debug)]
 pub(crate) struct PreparedHuffmanTables {
     entries: Arc<Vec<HuffmanTable>>,
@@ -270,8 +251,8 @@ fn derive_compact_raw_canonical_huffman(
             let next_code = code
                 .checked_add(u32::try_from(count).map_err(|_| canonical_huffman_error())?)
                 .ok_or_else(canonical_huffman_error)?;
-            // Equality is the complete decoder table accepted by the full
-            // canonical derivation. Only an over-subscribed tree is invalid.
+            // A complete tree (equality) is valid, as in the full canonical
+            // derivation.
             if next_code > (1u32 << len) {
                 return Err(canonical_huffman_error());
             }
@@ -399,8 +380,6 @@ const fn fill_dc_lookup(output: &mut [u32], lookup_bits: u8, code: u16, len: u8,
     }
 }
 
-/// Destination of single-symbol AC entries: the wide table stores them as
-/// they are; primary tables store them in the low half of pair entries.
 enum AcEntries<'a> {
     Single(&'a mut [u32]),
     Paired(&'a mut [u64]),
@@ -461,14 +440,10 @@ const fn fill_ac_lookup(
     }
 }
 
-/// Fill the pair extensions of an AC primary table `lookup_bits` wide from the
-/// single-symbol entries in its low halves. The second symbol comes from the
-/// entry indexed by the bits after the first one: entries repeat over the bits
-/// that follow their code and magnitude, so that entry is exact whenever the
-/// second symbol ends inside the window. The guard is the buffered-bit count at
-/// which the one-symbol loop decodes the second symbol without refilling: it
-/// consumed the first symbol's bits, and every narrow or full AC lookup first
-/// ensures `FULL_PRIMARY_BITS`.
+/// The low halves repeat each symbol over unused suffix bits. Indexing with the
+/// suffix therefore recovers a second symbol that fits in the same window.
+/// Guard for all bits consumed by the first symbol plus `FULL_PRIMARY_BITS`,
+/// the refill threshold of the single-symbol loop.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a decoded AC run is four bits"
@@ -500,7 +475,6 @@ const fn fill_ac_pairs(primary: &mut [u64], lookup_bits: u8) {
     }
 }
 
-/// Primary lookups a table builder fills, by role.
 enum PrimaryLookups<'a> {
     Dc {
         primary: &'a mut [u32],
@@ -515,8 +489,6 @@ enum PrimaryLookups<'a> {
     },
 }
 
-/// One const-capable range filler serves compile-time standard tables and the
-/// fallible runtime storage used for custom DHT definitions.
 const fn fill_lookup_tables(
     fast: &mut [(u8, u8)],
     fast_bits: u8,
@@ -787,10 +759,6 @@ impl HuffmanTable {
             + FAST_ENTRIES * size_of::<u32>()
     }
 
-    /// Retained bytes a Full table gains from its narrow companion primary,
-    /// plus those the pair extensions add to a Full AC table: the high halves
-    /// of its full and narrow primary entries, and the two AC primary vectors
-    /// every compiled table carries.
     pub(crate) const FULL_TABLE_GROWTH_ALLOCATION_BYTES: usize = NARROW_PRIMARY_ENTRIES
         * size_of::<u32>()
         + size_of::<Vec<u32>>()
@@ -1321,10 +1289,8 @@ fn decode_raw_symbol<const N: usize>(
     })
 }
 
-/// Resolve the symbol that the old primary12 table would have covered without
-/// consuming bits. Narrow handles call this only after a primary8 miss; the
-/// reader has already performed the same 12-bit padded lookahead as the Full
-/// path. Primary8 AC huffman-only entries carry their symbol directly.
+/// Call only after a primary8 miss, once the reader has performed the 12-bit
+/// padded lookahead.
 #[expect(
     clippy::inline_always,
     reason = "primary8 misses remain inside the measured Huffman hot path"
@@ -1478,8 +1444,6 @@ impl<const N: usize> AcHuffmanTable<'_, N> {
         self
     }
 
-    /// Step entries derived from the primary lookup, as the standard tables
-    /// have them.
     #[cfg(test)]
     pub(crate) fn derived_step_entries(self) -> alloc::boxed::Box<[AcEntry; N]> {
         alloc::boxed::Box::new(ac_step_entries(self.primary))
@@ -1509,7 +1473,6 @@ impl<const N: usize> AcHuffmanTable<'_, N> {
         self.wide
     }
 
-    /// Look up the next AC entry and its pair extension without consuming bits.
     #[expect(
         clippy::inline_always,
         reason = "measured Huffman lookup hot path requires cross-helper inlining"
@@ -1534,9 +1497,8 @@ impl<const N: usize> AcHuffmanTable<'_, N> {
         })
     }
 
-    /// Decode one symbol from `lookup` and return its packed entry. Values
-    /// outside the fused window are sign-extended unless `SKIP_VALUES`, which
-    /// consumes their bits and packs zero.
+    /// With `SKIP_VALUES`, values outside the fused window have their bits
+    /// consumed and pack as zero.
     #[expect(
         clippy::inline_always,
         reason = "measured Huffman lookup hot path requires cross-helper inlining"
@@ -1939,7 +1901,6 @@ const fn pack_ac_pair(len: u32, distance: u32, guard: u32, value_entry: u32) -> 
         | (((value_entry >> AC_FAST_VALUE_SHIFT) & 0xFFFF) << AC_PAIR_VALUE_SHIFT)
 }
 
-/// The single-symbol entry and pair extension of an AC primary entry.
 #[expect(
     clippy::inline_always,
     reason = "measured Huffman lookup hot path requires cross-helper inlining"
@@ -1994,17 +1955,10 @@ const AC_STEP_EOB: u8 = 0x80;
 const AC_ENTRY_OTHER: u8 = 0;
 const AC_ENTRY_EOB: u8 = 1;
 
-/// What one lookup of `entropy::block::decode_mcu` may take from an AC
-/// primary entry, derived from that entry by [`AcEntry::from_primary`].
-///
-/// A step is one of
-/// - a value alone, which needs only its own bits;
-/// - a value and the value or EOB after it, both inside the window: it needs
-///   the pair's guard, the buffered bits with which the one-symbol loop
-///   decodes the second symbol without refilling;
-/// - a value whose low magnitude bits follow the window: `value` holds it
-///   with those bits zero, and the step needs all its bits, so they are read
-///   without the refill `receive_extend` could make.
+/// A single fused AC value needs no extra guard bits. A pair (including a
+/// value plus EOB) must avoid refilling between symbols. A magnitude extending
+/// beyond the lookup window has its missing low bits zeroed in `value` and
+/// requires the full magnitude to be buffered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AcStep {
     /// Bits the step consumes; zero when the entry has no step.
@@ -2017,7 +1971,6 @@ pub(crate) struct AcStep {
     /// `first` plus the distance to a second value, plus `AC_STEP_EOB` when
     /// an EOB follows instead. Without a step, whether the entry is an EOB.
     last: u8,
-    /// The step's first value.
     value: i16,
     /// What the step stores at its last value's index before the first
     /// value: the second value, or a placeholder the first value replaces.
@@ -2025,8 +1978,6 @@ pub(crate) struct AcStep {
     second: i16,
 }
 
-/// One step entry: an [`AcStep`] as one word, its fields in order from the
-/// low byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AcEntry(u64);
 
@@ -2039,8 +1990,6 @@ impl AcEntry {
         ]))
     }
 
-    /// The step entry for `entry` at `index` of an AC primary lookup
-    /// `lookup_bits` wide.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
@@ -2082,8 +2031,6 @@ impl AcEntry {
             },
             AC_FAST_ZRL => no_step,
             _ => {
-                // A code inside the window whose magnitude runs past it:
-                // the value with its missing low bits zero.
                 let [code_len, symbol, _, _] = packed.to_le_bytes();
                 let size = symbol & 0x0f;
                 if code_len == 0 || code_len >= lookup_bits || size <= lookup_bits - code_len {
@@ -2129,7 +2076,6 @@ impl AcEntry {
         }
     }
 
-    /// The fields, cut out of the entry loaded as one word.
     #[cfg(not(target_arch = "x86_64"))]
     #[expect(
         clippy::cast_possible_truncation,
@@ -2152,7 +2098,6 @@ impl AcEntry {
     }
 }
 
-/// The step entries of an AC primary lookup.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "supported primary tables contain 256 or 4096 entries"
@@ -2173,8 +2118,6 @@ pub(crate) const fn ac_step_entries<const N: usize>(primary: &[u64; N]) -> [AcEn
     reason = "measured Huffman lookup hot path requires cross-helper inlining"
 )]
 impl AcStep {
-    /// Whether the step's first value ends inside a lookup window of
-    /// `lookup_bits`: alone or with the symbol after it.
     #[inline(always)]
     pub(crate) const fn is_fused_value(self, lookup_bits: u8) -> bool {
         // An entry without a step has length zero, a value that runs past
@@ -2208,20 +2151,16 @@ impl AcStep {
         }
     }
 
-    /// Bits the step consumes.
     #[inline(always)]
     pub(crate) const fn step_len(self) -> u8 {
         self.len
     }
 
-    /// Buffered bits the step needs; more than a reader ever buffers when
-    /// the entry has no step.
     #[inline(always)]
     pub(crate) const fn step_need(self) -> u8 {
         self.need
     }
 
-    /// Zeros before the step's first value.
     #[inline(always)]
     pub(crate) const fn first_run(self) -> usize {
         self.first as usize
@@ -2234,15 +2173,11 @@ impl AcStep {
         self.last as usize
     }
 
-    /// The step's first value: for a value that runs past the window, with
-    /// its missing low bits zero.
     #[inline(always)]
     pub(crate) const fn first_value(self) -> i32 {
         self.value as i32
     }
 
-    /// What the step stores at its last value's index before the first
-    /// value.
     #[inline(always)]
     pub(crate) const fn last_value(self) -> i32 {
         self.second as i32
@@ -2867,8 +2802,6 @@ mod tests {
             ));
             assert_eq!(narrow_reader.snapshot(), full_reader.snapshot());
 
-            // Explicit EOF padding decodes the same final symbol, then both
-            // finish paths report the same MissingEoi warning.
             let mut narrow_reader = reader_at_final_byte(&eof_bytes, true);
             let mut full_reader = reader_at_final_byte(&eof_bytes, true);
             assert_eq!(
@@ -3123,7 +3056,6 @@ mod tests {
     fn assert_matches_legacy(raw: &RawHuffmanTable) {
         for role in [HuffmanTableRole::Dc, HuffmanTableRole::Ac] {
             let table = HuffmanTable::from_raw(raw, role).unwrap();
-            // AC primary tables hold the single-symbol entries in their low halves.
             let (primary, primary8): (Vec<u32>, Vec<u32>) = match role {
                 HuffmanTableRole::Dc => (
                     table.primary::<FULL_PRIMARY_ENTRIES>().unwrap().to_vec(),
@@ -3182,7 +3114,6 @@ mod tests {
     fn expected_ac_pair(raw: &RawHuffmanTable, window: u8, index: usize) -> u32 {
         let canonical = derive_canonical_huffman(raw).unwrap();
         let bits_at = |at: u8, len: u8| (index >> (window - at - len)) & ((1usize << len) - 1);
-        // The symbol whose code starts `at` bits into the window and ends inside it.
         let symbol_at = |at: u8| {
             (0..canonical.huffsize_len).find_map(|i| {
                 let len = canonical.huffsize[i];
@@ -3268,7 +3199,7 @@ mod tests {
         }
     }
 
-    /// Standard JPEG luminance DC table from Annex K.3 — well-known fixture.
+    /// Annex K.3 luminance DC table.
     fn luma_dc_raw() -> RawHuffmanTable {
         raw_table(STD_LUMA_DC_BITS, &STD_LUMA_DC_VALUES)
     }
@@ -3431,7 +3362,6 @@ mod tests {
         assert!(table.fast().unwrap().iter().all(|&(_, len)| len == 0));
     }
 
-    /// Exercises every standard JPEG luma DC code — Annex K.3.
     fn luma_dc_code_cases() -> &'static [(u32, u8, u8)] {
         &[
             (0b00, 2, 0),
@@ -3465,8 +3395,7 @@ mod tests {
     #[test]
     fn fast_dc_decodes_symbol_and_magnitude_in_one_lookup() {
         let table = HuffmanTable::from_raw(&luma_dc_raw(), HuffmanTableRole::Dc).unwrap();
-        // Standard luma DC code `011` => category 2, followed by magnitude
-        // bits `10` => diff +2. The fast DC path should consume all 5 bits.
+        // Code `011` is category 2. Magnitude bits `10` give diff +2.
         let bytes = [0b0111_0000u8, 0, 0, 0, 0, 0, 0, 0];
         let mut br = BitReader::new(&bytes);
 
@@ -3507,7 +3436,6 @@ mod tests {
     fn reports_huffman_failure_on_truncated_bit_stream() {
         let table = HuffmanTable::from_raw(&luma_dc_raw(), HuffmanTableRole::Dc).unwrap();
         let bytes = [];
-        // Without padding, lookahead past the end of the input is the error.
         let mut br = BitReader::new_with_eof_padding(&bytes, false);
         let err = table.decode(&mut br).unwrap_err();
         assert!(matches!(

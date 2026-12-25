@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Test-only observations for CUDA encode routing and dispatch behavior.
-
 use super::CudaEncodeStageAccelerator;
 
 impl CudaEncodeStageAccelerator {

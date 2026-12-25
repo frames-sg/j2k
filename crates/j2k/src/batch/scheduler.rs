@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible scoped scheduling over one preallocated disjoint result-slot vector.
-
 use alloc::vec::Vec;
 use std::sync::Arc;
 
@@ -39,18 +37,9 @@ pub(super) type ScopedWorkerHandle<'scope> = (
     std::thread::ScopedJoinHandle<'scope, Result<(), BatchInfrastructureError>>,
 );
 
-/// Parallelism one claim of a batch decodes with. On a batch pool, when the
-/// caller left the worker count to the codec, a claim after the first
-/// `worker_count` claims that leaves fewer jobs unclaimed than there are other
-/// workers parallelizes inside its decodes on the batch's pool: workers that
-/// finish their current jobs find nothing left and take its work. The first
-/// `worker_count` claims keep the plan's parallelism. Thus, when the batch has
-/// at most one job per worker, no claim turns on extra parallelism on a busy
-/// pool. Some 16-bit images still decode on their worker's thread (see
-/// `J2kDecoder::late_claim_decodes_alone`). The bytes are the same either
-/// way. A caller that chose the worker count keeps every decode on its
-/// worker's thread, and a batch whose threads may not parallelize (see
-/// [`BatchThreads::for_batch`]) decodes serially.
+/// Parallelize within an image only as other workers run out of jobs. Keep the
+/// initial claims on their planned route to avoid competing for a busy pool.
+/// See `J2kDecoder::late_claim_decodes_alone` for 16-bit exceptions.
 pub(crate) fn claim_parallelism<J, R>(
     plan_parallelism: CpuDecodeParallelism,
     claim: &Claim<'_, J, R>,
@@ -135,9 +124,8 @@ fn with_inner_parallelism(
     plan
 }
 
-/// Decode `jobs` on fresh workers, which are dropped before the results are
-/// returned. Workers with an `allocation_budget` may wait for memory
-/// admission, so they run on spawned threads of their own.
+/// A worker waiting for memory admission must not occupy a pool thread another
+/// worker needs.
 pub(super) fn run_chunks_scoped<J, F>(
     jobs: &mut [J],
     plan: BatchPlan,
@@ -213,9 +201,8 @@ pub(super) fn collect_results(
 ) -> Result<Vec<BatchOutcome>, TileBatchError> {
     let job_count = results.len();
     let warning_bytes = actual_warning_owner_bytes(&results)?;
-    // Native claims, direct plans, workers, and scoped handles are no longer
-    // live here. The shared collector therefore receives only the actual deep
-    // warning ownership retained beside the source and ordered vectors.
+    // By collection time only the source, ordered vectors and retained warnings
+    // still count against the budget.
     try_collect_ordered_batch_results_with_limits(
         job_count,
         results,
@@ -297,8 +284,6 @@ mod tests {
             )
         };
         let automatic = TileBatchOptions::default();
-        // Four jobs on four workers: every claim index is below the worker
-        // count, so no claim turns on extra parallelism.
         for index in 0..workers {
             assert_eq!(
                 parallelism(index, workers - 1 - index, automatic),
@@ -317,7 +302,6 @@ mod tests {
                 "claim {index} of the tail"
             );
         }
-        // A caller that chose the worker count keeps every decode serial.
         let chosen = TileBatchOptions::new(NonZeroUsize::new(workers));
         assert_eq!(parallelism(8, 0, chosen), CpuDecodeParallelism::Serial);
     }

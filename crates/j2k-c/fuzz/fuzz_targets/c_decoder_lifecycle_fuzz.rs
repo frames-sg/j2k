@@ -1,11 +1,7 @@
 #![no_main]
 
-//! State-machine fuzzing for the persistent C decoder.
-//!
 //! Every input is fed to a decoder that already holds a valid codestream. A
-//! rejected feed must leave that codestream inspectable and decodable, and a
-//! successful feed must leave a consistent transfer syntax and header. The
-//! target also probes the input limit captured at open and null-handle close.
+//! rejected feed must leave that codestream inspectable and decodable.
 
 mod common;
 
@@ -151,7 +147,6 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 
-    // The same bytes may be a valid codestream for a fresh handle.
     if let Some(raw) = Decoder::open_default(data, 1, MAX_OUTPUT_BYTES) {
         let mut syntax = 0_u32;
         // SAFETY: `raw` owns a live handle and this target uses it serially;
@@ -190,8 +185,6 @@ fuzz_target!(|data: &[u8]| {
     assert!(null.is_null());
 });
 
-/// Decode the held codestream through the header-fact core route. Returns
-/// `None` for layouts the route does not represent or expected decode errors.
 fn decode_full(decoder: &Decoder, error: &mut J2kCError) -> Option<Vec<u8>> {
     let options = J2kCDecodeOptions::default();
     let mut info = J2kCOutputInfo::default();

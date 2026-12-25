@@ -13,7 +13,6 @@ use crate::{
 const SIZE: u32 = 64;
 const LEVELS: u8 = 4;
 
-/// A lossless 16- or 8-bit noise image.
 fn noise(
     bits: u8,
     components: u16,
@@ -90,8 +89,8 @@ pub fn cases() -> Vec<Case> {
                 let source = noise(16, components, mct, high_throughput, tile_size);
                 let label = format!("{coder} x{components} 16-bit tiles={tile_size:?}");
                 let guard_bits = qcd_guard_bits(&source);
-                // HT takes 31 coded bitplanes, as in the fuzzed stream that
-                // first showed the error; classic 27, as the CPU tests do.
+                // Exercise the 31-bitplane HT limit and the same 27 classic
+                // bitplanes as the CPU fixtures.
                 let exponent = if high_throughput {
                     32 - guard_bits
                 } else {

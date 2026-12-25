@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Review-schema parsing and exact fingerprint validation.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

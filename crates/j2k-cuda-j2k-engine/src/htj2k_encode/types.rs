@@ -228,7 +228,7 @@ pub struct CudaHtj2kEncodedCodeBlock {
 }
 
 impl CudaHtj2kEncodedCodeBlock {
-    /// Encoded cleanup-pass payload bytes.
+    /// Encoded cleanup bytes followed by any refinement data.
     pub fn data(&self) -> &[u8] {
         &self.data
     }

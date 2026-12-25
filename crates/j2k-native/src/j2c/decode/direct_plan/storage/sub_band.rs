@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HT and classic code-block payload construction for one direct-plan sub-band.
-
 use super::super::{
     add_roi_shift_to_bitplanes, classic_decode_job_parameters, collect_classic_code_block_data,
     collect_referenced_classic_code_block_data, count_classic_code_blocks, count_ht_code_blocks,
@@ -287,8 +285,7 @@ fn collect_classic_payload(
     Ok((Vec::new(), segments))
 }
 
-/// Checks that `payloads` covers every HT job's cleanup and refinement bytes,
-/// in plan order, and returns how many records the plan consumed.
+/// Returns the number of payload records consumed in plan order.
 pub(in crate::j2c::decode::direct_plan) fn validate_ht_payload_records(
     plan: &J2kDirectGrayscalePlan,
     payloads: &[HtCodeBlockPayloadRanges],

@@ -28,7 +28,6 @@ pub(crate) fn read(
     Ok((i64::from(high) << k) | i64::from(reader.read_bits(k)?))
 }
 
-/// Write `mapped` as a limited-length Golomb code with parameter `k`.
 pub(crate) fn write(writer: &mut BitWriter, mapped: u32, k: u32, limit: u32, qbpp: u32) {
     let escape = limit - qbpp - 1;
     let high = mapped >> k;
@@ -43,8 +42,8 @@ pub(crate) fn write(writer: &mut BitWriter, mapped: u32, k: u32, limit: u32, qbp
     }
 }
 
-/// Map a regular-mode error to a non-negative value (T.87 A.5.2).
-/// `inverted` selects the mapping for lossless `k = 0` with `2B <= -N`.
+/// T.87 A.5.2. `inverted` selects the mapping for lossless `k = 0` with
+/// `2B <= -N`.
 pub(crate) fn map_error(error: i32, inverted: bool) -> u32 {
     let error = if inverted { -error - 1 } else { error };
     if error >= 0 {
@@ -54,7 +53,6 @@ pub(crate) fn map_error(error: i32, inverted: bool) -> u32 {
     }
 }
 
-/// Invert [`map_error`].
 pub(crate) const fn unmap_error(mapped: i64, inverted: bool) -> i64 {
     let error = if mapped & 1 == 0 {
         mapped >> 1
@@ -75,13 +73,11 @@ mod tests {
 
     #[test]
     fn error_mapping_matches_annex_a() {
-        // Normal mapping: 0, -1, 1, -2, 2 -> 0, 1, 2, 3, 4.
         let normal: Vec<u32> = [0, -1, 1, -2, 2]
             .iter()
             .map(|&e| map_error(e, false))
             .collect();
         assert_eq!(normal, [0, 1, 2, 3, 4]);
-        // Inverted mapping: 0 -> 1, -1 -> 0, 1 -> 3, -2 -> 2.
         let inverted: Vec<u32> = [0, -1, 1, -2].iter().map(|&e| map_error(e, true)).collect();
         assert_eq!(inverted, [1, 0, 3, 2]);
         for error in -300..300 {

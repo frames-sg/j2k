@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cross-check the documented production graph against Cargo's graph.
-
 use std::{collections::BTreeSet, fs, process::Command};
 
 use super::repo_root;

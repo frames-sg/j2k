@@ -1,34 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode guard: every route a decode takes writes the bytes of the planes
-//! route at an unlimited planes budget, and the heap each decode holds at
-//! its peak is recorded, so that a change to how decodes are planned can be
-//! checked for "bytes identical, peak not higher".
+//! Compare output with the unlimited planes route cropped to each request.
+//! Check the exact case set and typed errors. Run serially because the
+//! allocator counts all threads.
 //!
-//! One test decodes generated images (see `fixtures`) for every request
-//! (full image, region, reduced resolution, region at half resolution,
-//! bounded rows), output (8-bit, 16-bit, native components), parallelism
-//! (serial, and pools of 4 and 11 threads built here) and planes budget
-//! (default, and the decoder's test hook at 0, 1 MiB and unlimited) that
-//! applies. Per decode it records the hash of the output or the class of
-//! the error, and the most heap bytes live at once during the decode above
-//! those live before it, from the counting allocator of `j2k_alloc_probe`
-//! (pool threads included). The cases run one after another in this test
-//! alone, so nothing else allocates while one is measured; a case on a pool
-//! runs five times or more in an optimized build, whose highest peak is
-//! kept.
-//!
-//! The test fails when a decode writes other bytes than the planes route
-//! (cropped to the region for regions and rows), changes outcome or typed
-//! error class, exceeds its accepted peak, or drifts from the baseline's
-//! exact case set. It prints the table and writes it to
-//! `decode_plan_guard/table.txt` under the target's test directory, beside a
-//! summary. `decode_plan_guard/baseline-<arch>-<os>.txt` holds the table last
-//! accepted for that target, measured with `cargo test --release`: a peak may
-//! exceed its accepted value only by that value's accepted spread plus
-//! 64 KiB plus 1/64 of the accepted peak. Copy the table over the baseline
-//! only after reviewing and explaining an accepted change; peaks compare
-//! only between runs of the same target and profile.
+//! Compare heap peaks only within a target and profile. Allow the recorded
+//! spread plus 64 KiB and 1/64 of the accepted peak. Review and explain changes
+//! before replacing `decode_plan_guard/baseline-<arch>-<os>.txt` with the
+//! release test's `decode_plan_guard/table.txt`.
 
 #[path = "decode_plan_guard/decode.rs"]
 mod decode;
@@ -55,22 +34,17 @@ const WIDE_POOL_THREADS: usize = 11;
 const SCALES: [Downscale; 3] = [Downscale::Half, Downscale::Quarter, Downscale::Eighth];
 const MIB: usize = 1 << 20;
 
-/// A peak passes its baseline when it exceeds it by more than the
-/// baseline's spread plus this plus 1/64 of the baseline peak (allocator
-/// rounding, pool job boxes, warning vectors and other small allocations no
-/// decode plans).
+/// Allow for allocator rounding, pool jobs and warning vectors outside the
+/// decode plan.
 const SLACK_BYTES: usize = 64 * 1024;
 
-/// Times a decode on a pool runs in an optimized build: how many tiles or
-/// bands a pool holds at once depends on scheduling, so its peak varies from
-/// run to run, and the table keeps the highest and the spread. A debug build
-/// is not compared with the baseline's peaks and decodes each case once.
+/// Pool peaks vary between runs because scheduling decides how many tiles or
+/// bands are held at once. Debug builds are not compared with the baseline's
+/// peaks, so they decode each case once.
 const POOL_REPEATS: usize = if cfg!(debug_assertions) { 1 } else { 5 };
 
-/// Times in all a pool decode of a large fixture runs, and one whose peaks
-/// spread by more than [`SLACK_BYTES`] over [`POOL_REPEATS`]: tiles
-/// decoding at once on the planes route move the peak by up to a fifth, and
-/// some cases have two peaks 3-6% apart that a few runs can miss.
+/// Repeats for large fixtures whose scheduling-dependent allocation peaks
+/// vary beyond [`SLACK_BYTES`] over [`POOL_REPEATS`].
 const NOISY_REPEATS: usize = 20;
 
 #[derive(Clone, Copy)]
@@ -117,7 +91,6 @@ impl Case {
     }
 }
 
-/// A region crossing the middle of the image (and its inner tile edges).
 fn region(fixture: &Fixture) -> Rect {
     Rect {
         x: fixture.width / 4,
@@ -133,9 +106,8 @@ fn components(fixture: &Fixture) -> u16 {
         .components
 }
 
-/// The requests the guard runs on a fixture, each with the planes budgets
-/// that apply to it (the test hook holds only full-image decodes, at full
-/// or reduced resolution, packed or native).
+/// The planes budget applies only to full-image decodes, at full or reduced
+/// resolution, packed or native.
 fn requests(fixture: &Fixture) -> Vec<(Request, Vec<Budget>)> {
     let mut budgets = vec![
         Budget::Default,
@@ -246,8 +218,6 @@ impl References {
         references
     }
 
-    /// The outcome `case` must have: the reference, cropped to the case's
-    /// output rectangle.
     fn expected(&self, case: &Case, fixture: &Fixture) -> Outcome {
         let size = (fixture.width, fixture.height);
         let region = region(fixture);
@@ -312,7 +282,6 @@ fn reference_native(fixture: &Fixture) -> Result<Vec<NativePlane>, String> {
     Ok(native_planes(&decoded))
 }
 
-/// The rows of `rect` from rows of `width` pixels of `pixel` bytes.
 fn crop(bytes: &[u8], width: u32, rect: Rect, pixel: usize) -> Vec<u8> {
     let stride = width as usize * pixel;
     let row = rect.w as usize * pixel;

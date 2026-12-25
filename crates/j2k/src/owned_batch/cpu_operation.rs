@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact native operations over immutable owned source preparation.
-
 use alloc::sync::{Arc, Weak};
 use j2k_core::{BatchInfrastructureError, CacheStats, Rect, Unsupported};
 
@@ -76,8 +74,8 @@ struct CpuOperationGroup {
     source_indices: Vec<usize>,
 }
 
-/// The common CPU executor's private view. A deep operation never fabricates
-/// a legacy `DeviceDecodePlan`, whose scale is limited to three levels.
+/// Deep operations can't use the legacy `DeviceDecodePlan`, whose scale is
+/// limited to three levels.
 #[derive(Debug, Clone)]
 pub(super) struct CpuPreparedImage {
     source: Arc<PreparedImageInner>,
@@ -283,9 +281,7 @@ impl CpuOperationCache {
     }
 }
 
-/// Whether an operation with `info` joins an output group of `len` images
-/// sharing `group_info`: identical output contracts, with the dense group
-/// output still within one host allocation. Every backend groups by this rule.
+/// Every backend groups by this rule.
 fn joins_operation_group(group_info: &BatchGroupInfo, len: usize, info: &BatchGroupInfo) -> bool {
     let per_image = info.output_bytes(1).unwrap_or(usize::MAX);
     group_info == info
@@ -297,7 +293,6 @@ fn unsupported(what: &'static str) -> BatchItemError {
     preparation_error(J2kError::Unsupported(Unsupported { what }))
 }
 
-/// Which offset plans an operation's preparation builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OperationPlans {
     /// Controlled CPU operations decode from native geometry alone; others
@@ -513,8 +508,8 @@ impl CpuBatchDecoder {
         &mut self,
         operations: &[PreparedImageOperation<'_>],
     ) -> Result<CpuBatchDecodeResult, BatchInfrastructureError> {
-        // The all-distinct case holds one preparation and result group per
-        // operation. Preserve the existing facade's bounded metadata domain.
+        // In the worst case every operation has its own preparation and result
+        // group.
         let item_bytes = core::mem::size_of::<CpuOperationGroup>()
             + core::mem::size_of::<CpuPreparedImage>()
             + core::mem::size_of::<Arc<CpuOperationPreparation>>()
@@ -566,8 +561,8 @@ impl CpuBatchDecoder {
                     continue;
                 }
             };
-            // A hit can only return the one cache's most recent preparation.
-            // Misses replace that entry, so repeated operations compare once.
+            // A cache hit can only reuse the most recent preparation, so
+            // checking the last live plan suffices.
             if !live_plans
                 .last()
                 .is_some_and(|plan| Arc::ptr_eq(plan, &preparation))

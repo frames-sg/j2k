@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-window reconstruction over retained direct-plan coefficient bands.
-
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::idwt::window::WindowedLinePlan;
 use crate::j2c::idwt::{LineReconstruction, Rect, SubBandRows};
@@ -31,7 +29,6 @@ impl SubBandRows for DirectBandRows<'_> {
     }
 }
 
-/// One component of the tile window validated by `WindowedImagePlan`.
 struct WindowComponent<'a> {
     reconstruction: LineReconstruction<'a>,
     rows: DirectBandRows<'a>,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native direct-plan construction for region-scaled Metal decode.
-
 use std::{sync::Arc, time::Instant};
 
 use crate::decoder::RegionSource;

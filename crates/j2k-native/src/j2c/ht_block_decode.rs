@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K code-blocks for the decoder: which segments and passes count, the
-//! memory, and the statistics. [`ht`] decodes the passes.
-
 use alloc::vec::Vec;
 
 use crate::error::{DecodeError, DecodingError, Result, ValidationError};
@@ -28,7 +25,6 @@ pub(crate) use segments::{
     HtCodeBlockSegmentKind, HtCodeBlockSegments, JoinedHtSegments,
 };
 
-/// What the HT block decoder is told about a code-block.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HtBlockToDecode<'a> {
     pub(crate) segments: HtCodeBlockSegments<'a>,
@@ -37,14 +33,11 @@ pub(crate) struct HtBlockToDecode<'a> {
     /// Bit-planes of the sub-band, with those of an ROI shift.
     pub(crate) magnitude_bit_planes: u8,
     pub(crate) pass_count: u8,
-    /// Whether the context is vertically causal.
     pub(crate) vertically_causal: bool,
     pub(crate) damage_is_error: bool,
 }
 
 impl<'a> HtBlockToDecode<'a> {
-    /// The block for [`ht`]. One that has nothing to decode gets no passes and
-    /// decodes to zeros.
     fn checked(&self) -> Result<ht::Block<'a>> {
         let decodable = has_decodable_passes(
             self.zero_bit_planes,
@@ -75,9 +68,6 @@ impl<'a> HtBlockToDecode<'a> {
     }
 }
 
-/// Whether a code-block has passes to decode. In a sub-band without bit-planes
-/// none has. With `strict`, more missing bit-planes than the sub-band has, or
-/// more passes than the remaining ones hold, are errors.
 pub(crate) fn has_decodable_passes(
     zero_bit_planes: u8,
     total_bitplanes: u8,
@@ -102,11 +92,9 @@ pub(crate) fn has_decodable_passes(
     Ok(bitplanes != 0 && number_of_coding_passes != 0)
 }
 
-/// The decoder with its memory, which blocks can share.
 #[derive(Default)]
 pub(crate) struct HtBlockDecoder {
     inner: ht::Decoder,
-    /// The most memory that the planned blocks can take.
     planned_bytes: usize,
 }
 
@@ -126,14 +114,12 @@ impl HtBlockDecoder {
         Ok(())
     }
 
-    /// Allocate all that blocks of up to `width` by `height` can need.
     #[cfg(test)]
     pub(crate) fn allocate(&mut self, width: u32, height: u32) -> Result<()> {
         let (width, height) = largest_block(width, height);
         Ok(self.inner.prepare(width, height, 3)?)
     }
 
-    /// The memory that is allocated, or planned if that is more.
     pub(crate) fn charged_bytes(&self) -> usize {
         self.inner.allocated_bytes().max(self.planned_bytes)
     }
@@ -265,16 +251,12 @@ fn largest_block(width: u32, height: u32) -> (usize, usize) {
     (width as usize, height as usize)
 }
 
-/// The most memory that the decoder takes for blocks of up to `width` by
-/// `height`.
 fn decoder_bytes(width: u32, height: u32) -> Result<usize> {
     const MOST_PASSES: u8 = 3;
     let (width, height) = largest_block(width, height);
     Ok(ht::Decoder::needed_bytes(width, height, MOST_PASSES)?)
 }
 
-/// The memory for decoding blocks of up to `width` by `height`: the decoder's
-/// and a word for each sample.
 pub(crate) fn ht_decode_workspace_bytes(width: u32, height: u32) -> Result<usize> {
     let samples = checked_decode_sample_count(width, height)?;
     let decoder = decoder_bytes(width, height)?;
@@ -284,21 +266,16 @@ pub(crate) fn ht_decode_workspace_bytes(width: u32, height: u32) -> Result<usize
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// What a serial decode keeps from one code-block to the next.
 #[derive(Default)]
 pub(crate) struct HtBlockDecodeContext {
     decoder: HtBlockDecoder,
-    /// The block loaded last, but for its segments.
     block: HtBlockToDecode<'static>,
-    /// Its segments, the cleanup segment first.
     segment_data: Vec<u8>,
     cleanup_length: usize,
     coefficients: Vec<u32>,
 }
 
 impl HtBlockDecodeContext {
-    /// Reserve the memory for blocks of up to `width` by `height` with up to
-    /// `segment_data_bytes` in their segments.
     pub(crate) fn prepare(
         &mut self,
         width: u32,
@@ -321,8 +298,6 @@ impl HtBlockDecodeContext {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Gather the segments of `code_block`, the block to decode next. One
-    /// without passes to decode needs none.
     pub(crate) fn load(
         &mut self,
         code_block: &CodeBlockRecord,
@@ -355,8 +330,6 @@ impl HtBlockDecodeContext {
         Ok(())
     }
 
-    /// Decode the loaded block to the words that [`Self::coefficient_rows`]
-    /// gives.
     pub(crate) fn decode(&mut self, stats: &mut HtBlockDecodeStats, timed: bool) -> Result<()> {
         let block = with_segments(self.block, &self.segment_data, self.cleanup_length);
         let samples = checked_decode_sample_count(block.size.width, block.size.height)?;
@@ -371,7 +344,6 @@ impl HtBlockDecodeContext {
         )
     }
 
-    /// Decode the loaded block straight to dequantized samples.
     pub(crate) fn decode_to_f32(
         &mut self,
         dequantization_step: f32,
@@ -396,7 +368,6 @@ impl HtBlockDecodeContext {
         )
     }
 
-    /// The rows of the block that [`Self::decode`] decoded last.
     pub(crate) fn coefficient_rows(&self) -> impl Iterator<Item = &[u32]> {
         self.coefficients
             .chunks_exact(self.block.size.width.max(1) as usize)
@@ -423,7 +394,6 @@ fn with_segments<'a>(
     }
 }
 
-/// What the code-blocks of a sub-band have in common.
 #[derive(Clone, Copy)]
 pub(crate) struct HtBandParameters {
     /// Bit-planes of the sub-band, with those of an ROI shift.
@@ -432,7 +402,6 @@ pub(crate) struct HtBandParameters {
     pub(crate) strict: bool,
 }
 
-/// Counts and times of decoded code-blocks.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HtBlockDecodeStats {
     pub(crate) blocks: u128,
@@ -453,7 +422,6 @@ impl HtBlockDecodeStats {
     }
 }
 
-/// A block whose cleanup pass is done, to run `SigProp` alone again and again.
 pub(crate) struct HtSigPropBenchmarkState {
     decoder: HtBlockDecoder,
     refinement: Vec<u8>,
@@ -495,8 +463,6 @@ impl HtSigPropBenchmarkState {
         self.cleaned.len()
     }
 
-    /// Write the samples that the `SigProp` pass adds to `output`, and zeros
-    /// for all others.
     pub(crate) fn decode(&mut self, output: &mut [u32]) -> Result<()> {
         let Some(output) = output.get_mut(..self.cleaned.len()) else {
             return Err(DecodingError::CodeBlockDecodeFailure.into());

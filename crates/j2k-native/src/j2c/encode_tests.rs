@@ -307,10 +307,8 @@ fn test_encode_8bit_gray() {
 
     assert!(result.is_ok());
     let codestream = result.unwrap();
-    // Verify SOC marker
     assert_eq!(codestream[0], 0xFF);
     assert_eq!(codestream[1], 0x4F);
-    // Verify EOC marker
     let len = codestream.len();
     assert_eq!(codestream[len - 2], 0xFF);
     assert_eq!(codestream[len - 1], 0xD9);
@@ -2176,7 +2174,7 @@ fn test_encode_invalid_dimensions() {
 
 #[test]
 fn test_encode_too_short() {
-    let pixels = vec![0u8; 10]; // Way too short for 8x8
+    let pixels = vec![0u8; 10];
     let result = encode(&pixels, 8, 8, 1, 8, false, &EncodeOptions::default());
     assert!(result.is_err());
 }
@@ -2185,9 +2183,9 @@ fn test_encode_too_short() {
 fn test_deinterleave_rgb() {
     let pixels = vec![10u8, 20, 30, 40, 50, 60];
     let comps = deinterleave_to_f32(&pixels, 2, 3, 8, false);
-    assert_eq!(comps[0], vec![-118.0, -88.0]); // R
-    assert_eq!(comps[1], vec![-108.0, -78.0]); // G
-    assert_eq!(comps[2], vec![-98.0, -68.0]); // B
+    assert_eq!(comps[0], vec![-118.0, -88.0]);
+    assert_eq!(comps[1], vec![-108.0, -78.0]);
+    assert_eq!(comps[2], vec![-98.0, -68.0]);
 }
 
 #[test]
@@ -2208,8 +2206,7 @@ fn deinterleave_rgb8_unsigned_fast_path_matches_generic_output() {
 fn test_encode_decode_roundtrip_gray_8bit() {
     use crate::{DecodeSettings, Image};
 
-    // One value everywhere leaves nothing in the high sub-bands.
-    let original: Vec<u8> = vec![42u8; 64]; // 8x8, all same value
+    let original: Vec<u8> = vec![42u8; 64];
     let encoded = encode(
         &original,
         8,
@@ -2271,10 +2268,6 @@ fn test_encode_decode_roundtrip_gray_8bit_single_dwt_level() {
     assert_eq!(decoded.data, original, "round-trip mismatch");
 }
 
-/// Precondition gate: native `encode_htj2k` must produce byte-identical output
-/// across repeated invocations with the same input before CUDA parity can be
-/// asserted.  96x80 with 3 components and 5 decomposition levels exercises
-/// multi-codeblock subbands.
 #[cfg(feature = "std")]
 #[test]
 fn encode_htj2k_is_byte_deterministic() {
@@ -2284,7 +2277,6 @@ fn encode_htj2k_is_byte_deterministic() {
     const BIT_DEPTH: u8 = 8;
     const REPETITIONS: usize = 8;
 
-    // Deterministic pseudo-random pixel data: simple LCG-like sequence.
     let pixel_count = (WIDTH * HEIGHT) as usize * usize::from(NUM_COMPONENTS);
     let pixels: Vec<u8> = (0..pixel_count)
         .map(|i| {
@@ -2347,8 +2339,6 @@ fn encode_htj2k_is_byte_deterministic() {
     );
 }
 
-/// Precondition gate: prove native `encode_htj2k` round-trips 2-component
-/// 8-bit lossless images exactly with independent component channels.
 #[cfg(feature = "std")]
 #[test]
 fn native_htj2k_roundtrips_two_component_lossless() {
@@ -2357,8 +2347,6 @@ fn native_htj2k_roundtrips_two_component_lossless() {
     const NUM_COMPONENTS: u8 = 2;
     const BIT_DEPTH: u8 = 8;
 
-    // Deterministic per-pixel pattern: each sample is a function of its
-    // flat index so the two planes carry different, non-trivial data.
     let pixel_count = WIDTH as usize * HEIGHT as usize * usize::from(NUM_COMPONENTS);
     let pixels: Vec<u8> = (0..pixel_count)
         .map(|i| {
@@ -2412,9 +2400,6 @@ fn native_htj2k_roundtrips_two_component_lossless() {
     );
 }
 
-/// Precondition gate: prove native `encode_htj2k` round-trips 4-component
-/// (e.g. RGBA) 8-bit lossless images exactly.
-/// Required before a CUDA parity oracle can be established for this component count.
 #[cfg(feature = "std")]
 #[test]
 fn native_htj2k_roundtrips_four_component_lossless() {
@@ -2423,7 +2408,6 @@ fn native_htj2k_roundtrips_four_component_lossless() {
     const NUM_COMPONENTS: u8 = 4;
     const BIT_DEPTH: u8 = 8;
 
-    // Deterministic per-sample pattern across all four planes.
     let pixel_count = WIDTH as usize * HEIGHT as usize * usize::from(NUM_COMPONENTS);
     let pixels: Vec<u8> = (0..pixel_count)
         .map(|i| {

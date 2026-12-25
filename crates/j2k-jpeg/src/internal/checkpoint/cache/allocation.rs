@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoder-baseline-aware growth checks for the lazy checkpoint cache.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{checked_live_bytes, element_capacity_bytes, host_allocation_error};

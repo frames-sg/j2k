@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The header marker walk, for decode preparation and for inspection.
-
 use alloc::vec::Vec;
 
 use crate::error::{JpegError, MarkerKind, Warning};
@@ -37,13 +35,9 @@ pub(crate) fn parse_header_with_external_live(
     HeaderParser::new(bytes, external_live_bytes, HeaderWalk::Decode)?.parse()
 }
 
-/// The header `Info` behind `Decoder::inspect`: the decoder's header walk
-/// through the first scan header, which it validates alike, keeping
-/// nothing and allocating nothing. It stops there: a sequential frame
-/// whose first scan codes every component has one scan, and the scans of a
-/// progressive or split frame are counted by their SOS markers, as far as
-/// the input goes. What `Decoder::new` checks after the first scan header,
-/// it doesn't.
+/// Keeps and allocates nothing. The scans of a progressive or split frame are
+/// counted by their SOS markers, as far as the input goes. What `Decoder::new`
+/// checks after the first scan header is not checked here.
 pub(crate) fn parse_info(bytes: &[u8]) -> Result<Info, JpegError> {
     Ok(HeaderParser::new(bytes, 0, HeaderWalk::Inspect)?
         .parse()?

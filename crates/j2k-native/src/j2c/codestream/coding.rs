@@ -13,7 +13,6 @@ use crate::measures::SizeExponents;
 use crate::reader::BitCursor;
 use crate::try_reserve_decode_elements;
 
-/// Read COD.
 pub(crate) fn cod_marker(reader: &mut BitCursor<'_>) -> Result<CodingDefaults> {
     let cod = read_segment(reader, Cod::parse)?;
     Ok(CodingDefaults {
@@ -24,7 +23,6 @@ pub(crate) fn cod_marker(reader: &mut BitCursor<'_>) -> Result<CodingDefaults> {
     })
 }
 
-/// Read COC of an image with `csiz` components: the component and its style.
 pub(crate) fn coc_marker(reader: &mut BitCursor<'_>, csiz: u16) -> Result<(u16, ComponentCoding)> {
     let coc = read_segment(reader, |bytes| Coc::parse(bytes, csiz))?;
     Ok((

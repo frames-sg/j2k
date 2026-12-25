@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The encode kernels must be bit-exact with the CPU encoder. The runtime
-//! loads their PTX with `cuModuleLoadData` and no JIT options, so ptxas runs
-//! with `--fmad=true` and may fuse any un-rounded `mul.f32` into a dependent
-//! un-rounded `add.f32`/`sub.f32`; whether that happens would then depend on
-//! the driver. These tests fail on such a pair, and on approximate division,
-//! square root or reciprocal, in the emitted encode PTX. Arithmetic that must
-//! round once uses an explicit `fma.rn.f32`.
+//! The default CUDA JIT can fuse unrounded multiply-add pairs differently across
+//! drivers. CPU parity requires explicit `fma.rn.f32` for single rounding and
+//! excludes approximate division, square root and reciprocal.
 
 /// One finding: the PTX function and the offending instruction.
 type Finding = (String, String);
 
-/// Un-rounded `mul.f32` results feeding an un-rounded `add.f32`/`sub.f32`
-/// in the same function, and approximate float operations, in `ptx`.
 fn rounding_hazards(ptx: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut function = String::new();
@@ -67,7 +61,6 @@ fn rounding_hazards(ptx: &str) -> Vec<Finding> {
     findings
 }
 
-/// `mul`, `add` or `sub` on `.f32` with no IEEE rounding modifier.
 fn is_unrounded_f32(parts: &[&str]) -> bool {
     matches!(parts.first(), Some(&("mul" | "add" | "sub")))
         && parts.last() == Some(&"f32")
@@ -76,7 +69,6 @@ fn is_unrounded_f32(parts: &[&str]) -> bool {
             .any(|part| matches!(*part, "rn" | "rz" | "rm" | "rp"))
 }
 
-/// `div.approx`, `div.full`, `rcp.approx` or `sqrt.approx`.
 fn is_approximate(parts: &[&str]) -> bool {
     matches!(
         parts,

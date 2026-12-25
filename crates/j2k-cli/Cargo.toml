@@ -29,9 +29,7 @@ rayon = { workspace = true }
 [dev-dependencies]
 j2k-test-support = { path = "../j2k-test-support" }
 
-# NOTE: `[profile.*]` blocks in package-level manifests are silently ignored
-# inside a workspace (see https://doc.rust-lang.org/cargo/reference/profiles.html#overrides).
-# Any codegen tweaks for the CLI must go in the root workspace `Cargo.toml`.
+# Cargo reads workspace profiles only from the root `Cargo.toml`.
 
 [lints]
 workspace = true

@@ -168,8 +168,6 @@ fn bench_compare(c: &mut Criterion) {
     }
     decode_gray.finish();
 
-    // Gray output of color inputs: the whole image, a centered region, and
-    // both at reduced sizes.
     for (group_name, region_side, scale) in [
         ("decode_gray_from_color", None, Downscale::None),
         ("wsi_region_gray", Some(256), Downscale::None),
@@ -340,8 +338,6 @@ fn bench_compare(c: &mut Criterion) {
         return;
     }
 
-    // CPU-first JPEG proving groups start here. These large tiled image benches are
-    // the acceptance contract for Apple Silicon and other non-Metal hosts.
     let mut decode_rows_rgb = c.benchmark_group("decode_rows_rgb");
     for input in inputs
         .iter()

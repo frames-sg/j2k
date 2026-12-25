@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grid-level standard multi-tile orchestration.
-
 use super::super::tile_parts::EncodedTilePart;
 use super::super::{
     J2kEncodeStageAccelerator, NativeEncodePipelineError, NativeEncodePipelineResult, Vec,
@@ -31,8 +29,8 @@ pub(in crate::j2c::encode) fn encode_multitile_impl(
         block_coding_mode: request.block_coding_mode,
         session: request.session,
     })?;
-    // All tiles use the same bitplane counts. Only a reversible coefficient
-    // overflow requires another pass. Drop the partial grid before retrying.
+    // All tiles share the main header's bitplane counts, so one overflow
+    // re-encodes the whole grid.
     let tile_bodies = loop {
         match encode_grid(request, &grid, &loop_plan, accelerator) {
             Ok(tiles) => break tiles,

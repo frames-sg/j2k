@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Opt-in matched-worker CPU encoder batch comparison.
-
 use std::hint::black_box;
 
 use criterion::{measurement::WallTime, BenchmarkGroup, Criterion};

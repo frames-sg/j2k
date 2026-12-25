@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal-backed JPEG 2000 and HTJ2K decode and encode adapters.
+//! Decode JPEG 2000 and HTJ2K into Metal buffers, reuse batch sessions, and
+//! encode lossless HTJ2K on macOS. Explicit Metal requests on other platforms
+//! return `Error::MetalUnavailable`.
 //!
-//! This crate wraps the CPU/native J2K implementation with optional
-//! Metal-resident decode surfaces, batch decode sessions, and lossless encode
-//! helpers on macOS. Non-macOS builds keep the same API surface and return
-//! `Error::MetalUnavailable` for explicit Metal-only requests.
-//!
-//! The expert API uses `objc2-metal` directly: owned devices, queues, command
-//! buffers, and resources are retained protocol objects, and borrowed
-//! parameters are protocol-object references. `metal-rs` types are not
-//! accepted.
+//! Use `objc2-metal` protocol objects for devices, queues, command buffers,
+//! and resources. Pass retained objects to transfer ownership and references
+//! to borrow them.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(unreachable_pub)]

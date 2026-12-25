@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible borrowed metadata graph for the packetization accelerator boundary.
-
 use super::super::allocation::checked_add_bytes;
 use super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::{

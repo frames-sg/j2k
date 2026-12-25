@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Non-allocating validation shared by routes that defer ROI plan materialization.
-
 use super::{max_roi_coded_bitplanes, validate_roi_shift_for_max};
 use crate::j2c::encode::{
     EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError, NativeEncodePipelineResult,

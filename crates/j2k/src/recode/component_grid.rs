@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible compaction of expanded native component planes to SIZ component grids.
-
 use alloc::vec::Vec;
 
 use crate::allocation::AllocationBudget;

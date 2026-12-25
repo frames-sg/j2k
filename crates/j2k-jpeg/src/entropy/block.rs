@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-block entropy decode: one 8×8 DCT coefficient block.
-//!
-//! Steps per T.81 §F.2.1:
-//! 1. Decode DC category (`T`) via the DC Huffman table; read `T` bits to get
-//!    the DC difference; add to `prev_dc` to recover absolute DC.
-//! 2. Loop up to 63 AC coefficients: decode a byte `rs` via the AC Huffman
-//!    table; `rrrr = rs >> 4` is a run of zeros; `ssss = rs & 0x0F` is the
-//!    next value's category. `rs == 0x00` means EOB (all remaining AC = 0);
-//!    `rs == 0xF0` means ZRL (16 zeros, continue).
-//! 3. Dequantize by multiplying each surviving coefficient with its quant
-//!    table entry; write to the output block in zigzag-inverted position.
-//!
-//! Produces a 64-entry array in row-major (natural) order, suitable for
-//! direct consumption by the IDCT.
+//! T.81 §F.2.1 packs the zero run and coefficient category into the high and
+//! low nibbles of each AC symbol. `0x00` ends the block and `0xF0` skips 16
+//! zeros.
 
 #[cfg(test)]
 use crate::entropy::huffman::HuffmanTable;
@@ -126,10 +115,8 @@ impl CoefficientBlock {
     }
 }
 
-/// Classify a block from the OR of every stored AC coefficient's natural
-/// index. AC indices are nonzero, so any AC store makes the OR nonzero, and
-/// bit 5 marks rows 4-7 and bit 2 marks columns 4-7. One OR per coefficient
-/// therefore identifies both half-block shortcuts without rescanning the block.
+/// `ac_index_or` is the OR of every stored AC coefficient's nonzero natural
+/// index. Bit 5 marks rows 4-7 and bit 2 marks columns 4-7.
 #[expect(
     clippy::inline_always,
     reason = "measured entropy-block hot path requires cross-helper inlining"
@@ -149,14 +136,8 @@ const fn activity_from_ac_indices(ac_index_or: usize) -> BlockActivity {
     }
 }
 
-/// Decode one 8×8 DCT block from the scan.
-///
-/// - `prev_dc` is read and updated in place so the caller threads DC prediction
-///   across blocks of the same component.
-/// - `quant` is the 64-entry quant table (natural / zigzag-natural order matches
-///   how DQT stored it: linear). Multiplication is a straight elementwise scale.
-/// - `out` is cleared and filled with the dequantized coefficients in row-major
-///   order (natural 8×8 layout), ready for the IDCT.
+/// Carry `prev_dc` between blocks of the same component. `quant` follows DQT
+/// zigzag order. The IDCT reads the result in row-major order.
 #[cfg(test)]
 pub(crate) fn decode_block<const N: usize>(
     br: &mut BitReader<'_>,
@@ -184,25 +165,23 @@ pub(crate) fn decode_block_with_activity<const N: usize>(
 ) -> Result<BlockActivity, JpegError> {
     block.clear_touched();
 
-    // DC.
     let diff = dc_table.decode_fast_dc(br)?;
     *prev_dc = prev_dc.wrapping_add(diff);
-    // Dequant the DC in natural-order position 0 (zigzag index 0 → natural 0).
     let dc_dequant = (*prev_dc).wrapping_mul(i32::from(quant[0]));
     block.store_dc(clamp_i16(dc_dequant));
 
     let mut ac_index_or = 0usize;
     let decoded = drive_ac_fast::<N, false, _>(br, ac_table, |k, value| {
         let natural_idx = ZIGZAG[k] as usize;
-        // Quant table entries are stored in zigzag order per T.81 §B.2.4.1,
-        // so `quant[k]` is the matching coefficient (not `quant[natural_idx]`).
+        // Quant tables are stored in zigzag order (T.81 §B.2.4.1), so index
+        // with `k`, not `natural_idx`.
         let dequant = value.wrapping_mul(i32::from(quant[k]));
         block.store_unmarked(natural_idx, clamp_i16(dequant));
         ac_index_or |= natural_idx;
         Ok(())
     });
-    // AC indices are nonzero, so the OR is nonzero exactly when an AC
-    // coefficient was stored, whether or not the block then failed.
+    // Mark before returning an error, since a failed decode may have stored AC
+    // coefficients.
     block.mark_ac_written(ac_index_or != 0);
     decoded?;
     Ok(activity_from_ac_indices(ac_index_or))
@@ -225,7 +204,6 @@ pub(crate) fn decode_block_dequantized_into<const N: usize>(
     quant: &[u16; 64],
     out: &mut [i16; 64],
 ) -> Result<(), JpegError> {
-    // DC.
     let diff = dc_table.decode_fast_dc(br)?;
     *prev_dc = prev_dc.wrapping_add(diff);
     let dc_dequant = (*prev_dc).wrapping_mul(i32::from(quant[0]));
@@ -269,8 +247,7 @@ pub(crate) fn decode_block_dequantized_into_with_activity<const N: usize>(
     drive_ac_fast::<N, false, _>(
         br,
         ac_table,
-        // Inlined at every store of the coefficient loop: called out of line,
-        // the closure keeps the index accumulator in memory.
+        // Out of line, the closure would keep the index accumulator in memory.
         #[inline(always)]
         |k, value| {
             let natural_idx = ZIGZAG[k] as usize;
@@ -404,13 +381,11 @@ const ACTIVITY_BY_AC_INDEX_OR: [BlockActivity; 64] = {
     activities
 };
 
-/// What [`decode_mcu`] decodes one component's blocks with.
 #[derive(Clone, Copy)]
 pub(crate) struct BlockTables<'a, const N: usize> {
     dc_table: DcHuffmanTable<'a, N>,
     ac_table: AcHuffmanTable<'a, N>,
     steps: &'a [AcEntry; FULL_PRIMARY_ENTRIES],
-    /// The quantizer at every index [`AcSink::store`] takes.
     quant: [u16; STEP_INDICES],
 }
 
@@ -450,26 +425,15 @@ impl<'a, const N: usize> BlockTables<'a, N> {
     }
 }
 
-/// The error of a [`decode_mcu`] that stopped early, and how many of the
-/// MCU's blocks it had decoded by then.
 #[derive(Debug, PartialEq)]
 pub(crate) struct McuFailure {
     pub(crate) decoded_blocks: usize,
     pub(crate) error: JpegError,
 }
 
-/// Decode the `B` blocks of one MCU, `LUMA` blocks of the first component and
-/// one of each of the other two, as [`decode_block_with_activity`] would one
-/// after the other: block `index` into `blocks[index]` with its activity in
-/// `activities[index]`.
-///
-/// Without `LUMA_AC` the first component's AC coefficients are skipped as
-/// [`skip_block`] skips them, and without `CHROMA_AC` those of the other two:
-/// such a block holds its DC coefficient alone and is
-/// [`BlockActivity::DcOnly`].
-///
-/// One out-of-line call per MCU keeps the reader's window in registers from
-/// block to block and the coefficient loop's state apart from the caller's.
+/// One call per MCU keeps the reader window in registers across blocks. Consume
+/// skipped AC data to preserve entropy state. Such blocks retain only DC and
+/// report [`BlockActivity::DcOnly`].
 #[inline(never)]
 pub(crate) fn decode_mcu<
     const N: usize,
@@ -575,14 +539,12 @@ fn decode_block_in_window<const N: usize, const AC: bool>(
     Ok(ACTIVITY_BY_AC_INDEX_OR[ac_index_or & 63])
 }
 
-/// Where [`drive_ac_window`] puts the AC coefficients it decodes.
 trait AcSink {
     /// Coefficient `value` at zigzag index `k % AC_STEP_EOB_DISTANCE`, which
     /// is below 64. A later store to the same index replaces an earlier one.
     fn store(&mut self, k: usize, value: i32);
 }
 
-/// AC coefficients that are decoded for their length alone.
 struct SkippedAc;
 
 impl AcSink for SkippedAc {
@@ -590,8 +552,6 @@ impl AcSink for SkippedAc {
     fn store(&mut self, _k: usize, _value: i32) {}
 }
 
-/// AC coefficients dequantized into a block, collecting the natural indices
-/// stored.
 struct DequantizingSink<'a> {
     block: &'a mut CoefficientBlock,
     quant: &'a [u16; STEP_INDICES],
@@ -606,8 +566,6 @@ impl AcSink for DequantizingSink<'_> {
     #[inline(always)]
     fn store(&mut self, k: usize, value: i32) {
         let natural_idx = usize::from(STEP_ZIGZAG[k]);
-        // Quant table entries are stored in zigzag order per T.81 §B.2.4.1,
-        // so `quant[k]` is the matching coefficient (not `quant[natural_idx]`).
         let dequant = value.wrapping_mul(i32::from(self.quant[k]));
         self.block.store_unmarked(natural_idx, clamp_i16(dequant));
         self.ac_index_or |= natural_idx;
@@ -650,7 +608,6 @@ fn decode_dc_outlined<const N: usize>(
     dc_table.decode_fast_dc(br)
 }
 
-/// Bits every lookup that is not wide makes sure are buffered.
 const WINDOW_BITS: u32 = FULL_PRIMARY_BITS as u32;
 
 /// Largest zigzag index from which a step cannot leave the block: a run and a
@@ -689,21 +646,13 @@ const fn step_table<T: Copy>(table: &[T; 64], zero: T) -> [T; STEP_INDICES] {
     step
 }
 
-/// Natural index of every index [`AcSink::store`] takes.
 const STEP_ZIGZAG: [u8; STEP_INDICES] = step_table(&ZIGZAG, 0);
 
-/// The AC coefficient loop of [`drive_ac_fast_with_width`] for lookups that
-/// are not wide, run on a [`BitWindow`] over the reader's input `bytes`,
-/// held in locals. It takes only what the window can do exactly as the
-/// reader would: a refill from input without `0xFF`, a step whose bits are
-/// buffered, a fused value and an EOB entry. Everything else writes the
-/// window back and runs one lookup of that loop on the reader, so refill
-/// points, coefficients and errors match it. On error the reader holds the
-/// window; otherwise the caller writes it back.
-///
-/// A step may also be a value whose low magnitude bits follow the window,
-/// which the reader decodes as a code and a `receive_extend`: with all its
-/// bits buffered that reads the same bits without refilling.
+/// The local window must preserve the reader's refill points and errors. Handle
+/// unstuffed refills, buffered steps, fused values and EOB locally. For
+/// anything else, restore the reader for one lookup. A magnitude extending past
+/// the lookup window is safe only if all its bits are buffered. Restore state
+/// on error. The caller restores it on success.
 #[expect(
     clippy::inline_always,
     reason = "the MCU function around this loop is the out-of-line unit"
@@ -788,9 +737,6 @@ fn ac_window_steps<const N: usize, const CHECKED: bool, S: AcSink>(
     Ok((k < 64).then_some(k))
 }
 
-/// What one lookup of [`drive_ac_fast_with_width`] decoded: the coefficients
-/// for the caller to store in order, the next zigzag index and whether the
-/// block continues.
 struct OutlinedAcLookup {
     k: usize,
     more: bool,
@@ -871,13 +817,10 @@ where
     }
 }
 
-/// AC coefficient loop: one primary lookup per iteration. A non-wide value
-/// entry also carries the next symbol when the window holds it (a value or
-/// EOB). That symbol is taken from this lookup only when the one-symbol loop
-/// would decode it from the same window, that is when the buffered bits after
-/// the first symbol cover its next lookup and it falls inside the block;
-/// otherwise the first symbol is decoded alone. Refill points, coefficients
-/// and errors therefore match the one-symbol loop exactly.
+/// A non-wide value entry may also carry the next value or EOB. Take it only
+/// when the bits buffered after the first symbol cover its next lookup and it
+/// falls inside the block, so refill points, coefficients and errors match
+/// decoding one symbol at a time.
 #[expect(
     clippy::inline_always,
     reason = "the lookup width is selected once before the AC coefficient loop"
@@ -934,8 +877,7 @@ where
     reason = "dequantized coefficients are explicitly clamped to i16 before storage"
 )]
 pub(crate) fn clamp_i16(v: i32) -> i16 {
-    // Dequantized coefficients almost always fit. On x86 one predicted
-    // branch costs less than the two compare-and-select pairs below.
+    // On x86, use a predicted branch before the compare-and-select fallback.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         let narrow = v as i16;
@@ -969,8 +911,6 @@ mod tests {
         STD_LUMA_DC_CANONICAL, STD_LUMA_DC_VALUES,
     };
 
-    /// DC table that decodes bit `0` → symbol `0` (DC category 0 = no diff).
-    /// Single code of length 1 → symbol 0.
     fn trivial_dc_table() -> HuffmanTable {
         let raw = RawHuffmanTable {
             bits: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -1008,8 +948,8 @@ mod tests {
 
     #[test]
     fn decodes_all_zero_block() {
-        // DC code `0` (→ category 0, no diff bits) then AC code `0` (EOB).
-        // Pad with zeros so the Huffman decoder's 8-bit peek never runs dry.
+        // Zero encodes both a zero DC difference and AC end-of-block. Padding
+        // supplies Huffman lookahead.
         let bytes = [0u8; 4];
         let mut br = BitReader::new(&bytes);
         let dc = trivial_dc_table();
@@ -1039,8 +979,8 @@ mod tests {
         };
         let dc = HuffmanTable::from_raw(&raw, HuffmanTableRole::Dc).unwrap();
         let ac = eob_ac_table();
-        // Bits: 00 (DC code → ssss=2) 11 (extend → diff=3) 0 (EOB).
-        // Trailing zero bytes satisfy the decoder's 8-bit peek requirement.
+        // DC category 2 (`00`), difference 3 (`11`), then EOB (`0`). Zero
+        // bytes supply Huffman lookahead.
         let bytes = [0b0011_0000u8, 0, 0, 0];
         let mut br = BitReader::new(&bytes);
         let quant = [7u16; 64];
@@ -1256,7 +1196,6 @@ mod tests {
         block.clear_touched();
         assert!(block.coefficients().iter().all(|&c| c == 0));
 
-        // A DC-only block that follows must also clear back to all zeroes.
         block.store_dc(-4);
         block.clear_touched();
         assert!(block.coefficients().iter().all(|&c| c == 0));
@@ -1355,7 +1294,6 @@ mod tests {
         writer.into_bytes().unwrap()
     }
 
-    /// Clean, truncated, bit-flipped and marker-damaged copies of a scan.
     fn scan_variants(state: &mut u64, scan: &[u8]) -> Vec<Vec<u8>> {
         let terminated = |bytes: &[u8]| [bytes, &[0xff, 0xd9]].concat();
         let mut variants = vec![terminated(scan), scan.to_vec()];
@@ -1454,16 +1392,10 @@ mod tests {
         }
     }
 
-    /// Component of block `index` in an MCU of `LUMA` blocks of the first
-    /// component followed by one block of each of the other two.
     const fn mcu_block_component<const LUMA: usize>(index: usize) -> usize {
         (index + 1).saturating_sub(LUMA)
     }
 
-    /// [`decode_mcu`] against one-symbol blocks decoded or skipped one after
-    /// the other, for MCUs of `B` blocks of which `LUMA` are luma. The
-    /// components share the tables and differ in their quantizers and DC
-    /// predictors.
     fn assert_mcu_decode_matches_one_symbol_blocks<
         const B: usize,
         const LUMA: usize,
@@ -1676,9 +1608,6 @@ mod tests {
         }
     }
 
-    /// [`decode_block_dequantized_into_with_activity`] against
-    /// [`decode_block_with_activity`] over the blocks of `bytes`: the same
-    /// coefficients, activity, errors, DC predictors and reader positions.
     fn assert_into_with_activity_matches_block_decode<const N: usize>(
         bytes: &[u8],
         dc: &HuffmanTable,
@@ -1736,7 +1665,6 @@ mod tests {
         let mut state = 0x6a09_e667_f3bc_c908u64;
         let mut quant = [1u16; 64];
         for (index, q) in quant.iter_mut().enumerate() {
-            // Small steps, plus large ones that saturate the i16 clamp.
             *q = if index % 9 == 8 {
                 4000
             } else {

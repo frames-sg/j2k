@@ -1,18 +1,15 @@
 # Serving IIIF images
 
-This page shows how to answer [IIIF Image API
-3.0](https://iiif.io/api/image/3.0/) requests with J2K, from Rust, C, Python,
-or the command line, and how to run J2K behind the Cantaloupe image server.
-
-J2K decodes JPEG 2000 and HTJ2K. It doesn't resize, rotate, or change
-quality; your image server does those steps on the decoded pixels.
+Use J2K to decode the region and resolution for an [IIIF Image API
+3.0](https://iiif.io/api/image/3.0/) request. Your server handles resizing,
+rotation, quality, and output encoding. For Cantaloupe, see
+[setup](#cantaloupe).
 
 ## The image request
 
-An IIIF image request is
-`{scheme}://{server}{/prefix}/{identifier}/{region}/{size}/{rotation}/{quality}.{format}`,
-applied in the order region, size, rotation, quality, format (Image API 3.0
-§2.1 and §4.6). With J2K:
+The image URL is
+`{scheme}://{server}{/prefix}/{identifier}/{region}/{size}/{rotation}/{quality}.{format}`.
+Apply the operations in URL order (Image API 3.0 §§2.1 and 4.6).
 
 | Parameter | Done by | How |
 | --- | --- | --- |
@@ -28,34 +25,26 @@ without `^` (§4.2).
 
 ### Choosing the reduction
 
-Discarding `r` resolution levels halves each axis `r` times. Use the largest
-`r`, from 0 up to the image's maximum, whose decoded region is still at least
-the target size on both axes, and resize from there.
+Dropping `r` levels halves each axis `r` times. Choose the deepest supported
+reduction that still covers both target dimensions, then resize.
 
-- The maximum reduction is `J2kDecoder::max_reduction_levels` in Rust,
-  `j2k_region_plan.max_reduction` in C, and `inspect(data)["max_reduction"]`
-  in Python. It is the smallest decomposition count of any tile and
-  component, so it accounts for tile-part COD and COC markers that lower it.
-  The main header's level count can be larger.
-- The decoded size at `r` comes from a plan, before any pixels are decoded:
-  `J2kDecoder::srgb8_region_decode_plan(region, r).output_region` in Rust,
-  `j2k_decoder_plan_region` with `J2K_INTERPRETATION_SRGB8` in C
-  (`output.width` and `output.height`), or `Decoder.plan_region(data,
-  region=..., reduction=r, interpretation="srgb8")` in Python (`"width"` and
-  `"height"`).
-- Planning fails when the region has no samples left at `r`. Stop there.
+The smallest decomposition count across all tiles and components sets the
+maximum reduction. Tile-part COD and COC markers can lower it below the main
+header's value. Stop when planning returns no samples.
 
-A plan's output covers every reduced sample whose footprint overlaps the
-region, so it can include part of a sample beyond each edge. The exact window
-of ITU-T T.800 B.5, `[ceil(x0 / 2^r), ceil(x1 / 2^r))` on each axis, is
-`J2kReferenceGrid::reduced_area` in Rust. For an image whose origin is
-`(0, 0)` and a tile request at one of the scale factors in `info.json`, the
-two agree, and the decoded tile is exactly the IIIF tile size.
+| API | Maximum reduction | Output size before decoding |
+| --- | --- | --- |
+| Rust | `J2kDecoder::max_reduction_levels` | `srgb8_region_decode_plan(region, r).output_region` |
+| C | `j2k_region_plan.max_reduction` | `j2k_decoder_plan_region` with `J2K_INTERPRETATION_SRGB8`, then `output.width` and `output.height` |
+| Python | `inspect(data)["max_reduction"]` | `Decoder.plan_region(data, region=..., reduction=r, interpretation="srgb8")`, then `"width"` and `"height"` |
 
-Decode with the 8-bit sRGB output, which also applies palettes, ICC profiles,
-sYCC, and channel definitions: `decode_region_srgb8_at_reduction` in Rust,
-`j2k_decoder_decode_region_into` with `J2K_INTERPRETATION_SRGB8` in C, or
-`Decoder.decode_srgb8` in Python. It returns 8-bit gray, RGB, or RGBA with
+The plan includes any reduced sample that overlaps the region. The exact T.800
+B.5 window uses `[ceil(x0 / 2^r), ceil(x1 / 2^r))` on each axis. Rust exposes
+it as `J2kReferenceGrid::reduced_area`. For an origin of `(0, 0)` and a tile
+aligned to an advertised scale factor, both windows give the IIIF tile size.
+
+For display, request 8-bit sRGB. The decoder handles palettes, supported ICC
+profiles, sYCC, and channel definitions. It returns gray, RGB, or RGBA with
 straight alpha.
 
 ### Rust
@@ -152,20 +141,18 @@ place.
 
 ### Command line
 
-`opj_decompress -i image.jp2 -d x0,y0,x1,y1 -r <reduction> -o region.bmp`,
-or `j2k decode` with the same options, decodes a region at a reduction to BMP,
-PNG, TIFF, or PNM. `-d` is in reference-grid coordinates: for an image whose
-origin is `(0, 0)`, that is `x, y, x + w, y + h` of the IIIF region. At
-reduction `r` the command line writes the T.800 window described above. See
-[Python, C, and the command line](bindings.md) for the other options.
+Run `opj_decompress -i image.jp2 -d x0,y0,x1,y1 -r <reduction> -o region.bmp`
+or pass the same options to `j2k decode`. Output can be BMP, PNG, TIFF, or
+PNM. For origin `(0, 0)`, `-d` takes `x,y,x+w,y+h`. The
+[CLI](bindings.md#command-line) writes the T.800 window at the requested
+reduction.
 
 ## info.json
 
-The required properties (§5.2) are `@context`
-(`http://iiif.io/api/image/3/context.json`), `id`, `type` (`ImageService3`),
-`protocol` (`http://iiif.io/api/image`), `profile` (`level0`, `level1` or
-`level2`), `width`, and `height`. J2K supplies the image facts without
-decoding pixels:
+Use J2K's header metadata for `width` and `height`. Section 5.2 also requires
+`@context` (`http://iiif.io/api/image/3/context.json`), `id`, `type`
+(`ImageService3`), `protocol` (`http://iiif.io/api/image`), and `profile`
+(`level0`, `level1`, or `level2`).
 
 | info.json | Rust | C | Python `inspect` |
 | --- | --- | --- | --- |
@@ -198,24 +185,21 @@ info_json = {
 }
 ```
 
-Take sizes from `plan_region` rather than dividing the full size yourself: it
-gives the exact output of a reduced decode, including for images whose origin
-shifts the reduced grid.
+Use `plan_region` for exact sizes. A nonzero origin can shift the reduced
+grid.
 
-The tiles in `info.json` tell clients which regions to ask for. J2K decodes
-any region, so an untiled image (one tile as large as the image) can advertise
-whatever tile size the server picks. Python's `inspect` also reports the
-image and tile-grid origins, the tile grid (`tiles_x`, `tiles_y`), quality
-layers, progression order, and code-block size. In Rust,
-`J2kDecoder::inspect_coding_style` returns the main header's coding style.
+`info.json` advertises request tiles, so the server can choose its own tile
+size even for untiled images. Python's `inspect` reports image and tile-grid
+origins, `tiles_x`, `tiles_y`, layers, progression order, and code-block size.
+In Rust, call `J2kDecoder::inspect_coding_style` for the main header's coding
+style.
 
 ## Cantaloupe
 
-Cantaloupe's `OpenJpegProcessor` runs `opj_decompress` and reads its output,
-so it can run J2K through an `opj_decompress` symlink. What follows was
-checked against the Cantaloupe source at commit `f1845927c9d6`
-(`OpenJpegProcessor.java`, `CommandLocator.java`, `Key.java`, and
-`cantaloupe.properties.sample`).
+Cantaloupe's `OpenJpegProcessor` can invoke J2K through an `opj_decompress`
+symlink. This configuration was checked against Cantaloupe revision
+`f1845927c9d6` in `OpenJpegProcessor.java`, `CommandLocator.java`, `Key.java`,
+and `cantaloupe.properties.sample`.
 
 1. Install `j2k-cli` and link it under OpenJPEG's name in a directory of its
    own:
@@ -234,40 +218,32 @@ checked against the Cantaloupe source at commit `f1845927c9d6`
    OpenJpegProcessor.path_to_binaries = /opt/j2k/bin
    ```
 
-   `OpenJpegProcessor.path_to_binaries` is a directory that contains
-   `opj_decompress`; a full path ending in `opj_decompress` also works. Left
-   empty, Cantaloupe runs `opj_decompress` from the `PATH`.
+   You can also give the full path to `opj_decompress` or leave the setting
+   empty to search `PATH`.
 
-How Cantaloupe drives it, and how J2K responds:
+Cantaloupe runs this command for each request.
 
-- Cantaloupe runs `opj_decompress -h` once and looks for a `vX.Y.Z` version.
-  If it finds one below 2.2, it stops passing `-quiet`. J2K's help names no
-  such version, so Cantaloupe keeps passing `-quiet`.
-- Each request runs
-  `opj_decompress -quiet -i <source> [-d x0,y0,x1,y1] [-r n] -o <temp>/OpenJpegProcessor-<uuid>.bmp`,
-  where the output name is a symlink to `/dev/stdout`, and reads a BMP from
-  the process's stdout. J2K writes only the image there; notes and errors go
-  to stderr.
-- `-d` comes from the IIIF region in image pixels, and `-r` from the scale,
-  limited by the decomposition count Cantaloupe's own metadata reader finds.
-  Cantaloupe then resizes, rotates, and encodes the response itself.
-- `-i` is the source path. Files in Cantaloupe's source cache have no
-  extension; J2K recognizes its input by signature, not by name.
-- When stderr contains `Unknown input file format`, Cantaloupe reports a
-  source-format error. J2K prints that message for input that isn't JPEG
-  2000.
-- Cantaloupe passes no `-threads`, so J2K, like `opj_decompress`, reads
-  `OPJ_NUM_THREADS` from Cantaloupe's environment, and decodes on one thread
-  when it is unset.
+```text
+opj_decompress -quiet -i <source> [-d x0,y0,x1,y1] [-r n] -o <temp>/OpenJpegProcessor-<uuid>.bmp
+```
 
-One limit, shared with OpenJPEG: `-d` is in reference-grid coordinates, but
-Cantaloupe computes it in image pixels. For an image whose origin isn't
-`(0, 0)`, both tools read the values as reference-grid coordinates, so the
-decoded area is offset from the requested one by the origin and clamped to the
-image.
+- The BMP path links to `/dev/stdout`. J2K writes only image bytes there and
+  sends diagnostics to stderr.
+- Cantaloupe sets `-d` from the region and caps `-r` at the decomposition
+  count it reads. It resizes, rotates, and encodes the response.
+- Cantaloupe checks `opj_decompress -h` for a `vX.Y.Z` version and omits
+  `-quiet` below 2.2. J2K reports no such version, so `-quiet` stays enabled.
+- Cached files may lack extensions. J2K checks the signature. Cantaloupe
+  treats `Unknown input file format` on stderr as a source-format error.
+- Cantaloupe omits `-threads`. J2K uses `OPJ_NUM_THREADS` or defaults to one
+  thread.
 
-Cantaloupe's `GrokProcessor` runs `grk_decompress`, with `-i`, `-d`, `-r`,
-and `-o` and no `-quiet`. J2K doesn't answer to that name.
+**Nonzero origins shift the requested region.** Cantaloupe supplies image
+pixels to `-d`, but both J2K and OpenJPEG interpret them as reference-grid
+coordinates and clip to the image.
+
+`GrokProcessor` invokes `grk_decompress` with `-i`, `-d`, `-r`, and `-o`. Use
+`OpenJpegProcessor` for J2K.
 
 ## Comparison with opj_decompress
 
@@ -288,10 +264,7 @@ TIFF, with the same arguments in Cantaloupe's order.
 | Both tools fail (no samples left at a reduction, unsupported precision or components) | 60 |
 | One tool fails | 36 |
 
-The one-tool failures have four causes. Three are known differences of the
-J2K command line: it refuses samples deeper than 16 bits, where OpenJPEG
-writes BMP anyway; it refuses components with different sampling, where
-OpenJPEG writes one PNM per component or the first component to BMP; and it
-fails on a palette image at a reduction, where OpenJPEG writes an image. The
-fourth is a 6 x 6 image whose coarse levels are empty, which OpenJPEG fails
-to decode at reduction 1.
+J2K rejects depths above 16 bits, mixed sampling and a reduced palette image
+that OpenJPEG writes. For mixed sampling OpenJPEG writes separate PNM files
+or the first component as BMP. OpenJPEG fails at reduction 1 on a 6 × 6 image
+with empty coarse levels.

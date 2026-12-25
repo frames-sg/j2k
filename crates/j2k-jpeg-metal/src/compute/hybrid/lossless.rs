@@ -27,8 +27,6 @@ use super::super::{
 use super::plan::{invariant, out_format_code};
 use super::HybridPack;
 
-/// Entropy-decode `decoder` once and write every pack rectangle into
-/// `output`, a tightly packed `output_dims` buffer of `fmt` pixels.
 pub(super) fn decode_lossless_into(
     runtime: &MetalRuntime,
     decoder: &CpuDecoder<'_>,
@@ -72,7 +70,6 @@ pub(super) fn decode_lossless_into(
         [&staged.diffs, &samples, &status],
         staged.columns.as_deref(),
     )?;
-    // Samples above 8 bits pack to 16-bit output.
     let pack_pipeline = if layout.precision > 8 {
         &runtime.pipelines.lossless_pack16
     } else {
@@ -107,8 +104,6 @@ struct StagedDifferences {
     columns: Option<Buffer>,
 }
 
-/// Entropy-decode every difference straight into leased shared Metal
-/// storage. For predictor-1 components, also derive each row's first sample.
 fn stage_differences(
     runtime: &MetalRuntime,
     scratch: &mut crate::buffers::MetalBatchScratch,
@@ -225,7 +220,8 @@ fn encode_reconstruction(
                     column_base: checked_u32(column_base, "lossless column base")?,
                 },
             );
-            // Eight or more samples per thread keep the prefix-sum overhead small.
+            // Size for about eight samples per thread to limit prefix-sum
+            // overhead, before rounding and clamping.
             let threads = (component.width.saturating_sub(1) as usize)
                 .div_ceil(8)
                 .next_multiple_of(32)

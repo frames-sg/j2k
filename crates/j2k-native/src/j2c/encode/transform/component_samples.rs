@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Component sample validation and conversion into the transform float domain.
-
 use super::super::{
     allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed},
     raw_pixel_bytes_per_sample, read_le_sample_value, sign_extend_sample,

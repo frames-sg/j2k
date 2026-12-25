@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Non-allocating assembly of marker parameters from already-owned vectors.
-
 use crate::j2c::encode::CodestreamHeaderValues;
 use crate::measures::{BlockCoder, Dimensions, SampleFormat, SizeExponents};
 

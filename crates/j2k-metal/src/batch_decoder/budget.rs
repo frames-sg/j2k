@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch groups of tiled images that don't fit one command buffer.
-//!
-//! A group's images decode in one command buffer, which holds all their
-//! working sets until it completes. A tiled image's working set grows with
-//! its size: a 16384 x 16384 Gray8 image held 3 GiB, and each more image of
-//! its group as much again. When a group has a tiled image and its images
-//! don't fit the device budget the single-image route keeps a command
-//! buffer to, the group decodes a run at a time instead, each run complete
-//! before the next starts: consecutive images whose plans fit the budget
-//! together, or one tiled image larger than the budget, a group of its
-//! tiles at a time.
+//! A command buffer retains every image's working set until completion. Split
+//! over-budget groups into sequential runs. Split a single oversized tiled
+//! image into tile groups.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -29,38 +21,30 @@ use crate::engine::{
 };
 use crate::MetalDecodeDispatchReport;
 
-/// One command buffer's share of a budgeted group, or one image's.
 pub(super) enum BudgetedRun<P> {
     /// Consecutive images from position `start` whose plans fit the budget
     /// together, in one command buffer.
     Whole { start: usize, plans: Vec<Arc<P>> },
-    /// The image at this position, larger than the budget, a group of its
-    /// tiles at a time.
+    /// Position of an over-budget image decoded in tile groups.
     Tiles(usize),
 }
 
-/// The runs of a group that doesn't fit one command buffer, in group order.
 pub(super) enum BudgetedGroup {
     Gray(Vec<BudgetedRun<PreparedDirectGrayscalePlan>>),
     Color(Vec<BudgetedRun<PreparedDirectColorPlan>>),
 }
 
-/// What one image of a group with a tiled image takes.
 pub(super) enum BudgetedImage<P> {
     /// Its plan, and the device bytes it holds with its output.
     Whole(Arc<P>, usize),
-    /// A group of its tiles at a time.
     Tiles,
 }
 
-/// How a group with a tiled image decodes.
 pub(super) enum GroupBudget<P> {
-    /// Every image in one command buffer, as a group without one does.
     Fits(Vec<Arc<P>>),
     Runs(Vec<BudgetedRun<P>>),
 }
 
-/// The device bytes one execution of a prepared plan holds.
 pub(super) trait PlanDeviceBytes {
     fn execution_device_bytes(&self) -> Result<usize, &'static str>;
 }
@@ -91,8 +75,7 @@ fn unsplittable_image_over_budget(requested: usize, cap: usize) -> Error {
     )
 }
 
-/// The device budget of a group's command buffers when it has a tiled
-/// image, or `None` when it has none and keeps one command buffer.
+/// `None` for a group without a tiled image, which keeps one command buffer.
 pub(super) fn tiled_group_budget(
     session: &crate::MetalBackendSession,
     group: ResidentGroupView<'_>,
@@ -103,8 +86,8 @@ pub(super) fn tiled_group_budget(
         .then(|| crate::decoder::tile_group_budget(session.device_handle()))
 }
 
-/// What `image` takes under `budget`, from its whole-image `plan`, which
-/// is built only when its estimate fits.
+/// A tiled image builds its whole-image `plan` only when its estimate fits
+/// `budget`.
 pub(super) fn budgeted_image<P: PlanDeviceBytes>(
     info: &BatchGroupInfo,
     image: GroupImage<'_>,
@@ -128,9 +111,8 @@ pub(super) fn budgeted_image<P: PlanDeviceBytes>(
     Ok(BudgetedImage::Whole(plan, bytes))
 }
 
-/// A bound of the device bytes `image` holds as one plan in `fmt`: the
-/// working set of its output and every coded byte of its codestream. Only
-/// an image within it builds its whole-image plan, whose own bytes decide.
+/// Bound the working set using the output and all coded bytes before building
+/// a tiled image's full plan. Once built, use the plan's actual size.
 fn whole_image_estimate(info: &BatchGroupInfo, image: GroupImage<'_>, fmt: PixelFormat) -> usize {
     let rect = image.output_rect();
     let components = if info.color == BatchColor::Gray {
@@ -146,7 +128,6 @@ fn whole_image_estimate(info: &BatchGroupInfo, image: GroupImage<'_>, fmt: Pixel
         .saturating_add(image.bytes().len())
 }
 
-/// The device bytes `plan` of `image` holds, with the image's output.
 fn whole_image_bytes<P: PlanDeviceBytes>(
     plan: &P,
     image: GroupImage<'_>,
@@ -163,9 +144,6 @@ fn whole_image_bytes<P: PlanDeviceBytes>(
         .ok_or_else(|| accounting_error("image device bytes overflow usize"))
 }
 
-/// One command buffer of every image when they fit `budget` together, or
-/// else runs: consecutive whole images while their bytes fit, and each
-/// tiled image larger than the budget on its own.
 pub(super) fn group_budget<P>(
     images: Vec<BudgetedImage<P>>,
     budget: usize,
@@ -183,7 +161,6 @@ pub(super) fn group_budget<P>(
         return Ok(GroupBudget::Fits(plans));
     }
     let mut runs = crate::batch_allocation::try_vec(images.len(), "J2K Metal group runs")?;
-    // The whole images gathered for the next run: its start, plans and bytes.
     let mut gathered: Option<(usize, Vec<Arc<P>>, usize)> = None;
     for (position, image) in images.into_iter().enumerate() {
         match image {
@@ -216,8 +193,6 @@ pub(super) fn group_budget<P>(
     Ok(GroupBudget::Runs(runs))
 }
 
-/// Images `start..start + count` of `destination`, as a destination of
-/// their own.
 fn image_range(
     destination: &MetalImageDestination,
     start: usize,
@@ -252,7 +227,6 @@ fn image_range(
     })
 }
 
-/// The destination of a budgeted group, and how its consumers are ordered.
 pub(super) struct BudgetedTarget<'d> {
     pub(super) fmt: PixelFormat,
     pub(super) destination: &'d MetalImageDestination,
@@ -261,10 +235,8 @@ pub(super) struct BudgetedTarget<'d> {
 }
 
 impl MetalBatchDecoder {
-    /// Decodes a budgeted group a run at a time, waiting for each, and
-    /// returns a submission, already complete, that orders the group's
-    /// consumers after it. An exact-operation group's cancellation stops it
-    /// before any run.
+    /// Waits for every run and returns an already complete submission that
+    /// orders the group's consumers after it.
     pub(super) fn decode_budgeted_group(
         &self,
         group: ResidentGroupView<'_>,
@@ -283,7 +255,6 @@ impl MetalBatchDecoder {
         )
     }
 
-    /// Decodes the runs in order, waiting for each.
     fn decode_budgeted_runs(
         &self,
         group: ResidentGroupView<'_>,
@@ -345,8 +316,6 @@ impl MetalBatchDecoder {
         Ok(report)
     }
 
-    /// Decodes the group's image at `position` a group of its tiles at a
-    /// time into its place in the destination.
     fn decode_tiled_image(
         &self,
         group: ResidentGroupView<'_>,
@@ -380,7 +349,6 @@ impl MetalBatchDecoder {
     }
 }
 
-/// The source indices of the run of `count` images from `start`.
 fn run_sources(
     group: ResidentGroupView<'_>,
     start: usize,

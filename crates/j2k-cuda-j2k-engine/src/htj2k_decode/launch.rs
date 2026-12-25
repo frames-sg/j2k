@@ -20,7 +20,6 @@ use super::{
     },
 };
 
-/// Device arguments shared by both multi-block HTJ2K decode routes.
 #[derive(Clone, Copy)]
 struct MultiDecodeArgs {
     payload: u64,

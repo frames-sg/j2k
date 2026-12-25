@@ -1,23 +1,19 @@
 # Decoding
 
-`J2kDecoder` decodes raw JPEG 2000 and HTJ2K codestreams (`.j2k`, `.j2c`)
-and JP2 and JPH files. It borrows the compressed bytes and keeps the parsed
-headers between calls, so decode several regions from one decoder rather
-than building a new one each time. [Format support](format-support.md) lists
-which parts of the standard are supported.
+Reuse one `J2kDecoder` for multiple regions of a JP2 or JPH file or a raw
+JPEG 2000 or HTJ2K codestream. It borrows the compressed bytes and keeps
+the parsed headers. See [Format support](format-support.md) for limits.
 
 ## Full images
 
-Pick the call by what you need:
-
-- `decode_srgb8()` returns 8-bit sRGB gray, RGB, or RGBA with straight alpha.
-  It applies palettes, component sampling, channel definitions, sYCC
-  conversion, and the supported ICC profiles, so it is the call for display.
-- `decode_into(&mut out, stride, format)` writes into your buffer in the
-  `PixelFormat` you choose, without ICC conversion.
-- `decode_native_components()` returns each component at its own bit depth,
-  signedness, and sampling, for images with more than four components or
-  with components that differ from each other.
+- For display, `decode_srgb8()` returns 8-bit gray, RGB, or straight-alpha
+  RGBA. It handles palettes, sampling, channel definitions, sYCC, and
+  supported ICC profiles.
+- To supply your own buffer, use `decode_into(&mut out, stride, format)`.
+  It writes the requested `PixelFormat` without ICC conversion.
+- For more than four components or mixed sample types,
+  `decode_native_components()` preserves each component's bit depth,
+  signedness, and sampling.
 
 ```rust
 use j2k::{J2kDecoder, PixelFormat};
@@ -33,44 +29,38 @@ A decode that fails part-way can leave the first rows of your buffer written.
 `J2kDecoder::inspect(&bytes)` reads the image's size, components, bit depth,
 color space, and tiling without decoding.
 
-When every component shares one sampling factor other than 1 (`XRsiz` or
-`YRsiz` above 1 in every component), decodes produce that smaller component
-grid rather than the image size `info()` reports. Regions are still given in
-image coordinates, and a region decode writes the component samples inside
-the region: across, those from `ceil(x / XRsiz)` up to `ceil((x + w) /
-XRsiz)`, and likewise down, counted on the reference grid so that an image
-origin shifts them (ITU-T T.800 B.2). That is the area `opj_decompress -d`
-decodes. A reduced region then covers the reduced samples that overlap
-those. The returned outcome's `decoded` rectangle gives what the decode
-wrote, in component-grid coordinates, and
-`reference_grid().reduced_region(region, levels)` gives it before decoding;
-a buffer of the requested region's size is large enough. A region that holds
-no component sample, such as one column between two sampled columns,
+If all components share the same subsampling, the output grid is smaller
+than the image dimensions in `info()`. Specify regions in full-resolution
+image coordinates. Use `reference_grid().reduced_region(region, levels)`
+to predict the output rectangle. The outcome's `decoded` field gives the
+actual rectangle in component coordinates. A region with no samples
 returns an unsupported error.
+
+For example, a region starting at reference-grid coordinate `x` with width
+`w` covers columns `ceil(x / XRsiz)..ceil((x + w) / XRsiz)`. Apply the
+same rule to rows with `YRsiz`, including the image origin (T.800 B.2).
+This matches `opj_decompress -d`. A reduction covers the reduced samples
+that overlap those columns and rows.
 
 ## Output sample conversion
 
-`PixelFormat` has gray, RGB, and RGBA layouts with `*8`, `*16`, and signed
-`*I16` samples. Sixteen-bit samples are in native byte order. For 1- to
-16-bit sources, the CPU, CUDA, and Metal decoders all convert samples this
-way:
+CPU, CUDA, and Metal use the same conversions for supported 1–16-bit
+sources. Sixteen-bit samples use native byte order. `PixelFormat` also
+defines signed `GrayI16`, `RgbI16`, and `RgbaI16` layouts.
 
-- `Gray8`, `Rgb8`, and `Rgba8` scale the unsigned sample range to 0-255.
-  Negative samples clamp to zero.
-- `Gray16`, `Rgb16`, and `Rgba16` widen unsigned sources of 8 bits or less to
-  0-65535 and keep the values of 9- to 16-bit sources. Signed sources keep
-  their values as 16-bit two's complement.
-- Native batch output (`U8`, `U16`, `I16`; see [Batch
-  decoding](#batch-decoding)) keeps sample values and signedness.
-- Alpha the decoder adds is the output's maximum value (above 8 bits, the
-  native maximum). Alpha from the file is converted like any other component.
-- Irreversible 9/7 output, and 5/3 output with scalar quantization, rounds
-  ties to even before the level shift.
+| Output | Conversion |
+| --- | --- |
+| `Gray8`, `Rgb8`, `Rgba8` | Scale the unsigned range to 0–255. Clamp negative values to zero. |
+| `Gray16`, `Rgb16`, `Rgba16` | Scale unsigned sources up to 8 bits to 0–65535. Preserve 9–16-bit values and store signed samples in two's complement. |
+| [Native batches](#batch-decoding) | Preserve sample values and signedness as `U8`, `U16`, or `I16`. |
+
+Alpha from the file follows the same rules. Added alpha is opaque, using
+the native maximum above 8 bits. Irreversible 9/7 and scalar-quantized 5/3
+output round ties to even before the level shift.
 
 ## Regions and reduced resolutions
 
-Decode a 1024 x 1024 area at quarter resolution without decoding the rest of
-the image:
+To decode a 1024 × 1024 region at quarter resolution, drop two levels.
 
 ```rust
 use j2k::{J2kDecoder, J2kScratchPool, PixelFormat, Rect};
@@ -86,15 +76,15 @@ decoder.decode_region_scaled_pow2_into(
 )?;
 ```
 
-The region is in full-resolution image coordinates, and the reduction is the
-number of resolution levels to drop: 1 is half size, 2 a quarter.
-`region_decode_plan` reads only headers and allocates no pixels. It returns
-the output rectangle, the reduced image size, the buffer size
-(`buffer_bytes`, or `buffer_len(stride)` for a padded stride), the sample
-interpretation, and the route the decode will take. The decode can still fail
-on bad entropy data or a memory limit. It reconstructs only the part of the
-wavelet transform the region needs (for some subsampled images, the tiles it
-touches); it never decodes the whole image and crops it.
+Use full-resolution image coordinates. Dropping one level halves each
+dimension. `region_decode_plan` reads headers without allocating pixels.
+It reports the output rectangle, reduced image size, sample interpretation,
+decode route, and required buffer size. Use `buffer_bytes` for packed rows
+or `buffer_len(stride)` for padded rows.
+
+The decoder reconstructs the wavelet samples the region needs. For some
+subsampled images it reconstructs the intersecting tiles. Corrupt entropy
+data or a memory limit can still cause the decode to fail.
 
 - `max_reduction_levels()` is the deepest reduction every tile and component
   supports, including tile-level overrides. A deeper request is an error;
@@ -115,9 +105,8 @@ touches); it never decodes the whole image and crops it.
 
 ## Tiles
 
-Slide and imaging containers (TIFF, DICOM) often store each tile as its own
-codestream. `decode_tiles_into` decodes many of them in parallel into your
-buffers and returns one outcome per tile, in input order:
+For TIFF or DICOM tiles stored as separate codestreams, `decode_tiles_into`
+writes to your buffers in parallel and returns results in input order.
 
 ```rust
 use j2k::{decode_tiles_into, PixelFormat, TileBatchOptions, TileDecodeJob};
@@ -130,24 +119,23 @@ let mut jobs: Vec<TileDecodeJob<'_, '_>> = tiles.iter().zip(&mut outputs)
 let outcomes = decode_tiles_into(&mut jobs, PixelFormat::Rgb8, TileBatchOptions::default())?;
 ```
 
-`decode_tiles_region_into`, `decode_tiles_scaled_into`, and
-`decode_tiles_region_scaled_into` do the same for regions and reductions.
-Concurrency is capped so the decodes together fit in about half the host's
-memory. Workers take the next tile as they finish one, so uneven tiles and
-cores don't leave threads idle. Batches run on threads the library keeps for
-them, never on the global Rayon pool, so a batch called while that pool is
-busy still runs; one called from inside a Rayon pool decodes each tile on a
-single thread, on threads of its own. The library keeps up to four sets of
-these threads, each with one thread per core, or `RAYON_NUM_THREADS` threads
-when that is set before the first batch; further concurrent batches of
-several tiles start threads for the call and decode each tile on one
-thread. When the worker count is left to the library, it is the same
-number. Worker buffers are kept between calls while they total 256 MiB or
-less (beyond that the largest are freed first), and calls made at the same
-time each keep their own; `release_tile_batch_workspaces()` frees them. For
-a tile inside one multi-tile codestream, decode the tile's rectangle as a
-region;
-`reference_grid()` and `info().tile_layout` give the tile grid.
+Use `decode_tiles_region_into`, `decode_tiles_scaled_into`, or
+`decode_tiles_region_scaled_into` for regions and reductions. For tiles
+within one codestream, find the tile in `reference_grid()` or
+`info().tile_layout` and decode its rectangle as a region.
+
+The library limits concurrent decodes to about half of host memory.
+Workers take the next tile as they finish. For repeated calls, two limits
+matter.
+
+- **Threads.** The library keeps up to four worker pools separate from
+  global Rayon. Each defaults to one thread per core. Set
+  `RAYON_NUM_THREADS` before the first batch to override that count.
+  Additional concurrent batches start temporary workers. These batches
+  and calls from inside Rayon use one thread per tile.
+- **Buffers.** Concurrent calls use separate buffers. The library retains
+  up to 256 MiB between calls, freeing the largest buffers first.
+  `release_tile_batch_workspaces()` releases idle buffers.
 
 For images too large for one buffer, `decode_rows_u8_bounded` and
 `decode_rows_u16_bounded` hand rows to a `RowSink` a stripe at a time.
@@ -188,21 +176,17 @@ for group in result.groups() {
 and reduced. Output is gray, RGB, or RGBA as `U8`, `U16`, or `I16` samples,
 in NCHW or NHWC, without padding.
 
-Components with different sampling factors are replicated onto the image
-grid. Images whose components all share one sampling factor other than 1
-decode on their component grid, as single-image decodes do: the group's
-dimensions and each `decoded_rects()` entry are on that grid, and
-`PreparedImage::reference_grid().output_sampling` gives the sampling. Other
-component counts, mixed precision or signedness, and precision above 16 bits
-can't be batched; use the component-plane calls for those. `prepare` parses
-a batch once, and `decode_prepared` decodes it as often as you like, for
-example once per training epoch.
+For mixed sampling factors, the CPU replicates components onto the image
+grid. With uniform subsampling, group dimensions and `decoded_rects()`
+use the smaller component grid. Check
+`PreparedImage::reference_grid().output_sampling`. Use component planes
+for other component counts, mixed precision or signedness, or more than
+16 bits.
 
-To decode several regions of one image without parsing it again, prepare it
-with `EncodedImage::operation_source` and pass `PreparedImageOperation`s,
-each with its own region and reduction, to `decode_operations`.
-`plan_operations` returns their output shapes first. The GPU batch decoders
-take the same operations:
+Call `prepare` once and reuse the result with `decode_prepared`. To read
+several regions of one image, prepare `EncodedImage::operation_source` and
+pass a `PreparedImageOperation` per region and reduction to
+`decode_operations`. Call `plan_operations` first for output shapes.
 
 | | `CpuBatchDecoder` | `MetalBatchDecoder` | `CudaBatchDecoder` |
 | --- | --- | --- | --- |
@@ -212,25 +196,20 @@ take the same operations:
 | Components with different sampling | Yes | Full-image RGB only | No |
 | Components that all share one sampling other than 1 | Yes | Full-image gray only | No |
 
-Geometry, sample values, and grouping are the same on all three. On a GPU,
-cancellation is checked during preparation and before each group is
-submitted; submitted work runs to completion. An explicit GPU request fails
-for inputs it can't handle instead of falling back to the CPU. The Python
-`Decoder`, the C operation API, and the Burn adapters in [Machine
-learning](machine-learning.md) expose the same operations.
+All three backends agree on geometry, samples, and grouping for supported
+inputs. Explicit GPU requests return an error on unsupported input.
+Cancellation stops new submissions during preparation and between groups.
+Submitted GPU work finishes.
+
+The Python `Decoder`, C operation API, and [Burn adapters](machine-learning.md)
+also expose these operations.
 
 ## Multiprocessing
 
-Prefer the `spawn` or `forkserver` start method for Python multiprocessing
-and data loaders. A child created with `fork` can use the CPU batch APIs only
-when the parent was idle at the fork: no thread may be inside a J2K or JPEG
-codec call. The child then replaces the parent's retained worker pools with
-its own.
-
-Forking while a codec call is active is unsupported. The child can inherit a
-lock whose owning thread no longer exists and deadlock on its first codec
-call. If you must use `fork`, do it before the first codec call, or wait for
-every codec call in the parent to return before forking.
+Prefer `spawn` or `forkserver` for Python workers. If you use `fork`, fork
+before the first codec call or while all J2K and JPEG calls are idle.
+The child creates its own CPU batch pools. Forking during a codec call can
+leave the child waiting forever on a lock held by a vanished thread.
 
 ## Limits and cancellation
 
@@ -293,10 +272,9 @@ strict. A decode that used one of these recoveries reports
 
 ## Partial codestreams
 
-A viewer that fetches a file a piece at a time can show a low-resolution
-image before the rest arrives. With
-`DecodeSettings::with_partial_codestream(true)`, the decoder accepts input
-that stops anywhere after the codestream's main header:
+To show a preview as data arrives, enable
+`DecodeSettings::with_partial_codestream(true)`. The input must contain
+the complete main header.
 
 ```rust
 use j2k::{DecodeSettings, J2kDecoder, J2kScratchPool, PixelFormat, Rect};
@@ -315,34 +293,24 @@ if let Some(reduction) = decoder.codestream_completeness()?.min_exact_reduction(
 }
 ```
 
-`codestream_completeness` reads the packet headers without decoding samples
-and reports:
+`codestream_completeness` reads packet headers without decoding samples.
 
-- `min_exact_reduction`: the fewest resolution levels to drop for a decode
-  of the whole image that only reads data that is present. A decode at that
-  reduction or deeper returns the same samples as the complete file decoded
-  at the same reduction. It is `None` until the lowest resolution of every
-  tile has arrived, and `Some(0)` once every packet is present.
-- `tile_min_exact_reduction`: the same for each tile, so a region over tiles
-  that have arrived can be decoded while others are still missing.
-- `is_complete`: whether every packet is present. The final EOC marker may
-  still be missing.
+- `min_exact_reduction` gives the fewest levels to drop to decode the
+  whole image exactly. It returns `None` until every tile has its lowest
+  resolution and `Some(0)` once all packets arrive. At this reduction or
+  deeper, samples match a decode of the complete file at that resolution.
+- `tile_min_exact_reduction` gives the same bound per tile. You can decode
+  regions as their tiles arrive.
+- `is_complete` means all packets are present. EOC may still be missing.
 
-A decode that needs data that hasn't arrived fails with
-`J2kError::IncompleteCodestream`, which counts as truncated input
-(`is_truncated()`). Decoding never fills in missing data.
+Missing data raises `J2kError::IncompleteCodestream` (`is_truncated()`).
+For progressive delivery, RPCL and RLCP send resolutions first. LRCP
+requires every quality layer of a resolution before it can be decoded.
 
-How quickly resolutions become usable depends on the progression order.
-With a resolution-first order (RPCL or RLCP), each resolution level is
-complete as soon as its bytes arrive, which makes RPCL the order to choose
-for progressive delivery. With a layer-first order (LRCP), a resolution is
-complete only once every quality layer of it has arrived.
-
-The input can be a raw codestream or a JP2/JPH file that stops inside its
-codestream box; the boxes before it must be complete. The JP2/JPH container
-is otherwise read as strictly as without the setting, and so is every tile
-part that is present in full: a malformed one is still an error. Partial
-input is never offered for byte copying, and it decodes on the CPU only.
+Partial decodes run on the CPU and cannot use byte copying. Raw codestreams
+and JP2/JPH prefixes are accepted. Boxes before the codestream must be
+complete. Normal validation still applies to the container and complete
+tile-parts.
 
 ## Wavelet coefficients
 
@@ -377,8 +345,8 @@ for band in wavelets.tiles.iter().flat_map(|t| &t.components).flat_map(|c| &c.ba
 
 ## Copying compressed bytes
 
-When moving JPEG 2000 between containers (DICOM to TIFF, say) whose
-destination takes the same format, copy the compressed bytes instead:
+If the destination accepts the same format, copy the compressed bytes
+directly. This can avoid decoding and re-encoding between DICOM and TIFF.
 
 ```rust
 use j2k::{CompressedPayloadKind, CompressedTransferSyntax, J2kView};

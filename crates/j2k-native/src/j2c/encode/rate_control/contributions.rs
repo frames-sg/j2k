@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared layer arithmetic with separate classic and HT contribution owners.
-
 use super::super::{bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult};
 
 mod classic;

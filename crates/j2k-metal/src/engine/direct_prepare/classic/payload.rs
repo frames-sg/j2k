@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Referenced classic JPEG 2000 payload traversal.
-
 use super::super::{
     DirectTier1Mode, Error, J2kClassicCodeBlockPayload, J2kCodestreamRange, PreparedClassicSubBand,
 };

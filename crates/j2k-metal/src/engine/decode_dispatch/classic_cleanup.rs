@@ -59,7 +59,6 @@ pub(in crate::engine) fn classic_repeated_uses_plain_fast_path(
     segments: &[J2kClassicSegment],
 ) -> bool {
     let _ = (count, jobs, segments);
-    // Batch-16 WSI benches are faster with device-state cleanup plus the separate parallel store.
     false
 }
 

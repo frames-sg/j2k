@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native, coefficient, and borrowed-component decode output surfaces.
-
 use alloc::vec::Vec;
 
 use crate::color::{
@@ -956,8 +954,6 @@ impl<'a> Image<'a> {
     }
 }
 
-/// Hands a sink the streamed rows of every component but the image's
-/// [`Image::ignored_components`].
 struct KeptComponentsSink<'s> {
     sink: &'s mut dyn ComponentRowSink,
     ignored_components: usize,

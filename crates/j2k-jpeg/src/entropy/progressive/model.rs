@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared progressive decode metadata and checked table access.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{checked_add_allocation_bytes, checked_allocation_bytes};
@@ -149,14 +147,11 @@ impl ProgressiveDctBlocks {
         self.component_count
     }
 
-    /// Component `index`'s blocks.
     pub(crate) fn component(&self, index: usize) -> Option<&[[i32; 64]]> {
         let range = self.range(index)?;
         self.blocks.get(range)
     }
 
-    /// Every component's blocks, mutable, in component order; slots past
-    /// the component count are empty.
     pub(super) fn components_mut(&mut self) -> [&mut [[i32; 64]]; MAX_PROGRESSIVE_COMPONENTS] {
         let mut components: [&mut [[i32; 64]]; MAX_PROGRESSIVE_COMPONENTS] = Default::default();
         let mut rest = self.blocks.as_mut_slice();
@@ -169,7 +164,6 @@ impl ProgressiveDctBlocks {
         components
     }
 
-    /// Every component's blocks, in component order.
     pub(crate) fn components(&self) -> impl Iterator<Item = &[[i32; 64]]> {
         (0..self.component_count).filter_map(|index| self.component(index))
     }

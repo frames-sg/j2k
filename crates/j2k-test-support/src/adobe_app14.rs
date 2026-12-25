@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Adobe APP14 transform rewrites for JPEG color-interpretation tests.
-
 /// Reserved Adobe APP14 transform values: anything but 0 (no transform),
 /// 1 (YCbCr) and 2 (YCCK).
 pub const RESERVED_ADOBE_TRANSFORMS: [u8; 3] = [3, 7, 255];

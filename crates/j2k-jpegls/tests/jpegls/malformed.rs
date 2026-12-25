@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Truncated, corrupted, and hostile input returns errors, never panics or
-//! silently wrong samples.
-
 use j2k_jpegls::{DecodeOptions, Decoder, JpegLsError, UnsupportedFeature};
 
 use super::support::{decoded_samples, matrix_case};
@@ -24,7 +21,6 @@ fn decode(data: &[u8]) -> Result<Vec<u16>, JpegLsError> {
     Ok(decoded_samples(&decoder.decode()?.samples))
 }
 
-/// Position of the first SOS marker.
 fn sos_offset(codestream: &[u8]) -> usize {
     codestream
         .windows(2)
@@ -64,8 +60,6 @@ fn every_truncation_is_an_error() {
     }
 }
 
-/// Flipping any single bit of the entropy-coded data never panics. Most
-/// flips are errors; the rest decode to some image.
 #[test]
 fn bit_flips_in_entropy_data_do_not_panic() {
     for name in [
@@ -90,7 +84,6 @@ fn bit_flips_in_entropy_data_do_not_panic() {
     }
 }
 
-/// Deterministic pseudo-random bytes after a valid header never panic.
 #[test]
 fn random_entropy_data_does_not_panic() {
     let case = matrix_case("rgb8_mixed_ilv1");
@@ -109,7 +102,6 @@ fn random_entropy_data_does_not_panic() {
     }
 }
 
-/// Patch the codestream of `name` at `offset` from the start of `marker`.
 fn patched(name: &str, marker: [u8; 2], offset: usize, value: u8) -> Vec<u8> {
     let mut data = Vec::from(matrix_case(name).codestream);
     let at = data
@@ -135,7 +127,6 @@ fn corrupted_headers_are_errors() {
     // Bits per sample outside 2..=16.
     assert!(invalid_segment(&patched("g8_mixed", SOF55, 4, 1)));
     assert!(invalid_segment(&patched("g8_mixed", SOF55, 4, 17)));
-    // Zero width.
     let mut zero_width = patched("g8_mixed", SOF55, 7, 0);
     let at = zero_width
         .windows(2)
@@ -154,7 +145,6 @@ fn corrupted_headers_are_errors() {
     assert!(invalid_segment(&patched("g8_mixed", SOS, 9, 0x10)));
     // An unknown LSE ID.
     assert!(invalid_segment(&patched("g8_preset_thresholds", LSE, 4, 9)));
-    // A data byte where a marker should be.
     assert!(matches!(
         Decoder::inspect(&patched("g8_mixed", SOF55, 0, 0x12)),
         Err(JpegLsError::UnexpectedMarker { .. })
@@ -175,7 +165,6 @@ fn corrupted_headers_are_errors() {
         Decoder::inspect(&threshold),
         Err(JpegLsError::InvalidPresetParameters { .. })
     ));
-    // Not JPEG at all.
     assert_eq!(
         Decoder::inspect(b"not a jpeg").unwrap_err(),
         JpegLsError::MissingSoi
@@ -196,7 +185,6 @@ fn structural_errors_are_reported() {
         Decoder::inspect(&[0xFF, 0xD8, 0xFF, 0xD9]).unwrap_err(),
         JpegLsError::MissingMarker { marker: "SOF55" }
     );
-    // A second SOF55.
     let case = matrix_case("g8_mixed");
     let sof_end = 2 + 2 + 11;
     let mut twice = Vec::from(&case.codestream[..sof_end]);
@@ -205,7 +193,6 @@ fn structural_errors_are_reported() {
         Decoder::inspect(&twice),
         Err(JpegLsError::UnexpectedMarker { marker: 0xF7, .. })
     ));
-    // A frame with three components and only the first scan.
     let rgb = matrix_case("rgb8_mixed_ilv0").codestream;
     let second_scan = rgb
         .windows(2)
@@ -220,7 +207,6 @@ fn structural_errors_are_reported() {
         Decoder::inspect(&one_scan).unwrap_err(),
         JpegLsError::MissingComponent { component_id: 2 }
     );
-    // The same component coded twice.
     let first_scan = sos_offset(rgb);
     let mut repeated = Vec::from(&rgb[..second_scan]);
     repeated.extend_from_slice(&rgb[first_scan..]);
@@ -303,7 +289,6 @@ fn restart_marker_errors_are_reported() {
         .filter(|&at| data[at] == 0xFF && (0xD0..=0xD7).contains(&data[at + 1]))
         .collect();
     assert_eq!(restarts.len(), 7, "23 lines in intervals of 3");
-    // Out of sequence.
     let mut wrong = Vec::from(data);
     wrong[restarts[1] + 1] = 0xD5;
     assert_eq!(
@@ -313,11 +298,9 @@ fn restart_marker_errors_are_reported() {
             offset: restarts[1]
         }
     );
-    // Missing.
     let mut missing = Vec::from(data);
     missing.drain(restarts[2]..restarts[2] + 2);
     assert!(decode(&missing).is_err());
-    // A restart marker where the scan should end.
     let plain = matrix_case("g8_mixed").codestream;
     let mut extra = Vec::from(&plain[..plain.len() - 2]);
     extra.extend_from_slice(&[0xFF, 0xD0, 0x00, 0xFF, 0xD9]);
@@ -338,8 +321,6 @@ fn leftover_entropy_data_is_an_error() {
     );
 }
 
-/// Huge declared dimensions are rejected before allocation; `inspect` still
-/// reports them.
 #[test]
 fn absurd_dimensions_hit_the_output_limit() {
     let header = [
@@ -372,7 +353,6 @@ fn absurd_dimensions_hit_the_output_limit() {
         Err(JpegLsError::OutputLimitExceeded { .. })
     ));
 
-    // A caller-chosen limit applies too.
     let small = matrix_case("g8_mixed");
     let options = DecodeOptions::default().with_max_output_bytes(100);
     assert!(matches!(

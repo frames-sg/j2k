@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Physical memory size reported by the host operating system.
-
 /// Total physical memory installed on the host, in bytes.
 ///
 /// Returns `None` on targets without a supported query or when the operating

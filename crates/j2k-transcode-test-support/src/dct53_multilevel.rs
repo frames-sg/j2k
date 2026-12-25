@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Multilevel DCT-to-5/3 experiments.
-//!
-//! The first decomposition level is produced by the direct DCT-domain mapping.
-//! Additional levels use a conventional 5/3 transform over the LL band, which
-//! keeps the validation surface smaller until profiling justifies direct LL2+
-//! mappings.
+//! Only the first level uses direct DCT mapping. Further levels apply the 5/3
+//! transform to LL.
 
 use core::fmt;
 

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-pass squared-error reduction for HT PCRD candidates.
-
 use crate::j2c::coefficient_view::CoefficientBlockView;
 
 pub(super) fn pass_distortion_deltas(

@@ -142,8 +142,7 @@ fn cod_with_an_invalid_layer_count_is_not_consumed() {
     assert_eq!(reader.byte_position(), 0);
 }
 
-/// A COD segment body: LRCP, one layer, no MCT, one decomposition level, the
-/// given code-block exponent offsets and, when given, precinct sizes.
+/// LRCP, one layer, no MCT and one decomposition level.
 fn cod_body(xcb: u8, ycb: u8, precincts: &[u8]) -> Vec<u8> {
     let mut body = u16::try_from(12 + precincts.len())
         .expect("COD length")
@@ -195,9 +194,9 @@ fn cod_precinct_exponents_are_zero_only_at_the_lowest_resolution() {
 
 #[test]
 fn fuzzed_precinct_and_code_block_sizes_fail_to_parse() {
-    // From region_scaled_fuzz: PPx = 0 at resolution 1 made PPx - 1
-    // underflow, and with an out-of-range code-block exponent the code-block
-    // width then wrapped to 0 and decode planning divided by it.
+    // From region_scaled_fuzz. PPx = 0 at resolution 1 underflowed PPx - 1,
+    // and an out-of-range code-block exponent then made decode planning divide
+    // by zero.
     let options = crate::EncodeOptions {
         num_decomposition_levels: 1,
         precinct_exponents: vec![(15, 15), (15, 15)],

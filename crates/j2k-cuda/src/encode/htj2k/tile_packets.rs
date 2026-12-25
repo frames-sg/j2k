@@ -148,9 +148,8 @@ fn cuda_tile_packetization_resolutions<'a>(
     Ok(resolutions)
 }
 
-/// One descriptor per packet of a tile with one precinct per resolution, in
-/// the order the progression writes them. `packet_index` and `state_index`
-/// keep pointing at the resolution-major packet data.
+/// Assumes one precinct per resolution. `packet_index` and `state_index` point
+/// at the resolution-major packet data in every progression order.
 fn cuda_tile_packet_descriptors(
     packet_count: usize,
     num_layers: u8,

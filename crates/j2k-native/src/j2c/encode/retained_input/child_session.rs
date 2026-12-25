@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Nested session derivation for parent-owned encode phases.
-
 use super::{NativeEncodeRetainedInput, NativeEncodeSession};
 use crate::EncodeResult;
 

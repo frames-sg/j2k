@@ -13,15 +13,14 @@ pub(crate) const J: [u32; 32] = [
     14, 15,
 ];
 
-/// Regular-mode contexts: `Q` in 1..=364 after sign merging. Index 0 is never
-/// used because all-zero gradients select run mode.
+/// Regular-mode contexts, `Q` in 1..=364 after sign merging. Index 0 is used
+/// only in sample-interleaved scans, for a component with all-zero gradients
+/// in a pixel outside run mode.
 const REGULAR_CONTEXTS: usize = 365;
 const MIN_C: i32 = -128;
 const MAX_C: i32 = 127;
-/// Line and sample interleaving code at most this many components per scan.
 pub(crate) const MAX_INTERLEAVED_COMPONENTS: usize = 4;
 
-/// Context variables `A`, `B`, `C`, `N` of one regular-mode context.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RegularContext {
     a: i64,
@@ -45,7 +44,6 @@ impl RegularContext {
         golomb_k(self.n, self.a)
     }
 
-    /// Bias correction `C`.
     pub(crate) const fn bias(&self) -> i32 {
         self.c
     }
@@ -56,8 +54,7 @@ impl RegularContext {
         2 * self.b + self.n - 1 < 0
     }
 
-    /// Update `A`, `B`, `N` and the bias `C` after coding `error`
-    /// (T.87 A.6.1 and A.6.2).
+    /// T.87 A.6.1 and A.6.2.
     pub(crate) fn update(&mut self, error: i32, near: i32, reset: i64) {
         self.a += i64::from(error.unsigned_abs());
         self.b += i64::from(error) * i64::from(2 * near + 1);
@@ -149,8 +146,8 @@ impl RunContext {
     }
 }
 
-/// Smallest `k` with `n * 2^k >= a`. `n >= 1` always holds and `a` stays far
-/// below `2^48`, so the bound only guards against an impossible state.
+/// `n >= 1` always holds and `a` stays far below `2^48`, so the bound only
+/// guards against an impossible state.
 fn golomb_k(n: i64, a: i64) -> u32 {
     let mut k = 0;
     while k < 48 && (n << k) < a {
@@ -171,8 +168,8 @@ pub(crate) fn predict(ra: i32, rb: i32, rc: i32) -> i32 {
     }
 }
 
-/// Map three quantized gradients to a context index in 1..=364 and the sign
-/// of the first nonzero gradient (T.87 A.3.4). Returns `None` for run mode.
+/// Context index in 1..=364 and the sign of the first nonzero gradient (T.87
+/// A.3.4), or `None` for all-zero gradients.
 pub(crate) const fn context_index(q1: i32, q2: i32, q3: i32) -> Option<(usize, i32)> {
     let q = 81 * q1 + 9 * q2 + q3;
     if q == 0 {
@@ -184,9 +181,8 @@ pub(crate) const fn context_index(q1: i32, q2: i32, q3: i32) -> Option<(usize, i
     }
 }
 
-/// Coding state of one scan: contexts, run indices, and two line buffers per
-/// component. Each line buffer holds `width + 2` samples: index 0 is the
-/// sample left of the line and index `width + 1` the one right of it.
+/// Line buffers hold `width + 2` samples. Index 0 is the sample left of the
+/// line and index `width + 1` the one right of it.
 pub(crate) struct ScanState {
     pub(crate) params: CodingParameters,
     pub(crate) width: usize,
@@ -221,8 +217,6 @@ impl ScanState {
         })
     }
 
-    /// Reset contexts, run indices, and line buffers, as at the start of a
-    /// scan or after a restart marker.
     pub(crate) fn reset(&mut self) {
         let a_init = self.params.a_init;
         self.regular = [RegularContext::new(a_init); REGULAR_CONTEXTS];
@@ -244,8 +238,8 @@ impl ScanState {
         }
     }
 
-    /// Context (`None` for all-zero gradients, which selects run mode) and
-    /// prediction of sample `x` of a component (T.87 A.3 and A.4.1).
+    /// Context and prediction of sample `x` (T.87 A.3 and A.4.1). The context
+    /// is `None` for all-zero gradients.
     pub(crate) fn sample_context(&self, component: usize, x: usize) -> (Option<(usize, i32)>, i32) {
         let (previous, current) = (&self.previous[component], &self.current[component]);
         let ra = current[x];
@@ -259,7 +253,6 @@ impl ScanState {
         (context, predict(ra, rb, rc))
     }
 
-    /// [`Self::sample_context`] for every component of the pixel at `x`.
     pub(crate) fn pixel_contexts(
         &self,
         x: usize,
@@ -271,7 +264,6 @@ impl ScanState {
         contexts
     }
 
-    /// Make the line just coded the previous line.
     pub(crate) fn end_line(&mut self) {
         core::mem::swap(&mut self.previous, &mut self.current);
     }

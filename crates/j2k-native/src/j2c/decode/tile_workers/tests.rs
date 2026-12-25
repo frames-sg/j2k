@@ -35,8 +35,6 @@ fn worker_results_only_append_into_preallocated_capacity() {
     assert_eq!(extra, [usize::MAX]);
 }
 
-/// A noisy 8-bit image of `components` planes in tiles of `tile`, with the
-/// MCT when there are at least three.
 fn encode_tiled(
     (width, height): (u32, u32),
     tile: (u32, u32),
@@ -55,7 +53,6 @@ fn encode_tiled(
     encode_noise((width, height), components, &options)
 }
 
-/// A noisy 8-bit image of `components` planes, encoded with `options`.
 fn encode_noise((width, height): (u32, u32), components: u16, options: &EncodeOptions) -> Vec<u8> {
     let mut state = 0x9e37_79b9_u32;
     let mut pixels = Vec::new();
@@ -78,8 +75,6 @@ struct Decoded {
     bitmap: Result<Vec<u8>, DecodeError>,
 }
 
-/// Decode twice with one context, the second time into reused planes, and
-/// return the first result with the workspace peak of its plane decode.
 fn decode(
     bytes: &[u8],
     settings: &DecodeSettings,
@@ -139,11 +134,8 @@ fn decode_once<'a>(
 
 #[test]
 fn concurrent_tiles_match_the_serial_decode() {
-    // (size, tile, components, HT, reversible, reductions)
     let fixtures = [
-        // An even grid.
         ((256, 192), (64, 64), 3, true, true, 0),
-        // Partial edge tiles.
         ((200, 150), (64, 48), 3, false, false, 0),
         // Odd sizes leave SIMD padding after the last plane row.
         ((331, 203), (64, 48), 3, true, false, 1),
@@ -175,9 +167,8 @@ fn concurrent_tile_workspaces_add_up_in_the_peak() {
     let settings = DecodeSettings::default();
     let (_, serial) = decode(&bytes, &settings, 0, SERIAL, 3);
     let (_, auto) = decode(&bytes, &settings, 0, AUTO, 3);
-    // Each worker that takes a tile adds its own tile's coefficients, so the
-    // peak lies between one worker's and all three workers'. How many take a
-    // tile depends on scheduling, so the bounds are what every run shows.
+    // How many workers take a tile depends on scheduling, so the peak lies
+    // between one worker's coefficients and three workers'.
     assert_eq!(auto.channels, serial.channels);
     assert!(
         (serial.coefficients..=3 * serial.coefficients).contains(&auto.coefficients),
@@ -195,7 +186,6 @@ fn failing_tiles_report_the_serial_error() {
         .map(|(offset, _)| offset)
         .collect();
     assert_eq!(tile_parts.len(), 12);
-    // Break the last packet byte of the given tiles, or cut the codestream.
     let broken = |tiles: &[usize]| {
         let mut bytes = valid.clone();
         for &tile in tiles {
@@ -224,9 +214,6 @@ fn failing_tiles_report_the_serial_error() {
     }
 }
 
-/// Packs what a region decode hands it into tight RGB8 rows, as a sink of
-/// three 8-bit components does, and offers those rows as its RGB8 region
-/// when `offers` is set.
 struct RegionRgb8 {
     width: usize,
     rgb: Vec<u8>,
@@ -258,15 +245,12 @@ impl crate::ComponentRowSink for RegionRgb8 {
     }
 }
 
-/// The workers a region decode's tiles decoded on, and whether they started
-/// on workers and decoded again on the serial loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WorkerRun {
     workers: usize,
     fallbacks: usize,
 }
 
-/// The RGB8 rows of `roi` of `image`, and how its tiles ran on workers.
 fn decode_region(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),
@@ -301,7 +285,6 @@ fn with_failing_worker_tile<T>(tile: usize, decode: impl FnOnce() -> T) -> T {
     decoded
 }
 
-/// Pools of each of `threads`.
 fn pools(threads: &[usize]) -> Vec<rayon::ThreadPool> {
     threads
         .iter()
@@ -314,10 +297,6 @@ fn pools(threads: &[usize]) -> Vec<rayon::ThreadPool> {
         .collect()
 }
 
-/// `roi` of `image` decoded on each of `pools` must write the serial loop's
-/// bytes, and those of `full`, `width` pixels a row, without starting on
-/// workers and decoding again. Returns the decodes whose tiles decoded on
-/// workers.
 fn assert_region_on_pools(
     image: &Image<'_>,
     full: &[u8],
@@ -341,7 +320,6 @@ fn assert_region_on_pools(
     on_workers
 }
 
-/// `roi` of an image decoded into RGB8 `full` of `width` pixels a row.
 fn crop(full: &[u8], width: u32, (x, y, w, h): (u32, u32, u32, u32)) -> Vec<u8> {
     let mut cropped = Vec::new();
     for row in y..y + h {
@@ -351,13 +329,8 @@ fn crop(full: &[u8], width: u32, (x, y, w, h): (u32, u32, u32, u32)) -> Vec<u8> 
     cropped
 }
 
-/// A region decode that meets several tiles decodes them on workers, each
-/// packing its rows into its own lines of the sink's RGB8 region, and must
-/// write the bytes the serial loop writes and the full decode holds there,
-/// on pools of every size, at every reduction.
 #[test]
 fn region_tiles_on_workers_match_the_serial_loop_and_the_full_decode() {
-    // (size, tile, HT, reversible, reductions)
     let fixtures = [
         ((256, 192), (64, 64), true, true, 2),
         ((200, 150), (64, 48), false, false, 1),
@@ -377,7 +350,8 @@ fn region_tiles_on_workers_match_the_serial_loop_and_the_full_decode() {
                 .data;
             let scale = |value: u32| value >> reduction;
             let regions = [
-                // Two by two tiles, three by three tiles, and one tile.
+                // In 64x48 tiles, the first three regions cover two by two
+                // tiles, three by three tiles, and one tile.
                 (scale(40), scale(30), scale(60), scale(50)),
                 (scale(20), scale(10), scale(140), scale(110)),
                 (scale(70), scale(52), scale(40), scale(30)),
@@ -392,8 +366,6 @@ fn region_tiles_on_workers_match_the_serial_loop_and_the_full_decode() {
     assert!(on_workers > 20, "{on_workers} region decodes on workers");
 }
 
-/// A sink without an RGB8 region takes its rows through `write_rows`, from
-/// the serial loop.
 #[test]
 fn region_tiles_without_an_rgb8_region_stream_from_the_serial_loop() {
     let bytes = encode_tiled((256, 192), (64, 64), 3, true, false);
@@ -409,8 +381,6 @@ fn region_tiles_without_an_rgb8_region_stream_from_the_serial_loop() {
     assert_eq!(auto.expect("rows"), serial.expect("serial rows"));
 }
 
-/// A cancellable decode keeps to bounded serial work, so its tiles never
-/// decode on workers; a cancelled one stops.
 #[test]
 fn cancellable_region_decodes_keep_their_tiles_serial() {
     use core::sync::atomic::AtomicBool;
@@ -441,12 +411,6 @@ fn cancellable_region_decodes_keep_their_tiles_serial() {
     );
 }
 
-/// Under a working-memory limit, a region's tiles start on workers only when
-/// each can decode its tiles within its share, so no decode the serial loop
-/// can finish within the limit decodes on workers first and serially after,
-/// one-row and one-column slices included, which hold far more per sample
-/// than windows. Every limit decodes the serial loop's bytes, or fails for
-/// want of memory.
 #[test]
 fn region_tiles_within_a_working_memory_limit_decode_the_same_bytes() {
     let pools = pools(&[3, 8]);
@@ -512,9 +476,6 @@ fn region_tiles_within_a_working_memory_limit_decode_the_same_bytes() {
     );
 }
 
-/// A worker that fails after packing its tile's rows leaves them in the
-/// region and stops the others at their next row; the serial loop then
-/// decodes every tile again, overwriting what any worker packed.
 #[test]
 fn rows_failed_workers_packed_are_overwritten_by_the_serial_loop() {
     let bytes = encode_tiled((256, 192), (64, 64), 3, true, false);
@@ -546,12 +507,10 @@ fn rows_failed_workers_packed_are_overwritten_by_the_serial_loop() {
     }
 }
 
-/// `bytes`, a codestream of whole tiles with one precinct a resolution and
-/// no markers in its tile-part headers, cut to `size`, with every tile
-/// `cut` names holding `packets` empty packets in place of its own. Such a
-/// codestream's edge tiles can be narrower than its decomposition is deep,
-/// as other encoders write them; this crate's encoder caps the depth by its
-/// smallest tile.
+/// Expects whole tiles with one precinct per resolution and no markers in
+/// tile-part headers. This crate's encoder caps decomposition depth by its
+/// smallest tile, so cutting is needed to get the narrow edge tiles that other
+/// encoders write.
 fn cut_to_empty_tiles(
     bytes: &[u8],
     (width, height): (u32, u32),
@@ -560,7 +519,6 @@ fn cut_to_empty_tiles(
 ) -> Vec<u8> {
     let be16 = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
     let be32 = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
-    // The main header's marker segments, from SOC to the first SOT.
     let mut at = 2;
     while be16(at) != 0xff90 {
         at += 2 + usize::from(be16(at + 2));
@@ -590,10 +548,8 @@ fn cut_to_empty_tiles(
     cut_bytes
 }
 
-/// Edge tiles a few samples wide reconstruct no samples at deeper
-/// reductions, and regions meet tiles at their edges only, where the tile
-/// the reference grid places beside a region holds none of its samples; on
-/// workers, such regions decode to the serial loop's bytes.
+/// Narrow edge tiles may contribute no samples after reduction, even where the
+/// reference grid touches the region.
 #[test]
 fn regions_at_collapsed_and_touching_tiles_match_the_serial_loop() {
     let options = EncodeOptions {
@@ -626,19 +582,17 @@ fn regions_at_collapsed_and_touching_tiles_match_the_serial_loop() {
             .expect("full decode")
             .data;
         // The first sample of the third tile column and of the second tile
-        // row, neither on a multiple of the reduction's scale.
+        // row. At 1/4 and 1/8 resolution, neither boundary is a multiple of
+        // the scale.
         let x = (61 * 2_u32).div_ceil(1 << reduction);
         let y = 45_u32.div_ceil(1 << reduction);
         let regions = [
             (0, 0, width, height),
-            // The last column and row, and the corner.
             (width - 1, 0, 1, height),
             (0, height - 1, width, 1),
             (width - 2, height - 2, 2, 2),
-            // One column either side of a tile edge, and one row.
             (x - 1, 0, 2, height),
             (0, y - 1, width, 2),
-            // Ending at a tile edge, and starting at one.
             (0, 0, x, y),
             (x, y, width - x, height - y),
         ];
@@ -650,8 +604,6 @@ fn regions_at_collapsed_and_touching_tiles_match_the_serial_loop() {
     assert!(on_workers > 40, "{on_workers} region decodes on workers");
 }
 
-/// Three components coded without the MCT pack into RGB8 on workers as
-/// they do on the serial loop.
 #[test]
 fn region_tiles_without_the_mct_match_the_serial_loop() {
     let pools = pools(&[2, 4]);
@@ -690,8 +642,6 @@ fn region_tiles_without_the_mct_match_the_serial_loop() {
     }
 }
 
-/// A region whose tiles fail on workers reports the error the serial loop
-/// meets first, from the first failing tile in raster order.
 #[test]
 fn failing_region_tiles_report_the_serial_error() {
     let valid = encode_tiled((256, 192), (64, 64), 3, true, true);

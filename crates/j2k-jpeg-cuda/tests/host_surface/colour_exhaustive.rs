@@ -14,10 +14,9 @@ use j2k_jpeg::{DecodeRequest, JpegBackend, JpegEncodeOptions, JpegSamples, JpegS
 use j2k_jpeg_cuda::Decoder;
 use j2k_test_support::cuda_jpeg_hardware_decode_gate;
 
-/// Blocks per frame side: one block per Y (columns) and Cr (rows) value.
+/// Each 8 × 8 block covers one Y column and one Cr row in the color sweep.
 const SIDE: u32 = 256 * 8;
 
-/// A 4:4:4 quality-100 frame whose blocks the test rewrites.
 fn template() -> j2k_jpeg::transcode::JpegDctImage {
     let rgb = vec![128u8; SIDE as usize * SIDE as usize * 3];
     let encoded = j2k_jpeg::encode_jpeg_baseline(
@@ -37,8 +36,6 @@ fn template() -> j2k_jpeg::transcode::JpegDctImage {
     extract_dct_blocks(&encoded.data, DctExtractOptions::default()).expect("template blocks")
 }
 
-/// Sets every block of `image` to the flat triple `(Y, Cb, Cr)` with Y its
-/// column, Cr its row and the given Cb.
 fn fill_flat_blocks(image: &mut j2k_jpeg::transcode::JpegDctImage, cb: u8) {
     for component in &mut image.components {
         assert!(

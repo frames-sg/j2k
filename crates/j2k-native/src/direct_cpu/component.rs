@@ -406,9 +406,7 @@ fn find_idwt_band(bands: &[DirectCpuBand], band_id: J2kDirectBandId) -> Result<J
     })
 }
 
-/// Whether a component's store rounds irreversible samples for integer
-/// output. RGB components under MCT are rounded by the inverse transform
-/// instead; every other component, including alpha, rounds at its store.
+/// Under MCT the inverse transform rounds the RGB components instead.
 pub(super) const fn rounds_at_store(mct: bool, component_index: usize) -> bool {
     !(mct && component_index < 3)
 }
@@ -425,8 +423,6 @@ pub(super) fn plans_have_fractional_samples(
     transform == crate::J2kWaveletTransform::Irreversible97 || plans.iter().any(has_quantized_steps)
 }
 
-/// Whether a code block of `plan` dequantizes with a step other than one, so
-/// that even 5/3 samples can be fractional.
 pub(super) fn has_quantized_steps(plan: &J2kDirectGrayscalePlan) -> bool {
     let unit_step = |step: f32| step.to_bits() == 1.0_f32.to_bits();
     plan.steps.iter().any(|step| match step {

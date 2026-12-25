@@ -50,7 +50,6 @@ fn region_routing_rejects_out_of_bounds_before_output_validation() {
     );
 }
 
-/// Rectangles with no pixels, placed inside a `width`×`height` image.
 fn empty_rects(width: u32, height: u32) -> [Rect; 4] {
     [
         Rect {

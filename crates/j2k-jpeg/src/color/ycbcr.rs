@@ -60,10 +60,6 @@ const fn clamp_to_u16(v: i64) -> u16 {
     }
 }
 
-/// Convert one YCbCr pixel to RGB. `y`, `cb`, `cr` are the 8-bit component
-/// values as read from the decoded block after IDCT and upsample.
-///
-/// Returns `(R, G, B)` clamped to `[0, 255]`.
 pub(crate) fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     let y = i32::from(y);
     let cb_centered = i32::from(cb) - 128;
@@ -94,10 +90,6 @@ pub(crate) fn ycbcr12_to_rgb16(y: u16, cb: u16, cr: u16) -> (u16, u16, u16) {
     (clamp_to_12bit(r), clamp_to_12bit(g), clamp_to_12bit(b))
 }
 
-/// Convert one 16-bit lossless YCbCr pixel to RGB samples stored in `Rgb16`
-/// output.
-///
-/// Returned values are clamped to the native 16-bit range `[0, 65535]`.
 pub(crate) fn ycbcr16_to_rgb16(y: u16, cb: u16, cr: u16) -> (u16, u16, u16) {
     let y = i64::from(y);
     let cb_centered = i64::from(cb) - 32768;
@@ -113,9 +105,7 @@ pub(crate) fn ycbcr16_to_rgb16(y: u16, cb: u16, cr: u16) -> (u16, u16, u16) {
     (clamp_to_u16(r), clamp_to_u16(g), clamp_to_u16(b))
 }
 
-/// Convert one lossless YCbCr pixel of `precision` bits (2..=16) to RGB:
-/// chroma is centered on 2^(P-1) and results are clamped to [0, 2^P - 1].
-/// At 8 and 16 bits it equals `ycbcr_to_rgb` and `ycbcr16_to_rgb16`.
+/// At 8 and 16 bits this equals `ycbcr_to_rgb` and `ycbcr16_to_rgb16`.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -176,7 +166,6 @@ mod tests {
 
     #[test]
     fn precision_conversion_centers_and_clamps_at_the_precision() {
-        // 12-bit neutral chroma leaves luma unchanged; full red saturates.
         assert_eq!(
             ycbcr_to_rgb_with_precision(1000, 2048, 2048, 12),
             (1000, 1000, 1000)
@@ -201,13 +190,10 @@ mod tests {
 
     #[test]
     fn clamps_out_of_range_arithmetic_to_0_255() {
-        // Y=255, large Cr pushes R arithmetic above 255 → saturate high.
         let (r, _, _) = ycbcr_to_rgb(255, 128, 255);
         assert_eq!(r, 255, "R must saturate at 255");
-        // Y=255, large Cb pushes B arithmetic above 255 → saturate high.
         let (_, _, b) = ycbcr_to_rgb(255, 255, 128);
         assert_eq!(b, 255, "B must saturate at 255");
-        // Y=0, small Cr pushes R arithmetic below 0 → saturate low.
         let (r, _, _) = ycbcr_to_rgb(0, 128, 0);
         assert_eq!(r, 0, "R must saturate at 0");
     }

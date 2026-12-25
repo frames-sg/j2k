@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct progressive 12-bit 4:4:4 rendering.
-
 use super::super::super::{
     decode_progressive_dct_blocks, scaled_rect_covering, try_clone_warnings, DecodeOutcome,
     Decoder, DownscaleFactor, JpegError, Rect,

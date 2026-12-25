@@ -149,8 +149,7 @@ mod tests;
 
 /// Uploads at least this large fill disjoint pinned spans from several threads.
 const PARALLEL_STAGING_FILL_MIN_BYTES: usize = 4 * 1024 * 1024;
-/// Temporary fill threads per upload, bounded independently of the caller's
-/// planning thread pool.
+/// Independent of the caller's planning thread pool.
 const MAX_STAGING_FILL_WORKERS: usize = 4;
 
 fn staging_fill_workers() -> usize {

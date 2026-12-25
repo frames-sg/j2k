@@ -4,7 +4,6 @@ use super::*;
 
 #[test]
 fn fallible_rgb_deinterleave_preserves_fast_path_samples() {
-    // The larger image fills its planes on the Rayon pool when allowed.
     for (num_pixels, parallel) in [(32, false), (32, true), (70_000, false), (70_000, true)] {
         let pixels = (0..3 * num_pixels)
             .map(|value| u8::try_from((value * 19 + 7) & 0xff).expect("sample fits u8"))

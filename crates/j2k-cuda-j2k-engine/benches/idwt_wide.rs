@@ -93,7 +93,6 @@ fn make_job(shape: BenchShape, transform: BenchTransform) -> CudaJ2kIdwtJob {
     let height = u32::try_from(shape.height).expect("height fits u32");
     let band_width = width / 2;
     let band_height = height / 2;
-    // The output starts at (1, 1): low bands start at 1, high bands at 0.
     let band_rect = |x0, y0| CudaJ2kRect {
         x0,
         y0,

@@ -1,73 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic code-blocks of several codeword segments (selective bypass,
-//! termination on each pass, or both) and the other code-block styles
-//! (context reset, segmentation symbols, vertically causal context,
-//! predictable termination) decode on the worker pool as on one thread: in
-//! place on the tile route, and band by band ahead of the streamed IDWT,
-//! whose rows then need no component planes.
-//!
-//! The fixtures in `fixtures/multi_segment/` were encoded with `OpenJPEG`
-//! 2.5.4's `opj_compress` from synthetic images of 64 x 64 and 128 x 128
-//! samples. The unsigned 8-bit red, green and blue samples at `(x, y)` are
-//!
-//! ```text
-//! r = (7x² + 13y² + 5xy + 31x) mod 256
-//! g = (3x² + 11y² + 9xy + 29y + 64) mod 256
-//! b = (13x² + 5y² + 3xy + 7(x xor y)) mod 256
-//! ```
-//!
-//! and the gray sample is `(r + 2g + b) / 4`, rounded down. Written as a
-//! binary PPM (`P6`) and PGM (`P5`) of maximum 255, `rgb64.ppm`,
-//! `rgb128.ppm`, `gray64.pgm` and `gray128.pgm`, they encode with two
-//! decomposition levels, 16 x 16 code-blocks, RPCL order and three or four
-//! quality layers, the last of most at a low compression ratio, so that
-//! blocks code bit-planes far below their first four:
-//!
-//! ```sh
-//! c="-n 3 -b 16,16 -p RPCL"
-//! opj_compress -i gray128.pgm -o bypass_gray_53.j2k $c -M 1 -r 4,2,1
-//! opj_compress -i rgb64.ppm -o bypass_rgb_97.j2k $c -I -M 1 -r 8,4,2,1
-//! opj_compress -i gray128.pgm -o termall_gray_97.j2k $c -I -M 4 -r 16,8,3
-//! opj_compress -i rgb128.ppm -o termall_rgb_53.j2k $c -M 4 -r 32,16,8
-//! opj_compress -i rgb128.ppm -o reset_rgb_97.j2k $c -I -M 2 -r 32,16,8
-//! opj_compress -i gray128.pgm -o segmark_gray_53.j2k $c -M 32 -r 16,8,3
-//! opj_compress -i gray64.pgm -o bypass_termall_gray_97.j2k $c -I -M 5 -r 4,2,1
-//! opj_compress -i rgb64.ppm -o bypass_termall_rgb_53.j2k $c -M 5 -r 8,4,1
-//! opj_compress -i gray64.pgm -o all_modes_gray_97.j2k $c -I -M 63 -r 4,2,1
-//! ```
-//!
-//! As archival images are often coded, one has selective bypass, four
-//! decomposition levels, 64 x 64 code-blocks, precincts, packet lengths and
-//! seven layers:
-//!
-//! ```sh
-//! opj_compress -i rgb128.ppm -o bypass_rgb_97_64x64.j2k -n 5 -b 64,64 -p RPCL -PLT -I -M 1 \
-//!     -c "[128,128],[128,128],[64,64]" -r 24,16,10,6,3,2,1.5
-//! ```
-//!
-//! And one codes its first component in 32 x 64 code-blocks and the others
-//! in 64 x 64 ones. Two encodes differ only in their code-block size:
-//!
-//! ```sh
-//! c="-n 2 -p RPCL -PLT -mct 0 -M 1 -r 6,3,1.6"
-//! opj_compress -i rgb128.ppm -o first.j2k $c -b 32,64
-//! opj_compress -i rgb128.ppm -o rest.j2k $c -b 64,64
-//! ```
-//!
-//! `bypass_rgb_53_blocks_per_component.j2k` is the main header of
-//! `rest.j2k`, without its comment and with a COC marker after its COD that
-//! gives component 0 the first encode's code-block size (`Scoc` 0, then
-//! `SPcoc` as in its COD); then one tile-part without packet lengths, whose
-//! packets, in their RPCL order, are the first encode's for component 0
-//! and the second's for the others, as their packet lengths split them.
-//! `opj_decompress` decodes its first component as the first encode's and
-//! the others as the second's.
-//!
-//! `-M` adds 1 for selective bypass, 2 for context reset, 4 for termination
-//! on each pass, 8 for the vertically causal context, 16 for predictable
-//! termination and 32 for segmentation symbols. The samples contain no
-//! externally sourced image content.
+//! See `fixtures/multi_segment/README.md` for the `OpenJPEG` encoding commands
+//! and per-component packet layout.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -124,8 +58,6 @@ const FIXTURES: [(&str, &[u8]); 11] = [
     ),
 ];
 
-/// Collects the sample bits a sink receives into region-sized planes, and
-/// checks that each sample arrives once.
 struct Rows {
     width: usize,
     planes: Vec<Vec<u32>>,
@@ -153,7 +85,6 @@ impl ComponentRowSink for Rows {
     }
 }
 
-/// What a decode wrote, and where it ran.
 struct Decoded {
     samples: Vec<Vec<u32>>,
     streamed: bool,
@@ -163,8 +94,7 @@ struct Decoded {
     channel_bytes: usize,
     /// The bytes the decode's budget held after `reset`.
     baseline_bytes: usize,
-    /// The bytes that budget charged for its threads' scratch, and the
-    /// bytes the scratch held once the bands decoded.
+    /// Bytes charged, then bytes held once the bands decoded.
     thread_scratch: (usize, usize),
 }
 
@@ -174,12 +104,10 @@ fn context(parallelism: CpuDecodeParallelism) -> DecoderContext<'static> {
     context
 }
 
-/// The region's rows, streamed to a sink where the decode can.
 fn rows(image: &Image<'_>, roi: (u32, u32, u32, u32)) -> Decoded {
     rows_with(image, roi, |_| {})
 }
 
-/// [`rows`] from a context `configure` sets up.
 fn rows_with(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),
@@ -215,7 +143,6 @@ fn rows_with(
     }
 }
 
-/// The region's component planes from a serial decode.
 fn planes(image: &Image<'_>, roi: (u32, u32, u32, u32)) -> Vec<Vec<u32>> {
     let mut context = context(CpuDecodeParallelism::Serial);
     let components = image
@@ -233,7 +160,6 @@ fn planes(image: &Image<'_>, roi: (u32, u32, u32, u32)) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// The image's native samples, whole or of `roi`, with Auto parallelism.
 fn native(image: &Image<'_>, roi: Option<(u32, u32, u32, u32)>) -> Vec<u8> {
     let mut context = context(CpuDecodeParallelism::Auto);
     match roi {
@@ -350,12 +276,8 @@ fn multi_segment_tiles_take_the_pool_routes() {
     assert!(parted > 0, "some pool bands decode in parts");
 }
 
-/// A full-image rows decode on a pool whose tiles only serial bands can
-/// stream (here the pool's routes are switched off, as for a tile they
-/// can't decode) streams from serial bands when its planes would pass the
-/// decode budget, rather than fail on them, and keeps the planes within it.
-/// With the pool's routes on, its bands stream these tiles within the
-/// budget.
+/// When the planes would exceed the decode budget, tiles that only serial
+/// bands can stream must stream instead of failing.
 #[test]
 fn rows_stream_from_serial_bands_when_the_planes_pass_the_budget() {
     for (label, bytes) in FIXTURES {
@@ -386,7 +308,6 @@ fn rows_stream_from_serial_bands_when_the_planes_pass_the_budget() {
                 streamed.channel_bytes,
             );
             assert_eq!(streamed.samples, expected.samples, "{label}: serial bands");
-            // The pool's bands take these tiles, within the budget too.
             let pooled = rows_with(&image, roi, |context| {
                 context.tile_decode_context.planes_budget = Some(budget);
             });
@@ -400,13 +321,10 @@ fn rows_stream_from_serial_bands_when_the_planes_pass_the_budget() {
     }
 }
 
-/// What the codeword segments of an image's classic code-blocks hold, as
-/// its packets give them.
 #[derive(Clone, Copy, Debug, Default)]
 struct Segments {
     /// Blocks of several segments.
     segmented: usize,
-    /// Raw segments, and raw segments an arithmetic one follows.
     raw: usize,
     raw_then_arithmetic: usize,
     /// Segments that hold coding passes and no bytes.
@@ -420,8 +338,6 @@ std::thread_local! {
     static FOUND: Cell<Option<Segments>> = const { Cell::new(None) };
 }
 
-/// The codeword segments of `image`'s classic code-blocks, read from its
-/// tile's records once the tile route on a pool has decoded them.
 fn segments(image: &Image<'_>) -> Segments {
     let style = image
         .main_header
@@ -484,10 +400,6 @@ fn segments(image: &Image<'_>) -> Segments {
     })
 }
 
-/// The fixtures' blocks hold every kind of codeword segment: blocks of
-/// several in every fixture whose style makes them, raw segments and an
-/// arithmetic segment after them in every one with selective bypass, and
-/// some segments with coding passes and no bytes.
 #[test]
 fn fixtures_hold_every_kind_of_codeword_segment() {
     let mut empty = 0;
@@ -516,8 +428,6 @@ fn fixtures_hold_every_kind_of_codeword_segment() {
     assert!(empty > 0, "some segments hold coding passes and no bytes");
 }
 
-/// How a decode of an image ended: the planes' samples and the streamed
-/// rows' samples, by component, or each one's error.
 struct Outcome {
     planes: Result<Vec<u8>, String>,
     rows: Result<Vec<Vec<u32>>, String>,
@@ -527,9 +437,6 @@ struct Outcome {
     live_scratches: usize,
 }
 
-/// A strict or lenient Auto decode of `bytes` on the current pool, of the
-/// planes and of the rows streamed from the whole image; rows that stream
-/// must reach the sink once each.
 fn outcome(bytes: &[u8], strict: bool, case: &str) -> Outcome {
     let settings = DecodeSettings {
         strict,
@@ -576,10 +483,8 @@ fn outcome(bytes: &[u8], strict: bool, case: &str) -> Outcome {
     }
 }
 
-/// Corrupt packets of these blocks decode on a pool as on one thread, to
-/// the same samples or the same error, strict or lenient, as planes and as
-/// streamed rows. A tile whose pool bands fail decodes them again over
-/// whole windows to find the error, without the pool threads' scratch.
+/// A tile whose pool bands fail decodes them again over whole windows to find
+/// the error, without the pool threads' scratch.
 #[test]
 fn corrupt_multi_segment_blocks_decode_on_a_pool_as_on_one_thread() {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
@@ -592,7 +497,6 @@ fn corrupt_multi_segment_blocks_decode_on_a_pool_as_on_one_thread() {
     let (one, four) = (pool(1), pool(4));
     let (mut failures, mut reruns, mut live_scratches) = (0, 0, 0);
     for (label, bytes) in FIXTURES {
-        // Corrupt only the tile's packets, after its start of data.
         let data = bytes
             .windows(2)
             .position(|pair| pair == [0xff, 0x93])

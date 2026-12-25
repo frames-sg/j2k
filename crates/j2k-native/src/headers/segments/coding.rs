@@ -25,19 +25,13 @@ pub(crate) struct Cod<'a> {
     pub(crate) progression: ProgressionOrder,
     /// The number of layers of `SGcod`, 1 to 255.
     pub(crate) layers: u8,
-    /// Whether components 0 to 2 went through the component transformation
-    /// (Table A.17). Only the value 1 says so.
+    /// Applies to components 0 to 2 (Table A.17). Only the value 1 enables it.
     pub(crate) component_transformation: bool,
     /// `SPcod`.
     pub(crate) parameters: CodingParameters<'a>,
 }
 
 impl<'a> Cod<'a> {
-    /// Reads the segment. `Lcod` is not looked at.
-    ///
-    /// # Errors
-    ///
-    /// [`SegmentError::Cod`] if the data end early or a field is not valid.
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Parsed<Self>, SegmentError> {
         parse(bytes, SegmentError::Cod, |reader| {
             let _length = reader.u16()?;
@@ -93,7 +87,6 @@ impl<'a> Coc<'a> {
 pub(crate) struct CodingStyle(pub u8);
 
 impl CodingStyle {
-    /// Bit 0: the segment gives precinct sizes.
     #[must_use]
     pub(crate) const fn precincts(self) -> bool {
         self.0 & 1 != 0
@@ -105,7 +98,6 @@ impl CodingStyle {
         self.0 & 2 != 0
     }
 
-    /// Bit 2: EPH markers are used.
     #[must_use]
     pub(crate) const fn end_of_packet_header(self) -> bool {
         self.0 & 4 != 0
@@ -115,18 +107,14 @@ impl CodingStyle {
 /// `SPcod` or `SPcoc` (Table A.15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CodingParameters<'a> {
-    /// The number of decomposition levels, 0 to 32.
     pub(crate) levels: u8,
     /// `xcb`: a code-block is at most 2^`xcb` samples wide. 2 to 10.
     pub(crate) code_block_width_exponent: u8,
     /// `ycb`: a code-block is at most 2^`ycb` samples high. 2 to 10, and at
     /// most 12 with `xcb`.
     pub(crate) code_block_height_exponent: u8,
-    /// How the code-blocks are coded.
     pub(crate) code_block_style: CodeBlockStyle,
-    /// The wavelet transformation.
     pub(crate) transformation: Transformation,
-    /// The precinct sizes, one for each of the `levels` + 1 resolution levels.
     pub(crate) precincts: Precincts<'a>,
 }
 
@@ -193,32 +181,27 @@ impl CodeBlockStyle {
         self.bit(1)
     }
 
-    /// Bit 2: every coding pass is terminated.
     #[must_use]
     pub(crate) const fn terminate_each_pass(self) -> bool {
         self.bit(2)
     }
 
-    /// Bit 3: contexts are vertically causal.
     #[must_use]
     pub(crate) const fn vertically_causal(self) -> bool {
         self.bit(3)
     }
 
-    /// Bit 4: termination is predictable.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn predictable_termination(self) -> bool {
         self.bit(4)
     }
 
-    /// Bit 5: segmentation symbols are used.
     #[must_use]
     pub(crate) const fn segmentation_symbols(self) -> bool {
         self.bit(5)
     }
 
-    /// Bit 6: high-throughput code-blocks.
     #[must_use]
     pub(crate) const fn high_throughput(self) -> bool {
         self.bit(6)
@@ -242,9 +225,7 @@ impl BitOr for CodeBlockStyle {
 /// The wavelet transformation (Table A.20).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Transformation {
-    /// 0: the 9-7 irreversible filter.
     Irreversible97 = 0,
-    /// 1: the 5-3 reversible filter.
     Reversible53 = 1,
 }
 
@@ -290,7 +271,6 @@ impl Precinct {
 /// The precinct sizes by resolution level, from level 0 (the LL band) up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Precincts<'a> {
-    /// The bytes of the segment, if it gives sizes: one for each level.
     signalled: Option<&'a [u8]>,
     count: usize,
 }

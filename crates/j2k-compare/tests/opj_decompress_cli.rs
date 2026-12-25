@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `j2k decode`, the `opj_decompress`-compatible command, writes images
-//! whose components all share one sampling other than `(1, 1)` as
-//! `OpenJPEG` decodes them: on the grid those components lie on, at their
-//! own precision, for the whole image, for a `-d` area and at a `-r`
-//! reduction.
-//!
-//! The command is a binary of another package, so the test runs the one
-//! `J2K_CLI` names and is skipped without it. With `J2K_T803_CORPUS` set to
-//! the extracted corpus it also checks the T.803 files `p0_02`, `p1_01` and
-//! `p0_10`:
+//! Compare CLI output on the component grid with `OpenJPEG` at native precision.
+//! Set `J2K_CLI` to run the test. Set `J2K_T803_CORPUS` to include `p0_02`,
+//! `p1_01` and `p0_10`.
 //!
 //! ```text
 //! cargo build -p j2k-cli
-//! J2K_CLI=target/debug/j2k J2K_T803_CORPUS=target/t803/corpus-<sha256> \
+//! J2K_CLI="$PWD/target/debug/j2k" \
+//! J2K_T803_CORPUS="$PWD/target/t803/corpus-<sha256>" \
 //!     cargo test -p j2k-compare --test opj_decompress_cli
 //! ```
 
@@ -27,7 +21,6 @@ use j2k_compare::{openjpeg, ExternalDecodeColor, ExternalDecodeRequest};
 use j2k_core::Rect;
 use j2k_native::{EncodeOptions, EncodeTypedComponentPlane};
 
-/// The `j2k` binary to run, when `J2K_CLI` names one.
 fn cli() -> Option<PathBuf> {
     let Some(path) = std::env::var_os("J2K_CLI").map(PathBuf::from) else {
         eprintln!("J2K_CLI is unset; skipping the opj_decompress comparison");
@@ -37,8 +30,6 @@ fn cli() -> Option<PathBuf> {
     Some(path)
 }
 
-/// A lossless `size` image of `components` unsigned components of `bits`
-/// bits that all share `sampling`, with two decomposition levels.
 fn fixture(components: u16, sampling: (u8, u8), size: (u32, u32), bits: u8) -> Vec<u8> {
     let grid = (
         size.0.div_ceil(u32::from(sampling.0)),
@@ -77,7 +68,6 @@ fn fixture(components: u16, sampling: (u8, u8), size: (u32, u32), bits: u8) -> V
     .expect("encode shared-sampling fixture")
 }
 
-/// A binary PGM or PPM: its width, height, maximum value and samples.
 struct Pnm {
     width: u32,
     height: u32,
@@ -122,15 +112,12 @@ fn read_pnm(path: &Path) -> Pnm {
     }
 }
 
-/// One decode to compare: `roi` of the image (in image coordinates), or the
-/// whole image, at `levels` of reduction.
 #[derive(Clone, Copy)]
 struct Request {
     roi: Option<Rect>,
     levels: u8,
 }
 
-/// What the command writes for `request` of the image in `input`.
 fn run_cli(
     cli: &Path,
     input: &Path,
@@ -160,8 +147,6 @@ fn run_cli(
     read_pnm(&output)
 }
 
-/// `OpenJPEG`'s samples for `request`, as 8-bit gray or RGB, or as unscaled
-/// 16-bit gray for deeper samples.
 fn openjpeg_samples(
     bytes: &[u8],
     color: ExternalDecodeColor,
@@ -194,9 +179,6 @@ fn openjpeg_samples(
     }
 }
 
-/// Compare the command's output for the image `bytes` (named `name`) with
-/// `OpenJPEG`'s, for the whole image and two areas, at every reduction up to
-/// `max_levels`. Returns the number of decodes compared.
 fn compare(cli: &Path, dir: &Path, name: &str, bytes: &[u8], max_levels: u8) -> usize {
     let decoder = J2kDecoder::new(bytes).expect("decoder");
     let grid = decoder.reference_grid();
@@ -233,7 +215,6 @@ fn compare(cli: &Path, dir: &Path, name: &str, bytes: &[u8], max_levels: u8) -> 
             let request = Request { roi, levels };
             let label = format!("{name} {roi:?} at {levels}");
             let written = run_cli(cli, &input, gray, request, grid);
-            // The area `opj_decompress -d` decodes, on the component grid.
             let area = grid
                 .reduced_area(roi.unwrap_or(Rect::full((width, height))), levels)
                 .expect("area");
@@ -266,9 +247,6 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Generated gray and RGB images with (2, 1), (1, 2), (2, 2), (3, 2) and
-/// (4, 4) sampling, at 8 bits and, for gray, 12 bits: the command writes
-/// `OpenJPEG`'s samples at the image's own precision.
 #[test]
 fn shared_sampling_images_are_written_as_openjpeg_decodes_them() {
     let Some(cli) = cli() else {

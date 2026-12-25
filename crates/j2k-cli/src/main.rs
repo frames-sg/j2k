@@ -51,8 +51,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether the binary was started as `opj_decompress`, such as
-/// through an `opj_decompress` symlink an image server is configured to run.
 fn invoked_as_opj_decompress(program: &str) -> bool {
     Path::new(program)
         .file_stem()

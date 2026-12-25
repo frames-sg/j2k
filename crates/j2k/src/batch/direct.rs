@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Repeated-region direct HTJ2K planning and per-worker execution.
-
 use j2k_core::{BatchInfrastructureError, Downscale, PixelFormat, Rect};
 use j2k_native::{
     execute_direct_color_plan_rgb8_into, execute_direct_color_plan_rgba8_into, J2kDirectColorPlan,
@@ -268,7 +266,6 @@ impl DirectColorRegionCache {
     }
 }
 
-/// The reduced-resolution rectangle a direct plan's output region covers.
 fn covered_rect(region: J2kRect) -> Rect {
     Rect {
         x: region.x0,

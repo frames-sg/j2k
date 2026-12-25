@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The few vector operations the coder needs, in plain Rust and on `fearless_simd`.
-
-/// A way to compute with four 32-bit lanes.
 pub(crate) trait Lanes: Copy {
-    /// Four `u32`.
     type V: Copy;
-    /// A factor for `scale`.
     type F: Copy;
-    /// A distance for `shl_all`.
     type S: Copy;
     /// Whether these are vector instructions for certain. If not, the compiler may or may
     /// not find some, and plain loops over many samples are the safer way.
@@ -42,7 +36,6 @@ pub(crate) trait Lanes: Copy {
     fn shr_by(self, a: Self::V, by: Self::V) -> Self::V;
     /// All ones where a lane is not 0.
     fn not_zero(self, a: Self::V) -> Self::V;
-    /// The largest lane.
     fn largest(self, a: Self::V) -> u32;
     /// All ones where a lane has the same highest bit as `with`, 0 elsewhere. A lane of 0
     /// has none.
@@ -52,7 +45,6 @@ pub(crate) trait Lanes: Copy {
     fn flags(self, masks: [Self::V; 4]) -> u32;
     /// Lanes of `a` and `b` in turns: first those from the lower halves, then the rest.
     fn zip(self, a: Self::V, b: Self::V) -> (Self::V, Self::V);
-    /// The reverse of `halves`.
     fn to_halves(self, v: Self::V) -> [u64; 2];
     /// Even lanes of `a` and `b`, and odd lanes.
     fn unzip(self, a: Self::V, b: Self::V) -> (Self::V, Self::V);
@@ -72,7 +64,6 @@ pub(crate) trait Lanes: Copy {
     fn call<R>(self, f: impl FnOnce() -> R) -> R;
 }
 
-/// Plain Rust, left to the compiler to vectorize.
 #[derive(Clone, Copy)]
 pub(crate) struct Plain;
 
@@ -247,11 +238,8 @@ impl Lanes for Plain {
     }
 }
 
-/// Two lanes in each of two words, the first one in the lower half.
-///
-/// Most steps of the decoder need no more than one instruction for a word, because nothing goes
-/// from one half to the other. This is twice as fast as `Plain` there. The operations that only
-/// an encoder needs are left to `Plain`.
+/// Pack two lanes per word, low half first. Decoder operations never carry
+/// between halves. Encoder-only operations use `Plain`.
 #[derive(Clone, Copy)]
 pub(crate) struct Halves;
 
@@ -629,7 +617,6 @@ mod tests {
     extern crate std;
     use super::{Halves, Lanes, Plain, Vector};
 
-    /// Many small numbers, zeros and numbers with one bit.
     struct Numbers(u32);
 
     impl Numbers {
@@ -651,7 +638,6 @@ mod tests {
         }
     }
 
-    /// The operations with limits, which only the decoder uses.
     fn within_limits<L: Lanes>(l: L, numbers: &mut Numbers) {
         let by = numbers.next() % 32;
         let small = numbers.four().map(|a| a & ((1 << by) - 1));
@@ -681,7 +667,6 @@ mod tests {
         assert_eq!(l.to_array(got), small.map(|a| a << up));
     }
 
-    /// The operations on lanes give the same as in plain Rust.
     fn lanes<L: Lanes>(l: L, numbers: &mut Numbers) {
         let (a, b, small) = (
             numbers.four(),
@@ -728,7 +713,6 @@ mod tests {
         assert_eq!(to.map(f32::to_bits), want.map(f32::to_bits));
     }
 
-    /// The operations on 32 bytes give the same as in plain Rust, and what they should.
     fn blocks<L: Lanes>(l: L, numbers: &mut Numbers) {
         let mut from = [0; 33];
         for four in from.chunks_mut(4) {
@@ -762,7 +746,6 @@ mod tests {
             lanes(Vector(simd), &mut numbers);
             lanes(Halves, &mut numbers);
             blocks(Vector(simd), &mut numbers);
-            // Both ways to get flags, whatever CPU this is.
             let vector = Vector(simd);
             let masks = [(); 4].map(|()| Plain.not_zero(numbers.four().map(|n| n & 0x101)));
             let vectors = masks.map(|m| vector.array(m));

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared-input parsing, decoder construction, and cached-plan assembly.
-
 use crate::adapter::fast_packet::cache::shared_allocation::checked_live_bytes;
 use crate::adapter::fast_packet::cache::{
     JpegCachedPlan, JpegCachedPlanBuildError, SharedJpegInput,

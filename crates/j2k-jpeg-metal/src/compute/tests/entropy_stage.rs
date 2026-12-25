@@ -28,7 +28,6 @@ fn huffman(table: &JpegBaselineHuffmanTable) -> JpegBaselineEncodeHuffmanTable {
     }
 }
 
-/// Unsubsampled single-tile parameters: one block per component per MCU.
 fn params(components: u32, restart_interval: Option<u16>) -> JpegBaselineEncodeParams {
     JpegBaselineEncodeParams {
         input_offset_bytes: 0,

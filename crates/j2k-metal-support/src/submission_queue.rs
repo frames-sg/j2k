@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared fallible ownership for ordered Metal adapter submissions.
-
 use j2k_core::{
     try_batch_reserve_for_push, try_batch_reserve_to, BatchAllocationBudget,
     BatchAllocationRequest, BatchInfrastructureError, DEFAULT_MAX_HOST_ALLOCATION_BYTES,

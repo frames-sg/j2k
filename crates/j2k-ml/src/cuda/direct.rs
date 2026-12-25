@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Synchronous decode directly into Burn-owned CUDA storage.
-
 use burn_core::tensor::{backend::Backend, DType, Int, Shape, Tensor};
 use burn_cubecl::{
     cubecl::{cuda::CudaRuntime, Runtime},

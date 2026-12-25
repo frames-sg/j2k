@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Literal transcriptions of the Annex C flowcharts of T.800 (06/2019), one
-//! step at a time and with no attempt at speed. The coder is checked against
-//! these.
+//! Literal transcriptions of the T.800 (06/2019) Annex C flowcharts, with no
+//! attempt at speed.
 
 /// Table C.2: Qe, NMPS, NLPS, SWITCH.
 #[rustfmt::skip]
@@ -162,7 +161,6 @@ impl<'a> Decoder<'a> {
 /// Chigh is compared as an unsigned number.
 #[derive(Clone)]
 pub(crate) struct SoftwareDecoder<'a> {
-    /// Supplies the data and the unchanged procedures.
     base: Decoder<'a>,
 }
 
@@ -237,7 +235,6 @@ impl<'a> SoftwareDecoder<'a> {
         }
     }
 
-    /// A, C and CT.
     pub(crate) fn registers(&self) -> (u32, u32, u32) {
         (self.base.a, self.base.c, self.base.ct)
     }

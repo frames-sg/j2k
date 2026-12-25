@@ -13,7 +13,6 @@ use crate::{
     J2kCodeBlockSegment, J2kCodeBlockStyle, J2kSubBandType,
 };
 
-/// Xorshift, for reproducible blocks and mutations.
 struct Random(u64);
 
 impl Random {
@@ -24,7 +23,6 @@ impl Random {
         self.0
     }
 
-    /// A value below `bound`.
     fn below(&mut self, bound: usize) -> usize {
         usize::try_from(self.next() % u64::try_from(bound).expect("bound")).expect("below bound")
     }
@@ -67,7 +65,6 @@ fn coefficients(
         .collect()
 }
 
-/// The samples' bits, or `None` for an error, decoding `data` for `block`.
 fn decode(block: &Block, data: &[u8], strict: bool) -> Option<Vec<u32>> {
     let mut output = alloc::vec![0.0_f32; (block.width * block.height) as usize];
     decode_j2k_code_block_scalar(
@@ -92,8 +89,6 @@ fn decode(block: &Block, data: &[u8], strict: bool) -> Option<Vec<u32>> {
     Some(output.iter().map(|sample| sample.to_bits()).collect())
 }
 
-/// What [`decode`] has to return, from the reference decoder. `None` also if
-/// a segment lies outside `data`.
 fn expected(block: &Block, data: &[u8], strict: bool) -> Option<Vec<u32>> {
     let segments = block
         .segments
@@ -141,8 +136,6 @@ fn expected(block: &Block, data: &[u8], strict: bool) -> Option<Vec<u32>> {
     )
 }
 
-/// A copy of `data` with a few bits flipped or bytes set to 0xFF, sometimes
-/// truncated.
 fn mutate(random: &mut Random, data: &[u8]) -> Vec<u8> {
     let mut data = data.to_vec();
     for _ in 0..=random.below(3) {
@@ -159,8 +152,6 @@ fn mutate(random: &mut Random, data: &[u8]) -> Vec<u8> {
     data
 }
 
-/// Decode `block` and corrupt copies of it; returns how many corrupt decodes
-/// failed.
 fn check(random: &mut Random, block: &Block, label: &str) -> usize {
     for strict in [false, true] {
         let decoded = decode(block, &block.data, strict);

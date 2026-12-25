@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact request facts and thin bindings to existing native operation controls.
-
 use crate::decode::{alpha_name, cpu_decoded, Decoded, ImageRequest};
 use crate::{owned_capacity, owned_items, value_error};
 use j2k::{
@@ -150,8 +148,6 @@ impl PreparedState {
     }
 }
 
-/// Prepare exact requests on the CPU, under `control`'s working limit,
-/// output limit and cancellation when it is given.
 pub(crate) fn prepare_exact(
     cpu: &CpuBatchDecoder,
     inputs: Vec<ImageRequest>,

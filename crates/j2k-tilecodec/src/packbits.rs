@@ -5,7 +5,6 @@
 use crate::{error::truncated_input_at, pool::NoPool, TileCodecError};
 use j2k_core::{BufferError, TileDecompress};
 
-/// One decoded `PackBits` run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Run<'a> {
     /// Header `n` in 0..=127: the next `n + 1` bytes, copied as they are.
@@ -17,7 +16,6 @@ pub(crate) enum Run<'a> {
 }
 
 impl Run<'_> {
-    /// Number of bytes the run decodes to.
     pub(crate) const fn len(&self) -> usize {
         match *self {
             Self::Literal(bytes) => bytes.len(),
@@ -26,7 +24,7 @@ impl Run<'_> {
         }
     }
 
-    /// Write the run into `dest`, which must be exactly [`Self::len`] bytes.
+    /// `dest` must be exactly [`Self::len`] bytes.
     fn fill(&self, dest: &mut [u8]) {
         match *self {
             Self::Literal(bytes) => dest.copy_from_slice(bytes),
@@ -35,8 +33,6 @@ impl Run<'_> {
         }
     }
 
-    /// Write up to [`Self::len`] bytes of the run into the next `slots`,
-    /// stopping early when `slots` runs out.
     pub(crate) fn write_to<'s>(&self, slots: &mut impl Iterator<Item = &'s mut u8>) {
         match *self {
             // `bytes` comes first so that `zip` never takes a slot it does
@@ -56,7 +52,6 @@ impl Run<'_> {
     }
 }
 
-/// A run whose header promises more bytes than the input holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TruncatedRun<'a> {
     /// Literal bytes present after the header; empty for a replicate run.
@@ -75,7 +70,6 @@ impl<'a> Runs<'a> {
         Self { rest: input }
     }
 
-    /// Bytes not consumed yet.
     pub(crate) const fn remaining(&self) -> &'a [u8] {
         self.rest
     }
@@ -158,7 +152,6 @@ impl TileDecompress for PackBitsCodec {
     }
 }
 
-/// Total decoded length of a `PackBits` stream.
 fn decoded_len(input: &[u8]) -> Result<usize, TileCodecError> {
     Runs::new(input).try_fold(0usize, |total, run| {
         let run = run.map_err(|_| truncated_input_at(input.len(), "PackBits run"))?;

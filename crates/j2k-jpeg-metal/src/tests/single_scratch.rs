@@ -43,8 +43,6 @@ fn single_session_buffer_allocations(require_reuse: bool) {
                 let shared = compute::jpeg_shared_buffer_allocations_for_test();
                 assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
                 if require_reuse && iteration > 0 {
-                    // 4:4:4 pooling was rejected by the latency gate; retain
-                    // its fresh-allocation control while 4:2:0/4:2:2 reuse.
                     let expected = if sampling == "444" {
                         (if fmt == PixelFormat::Gray8 { 2 } else { 3 }, 5)
                     } else {

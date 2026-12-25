@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reusing a `ScratchPool` across many decodes must produce byte-identical
-//! output on every iteration.
-
 use j2k_jpeg::{Decoder, Downscale, PixelFormat, Rect, ScratchPool};
 use j2k_test_support::{JPEG_BASELINE_420_16X16, JPEG_GRAYSCALE_8X8};
 
@@ -105,8 +102,8 @@ fn shared_pool_matches_fresh_pool_output() {
 
 #[test]
 fn shared_pool_matches_fresh_pool_after_reuse() {
-    // Guarantee the pool's stale buffers (from a previous decode) don't leak
-    // into a subsequent decode of a different-shape image.
+    // Stale buffers from a different-shape image must not leak into the next
+    // decode.
     let dec_gray = Decoder::new(GRAYSCALE_8X8).unwrap();
     let (gw, gh) = dec_gray.info().dimensions;
     let g_len = (gw as usize) * (gh as usize);
@@ -120,7 +117,6 @@ fn shared_pool_matches_fresh_pool_after_reuse() {
     let mut g_out = vec![0u8; g_len];
     let mut r_out = vec![0u8; r_len];
 
-    // Decode gray, then rgb, alternating — asserts the pool resizes safely.
     for _ in 0..10 {
         dec_gray
             .decode_scaled_into_with_scratch(

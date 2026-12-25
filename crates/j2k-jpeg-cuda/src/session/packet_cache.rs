@@ -57,7 +57,6 @@ impl OwnedPacketPlanCache {
         })
     }
 
-    /// The packet for `decoder`'s input, judged by its options.
     pub(super) fn resolve_packet_from_decoder(
         &self,
         decoder: &CpuDecoder<'_>,

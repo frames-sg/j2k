@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Same-byte marker, source-sample and independent `OpenJPEG` checks.
-
 use j2k::{encode_j2k_lossy, J2kLossyEncodeOptions, J2kLossySamples};
 use j2k_compare::openjpeg;
 use j2k_native::{
@@ -72,7 +70,6 @@ fn edge_tile_profiles_signal_resolved_depth_and_decode_in_openjpeg() {
             depth,
             "COD depth {width}x{height}"
         );
-        // The profile scales LL by 1.5 and leaves the default detail steps.
         let qcd = steps(&plain, 0x5c);
         let qcc = steps(&encoded, 0x5d);
         assert_eq!(qcc.len(), 1 + 3 * usize::from(depth));

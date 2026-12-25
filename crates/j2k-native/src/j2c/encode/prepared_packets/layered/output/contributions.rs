@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-block classic and HT contribution ownership handoff.
-
 use super::super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::super::tier1_allocation::{segmented_block_ownership, Tier1PhaseTracker};
 use super::super::super::super::{

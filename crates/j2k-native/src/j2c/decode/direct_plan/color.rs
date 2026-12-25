@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct RGB/RGBA plan construction.
-
 use super::{
     build_and_parse_direct_tile_metadata, build_component_plan_from_storage,
     require_f32_exact_transforms, tile, BitCursor, ClassicPayloadCollector, ColorError,

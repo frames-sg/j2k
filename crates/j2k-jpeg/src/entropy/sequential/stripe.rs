@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Stripe layout planning and reusable plane storage.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{
@@ -104,8 +102,7 @@ pub(super) struct StripePlane<'a> {
 }
 
 impl StripeBuffer {
-    /// Grow each backing vector to the requested layout without shrinking
-    /// retained storage between tiles.
+    /// Never shrinks retained capacity between tiles.
     pub(crate) fn resize_for(
         &mut self,
         layout: StripeLayout,
@@ -191,9 +188,6 @@ impl StripeBuffer {
                 })
     }
 
-    /// Copy each plane's last `halo_rows` rows into its first rows, the halo a
-    /// [`StripeLayout::for_sampling_with_halo`] layout keeps for the next MCU
-    /// row's vertical upsampling context.
     pub(super) fn carry_last_rows_to_halo(&mut self, halo_rows: usize) {
         for ((plane, &stride), &rows) in self
             .planes

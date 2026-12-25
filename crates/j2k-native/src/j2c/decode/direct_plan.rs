@@ -97,11 +97,9 @@ fn build_and_parse_direct_tile_metadata<'a>(
     records: &mut TileRecords<'a>,
     decode_region: Option<super::WantedOutput>,
 ) -> Result<()> {
-    // Every plan's tiles pass here. Plans run the reversible transforms in
-    // `f32` with no check of the decoded coefficients, so they take only
-    // tiles whose `f32` transforms the image decoder proves exact; it takes
-    // the others with its data check or with integers. The builders check
-    // every tile they parse first (`require_f32_exact_transforms`).
+    // Plans run reversible transforms in `f32` without checking decoded
+    // coefficients, so they accept only tiles proven exact. The image decoder
+    // handles the rest with a data check or integers.
     if !reversible_range::tile_transforms_proven_f32_exact(tile) {
         return Err(
             DecodingError::UnsupportedFeature(reversible_range::PLAN_TRANSFORMS_NOT_EXACT).into(),
@@ -115,7 +113,6 @@ fn build_and_parse_direct_tile_metadata<'a>(
             output_region,
             structural_workspace_bytes,
         )?,
-        // A plan reads the packets the decodes read.
         None => build::select_whole_image_precincts(
             tile,
             main_header,
@@ -315,10 +312,9 @@ fn validate_grayscale_tile(tile: &TileToDecode<'_>) -> Result<()> {
     validate_unit_sampled_component(&tile.components[0])
 }
 
-/// A multiple component transform needs three components: a decode of a
-/// one-component image one of whose tiles asks for one fails, as
-/// `mct::apply_inverse` does, after every tile's packets are parsed, and so
-/// does its plan, once every tile it covers is planned.
+/// A multiple component transform needs three components. The image decoder
+/// rejects it in `mct::apply_inverse` after parsing every tile's packets, so
+/// the plan rejects it after planning every covered tile.
 fn reject_grayscale_mct(tiles: &[TileToDecode<'_>], main_header: &MainHeader<'_>) -> Result<()> {
     if main_header.damage_is_error
         && tiles
@@ -390,9 +386,8 @@ fn payload_record_span(
     })
 }
 
-/// Moves one tile's payload records into the plan-wide list and charges any
-/// growth to `budget`, so the next tile plans against everything retained so
-/// far. The first allocated list is adopted without a copy.
+/// Charges growth to `budget` so the next tile plans against everything
+/// retained so far.
 fn append_retained_records<T>(
     budget: &mut DecodeAllocationBudget,
     records: &mut Vec<T>,
@@ -441,9 +436,8 @@ fn append_classic_payload_records(
     append_decode_elements(ranges, tile_ranges)
 }
 
-/// A tile's decoded and destination rectangles, or `None` when it stores
-/// nothing: tile selection rounds tile bounds outward onto the reduced grid,
-/// so it can keep a boundary tile that contributes no samples.
+/// `None` means the tile stores nothing. Tile selection rounds bounds outward
+/// onto the reduced grid, so it can keep such boundary tiles.
 fn grayscale_plan_rects(
     geometry: &J2kDirectGrayscalePlan,
     output_rect: J2kRect,
@@ -476,8 +470,6 @@ fn grayscale_plan_rects(
     Ok(Some((decoded_rect, destination_rect)))
 }
 
-/// The rectangles every component of a tile shares, or `None` when none of
-/// them stores anything.
 fn color_plan_rects<const COMPONENT_COUNT: usize>(
     component_plans: &[J2kDirectGrayscalePlan],
     output_rect: J2kRect,

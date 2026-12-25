@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible option ownership for direct precomputed coefficient encoders.
-
 use super::allocation::ConstructionTracker;
 use super::{
     CodestreamHeaderValues, EncodeOptions, NativeEncodePipelineError, NativeEncodePipelineResult,

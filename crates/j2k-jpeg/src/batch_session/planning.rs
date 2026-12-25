@@ -70,8 +70,8 @@ fn plan_job<T, P>(
     let external_live_bytes = retained_codec_bytes.saturating_add(idle.0);
     let result = planner(job, context, external_live_bytes);
     if retained_context_bytes != 0 && matches!(result, Err(JpegError::MemoryCapExceeded { .. })) {
-        // Parsing and construction charge all warm storage to the same codec
-        // cap. Retry without it only when that retained storage prevents a fit.
+        // Warm storage counts toward the same codec cap, so retry once without
+        // it.
         for slot in &mut *workers {
             slot.get_mut()
                 .map_err(|_| BatchInfrastructureError::SchedulerPoisoned)?
@@ -320,7 +320,6 @@ fn recent_decoder_index(
             .ok_or(BatchInfrastructureError::SchedulerPoisoned);
     }
 
-    // Bound each job's prepared-decoder reuse search to 32 preceding jobs.
     let start = index.saturating_sub(RECENT_INPUT_LOOKBACK);
     for previous in (start..previous).rev() {
         if reusable_input(jobs[index].input, jobs[previous].input, content_scan_budget) {

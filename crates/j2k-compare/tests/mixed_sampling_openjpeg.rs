@@ -1,21 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Whole-image RGB decodes of images whose components differ in sampling
-//! write, for every pixel, the component sample whose footprint covers it:
-//! `OpenJPEG`'s component samples, replicated onto the image grid.
-//!
-//! The GPU decoders are tested against this CPU decode, so this is also what
-//! their output of these images is compared with.
+//! The GPU tests use CPU output as their reference. For mixed sampling, compare it
+//! with `OpenJPEG`'s components replicated onto the image grid.
 
 use j2k::J2kDecoder;
 use j2k_compare::openjpeg;
 use j2k_core::PixelFormat;
 use j2k_native::{EncodeOptions, EncodeTypedComponentPlane};
 
-/// The samplings of three components that differ: 4:2:2, 4:4:0, 4:2:0, a
-/// factor of three, a subsampled first component, three different samplings,
-/// one subsampled component between two others, and no component on the
-/// image grid.
 const MIXED_SAMPLINGS: [[(u8, u8); 3]; 8] = [
     [(1, 1), (2, 1), (2, 1)],
     [(1, 1), (1, 2), (1, 2)],
@@ -27,8 +19,6 @@ const MIXED_SAMPLINGS: [[(u8, u8); 3]; 8] = [
     [(2, 1), (1, 2), (2, 2)],
 ];
 
-/// A lossless `size` image of three unsigned components of `bit_depth` bits
-/// with `samplings`, two decomposition levels and no colour transform.
 fn fixture(samplings: [(u8, u8); 3], size: (u32, u32), bit_depth: u8, ht: bool) -> Vec<u8> {
     let samples = samplings
         .iter()
@@ -73,8 +63,6 @@ fn fixture(samplings: [(u8, u8); 3], size: (u32, u32), bit_depth: u8, ht: bool) 
     .expect("encode mixed-sampling fixture")
 }
 
-/// `OpenJPEG`'s component samples of `bytes`, each replicated over its
-/// footprint on the image grid: one value per pixel and channel.
 fn openjpeg_pixels(bytes: &[u8], size: (u32, u32)) -> Vec<u16> {
     let image = openjpeg::decode_components(bytes).expect("OpenJPEG decode");
     assert_eq!(image.dimensions, size);
@@ -94,7 +82,6 @@ fn openjpeg_pixels(bytes: &[u8], size: (u32, u32)) -> Vec<u16> {
     pixels
 }
 
-/// The CPU decode of `bytes` as `fmt`, one value per pixel and channel.
 fn cpu_pixels(bytes: &[u8], size: (u32, u32), fmt: PixelFormat) -> Vec<u16> {
     let stride = size.0 as usize * fmt.bytes_per_pixel();
     let mut out = vec![0_u8; stride * size.1 as usize];

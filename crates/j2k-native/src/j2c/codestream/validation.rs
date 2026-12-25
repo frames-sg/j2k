@@ -31,8 +31,6 @@ pub(super) fn validate(main_header: &MainHeader<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Check that `quantization` has the step sizes a component with
-/// `decomposition_levels` needs.
 pub(super) fn check_step_sizes(
     decomposition_levels: u8,
     quantization: &ComponentQuantization,

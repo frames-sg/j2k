@@ -141,7 +141,6 @@ fn retained_parse_baseline_is_carried_into_referenced_htj2k_plans() {
     }
 }
 
-/// Largest retained baseline the parser still accepts for `bytes`.
 fn largest_parse_baseline(bytes: &[u8]) -> usize {
     let settings = DecodeSettings::default();
     let mut accepted = 0usize;
@@ -711,9 +710,8 @@ fn decode_into_rejects_short_output_buffer() {
     );
 }
 
-/// A gray plane is padded to whole SIMD blocks past its samples. Packing it
-/// into a buffer longer than the image must write the image's samples only:
-/// it once also wrote the padding's zeros past them.
+/// SIMD padding belongs to the source plane. Copying it would overwrite the
+/// caller's trailing bytes.
 #[test]
 fn decode_into_writes_only_the_samples_of_a_gray_image() {
     let pixels: Vec<u8> = (0..25).map(|value| value * 9 + 3).collect();
@@ -1144,13 +1142,13 @@ fn assert_large_siz_component_budget(error: &DecodeError) {
 
 #[test]
 fn decode_region_budgets_coefficients_for_the_requested_region() {
+    // The fixture lacks packets for the declared tile. A tiny ROI and banded
+    // decode reach packet parsing. Keeping all coefficients for the 9000 × 9000
+    // window exceeds the budget first.
     let mut codestream = fixture_gray();
     rewrite_siz_to_single_large_tile(&mut codestream, 65_537);
     let image = Image::new(&codestream, &DecodeSettings::default()).expect("large SIZ parses");
 
-    // A tiny ROI stores only the code-blocks it needs, so the 65537x65537
-    // tile's 14 GB of coefficients no longer stop it. This fixture's packets
-    // are not that large, so decode then fails in packet parsing.
     let Err(tiny) = image.decode_region((0, 0, 1, 1)) else {
         panic!("rewritten fixture has no packet data for a 65537x65537 tile");
     };
@@ -1159,9 +1157,6 @@ fn decode_region_budgets_coefficients_for_the_requested_region() {
         "tiny ROI must get past the coefficient budget: {tiny:?}"
     );
 
-    // A region whose whole-window coefficients and output together exceed
-    // the cap is still rejected before any Tier-1 work. Its 324 MB output
-    // alone fits.
     let large = (0, 0, 9_000, 9_000);
     let mut context = DecoderContext::default();
     context.tile_decode_context.whole_window_tier1 = true;
@@ -1173,8 +1168,6 @@ fn decode_region_budgets_coefficients_for_the_requested_region() {
         DecodeError::Validation(ValidationError::ImageTooLarge)
     );
 
-    // Banded Tier-1, serial or on the pool, holds a few bands of each
-    // sub-band instead, so the same region gets as far as the packets.
     let Err(banded) = image.decode_region(large) else {
         panic!("rewritten fixture has no packet data for a 65537x65537 tile");
     };
@@ -1184,25 +1177,20 @@ fn decode_region_budgets_coefficients_for_the_requested_region() {
     );
 }
 
-/// Declines every code-block, so the CPU decodes everything, but as a
-/// hooked decode: whole code-block storage and a separate IDWT window.
+// A decoder hook requires a separate IDWT window even when it declines every
+// block.
 struct DecliningHtDecoder;
 
 impl HtCodeBlockDecoder for DecliningHtDecoder {}
 
 #[test]
 fn decode_region_budgets_the_windowed_idwt_peak_before_packet_parsing() {
-    // One component, one decomposition level, one tile. A full-image region
-    // keeps an f32 decoded-component buffer and f32 coefficients for the
-    // whole image, and the single IDWT level needs an f32 output window of
-    // the same size while both are live.
+    // Each 7168 × 7168 f32 plane costs 196 MiB. Two fit the 512 MiB cap. A
+    // separate IDWT window would need a third.
     let mut codestream = fixture_gray();
     rewrite_siz_to_single_large_tile(&mut codestream, 7_168);
     let image = Image::new(&codestream, &DecodeSettings::default()).expect("large SIZ parses");
 
-    // 196 MiB of output plus 196 MiB of coefficients fit under the 512 MiB
-    // cap, but a separate 196 MiB reconstruction window does not. A hooked
-    // decode keeps that window, so it is rejected before packet parsing.
     let mut context = DecoderContext::default();
     let Err(hooked) = image.decode_region_components_with_ht_decoder(
         &mut context,
@@ -1217,8 +1205,6 @@ fn decode_region_budgets_the_windowed_idwt_peak_before_packet_parsing() {
         "the windowed IDWT peak must be charged before packet parsing"
     );
 
-    // Without a hook the level is written into the output plane, whose 5/3
-    // margin padding is under 2 MiB, so the same request gets past the budget.
     let Err(full) = image.decode_region((0, 0, 7_168, 7_168)) else {
         panic!("rewritten fixture has no packet data for a 7168x7168 tile");
     };
@@ -1227,8 +1213,6 @@ fn decode_region_budgets_the_windowed_idwt_peak_before_packet_parsing() {
         "a last level written into the output plane must get past the budget: {full:?}"
     );
 
-    // For a hooked 6000x6000 region, about 412 MiB for all three fits, so
-    // the request gets past the budget and fails in packet parsing instead.
     let mut context = DecoderContext::default();
     let Err(smaller) = image.decode_region_components_with_ht_decoder(
         &mut context,
@@ -1245,17 +1229,14 @@ fn decode_region_budgets_the_windowed_idwt_peak_before_packet_parsing() {
 
 #[test]
 fn decode_region_without_levels_budgets_the_ll_window_only_where_it_is_copied() {
-    // Reduced by its one decomposition level, the image is its LL band. A
-    // full region keeps an f32 decoded-component buffer and the band's f32
-    // coefficients, 196 MiB each, which fit under the 512 MiB cap.
+    // The reduced LL band is 196 MiB. The hooked path needs a copy that
+    // streaming avoids.
     let mut codestream = fixture_gray();
     rewrite_siz_to_single_large_tile(&mut codestream, 14_336);
     let image = Image::new_with_reduction(&codestream, &DecodeSettings::default(), 1)
         .expect("large SIZ parses");
     let region = (0, 0, 7_168, 7_168);
 
-    // The streamed path copies the band straight into the output plane, so
-    // the request gets past the budget and fails in packet parsing.
     let Err(streamed) = image.decode_region(region) else {
         panic!("rewritten fixture has no packet data for a 14336x14336 tile");
     };
@@ -1264,8 +1245,6 @@ fn decode_region_without_levels_budgets_the_ll_window_only_where_it_is_copied() 
         "a band written into the output plane must get past the budget: {streamed:?}"
     );
 
-    // A hooked decode first copies the band into a separate 196 MiB window,
-    // which does not fit, so it is rejected before packet parsing.
     let mut context = DecoderContext::default();
     let Err(hooked) = image.decode_region_components_with_ht_decoder(
         &mut context,
@@ -1283,12 +1262,9 @@ fn decode_region_without_levels_budgets_the_ll_window_only_where_it_is_copied() 
 
 #[test]
 fn rgb_decode_budgets_one_component_of_coefficients_at_a_time() {
-    // Each component finishes Tier-1, the IDWT and store before the next
-    // reuses its coefficient buffer, so a three-component tile charges one
-    // component's coefficients rather than all three. A 4800x4800 RGB tile
-    // fits that way, though its three planes of coefficients alone are 264
-    // MiB. The fixture's packets are not that large, so decode then fails in
-    // packet parsing.
+    // Components reuse one coefficient buffer. Charging all three together
+    // would reject this fixture before it reaches its deliberately short packet
+    // data.
     let mut codestream = fixture();
     rewrite_siz_to_single_large_tile(&mut codestream, 4_800);
     let image = Image::new(&codestream, &DecodeSettings::default()).expect("large SIZ parses");
@@ -1302,7 +1278,6 @@ fn rgb_decode_budgets_one_component_of_coefficients_at_a_time() {
         );
     }
 
-    // A larger tile is still rejected before any Tier-1 work.
     let mut codestream = fixture();
     rewrite_siz_to_single_large_tile(&mut codestream, 5_500);
     let image = Image::new(&codestream, &DecodeSettings::default()).expect("large SIZ parses");
@@ -1312,11 +1287,8 @@ fn rgb_decode_budgets_one_component_of_coefficients_at_a_time() {
     );
 }
 
-/// A one-level gray codestream whose single tile is `dimensions` square, with
-/// the 32-layer maximum and the smallest precincts: 1x1 at resolution 0 and 2x2 at
-/// resolution 1. The encoder does not write precincts that small, so COD is
-/// rewritten after encoding. Its packet data is the 4x4 fixture's, so only a
-/// few bytes.
+/// The encoder cannot emit precincts this small. Rewrite COD to use 1 × 1 at
+/// resolution zero and 2 × 2 above it, keeping the 4 × 4 fixture's packet data.
 fn many_precinct_layer_codestream(dimensions: u32) -> Vec<u8> {
     let pixels: Vec<u8> = (0..16).collect();
     let options = EncodeOptions {
@@ -1342,11 +1314,8 @@ fn many_precinct_layer_codestream(dimensions: u32) -> Vec<u8> {
 
 #[test]
 fn decode_region_rejects_an_oversized_precinct_layout_before_walking_the_progression() {
-    // 4096x4096 with these precincts has about 8.4M (component, resolution)
-    // precincts and 16.8M sub-band precincts. Their precinct records and root
-    // tag-tree nodes alone exceed the cap, however few the region keeps, and
-    // at 32 layers the progression has about 268M positions. The selection
-    // must reject the tile from its counts, without walking any of them.
+    // Precinct records and tag-tree roots alone exceed the budget. Reject from
+    // counts before walking roughly 268 million positions.
     let codestream = many_precinct_layer_codestream(4_096);
     let image = Image::new(&codestream, &DecodeSettings::default()).expect("large SIZ parses");
     let mut context = DecoderContext::default();
@@ -1368,16 +1337,12 @@ fn decode_region_rejects_an_oversized_precinct_layout_before_walking_the_progres
 
 #[test]
 fn region_precinct_selection_walks_no_more_packets_than_the_tile_has_header_bytes() {
-    // 1024x1024 with the same precincts fits the structural budget, and at
-    // 32 layers the progression still has about 17M positions. Without PLT
-    // the selection walks the progression to find the precincts parsed before
-    // the last required packet. Every packet header takes at least one byte,
-    // so it must stop once the tile's few header bytes are used up.
+    // The structure fits, but 32 layers still imply about 17 million positions.
+    // Without PLT, the one-byte minimum per packet header bounds the walk by
+    // the available data.
     let codestream = many_precinct_layer_codestream(1_024);
     let image = Image::new(&codestream, &DecodeSettings::default()).expect("large SIZ parses");
     let mut context = DecoderContext::default();
-    // The packet data does not cover this layout, so the decode result itself
-    // is not the point here.
     let _ = image.decode_region_with_context((512, 512, 1, 1), &mut context);
     let scanned = context
         .tile_decode_context
@@ -1446,9 +1411,8 @@ fn decode_region_rejects_code_block_layer_metadata_amplification() {
     rewrite_siz_to_single_large_tile(&mut bytes, 8_192);
     let image = Image::new(&bytes, &DecodeSettings::default()).expect("large SIZ parses");
 
-    // A tiny region builds layer records only for the code-blocks it reads,
-    // but is charged for all of them, so it is rejected up front like a
-    // region reading every code-block.
+    // Charge all layer records up front even when a tiny region builds only a
+    // subset.
     for roi in [(0, 0, 4_096, 4_096), (0, 0, 1, 1)] {
         let Err(err) = image.decode_region(roi) else {
             panic!("ROI {roi:?} must not bypass the structural metadata budget");
@@ -1487,10 +1451,9 @@ fn region_decode_without_plt_keeps_no_layer_records_for_code_blocks_it_skips() {
         let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse LRCP fixture");
         let whole = image.decode_native().expect("decode whole image").data;
 
-        // In LRCP the bottom-right corner's last packet comes last, so
-        // without PLT every earlier precinct is parsed only to reach it. LRCP
-        // returns to each precinct once per layer, so those precincts keep
-        // their own code-blocks.
+        // Without PLT, reaching the bottom-right packet requires parsing
+        // earlier precincts. LRCP revisits them each layer, so they retain
+        // their blocks.
         let roi = (SIZE - 24, SIZE - 24, 24, 24);
         let mut context = DecoderContext::default();
         let region = image
@@ -1520,7 +1483,6 @@ fn region_decode_without_plt_keeps_no_layer_records_for_code_blocks_it_skips() {
             counters.built_code_blocks
         );
 
-        // A whole-image decode reads every code-block.
         let mut context = DecoderContext::default();
         image
             .decode_native_with_context(&mut context)
@@ -1551,7 +1513,6 @@ fn region_decode_parses_skipped_precincts_in_shared_scratch() {
             (state >> 24) as u8
         })
         .collect();
-    // LRCP comes back to each precinct once per layer, so it keeps them.
     for (progression_order, in_scratch) in [
         (EncodeProgressionOrder::Lrcp, false),
         (EncodeProgressionOrder::Rpcl, true),
@@ -1576,12 +1537,9 @@ fn region_decode_parses_skipped_precincts_in_shared_scratch() {
             let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
             let whole = image.decode_native().expect("decode whole image").data;
 
-            // Without PLT, every precinct before a region's last packet is
-            // parsed only to reach it. Only the code-blocks the region reads
-            // get layer records; in scratch, the others are not built at all
-            // beyond the scratch precincts.
-            // Align the expanded LL window with precinct boundaries. A
-            // partly used LL precinct can itself own unlayered blocks.
+            // Align the expanded LL window to precinct boundaries. Otherwise a
+            // partly used precinct can retain blocks without layer records and
+            // obscure scratch reuse.
             for roi in [(SIZE - 26, SIZE - 26, 26, 26), (38, 38, 15, 15)] {
                 let mut context = DecoderContext::default();
                 let region = image
@@ -1652,10 +1610,9 @@ fn region_decode_builds_no_records_for_precincts_it_never_parses() {
                 .data;
             let whole_precincts = context.tile_decode_context.debug_counters.built_precincts;
 
-            // With PLT, only the precincts holding a code-block the region
-            // reads are parsed. Without it, the region's top-left corner
-            // comes early in RPCL, so the precincts after it are never parsed
-            // either. Neither gets a precinct record.
+            // PLT lets the parser skip unrelated packets. Without PLT, RPCL
+            // reaches this top-left region early enough to leave later
+            // precincts untouched.
             let roi = (4, 4, 12, 12);
             let mut context = DecoderContext::default();
             let region = image
@@ -2038,9 +1995,6 @@ fn roi_decode_prunes_code_blocks_and_idwt_work_for_classic_and_htj2k() {
 
 #[test]
 fn roi_decode_prunes_work_for_regions_touching_right_and_bottom_tile_edges() {
-    // Regions flush with the right or bottom edge of a tile (for an untiled
-    // image, the image itself) must keep the ROI plan instead of decoding
-    // every code-block and running the full-plane IDWT.
     for reversible in [true, false] {
         let pixels = gradient_pixels(128, 128, 1);
         let options = EncodeOptions {
@@ -2079,10 +2033,8 @@ fn roi_decode_prunes_work_for_regions_touching_right_and_bottom_tile_edges() {
 
 #[test]
 fn region_decode_stores_only_the_code_blocks_it_needs() {
-    // An untiled image keeps every sub-band in one tile; a small region must
-    // not store the whole tile's coefficients. Storage is code-block
-    // granular, and these regions straddle block boundaries at every level,
-    // so each still keeps two 64x64 blocks per axis in most bands.
+    // Straddling block boundaries at every level keeps two 64 × 64 blocks per
+    // axis in most bands, even for a tiny region.
     let (width, height) = (1024_u32, 768_u32);
     let pixels = gradient_pixels(width, height, 1);
     for reversible in [true, false] {
@@ -2113,10 +2065,6 @@ fn region_decode_stores_only_the_code_blocks_it_needs() {
     }
 }
 
-/// A whole-image decode at a reduction stores the coefficients of the
-/// resolutions it decodes and none of the levels it skips, and decodes the
-/// bytes of a region decode of the whole reduced image, which never stored
-/// them.
 #[test]
 fn reduced_decode_stores_only_the_resolutions_it_decodes() {
     let (width, height) = (608_u32, 400_u32);
@@ -2153,8 +2101,6 @@ fn reduced_decode_stores_only_the_resolutions_it_decodes() {
                     .decode_native_with_context(&mut context)
                     .expect("whole-image decode")
                     .data;
-                // One component at a time: each tile holds one component's
-                // coefficients, those of its decoded resolution.
                 assert_eq!(
                     context
                         .tile_decode_context
@@ -2629,8 +2575,6 @@ fn color_direct_region_does_not_parse_an_unneeded_trailing_packet() {
         .expect("the region plan stops before the unneeded trailing packet");
 }
 
-/// `codestream` with `edit` applied to its one tile-part, from its SOT marker
-/// to its end, and `Psot` set to the edited length.
 fn edit_only_tile_part(codestream: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let sot = codestream
         .windows(2)
@@ -2646,10 +2590,6 @@ fn edit_only_tile_part(codestream: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Ve
     [&codestream[..sot], &part, &codestream[end..]].concat()
 }
 
-/// Direct plans read packets with the walk the decodes use: a byte after the
-/// tile's last packet, or a PLT length past it, is left out of the plan as the
-/// decodes leave it, so the plan, run on the CPU, writes the decoded image of
-/// the codestream without it.
 #[test]
 fn direct_color_plans_ignore_data_after_the_last_packet_as_decodes_do() {
     let pixels = gradient_pixels(16, 16, 3);
@@ -2703,7 +2643,6 @@ fn direct_color_plans_ignore_data_after_the_last_packet_as_decodes_do() {
                 .build_direct_color_plan_with_context(&mut DecoderContext::default())
                 .unwrap_or_else(|error| panic!("{name} {variant}: direct plan: {error:?}"));
             if variant == "byte after" {
-                // Every payload keeps its offset: the plan is the clean one.
                 assert_eq!(
                     format!("{plan:?}"),
                     format!("{clean_plan:?}"),
@@ -2730,8 +2669,6 @@ fn direct_color_plans_ignore_data_after_the_last_packet_as_decodes_do() {
     }
 }
 
-/// Where the last packet of a one-tile-part codestream with one PLT marker
-/// starts.
 fn last_plt_packet_start(codestream: &[u8]) -> usize {
     let plt = codestream
         .windows(2)
@@ -2755,12 +2692,7 @@ fn last_plt_packet_start(codestream: &[u8]) -> usize {
     codestream.len() - 2 - lengths.last().expect("PLT lengths")
 }
 
-/// A half-resolution decode needs none of an RPCL tile's finest-resolution
-/// packets, its last ones. Cut or damaged anywhere in the tile's last packet,
-/// the codestream fails at full resolution, with each of the packet errors
-/// listed below among the cases, while at half resolution the planes decode,
-/// the region decode of the whole image and the direct plan run on the CPU
-/// all write the undamaged codestream's image.
+/// RPCL puts the finest resolution last.
 #[test]
 fn reduced_decodes_skip_damage_to_packets_they_do_not_need() {
     let pixels: Vec<u8> = {
@@ -2862,10 +2794,6 @@ fn reduced_decodes_skip_damage_to_packets_they_do_not_need() {
     }
 }
 
-/// A planes decode below full resolution parses exactly the packet headers the
-/// region decode of the whole reduced image parses, tile by tile, on tiles
-/// with empty coarse resolutions, position- and component-major
-/// progressions with and without PLT, and writes the same samples.
 #[test]
 fn reduced_planes_decode_parses_the_packets_the_region_decode_parses() {
     let fixtures: [(&str, &[u8]); 6] = [
@@ -2942,12 +2870,8 @@ fn reduced_planes_decode_parses_the_packets_the_region_decode_parses() {
     }
 }
 
-/// A multiple component transform needs three components, so a decode of a
-/// one-component codestream whose COD asks for one fails; the grayscale
-/// plans GPU decodes and batches execute, single-tile and referenced over
-/// several tiles, fail with it once their tiles are planned, so a failure a
-/// decode meets first, such as a precinct grid past the cap, still comes
-/// first.
+/// Reject MCT on a single component after tile planning so earlier errors, such
+/// as an oversized precinct grid, take precedence.
 #[test]
 fn grayscale_plans_reject_a_multiple_component_transform_as_decodes_do() {
     // One 16,383 x 16,383 tile, one level, one-sample LL precincts: 2^28
@@ -3031,8 +2955,6 @@ fn grayscale_plans_reject_a_multiple_component_transform_as_decodes_do() {
     }
 }
 
-/// Damage to a packet a reduced decode needs fails it as it fails the full
-/// decode, on the planes, the region decode and the direct plan.
 #[test]
 fn reduced_decodes_fail_on_damage_to_packets_they_need() {
     let pixels = gradient_pixels(64, 64, 3);
@@ -3330,17 +3252,11 @@ fn classic_sub_band_decoder_hook_is_used_for_j2k_codeblocks() {
     );
 }
 
-// -----------------------------------------------------------------------
-// Sanity tests for the four scalar-reference exports
-// -----------------------------------------------------------------------
-
 #[test]
 fn forward_dwt53_reference_matches_internal_path() {
-    // 4×4 constant-ramp input; 1 decomposition level.
     let samples: Vec<f32> = (0_u8..16).map(f32::from).collect();
     let out = forward_dwt53_reference(&samples, 4, 4, 1).expect("fallible 5/3 reference DWT");
 
-    // Internal path
     let internal = j2c::fdwt::forward_dwt(&samples, 4, 4, 1, true);
 
     assert_eq!(out.ll, internal.ll, "LL subband mismatch");
@@ -3377,11 +3293,9 @@ fn scalar_forward_dwt_rejects_caller_geometry_with_typed_errors() {
 
 #[test]
 fn forward_rct_reference_matches_internal_path() {
-    // Single pixel: R=100, G=150, B=200
     let planes = vec![vec![100.0f32], vec![150.0f32], vec![200.0f32]];
     let result = forward_rct_reference(planes.clone());
 
-    // Internal path
     let mut internal = planes;
     j2c::forward_mct::forward_rct(&mut internal);
 
@@ -3434,12 +3348,10 @@ fn quantize_reversible_reference_matches_internal_path() {
 
     let result = quantize_reversible_reference(&coefficients, exponent, mantissa, range_bits, true);
 
-    // Internal path
     let step = j2c::quantize::ComputedStepSize { exponent, mantissa };
     let internal = j2c::quantize::quantize_subband(&coefficients, &step, range_bits, true);
 
     assert_eq!(result, internal, "quantize output mismatch");
-    // reversible: round to nearest
     assert_eq!(result[0], 4, "3.7 rounds to 4");
     assert_eq!(result[1], -8, "-8.2 rounds to -8");
 }
@@ -3461,7 +3373,6 @@ fn quantize_subband_reference_matches_irreversible_internal_path() {
 
 #[test]
 fn deinterleave_reference_matches_internal_path() {
-    // 2-pixel RGB8 unsigned: [R0,G0,B0, R1,G1,B1]
     let pixels: Vec<u8> = vec![128, 64, 200, 10, 20, 30];
     let result = try_deinterleave_reference(&pixels, 2, 3, 8, false)
         .expect("valid deinterleave reference input");
@@ -3471,7 +3382,6 @@ fn deinterleave_reference_matches_internal_path() {
     assert_eq!(result, internal, "deinterleave output mismatch");
     assert_eq!(result.len(), 3, "three component planes");
     assert_eq!(result[0].len(), 2, "two pixels per plane");
-    // unsigned 8-bit with level shift: val - 128
     assert!((result[0][0] - 0.0f32).abs() < 1e-6, "R0 level-shifted");
     assert!((result[1][0] - (-64.0f32)).abs() < 1e-6, "G0 level-shifted");
     assert!((result[2][0] - 72.0f32).abs() < 1e-6, "B0 level-shifted");
@@ -3527,14 +3437,11 @@ fn decode_settings_constructors_make_strictness_explicit() {
 #[test]
 fn zero_filled_decode_elements_start_as_zeros_whatever_the_buffer_held() {
     for zeroed_allocation in [true, false] {
-        // An empty buffer without room gets a fresh zeroed buffer.
         let mut fresh = Vec::<f32>::new();
         zero_fill_decode_elements(&mut fresh, 4099, zeroed_allocation).expect("fresh buffer");
         assert_eq!(fresh.len(), 4099);
         assert!(fresh.iter().all(|&sample| sample == 0.0));
 
-        // An emptied buffer with room keeps its allocation, and none of the
-        // samples it held before shows through.
         let mut reused = vec![7.5_f32; 64];
         let capacity = reused.capacity();
         reused.clear();
@@ -3542,8 +3449,6 @@ fn zero_filled_decode_elements_start_as_zeros_whatever_the_buffer_held() {
         assert_eq!(reused.capacity(), capacity);
         assert_eq!(reused, vec![0.0; 48]);
 
-        // A buffer that already holds samples keeps them, as
-        // `try_resize_decode_elements` does, and grows with zeros.
         let mut grown = vec![3_i64; 3];
         zero_fill_decode_elements(&mut grown, 5, zeroed_allocation).expect("grown buffer");
         assert_eq!(grown, [3, 3, 3, 0, 0]);

@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible streams whose header doesn't prove the `f32` 5/3 and colour
-//! transforms exact: the CPU decoder takes them with integers, or checks its
-//! decoded coefficients and switches to integers where they need it. The
-//! CUDA kernels run those transforms in `f32`, where such a stream may
-//! decode to other samples, so every explicit CUDA route rejects it, and
-//! automatic selection returns the CPU's bytes.
+//! CUDA uses `f32` for 5/3 and color transforms. If the header cannot prove
+//! exact reconstruction, explicit CUDA must reject the stream. Automatic
+//! selection can use CPU integer arithmetic.
 
 #![cfg(feature = "cuda-runtime")]
 
@@ -35,7 +32,6 @@ const REGION: Rect = Rect {
     h: 20,
 };
 
-/// What a route that must reject returned, or `None` for the rejection.
 fn unexpected<T>(result: Result<T, Error>) -> Option<String> {
     match result {
         Err(error) => unexpected_error(&error),
@@ -50,8 +46,6 @@ fn unexpected_error(error: &Error) -> Option<String> {
     }
 }
 
-/// Runs `route`, which returns what [`unexpected`] makes of its result, on
-/// the case's stream, which it must reject as such.
 fn check_route(
     case: &Case,
     name: &str,
@@ -152,7 +146,6 @@ fn explicit_route_failures(
     failures
 }
 
-/// The prepared-batch decoder for each request kind.
 fn prepared_batch_failures(case: &Case) -> Vec<String> {
     let options = BatchDecodeOptions::default();
     let mut decoder = CudaBatchDecoder::new();

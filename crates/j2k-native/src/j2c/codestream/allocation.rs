@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared fallible cloning for owned codestream metadata.
-
 use alloc::vec::Vec;
 
 use super::{ComponentCoding, ComponentQuantization, WaveletAndBlockParameters};

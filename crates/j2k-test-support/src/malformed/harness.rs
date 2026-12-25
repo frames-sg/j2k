@@ -16,7 +16,6 @@ use super::{
 /// The run stops after this many timeouts: past that the device is likely
 /// wedged and later cases would only repeat the finding.
 const MAX_TIMEOUTS: usize = 3;
-/// Progress is printed every this many cases.
 const PROGRESS_EVERY: usize = 250;
 
 /// One decode entry point under test, with its retained session.
@@ -94,14 +93,12 @@ pub fn run_malformed_cases(
     run.finish()
 }
 
-/// What to do after a case.
 enum After {
     Next,
     Check,
     Rebuild,
 }
 
-/// Which request a stalled or panicking call was.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Decode,
@@ -184,7 +181,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Run one case. Returns `false` when the run must stop.
+    /// Returns `false` when the run must stop.
     fn case(&mut self, index: usize, case: &MalformedCase) -> bool {
         self.tally.cases += 1;
         self.tally.per_mutation.entry(case.mutation).or_default().0 += 1;
@@ -260,7 +257,6 @@ impl<'a> Run<'a> {
         Some(report)
     }
 
-    /// The CPU decode of the same case, timed separately from the GPU call.
     fn cpu_reference(&mut self, case: &MalformedCase) -> Option<CpuReference> {
         let started = Instant::now();
         let request = Request::CpuReference(case.clone());
@@ -353,8 +349,6 @@ impl<'a> Run<'a> {
         after
     }
 
-    /// Compare the GPU results of `case` with the CPU's and record what that
-    /// shows, with the seed's reach.
     fn check_parity(&mut self, case: &MalformedCase, report: &CaseReport, cpu: &CpuReference) {
         let parity = Parity::classify(&report.gpu_output(), &cpu.case);
         let seed = self.tally.per_seed.entry(case.seed.clone()).or_default();
@@ -394,8 +388,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Compare a batch case's valid neighbour with the CPU: any difference,
-    /// or a failure not documented as unsupported, is contamination.
     fn check_neighbour(
         &mut self,
         case: &MalformedCase,
@@ -420,7 +412,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Check the retained session with known-good decodes.
     fn health_check(&mut self, case: &MalformedCase) -> bool {
         self.tally.health_checks += 1;
         let Some(reply) = self.call(Request::Health, case, Step::HealthCheck) else {
@@ -446,7 +437,6 @@ impl<'a> Run<'a> {
         true
     }
 
-    /// Replace the target after a stall or panic.
     fn recover(&mut self, case: &MalformedCase) -> bool {
         if self.timeouts >= MAX_TIMEOUTS {
             self.tally.stopped_early = Some(format!(
@@ -581,7 +571,6 @@ fn dump_case(config: &MalformedConfig, case: &MalformedCase) {
     }
 }
 
-/// The process's resident set in bytes, on Linux and macOS.
 fn host_resident_bytes() -> Option<u64> {
     if cfg!(target_os = "linux") {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -708,8 +697,6 @@ mod tests {
         assert_eq!(tally.identical, 3);
         assert_eq!(tally.both_rejected, 1);
         assert_eq!(tally.session_unusable, 1);
-        // The first build, then one each after the timeout, the panic, and
-        // the unusable session.
         assert_eq!(builds.load(Ordering::SeqCst), 4);
         assert_eq!(tally.resets, 3);
         assert!(tally.stopped_early.is_none());
@@ -870,12 +857,7 @@ mod tests {
         }
     }
 
-    /// A target's report for a decode into a caller buffer that wrote the
-    /// CPU's pixels into the window, and one byte into the padding of its
-    /// first row.
     fn decode_into_window_with_a_stray_write() -> CaseReport {
-        // One row of the three pixel bytes, with two bytes of padding, at
-        // byte 2 of an 8-byte buffer.
         let window = CanaryWindow::new(8, 2, 5, 3, 1).expect("the window fits");
         let mut buffer = window.filled();
         buffer[2..5].copy_from_slice(&pixels());
@@ -1052,7 +1034,6 @@ mod tests {
             "{}",
             findings[0].1
         );
-        // The window itself holds the CPU's pixels.
         assert_eq!(tally.identical, 1);
         assert!(tally
             .summary()

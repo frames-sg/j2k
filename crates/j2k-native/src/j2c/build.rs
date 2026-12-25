@@ -1,5 +1,3 @@
-//! The parts of a tile: its levels, sub-bands, precincts and code-blocks.
-
 use super::decode::{TileComponentRecord, TileRecords};
 use super::roi::RoiPlan;
 use super::tag_tree::{TagTree, TagTreeNode};
@@ -27,8 +25,6 @@ pub(crate) use selection::{
     select_region_precincts, select_whole_image_precincts, PrecinctSelection, PrecinctUse,
 };
 
-/// Fill the empty `storage` with the sub-bands, precincts and code-blocks of
-/// `tile`, with room for what its packets say about them.
 pub(crate) fn build(
     tile: &TileToDecode<'_>,
     records: &mut TileRecords<'_>,
@@ -50,8 +46,7 @@ pub(crate) fn build(
         selection,
     )?;
     resize_planned_coefficients(records, &plan)?;
-    // Building reads the ROI plan while it fills the rest of storage, so it
-    // is held aside until the components are built.
+    // Held aside because building reads the ROI plan while mutating `records`.
     let roi_plan = records.region_plan.take();
     let built = build_components(
         tile,
@@ -72,7 +67,7 @@ pub(crate) fn build(
 
 /// Build each component's sub-bands, precincts and code-blocks in decode
 /// order, and return the end of the furthest coefficient range. With
-/// `region_plan`, only the code-blocks it requires get layer records.
+/// `roi_plan`, only the code-blocks it requires get layer records.
 fn build_components(
     tile: &TileToDecode<'_>,
     records: &mut TileRecords<'_>,
@@ -96,8 +91,8 @@ fn build_components(
         if records.coefficient_layout == CoefficientLayout::Component {
             builder.next_coefficient = 0;
         }
-        // A decode that skips resolution levels stores no coefficients for
-        // the sub-bands of the levels it skips, which nothing reads.
+        // Nothing reads the sub-bands of skipped resolution levels, so they
+        // get no coefficients.
         let parameters = &component_tile.parameters.coding.parameters;
         let stored_levels =
             workspace.active_decomposition_count(parameters.decomposition_levels.into());
@@ -127,25 +122,19 @@ fn build_components(
     Ok(builder.coefficient_extent)
 }
 
-/// Where [`build_components`] is.
 struct SubBandBuilder<'a> {
     tile: &'a TileToDecode<'a>,
     selection: Option<&'a PrecinctSelection>,
     roi_plan: Option<&'a RoiPlan>,
-    /// How many resolutions, of all components, have been built. The precinct
-    /// selection goes by this number.
+    /// Index into the precinct selection, counting resolutions across all
+    /// components.
     resolution_run: usize,
-    /// Where the coefficients of the next sub-band start.
     next_coefficient: usize,
-    /// The end of the furthest coefficient range.
     coefficient_extent: usize,
-    /// The coefficients that the storage was sized for.
     most_coefficients: usize,
 }
 
 impl SubBandBuilder<'_> {
-    /// Build the sub-bands `bands` of a resolution, and return their indices.
-    /// Unless `stored`, they get no coefficients.
     fn resolution<const N: usize>(
         &mut self,
         records: &mut TileRecords<'_>,
@@ -186,7 +175,6 @@ impl SubBandBuilder<'_> {
         Ok(indices)
     }
 
-    /// The next coefficients, one for each sample of `rect`.
     fn coefficients(&mut self, rect: Rect) -> Result<Range<usize>> {
         let start = self.next_coefficient;
         let end = (rect.width() as usize)
@@ -224,8 +212,6 @@ fn resize_planned_coefficients(
     Ok(())
 }
 
-/// The precinct uses for the `run`-th resolution, when region decode selected
-/// precincts.
 fn selected_precincts(
     selection: Option<&PrecinctSelection>,
     run: usize,
@@ -349,9 +335,8 @@ fn build_precincts(
     Ok(start..end)
 }
 
-/// Build the code-blocks of a precinct in one sub-band. Only those that
-/// `required` keeps get layer records: packet parsing reads the contributions
-/// to the others only to skip them.
+/// Code-blocks that `required` rejects get no layer records because packet
+/// parsing only skips their contributions.
 fn build_code_blocks(
     grid: &CodeBlockGrid,
     tile: &TileToDecode<'_>,
@@ -377,7 +362,6 @@ fn build_code_blocks(
             if layers_end > records.layers.capacity() {
                 return Err(DecodingError::HostAllocationFailed.into());
             }
-            // Each layer is updated once its packet's segments are read.
             records.layers.resize(layers_end, LayerRecord::UNREAD);
             push_preallocated(
                 &mut records.code_blocks,
@@ -388,7 +372,6 @@ fn build_code_blocks(
     Ok(start..records.code_blocks.len())
 }
 
-/// One decomposition level of a tile-component.
 pub(crate) struct DecompositionLevelRecord {
     /// HL, LH and HH.
     pub(crate) sub_bands: [usize; 3],
@@ -396,12 +379,10 @@ pub(crate) struct DecompositionLevelRecord {
     pub(crate) combined_area: Rect,
 }
 
-/// A sub-band.
 #[derive(Clone)]
 pub(crate) struct SubBandRecord {
     pub(crate) kind: SubBandKind,
     pub(crate) area: Rect,
-    /// In [`TileRecords::precincts`].
     pub(crate) precincts: Range<usize>,
     /// Row-major coefficients of `stored_area`, in the tile's coefficients.
     pub(crate) coefficients: Range<usize>,
@@ -411,8 +392,7 @@ pub(crate) struct SubBandRecord {
     pub(crate) stored_area: Rect,
 }
 
-/// The four kinds of sub-band. The first letter is the horizontal filter: HL is
-/// horizontally high-pass.
+/// The first letter is the horizontal filter, so HL is horizontally high-pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubBandKind {
     LL = 0,
@@ -422,18 +402,14 @@ pub(crate) enum SubBandKind {
 }
 
 impl SubBandKind {
-    /// How many more bits than the image its samples can have: `log2` of the
-    /// gain in T.800 Table E.1.
+    /// `log2` of the sub-band gain in T.800 Table E.1.
     pub(crate) const fn gain_bits(self) -> u8 {
-        // One for each direction in which it is high-pass.
         matches!(self, Self::HL | Self::HH) as u8 + matches!(self, Self::LH | Self::HH) as u8
     }
 }
 
-/// A precinct of a sub-band.
 #[derive(Clone)]
 pub(crate) struct PrecinctRecord {
-    /// In [`TileRecords::code_blocks`].
     pub(crate) code_blocks: Range<usize>,
     /// In which layer each code-block is first included (B.10.4).
     pub(crate) first_layer_tree: TagTree,
@@ -441,7 +417,6 @@ pub(crate) struct PrecinctRecord {
     pub(crate) zero_planes_tree: TagTree,
 }
 
-/// A code-block, and what packet headers have said about it up to now.
 #[derive(Clone)]
 pub(crate) struct CodeBlockRecord {
     pub(crate) area: Rect,
@@ -449,9 +424,7 @@ pub(crate) struct CodeBlockRecord {
     pub(crate) column: u32,
     /// Row in the precinct, counted in code-blocks.
     pub(crate) row: u32,
-    /// In [`TileRecords::layers`].
     pub(crate) layers: Range<usize>,
-    /// Whether a packet has included it yet.
     pub(crate) included: bool,
     pub(crate) zero_bit_planes: u8,
     pub(crate) passes_to_decode: u8,
@@ -466,12 +439,10 @@ pub(crate) struct CodeBlockRecord {
     pub(crate) block_coder: Option<BlockCoder>,
     /// The state variable of B.10.7.1.
     pub(crate) lblock: u32,
-    /// How many layers gave it data.
     pub(crate) contributing_layers: u8,
 }
 
 impl CodeBlockRecord {
-    /// A code-block before any packet has included it.
     fn new(area: Rect, column: u32, row: u32, layers: Range<usize>) -> Self {
         Self {
             column,
@@ -491,22 +462,14 @@ impl CodeBlockRecord {
     }
 }
 
-/// Scratch precincts a region decode's parsed-only precincts borrow, one per
-/// sub-band of a packet, at the end of the code-block and tag-tree storage.
-///
-/// In progressions that read all of a precinct's layers in a row, a
-/// precinct whose code-blocks the region doesn't use is parsed only to reach
-/// later packets, and its parsing state is dead after its last packet. Such
-/// precincts are built with no code-blocks or tag-tree nodes, and while their
-/// packets are parsed, they borrow a scratch precinct, which starts afresh for
-/// each. After parsing, every precinct has given its scratch back.
+/// When all layers of a precinct are consecutive, its parsing state expires
+/// after its last packet. Precincts parsed only to reach other packets can
+/// therefore reuse one scratch precinct per sub-band at the end of code-block
+/// and tag-tree storage.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ParseScratch {
-    /// The first code-block of each scratch precinct.
     code_block_start: [usize; SCRATCH_PRECINCTS],
-    /// Code-blocks per scratch precinct.
     code_blocks: [usize; SCRATCH_PRECINCTS],
-    /// The first tag-tree node of each scratch precinct.
     node_start: [usize; SCRATCH_PRECINCTS],
     /// Tag-tree nodes per scratch precinct, for both of its trees.
     nodes: [usize; SCRATCH_PRECINCTS],
@@ -579,7 +542,6 @@ impl ParseScratch {
         Some(())
     }
 
-    /// Have every borrowing precinct give its scratch back.
     pub(crate) fn give_all_back(&mut self, precincts: &mut [PrecinctRecord]) {
         for (slot, borrower) in self.borrowers.iter_mut().enumerate() {
             if let Some(precinct) = borrower.take().and_then(|index| precincts.get_mut(index)) {
@@ -588,21 +550,17 @@ impl ParseScratch {
         }
     }
 
-    /// The most code-blocks a borrowing precinct can have.
     pub(crate) fn code_blocks(&self) -> usize {
         self.code_blocks.iter().copied().max().unwrap_or(0)
     }
 }
 
-/// Leave `precinct` with no code-blocks and unplaced tag trees, as built.
 fn give_back(precinct: &mut PrecinctRecord, code_block_start: usize) {
     precinct.code_blocks = code_block_start..code_block_start;
     precinct.first_layer_tree.unplace();
     precinct.zero_planes_tree.unplace();
 }
 
-/// Append the scratch precincts the plan sized, when precincts are parsed in
-/// scratch.
 fn build_scratch_precincts(
     records: &mut TileRecords<'_>,
     plan: &DecompositionAllocationPlan,
@@ -651,7 +609,6 @@ fn build_scratch_precincts(
 
 /// What one packet adds to one codeword segment of a code-block.
 pub(crate) struct SegmentShareRecord<'a> {
-    /// Number of the segment in the code-block.
     pub(crate) segment_index: u8,
     pub(crate) pass_count: u8,
     /// Length from the packet header, known before the bytes are read.
@@ -659,26 +616,20 @@ pub(crate) struct SegmentShareRecord<'a> {
     pub(crate) bytes: &'a [u8],
 }
 
-/// What one layer adds to one code-block.
 #[derive(Clone, Copy)]
 pub(crate) struct LayerRecord {
     start: u32,
-    /// The range's length, or [`LayerRecord::UNREAD_LEN`] before the packet is
-    /// read.
     len: u32,
 }
 
 impl LayerRecord {
     const UNREAD_LEN: u32 = u32::MAX;
 
-    /// A layer whose packet has not been read.
     pub(crate) const UNREAD: Self = Self {
         start: 0,
         len: Self::UNREAD_LEN,
     };
 
-    /// A layer that contributed the segments `range`, or `None` when the
-    /// range does not fit the record.
     pub(crate) fn with_segments(range: Range<usize>) -> Option<Self> {
         let start = u32::try_from(range.start).ok()?;
         let len = u32::try_from(range.end.checked_sub(range.start)?)
@@ -688,7 +639,6 @@ impl LayerRecord {
         Some(Self { start, len })
     }
 
-    /// The segments the layer contributed, once its packet has been read.
     pub(crate) fn segment_shares(self) -> Option<Range<usize>> {
         (self.len != Self::UNREAD_LEN).then(|| {
             let start = self.start as usize;

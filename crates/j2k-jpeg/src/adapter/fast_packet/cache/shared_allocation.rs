@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Accounting for the small shared-allocation portion of cache owners.
-
 use core::mem::size_of;
 
 use super::JpegPlanCacheError;

@@ -62,8 +62,8 @@ fn transcode_cpu_tiles(
     max_host_bytes: usize,
     workers: usize,
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
-    // Admit the entire batch once, even though worker waves reuse scratch.
-    // Keep every parsed view paired with its input slot, including errors.
+    // Admission must cover the entire batch. Keep each parsed view or error
+    // paired with its input slot.
     let (_, admitted) = validate_batch_route(tiles, options, &CpuOnlyDctToWaveletStageAccelerator)?;
     let mut headers = HostLiveBudget::with_cap(max_host_bytes);
     headers.add_capacity::<super::workspace::AdmittedTile<'_>>(admitted.capacity())?;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Transform-stage orchestration and representation handoffs.
-
 mod accelerated_dwt;
 mod component_samples;
 mod dwt53_output;

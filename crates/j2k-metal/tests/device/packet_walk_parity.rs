@@ -92,7 +92,6 @@ impl Fixture {
         self.codestream_of_noise(options, 0x2545_f491)
     }
 
-    /// Another valid codestream of the same shape, other samples.
     fn companion(self, options: &EncodeOptions) -> Vec<u8> {
         self.codestream_of_noise(options, 0x9e37_79b9)
     }
@@ -165,8 +164,7 @@ fn tile_part_bodies(codestream: &[u8]) -> Vec<usize> {
     bodies
 }
 
-/// `codestream` (with PLT lengths) and `twin` (the same encode without them)
-/// with the packets at `indices` of every tile filled with 0xFF.
+/// `twin` is the same encode without PLT lengths.
 fn damaged_packets(
     codestream: &[u8],
     twin: &[u8],
@@ -205,7 +203,6 @@ fn damaged_packets(
     )
 }
 
-/// The CPU decode of `bytes` at `scale`, tightly packed.
 fn cpu_decode(bytes: &[u8], fmt: PixelFormat, scale: Downscale) -> Result<Vec<u8>, j2k::J2kError> {
     let mut decoder = j2k::J2kDecoder::new(bytes)?;
     let (width, height) = decoder.info().dimensions;
@@ -237,8 +234,6 @@ fn surface_bytes(surface: &Surface) -> Vec<u8> {
     surface.as_bytes().expect("surface readback").into_owned()
 }
 
-/// A failed decode: its message and the class of the native decode error
-/// behind it, if there is one.
 #[derive(Debug)]
 struct Failure {
     message: String,
@@ -263,11 +258,8 @@ impl Failure {
     }
 }
 
-/// `bytes` decoded at `scale` by each Metal entry point that consumes the
-/// shared packet walk: an explicit request with and without a session, a
-/// tile batch that also holds `other` (a distinct input that decodes, so the
-/// batch takes its distinct-input route and fails only for `bytes`), and,
-/// for 8-bit output, the batch decoder.
+/// `other` is a distinct input that decodes, so the tile batch takes its
+/// distinct-input route and fails only for `bytes`.
 fn metal_outcomes(
     bytes: &[u8],
     other: &[u8],
@@ -333,16 +325,11 @@ fn metal_outcomes(
     outcomes
 }
 
-/// What every route must give for one codestream and request.
 enum Expected<'a> {
-    /// These bytes.
     Decodes(&'a [u8]),
-    /// A failure of one native error class.
     Fails,
 }
 
-/// Checks that the CPU decode and every Metal entry point give `expected`
-/// for `bytes` at `scale`, and on failure fail with one native error class.
 fn check(
     case: &str,
     (bytes, other): (&[u8], &[u8]),
@@ -614,14 +601,9 @@ fn rejected_packet_data_fails_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A half-resolution decode reads only the packets it needs, on every
-/// backend. Damage confined to finest-level packets after the last needed
-/// one (resolution-major, with PLT lengths or without), or to finest-level
-/// packets a PLT length skips (layer-major), decodes to the clean
-/// codestream's half-resolution image on Metal as on the CPU. Damage in a
-/// coarsest-level packet, or in a packet that must be parsed to reach a
-/// later needed one, and any of it at full resolution, fails on both with
-/// one error class.
+/// Half resolution can ignore damage after the last required packet or in
+/// packets skipped by PLT length. Corrupt packets needed to reach a later one
+/// must fail with the same error class on CPU and Metal.
 #[test]
 fn half_resolution_skips_damaged_finest_packets_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -768,7 +750,6 @@ fn packets_of_precincts_without_code_blocks_are_left_unread_on_metal_as_on_the_c
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A flat image of `WIDTH` x `HEIGHT` samples, each pixel `pixel`.
 fn flat_codestream(pixel: &[u8], ht: bool, options: &EncodeOptions) -> Vec<u8> {
     let pixels = pixel.repeat((WIDTH * HEIGHT) as usize);
     let components = u16::try_from(pixel.len()).expect("component count");
@@ -779,14 +760,8 @@ fn flat_codestream(pixel: &[u8], ht: bool, options: &EncodeOptions) -> Vec<u8> {
     encode(&pixels, WIDTH, HEIGHT, components, 8, false, &options).expect("encode fixture")
 }
 
-/// Every packet holds at least the first byte of its header, so a zero PLT
-/// length is no packet's. Skipping an unneeded packet by such a length would
-/// read the next needed packet from the skipped one's bytes: here, in a flat
-/// image whose finest packets are empty, the second component's finest packet
-/// as the third component's coarsest, whose data a half-resolution decode
-/// needs. Every Metal entry point fails on it, at full and half resolution,
-/// with the error class the CPU decode reports, and decodes the codestream
-/// with its true lengths as the CPU does.
+/// A packet needs at least one header byte. A zero PLT length before a required
+/// packet must not redirect the walk into the skipped packet's bytes.
 #[test]
 fn zero_plt_length_before_a_needed_packet_fails_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -847,15 +822,8 @@ fn zero_plt_length_before_a_needed_packet_fails_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// With EPH markers every packet holds at least three bytes, its header's
-/// first byte and the marker, so PLT lengths of one and two are no packet's.
-/// Skipping by them would misplace the next needed packet as a zero length
-/// does: in a flat CPRL image with three resolutions, lengths of one and two
-/// for the second component's finer packets make a quarter-resolution decode
-/// read the second one as the third component's coarsest, needed, packet.
-/// Every Metal entry point fails on it, at every resolution, with the error
-/// class the CPU decode reports, and decodes the codestream with its true
-/// lengths as the CPU does.
+/// With EPH, a packet needs one header byte plus the two-byte marker. PLT
+/// lengths of one or two before a required packet must be rejected.
 #[test]
 fn plt_lengths_shorter_than_an_eph_packet_fail_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -917,14 +885,8 @@ fn plt_lengths_shorter_than_an_eph_packet_fail_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// With packet headers packed in PPM or PPT, PLT lengths hold only packet
-/// bodies, so a reduced decode parses every header up to the last packet it
-/// needs. In a flat image, whose packets after the first hold one-byte empty
-/// headers, damage to the header of a finest packet that precedes a needed
-/// one fails every Metal entry point at half resolution, and damage to the
-/// last packet's header, after every packet a half-resolution decode needs,
-/// decodes there to the CPU decode of the undamaged codestream; both fail at
-/// full resolution, with the error class the CPU decode reports.
+/// PPM/PPT separates headers from PLT-counted bodies. The fixture damages one
+/// packed header before and one after the reduced walk's last required packet.
 #[test]
 fn damaged_packed_headers_fail_reduced_decodes_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -1031,16 +993,9 @@ fn damaged_packed_headers_fail_reduced_decodes_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Tile-parts of several tiles may take turns in the codestream, and a
-/// tile's packets are complete across its tile-parts. With one RPCL packet
-/// per tile-part, every Metal entry point decodes the interleaved codestream
-/// to the CPU decode of the tile-major one; damage to every tile's finest
-/// packets, in the last rounds of tile-parts, decodes at half resolution as
-/// the undamaged codestream does, and damage to every tile's coarsest
-/// packets, in the first rounds, fails; both fail at full resolution, with
-/// the error class the CPU decode reports. The images are the tiled
-/// fixtures, four tiles of at most 64 x 64, and a gray one of eight
-/// 512 x 512 tiles.
+/// One RPCL packet per interleaved tile-part exercises reduced progress per
+/// tile: finest packets are skipped, while every tile's coarsest packet is
+/// required.
 #[test]
 fn interleaved_tile_parts_spare_reduced_decodes_per_tile_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {

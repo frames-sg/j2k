@@ -268,10 +268,8 @@ fn strict_decode_rejects_wrong_plm_packet_length() {
     );
 }
 
-/// A one-tile, one-tile-part, three-component codestream with `layers`
-/// quality layers, whose tile-part header lists its packet lengths in PLM
-/// segments made by `plm` from the bytes of those lengths, in place of the
-/// PLT segments the encoder wrote; and a strict decode of the encoder's
+/// Replaces the encoder's PLT segments with the PLM segments `plm` builds from
+/// the raw packet-length bytes. Also returns a strict decode of the encoder's
 /// codestream.
 fn with_plm_from_plt(
     layers: u8,
@@ -321,7 +319,6 @@ fn with_plm_from_plt(
     (codestream, expected)
 }
 
-/// A PLM segment with index `sequence_idx` and `payload` after it.
 fn plm_segment(sequence_idx: u8, payload: &[u8]) -> Vec<u8> {
     let mut segment = vec![0xFF, 0x57];
     let segment_len = u16::try_from(3 + payload.len()).expect("PLM length");
@@ -369,8 +366,8 @@ fn strict_decode_reads_plm_lengths_continued_into_the_next_segment() {
     assert_eq!(decoded.data, expected.data);
 }
 
-/// Releases 0.13 to 0.15.0 wrote each PLM segment as Zplm, a four-byte byte
-/// count, then that many bytes of lengths for all tile-parts.
+/// Legacy PLM encodes a four-byte length after Zplm and groups all tile-parts
+/// together.
 #[test]
 fn strict_decode_reads_plm_as_releases_0_13_to_0_15_wrote_it() {
     let (codestream, expected) = with_plm_from_plt(16, |lengths| {
@@ -383,8 +380,6 @@ fn strict_decode_reads_plm_as_releases_0_13_to_0_15_wrote_it() {
 
     assert_eq!(decoded.data, expected.data);
 
-    // The decoder uses these lengths: one more byte in the last packet's is
-    // an error.
     let (wrong_last_length, _) = with_plm_from_plt(16, |lengths| {
         let mut lengths = lengths.to_vec();
         let last = lengths.last_mut().expect("lengths");
@@ -396,8 +391,7 @@ fn strict_decode_reads_plm_as_releases_0_13_to_0_15_wrote_it() {
     assert!(strict_decode(&wrong_last_length).is_err());
 }
 
-/// The packet lengths in `bytes`, each in 7-bit groups that end on a byte
-/// with a clear high bit (T.800 A.7.3).
+/// Decodes T.800 A.7.3 packet lengths.
 fn read_packet_lengths(bytes: &[u8]) -> Vec<usize> {
     let mut lengths = Vec::new();
     let mut value = 0;

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared driver for full-image route parity integration tests.
-
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kScratchPool};
 use j2k_core::{Downscale, PixelFormat};
 use j2k_native::DecodeErrorClass;
 
 pub(super) const PADDING: u8 = 0xab;
 
-/// Why a decode failed: the class of the native decode error behind it, or
-/// the facade's own error where there is none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Failure {
     Native(DecodeErrorClass),
@@ -42,9 +38,6 @@ pub(super) fn decoder(
     decoder
 }
 
-/// The image at `scale` in a buffer padded past each row, or the native
-/// error class of the failure, from a decoder whose planes budget is
-/// `planes_budget` when one is given.
 pub(super) fn decode(
     bytes: &[u8],
     planes_budget: Option<usize>,

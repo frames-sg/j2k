@@ -1,5 +1,3 @@
-//! Ordered release-manifest parsing and workspace dependency validation.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -176,8 +174,8 @@ pub(super) fn release_dependencies_by_package(
     release_edges_by_package(manifest, workspace_packages, |kind| kind != "dev")
 }
 
-/// Release crates each package names as an exact dev-dependency. `cargo package` resolves
-/// these from the registry too, so packaging before publication must patch them.
+/// `cargo package` resolves exact dev-dependencies from the registry too, so
+/// packaging before publication must patch them.
 pub(super) fn release_dev_dependencies_by_package(
     manifest: &ReleaseManifestContract,
     workspace_packages: &[&serde_json::Value],

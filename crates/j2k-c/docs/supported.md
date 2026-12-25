@@ -1,7 +1,7 @@
 # Supported configurations
 
-The library exposes the CPU codec of the `j2k` crate it is built and
-versioned with, through the batch route and the core whole-image route.
+The library exposes the CPU codec of its `j2k` crate through the batch and
+core whole-image routes.
 
 | Area | Supported |
 | --- | --- |
@@ -25,17 +25,19 @@ versioned with, through the batch route and the core whole-image route.
 | Platforms | Prebuilt packages for Linux x86-64 and arm64 with glibc 2.28 or newer, macOS 11 or newer on Apple silicon, and Windows x86-64 for MSVC. Each package runs only on its own platform. Linux and macOS packages also hold a static archive. A package you build yourself works on the host it was built on, and on Linux needs that host's glibc or newer |
 | Consumers | C11 and C++17, through CMake (`J2K::j2k`, or `J2K::j2k_static` on Linux and macOS) or, on Linux and macOS, pkg-config (`j2k`). Packages need no Rust toolchain |
 
-The general native decode, native region operations, and row streaming reject ICC-tagged and palette-mapped images, mixed
-precision or signedness, precision above 16 bits, and unsupported colors or
-component counts. Components with different sampling factors are replicated
-onto the image grid. When every component shares one sampling factor other
-than 1, these routes write the smaller component grid. The direct whole-image
-and Metal entry points return `J2K_UNSUPPORTED` for this layout. sRGB operations accept
-more color representations through the general Rust decoder. They
-un-premultiply premultiplied samples at the source precision before sYCC
-conversion, and reject premultiplied CIE Lab and premultiplied subsampled or
-signed input, except 8-bit mapped samples that need no color conversion.
-Header inspection can succeed for an image that pixel decoding rejects.
+General native decode, native region operations and row streaming reject
+ICC-tagged and palette-mapped images, mixed precision or signedness,
+precision above 16 bits, unsupported colors and unsupported component
+counts. Components with different sampling factors are replicated onto the
+image grid. When every component has the same sampling factor other than 1,
+these routes write the smaller component grid; the direct whole-image and
+Metal entry points return `J2K_UNSUPPORTED`.
+
+sRGB operations accept more color representations through the general Rust
+decoder. They un-premultiply at the source precision before sYCC conversion.
+They reject premultiplied CIE Lab and premultiplied subsampled or signed
+input, except 8-bit mapped samples that need no color conversion. Header
+inspection can succeed when pixel decoding is unsupported.
 
 JPEG-LS decoding rejects mapping tables, subsampled components, point
 transforms, HP color transforms and images over 65535 pixels on a side. DICOM
@@ -63,13 +65,6 @@ Intel Macs, Windows on Arm or musl-based Linux, MinGW import libraries, .NET
 or Java bindings, and parsing slide containers. Metal decode requires a
 source build with the `metal` feature and a macOS host. Python bindings are
 the separate `j2k` package on PyPI.
-
-The library's tests cover its ownership rules and decoded sample values.
-They are not a new ISO conformance run or a medical-device validation. Metal
-tests run on a Metal host when `J2K_REQUIRE_METAL_RUNTIME=1` and otherwise
-skip. Each prebuilt package is unpacked and passes the same C and C++
-consumer tests and examples on its own platform before it is released;
-passing on one platform says nothing about another.
 
 ## Packaged libraries
 

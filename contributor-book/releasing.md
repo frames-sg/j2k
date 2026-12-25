@@ -1,7 +1,6 @@
 # Releasing
 
-How a release is frozen, checked, and published. This page is the procedure;
-it doesn't record past releases. For those:
+This page defines the release procedure. Historical records live in:
 
 - release notes: [GitHub Releases](https://github.com/frames-sg/j2k/releases);
 - which versions get security fixes: [SECURITY.md](../SECURITY.md);
@@ -33,10 +32,8 @@ grouped into `###` subject sections. It has no version sections. Published
 release notes live on GitHub Releases. How to write entries is in
 [Writing documentation](documentation.md#changelog).
 
-`cargo xtask release-integrity` checks for exactly one `## Unreleased` heading
-and no version headings. `cargo xtask release-integrity --publish` also
-requires `Unreleased` to have at least one entry, so a release can't go out
-without notes.
+`release-integrity` requires one `## Unreleased` heading and no version
+headings. `--publish` also requires at least one entry.
 
 Before freezing a candidate, edit `Unreleased` into release-note shape:
 
@@ -59,11 +56,10 @@ first. Before freezing:
 - A repository admin must enable GitHub private vulnerability reporting
   (**Settings > Security**). The candidate and tag verifiers fail if it's off.
 
-Then freeze from a clean worktree:
+Run the candidate checks from a clean checkout.
 
 ```bash
 test -z "$(git status --porcelain)"
-RC_SHA=$(git rev-parse HEAD)
 cargo xtask codec-math-codegen
 cargo xtask release-integrity
 cargo xtask release-integrity --publish
@@ -71,26 +67,31 @@ cargo xtask public-support --final
 cargo xtask package
 ```
 
-If any command fails or changes a tracked file, commit the fix, take a new
-`RC_SHA`, and run everything again.
+If a check fails or changes a tracked file, fix it and repeat the checks.
 
-- `codec-math-codegen` checks that the generated Rust and Metal fragments
-  match their source.
-- `release-integrity` is described [below](#what-release-integrity-checks).
-- `public-support --final` checks [Format support](../book/format-support.md)
-  against the tests and the support inventory (see
-  [Testing](testing.md#format-support-matrix)). It isn't a conformance check.
-- `package` is described under [Package checks](#package-checks).
+Check [release integrity](#what-release-integrity-checks) and
+[packaging](#package-checks) failures before merging. `public-support --final`
+checks the [format matrix](testing.md#format-support-matrix) against tests
+and the support inventory. Conformance requires separate reports.
 
 ## Validating the candidate
 
-Move protected `origin/main` to exactly `RC_SHA` through a normal pull
-request merge. Wait for `full-validation.yml` on that push. Then dispatch one
-`gpu-validation.yml` run with `target=all` and `mode=full` for the same commit;
-CUDA and Metal run in parallel (see [CI](ci.md#gpu-validation)). When all of
-it has finished:
+Merge the candidate through a pull request. Set `RC_SHA` to the resulting
+commit on `main`. A merge commit has a different ID from the PR head.
 
 ```bash
+git fetch origin main
+RC_SHA=$(git rev-parse origin/main)
+```
+
+Confirm `RC_SHA` is the intended merge. If the merge changed the candidate
+files, repeat the offline checks. Wait for `full-validation.yml` on that push.
+Dispatch `gpu-validation.yml` with `target=all` and `mode=full` for that commit
+(see [CI](ci.md#gpu-validation)). After both workflows finish, verify the
+candidate is still at the tip of `main`.
+
+```bash
+git fetch origin main
 test "$(git rev-parse origin/main)" = "$RC_SHA"
 cargo xtask release-status --sha "$RC_SHA" --scope all
 ```
@@ -105,7 +106,7 @@ the exact commit from Linux x86-64, macOS arm64, and Windows x86-64, which full
 validation produces. A CUDA or Metal statement needs that backend's own report
 from real hardware, which the GPU full validation produces. Every report must
 contain all selected cases with no skips. The publish workflow requires all
-five reports and both GPU full-validation jobs.
+five reports and both GPU full-validation jobs unless the CUDA waiver applies.
 
 ### CUDA waiver
 
@@ -252,11 +253,9 @@ publish. Retrying never moves the tag.
 After the `crates-io-publish` environment is approved, one runner rechecks
 the tag and the published prefix, packages every archive, and publishes the
 remaining crates in order with `cargo publish --locked -p <crate>`, with
-Cargo's verification build on. There are no fixed waits. Only transport
-errors, HTTP 429, and server errors are retried, after 5, 15, and 30 seconds,
-and the published prefix is rechecked before each retry. Authentication,
-authorization, verification, manifest, version, and checksum errors are not
-retried.
+Cargo's verification build on. Retry only transport errors, HTTP 429 and
+server errors after 5, 15 and 30 seconds. Recheck the published prefix
+before each retry.
 
 `scripts/publish-crate.sh`, when run directly, also requires the annotated
 tag to exist and point at `HEAD` (`GITHUB_REF_NAME` is only an extra
@@ -346,9 +345,8 @@ the exact commit.
 
 ## Creating the GitHub release
 
-After the crates.io publish, the publish workflow creates a draft release for
-tag `v<workspace.package.version>`, titled `J2K X.Y.Z`, with the
-[C packages](#c-packages) attached. Edit the draft by hand. Its body is:
+Edit the draft GitHub release after publication. Check that it includes the
+[C packages](#c-packages) and these sections.
 
 1. a short summary paragraph;
 2. the `Unreleased` text from `CHANGELOG.md` at the tag;
@@ -364,11 +362,9 @@ don't replace the C package files.
 
 ## Starting the next version
 
-After a release, `cargo xtask stable-api` and `cargo xtask semver` hold `main`
-to the published API, so any public API change fails them. Do these steps
-together, in the pull request that starts the next version, before landing
-any API change. `cargo xtask semver` rejects a workspace version that isn't
-newer than its baseline, so the baseline can't move without the version bump.
+After a release, update the version and API baseline together before landing
+another public API change. `cargo xtask semver` rejects a workspace version
+that is not newer than its baseline.
 
 1. Bump `[workspace.package].version` and every `version = "=X.Y.Z"` path pin
    in the member manifests. Refresh `Cargo.lock` and each

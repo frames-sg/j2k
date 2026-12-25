@@ -67,31 +67,22 @@ fn try_extract_rect<T: Copy>(
     Ok(values)
 }
 
-/// The sub-bands of a forward transformation in separate buffers.
 #[derive(Debug)]
 pub(crate) struct SeparateSubBands {
-    /// What the last level left as its LL sub-band.
     pub(crate) ll: Vec<f32>,
     pub(crate) ll_size: Dimensions,
-    /// The other three sub-bands of each level.
     pub(crate) levels: Vec<SeparateLevel>,
 }
 
-/// One decomposition level of [`SeparateSubBands`].
 #[derive(Debug)]
 pub(crate) struct SeparateLevel {
     pub(crate) hl: Vec<f32>,
     pub(crate) lh: Vec<f32>,
     pub(crate) hh: Vec<f32>,
-    /// Columns and rows of the low-pass part.
     pub(crate) low: Dimensions,
-    /// Columns and rows of the high-pass part.
     pub(crate) high: Dimensions,
 }
 
-/// Transform a component of `width` x `height` samples, stored row by row, with
-/// `num_levels` levels of the 5/3 wavelet if `reversible`, and else of the 9/7
-/// wavelet.
 pub(crate) fn try_forward_dwt(
     samples: &[f32],
     width: u32,

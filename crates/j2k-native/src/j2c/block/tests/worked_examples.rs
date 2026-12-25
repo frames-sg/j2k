@@ -7,7 +7,6 @@ use crate::j2c::block::{
     Block, BlockDecoder, BlockEncoder, Coded, Mode, Orientation, Segment, Style,
 };
 
-/// Decodes a column of coefficients in the default style.
 fn decode_column(
     height: usize,
     orientation: Orientation,
@@ -162,7 +161,6 @@ fn table_d6_passes() {
     }
 }
 
-/// The plain coder in `support` must reproduce the examples too.
 #[test]
 fn reference_decodes_j10() {
     let cases: [(&[i64], Orientation, u32, &[u8]); 2] = [

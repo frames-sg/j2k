@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA JPEG 2000 and HTJ2K codec-engine boundary.
-//!
-//! The borrowed engine runs J2K, HTJ2K, and ML kernels on a low-level CUDA
-//! context owned by `j2k-cuda-runtime`.
+//! JPEG 2000, HTJ2K, and machine learning kernels that borrow a CUDA
+//! context from `j2k-cuda-runtime`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(missing_docs)]

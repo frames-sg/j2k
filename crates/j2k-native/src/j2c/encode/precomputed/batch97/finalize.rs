@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-image Tier-2 and final writer handoff under one aggregate batch cap.
-
 use super::super::orchestrator::{plan_metadata_bytes, Prepared97PacketPlan};
 use super::super::{
     packet_encode, packetization_requires_scalar,

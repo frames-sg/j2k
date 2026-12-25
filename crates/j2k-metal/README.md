@@ -6,23 +6,16 @@
 [![Documentation](https://docs.rs/j2k-metal/badge.svg)](https://docs.rs/j2k-metal)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Decode JPEG 2000 and HTJ2K on an Apple GPU, and encode lossless HTJ2K there.
-`J2kDecoder` decodes whole images, regions, and reduced resolutions into Metal
-buffers; `MetalBatchDecoder` decodes batches into NCHW or NHWC buffers that
-can stay on the GPU for the next stage. Lossless encode can take its input
-from Metal buffers and leave the codestream in one.
+`J2kDecoder` writes full images, regions, and reduced resolutions to
+Metal buffers. `MetalBatchDecoder` groups outputs in NCHW or NHWC layout.
+Lossless HTJ2K encoding can keep both input and output on the GPU.
 
-You choose the backend per call with `BackendRequest`. `Auto` uses Metal only
-for the image types and sizes where it was measured to be faster than the CPU
-and to give identical output, and runs everything else on the CPU. `Metal`
-always uses Metal and returns an error for an image it can't handle; it never
-falls back to the CPU.
+`BackendRequest::Auto` selects Metal for measured workloads with faster,
+identical output. Explicit `Metal` requests fail on unsupported inputs or
+return `Error::MetalUnavailable` outside macOS. The expert APIs use
+[`objc2-metal`](https://crates.io/crates/objc2-metal) protocol objects.
 
-Metal needs macOS. On other platforms the crate builds, and explicit Metal
-requests return `Error::MetalUnavailable`. The expert APIs take
-[`objc2-metal`](https://crates.io/crates/objc2-metal) types, not `metal-rs`.
-The API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
 ## Usage
 

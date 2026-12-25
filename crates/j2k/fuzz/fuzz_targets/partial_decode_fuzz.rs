@@ -1,8 +1,5 @@
 #![no_main]
 
-//! Decode input as a codestream that may be cut off, and check that the
-//! reported reduction agrees with what decoding accepts.
-
 use j2k::{DecodeSettings, J2kDecoder, J2kError, J2kScratchPool, PixelFormat, Rect};
 use libfuzzer_sys::fuzz_target;
 

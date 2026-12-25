@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA-facing device-output adapter for `j2k`.
+//! Decode JPEG 2000 and HTJ2K to NVIDIA GPU memory.
 //!
-//! This crate intentionally exposes the same backend-selection surface as the
-//! Metal adapter. CPU requests return host-backed surfaces; auto requests can
-//! return CUDA-resident surfaces for promoted workloads. Explicit CUDA decode
-//! supports classic JPEG 2000 and HTJ2K within the adapter's image and code-block
-//! limits, with reversible 5/3 or irreversible 9/7 transforms. Encode from CUDA
-//! buffers requires HTJ2K block coding and external validation. Unsupported
-//! explicit CUDA requests return an error. CPU-decode-then-upload is exposed
-//! through explicit CPU-staged APIs.
+//! CPU requests return host buffers. `Auto` selects CUDA for workloads listed
+//! by its routing policy. Explicit CUDA requests support 5/3 and 9/7 within
+//! the image and code-block limits. They fail on unsupported inputs. Use the
+//! CPU staging APIs to upload a CPU decode.
+//!
+//! Encoding from CUDA buffers requires HTJ2K and external validation.
 
 #![deny(missing_docs)]
 #![warn(unreachable_pub)]

@@ -221,7 +221,6 @@ pub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, hei
     })
 }
 
-/// No lossy RGB8 encode size was measured faster on Metal.
 pub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {
     false
 }

@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A region decode on the streamed IDWT hands its rows to a row sink as they
-//! are finished, with every component decoded together and no component
-//! planes, its bands decoded serially or on the worker pool. Its samples must
-//! match the planes bit for bit, every sample must arrive once, and it must
-//! hold less.
-
 use alloc::vec::Vec;
 
 use super::banded_tier1::{cases, noisy_pixels, Case, HEIGHT, TILE, WIDTH};
@@ -14,8 +8,6 @@ use crate::{
     EncodeOptions, Image,
 };
 
-/// Collects what a sink receives into region-sized planes of sample bits,
-/// counting how often each sample arrives.
 struct CollectingSink {
     width: usize,
     planes: Vec<Vec<u32>>,
@@ -292,8 +284,8 @@ fn row_sink_matches_component_planes_bit_for_bit() {
                 }
                 // Only the component records, with no samples.
                 assert!(rows.channel_bytes <= 256, "{label}: no planes");
-                // Every component's bands are live together, which costs more
-                // than small planes save; on a large region the planes win.
+                // A sink keeps all components' bands live at once. The bands
+                // can exceed the size of a small region's planes.
                 assert!(
                     roi != large || reduction != 0 || rows.peak_bytes < planes.peak_bytes,
                     "{label}: peak {} vs {}",
@@ -357,10 +349,6 @@ fn sparse_component_keeps_a_busy_region_on_the_pool() {
     }
 }
 
-/// With two threads or more, a region decode whose bands the route can
-/// decode streams its rows too, with every component's bands on the pool at
-/// once. Its rows must match the serial planes bit for bit, decode and skip
-/// the same code-blocks, and hold no planes.
 #[cfg(feature = "parallel")]
 #[test]
 fn pool_band_rows_match_component_planes_bit_for_bit() {
@@ -429,9 +417,6 @@ fn pool_band_rows_match_component_planes_bit_for_bit() {
     }
 }
 
-/// A streamed decode whose classic bands split into parts, which threads
-/// decode at once into each band's slot, must give the serial planes' rows
-/// bit for bit, decode and skip the same code-blocks, and hold no planes.
 #[cfg(feature = "parallel")]
 #[test]
 fn pool_band_part_rows_match_component_planes_bit_for_bit() {
@@ -490,12 +475,8 @@ fn pool_band_part_rows_match_component_planes_bit_for_bit() {
     assert!(parted > 0, "no band decoded in parts");
 }
 
-/// Each component's route plans its own clipped code-blocks, while a pool
-/// worker or reader decodes the strips of every component with one scratch.
-/// Components with detail only along the right edge code only the narrow
-/// last blocks of each band, and a noisy one full-size blocks, so a worker
-/// that served an edge component first must still fit the noisy component's
-/// clipped blocks.
+/// A worker reuses scratch across components. A narrow edge block in one
+/// component must not limit the next component's wider block.
 #[cfg(feature = "parallel")]
 #[test]
 fn pool_band_rows_fit_every_components_clipped_blocks() {
@@ -582,10 +563,6 @@ impl ComponentRowSink for Rgb8Sink {
     }
 }
 
-/// A streamed decode may pack three 8-bit components straight into a sink's
-/// RGB8 destination. The bytes must be those the sink packs from the rows,
-/// on one thread and on the pool, where each component's reconstruction runs
-/// as its own task when the pool is large enough.
 #[cfg(feature = "parallel")]
 #[test]
 fn rgb8_destination_matches_the_sink_pack_byte_for_byte() {
@@ -657,10 +634,6 @@ fn rgb8_destination_matches_the_sink_pack_byte_for_byte() {
     }
 }
 
-/// The serial bands pack three 8-bit components into a sink's RGB8
-/// destination too: a 9/7 image with the MCT straight from the IDWT's rows
-/// through the fused pack, others after transforming a copy of the rows. The
-/// bytes must be those the sink packs from the rows.
 #[test]
 fn serial_rgb8_destination_matches_the_sink_pack_byte_for_byte() {
     for case in row_sink_cases()
@@ -713,10 +686,8 @@ fn serial_rgb8_destination_matches_the_sink_pack_byte_for_byte() {
     }
 }
 
-/// A streamed decode has no per-sub-band path, so a classic component with
-/// fewer rows of code-blocks than the pool has threads must still decode its
-/// bands on the pool, in parts, rather than serially, with the planes' rows
-/// bit for bit.
+/// Streaming cannot switch to the per-sub-band path. Split bands when there are
+/// fewer block rows than threads.
 #[cfg(feature = "parallel")]
 #[test]
 fn pool_band_rows_use_a_pool_larger_than_the_code_block_rows() {
@@ -741,8 +712,6 @@ fn pool_band_rows_use_a_pool_larger_than_the_code_block_rows() {
     }
 }
 
-/// Outcome of a region decode, through the planes or the row sink: a hash
-/// of the samples, or the error.
 fn outcome(
     bytes: &[u8],
     strict: bool,
@@ -869,7 +838,6 @@ fn row_sink_rejects_corrupt_code_blocks_as_component_planes_do() {
     }
 }
 
-/// The rows of a streamed decode on `context`, and its starting budget.
 fn streamed_rows<'a>(
     image: &Image<'a>,
     roi: (u32, u32, u32, u32),
@@ -890,9 +858,8 @@ fn streamed_rows<'a>(
     )
 }
 
-/// A decode that streams rows can't be rerun once rows reach the sink, so a
-/// reused context must start it from a fresh context's budget: no retained
-/// scratch or component planes charged, and the same rows.
+/// Rows cannot be replayed once the sink receives them. Drop retained scratch
+/// before admitting a new stream.
 #[test]
 fn reused_context_streams_rows_from_a_fresh_budget() {
     let pixels = noisy_pixels(3);
@@ -939,10 +906,7 @@ fn reused_context_streams_rows_from_a_fresh_budget() {
     );
 }
 
-/// The ROI plan's IDWT charge must cover the ring buffer each streamed tile
-/// takes: every component's rings, and a scratch row each. `take_line_buffer`
-/// asserts it for every tile of every streamed decode; this runs it over the
-/// row-sink cases, multi-tile ones included, and three regions.
+/// Rings for every component and one scratch row each must fit the IDWT charge.
 #[test]
 fn streamed_rows_charge_every_components_rings() {
     for case in row_sink_cases() {
@@ -966,15 +930,9 @@ fn streamed_rows_charge_every_components_rings() {
     }
 }
 
-/// A classic tile of several components reconstructs each on a reader of
-/// its own from 12 pool threads, and on 10 and 11 only from a size; the
-/// readers then hold a batch of rows each, where one reader finishes its
-/// rows in the IDWT's rings. The ROI plan must charge that batch on every
-/// such pool: the
-/// line buffer each streamed tile takes stays within the IDWT charge, and
-/// the rows match the serial planes. The unit tests' size gate lies between
-/// this full image and its half, so both sides of it run on 10 and 11
-/// threads.
+/// The full and half-size fixtures straddle the test threshold for
+/// per-component readers. Each extra reader needs a row batch outside the IDWT
+/// rings.
 #[cfg(feature = "parallel")]
 #[test]
 fn classic_streamed_rows_charge_the_batches_of_their_readers() {
@@ -1033,8 +991,6 @@ fn classic_streamed_rows_charge_the_batches_of_their_readers() {
                 counters.uncharged_line_samples, 0,
                 "{label}: line buffer beyond the charge"
             );
-            // One reader finishes its rows in the IDWT's rings; a reader per
-            // component holds a batch of them.
             assert_eq!(
                 counters.line_batch_samples == 0,
                 readers == 1,
@@ -1075,15 +1031,8 @@ fn pool_band_fixture(components: u8, across: usize, down: usize) -> Vec<u8> {
     .expect("encode pool band fixture")
 }
 
-/// A classic tile that reconstructs each component on its own reader without
-/// deep band rings holds two bands in each finest ring when its pool has
-/// more threads than the tile has finest rings, and its bands then split
-/// into parts so every thread has one: three components on 10 and 11
-/// threads and at half resolution from 12, four components at half
-/// resolution on 13 threads but not on 12. One reader keeps three bands,
-/// and the deep rings of full resolution from 12 threads four, both in
-/// whole bands; the coarser levels keep theirs. The rows match the serial
-/// planes on every pool.
+/// Only shallow rings can leave too few ready bands to fill the pool. Splitting
+/// those bands must preserve the serial output.
 #[cfg(feature = "parallel")]
 #[test]
 fn shallow_finest_rings_split_their_bands_into_parts() {
@@ -1128,14 +1077,8 @@ fn shallow_finest_rings_split_their_bands_into_parts() {
     }
 }
 
-/// A decode that shares its pool with other images in flight, as the images
-/// of an explicit-worker batch that fill its pool do, holds two bands in
-/// every ring below 12 threads, in place of three at the finest level, and
-/// keeps its bands whole, where on 10 threads a lone decode's two-band rings
-/// split them; with fewer bands per ring it peaks lower than a lone decode.
-/// From 12 threads it holds the lone decode's deep rings. Its rows match the serial planes. A context
-/// recovered from the workspace of a marked decode decodes as a fresh one
-/// does.
+/// Other images supply work in a shared pool, so shallow rings can leave bands
+/// whole. A reused context must forget the shared-pool setting.
 #[cfg(feature = "parallel")]
 #[test]
 fn shared_pool_rows_hold_two_bands_per_ring() {
@@ -1205,11 +1148,8 @@ fn shared_pool_rows_hold_two_bands_per_ring() {
     }
 }
 
-/// A streamed decode that holds the image's packet directory and runs out of
-/// budget gives the directory up and reruns only while no row has reached the
-/// sink, since a rerun after that would send those rows again. This decode
-/// peaks before its first row, so it reruns, and every sample still arrives
-/// once.
+/// Dropping the packet directory permits a retry only before the sink receives
+/// its first row.
 #[cfg(feature = "std")]
 #[test]
 fn streamed_rows_evict_the_packet_directory_before_the_first_row() {
@@ -1244,7 +1184,6 @@ fn streamed_rows_evict_the_packet_directory_before_the_first_row() {
         );
         (result, sink, context.tile_decode_context.stream_rows)
     };
-    // The largest baseline a decode without a directory fits in.
     let (mut fits, mut fails) = (0, crate::DEFAULT_MAX_DECODE_BYTES);
     while fails - fits > 1 {
         let candidate = fits + (fails - fits) / 2;
@@ -1282,12 +1221,9 @@ fn streamed_rows_evict_the_packet_directory_before_the_first_row() {
     );
 }
 
-/// A classic tile whose components reconstruct on readers of their own
-/// holds one batch of rows, which the ROI plan charges by the tile's width.
-/// In an 8,200-wide image of 8,192-wide tiles, a batch sized by the image's
-/// width keeps its 255 rows whole (half would be under 128), where the
-/// tile's 8,192-wide rows are charged 128 (half of 256): the batch must keep
-/// to the tile's charge, or the first tile holds twice it.
+/// Use tile width for the batch limit. At 8192 pixels, 256 rows halve to 128.
+/// Using the image width of 8200 gives 255 rows that cannot be halved and would
+/// exceed the charge.
 #[cfg(feature = "parallel")]
 #[test]
 fn reader_batches_of_tiles_narrower_than_the_image_stay_within_their_charge() {
@@ -1350,14 +1286,9 @@ fn reader_batches_of_tiles_narrower_than_the_image_stay_within_their_charge() {
     );
 }
 
-/// A serial region decode that runs out of budget must do so before its
-/// first row, whatever the budget, so that the retries without retained
-/// scratch or the packet directory can still rerun it. A region that clips
-/// the code-blocks of its last rows decodes them only after its first rows
-/// went out, so the scratch an HTJ2K block clipped this way decodes into must
-/// be held, and charged, from the start. Budgets just past the largest one
-/// that fits can fit again where they leave out the optional row index, so
-/// each one either decodes every sample once or fails before any.
+/// Reserve scratch for the last clipped block before publishing any rows. The
+/// optional row index makes admission nonmonotonic, so test each budget
+/// independently.
 #[test]
 fn streamed_rows_run_out_of_budget_before_their_first_row() {
     for use_ht_block_coding in [false, true] {
@@ -1446,11 +1377,8 @@ fn streamed_rows_run_out_of_budget_before_their_first_row() {
     }
 }
 
-/// Stitched windows of a reduced resolution, as a tiled viewer or an IIIF
-/// server requests them, hold few rows of code-blocks per component: fewer
-/// than a pool of 18 threads has workers. Such a window's streamed rows must
-/// still decode its classic bands on the pool, in parts, and not fall back to
-/// one serial thread for the whole tile, with the planes' rows bit for bit.
+/// Reduced windows can have fewer block rows than workers. Splitting classic
+/// bands keeps the pool active.
 #[cfg(feature = "parallel")]
 #[test]
 fn reduced_windows_stream_on_a_pool_with_more_threads_than_their_rows() {
@@ -1495,8 +1423,6 @@ fn reduced_windows_stream_on_a_pool_with_more_threads_than_their_rows() {
     }
 }
 
-/// A sink that stops after it has taken `limit` hand-overs, counting every
-/// hand-over it is given.
 struct StoppingSink {
     limit: usize,
     calls: usize,
@@ -1512,9 +1438,6 @@ impl ComponentRowSink for StoppingSink {
     }
 }
 
-/// A sink that stops ends the region decode at that hand-over, serially and
-/// on a pool, with `SinkStopped`: the rest of the region is not decoded for
-/// rows that would go nowhere.
 #[cfg(feature = "parallel")]
 #[test]
 fn a_stopped_sink_ends_the_decode_at_its_hand_over() {
@@ -1696,7 +1619,6 @@ fn operation_working_limit_includes_borrowed_plane_metadata_handoff() {
         .is_ok());
 }
 
-/// Native region samples as interleaved bytes, or concatenated component planes.
 fn decode_native_region_bytes<'a>(
     image: &Image<'a>,
     context: &mut DecoderContext<'a>,
@@ -1880,7 +1802,6 @@ fn high_precision_sampled_regions_decode_without_the_full_output() {
             );
         }
 
-        // A small region fits an allowance the full output cannot.
         let small = (5, 7, 17, 13);
         let small_expected = if component_planes {
             [crop_rect(&pixels, 4, small), crop_rect(&expanded, 4, small)].concat()

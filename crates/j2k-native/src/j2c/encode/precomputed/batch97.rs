@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate retained-owner orchestration for precomputed 9/7 batches.
-
 use super::allocation::precomputed_97_images_retained_bytes;
 use super::orchestrator::Prepared97PacketPlan;
 use super::{EncodeOptions, Vec};

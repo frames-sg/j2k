@@ -151,8 +151,6 @@ pub(crate) fn try_reserve_for_len_with_live_budget<T>(
         .map_err(map_allocation_budget_error)
 }
 
-/// [`try_vec_filled`] charged to a live-byte total through
-/// [`try_reserve_for_len_with_live_budget`].
 pub(crate) fn try_vec_filled_with_live_budget<T: Clone>(
     len: usize,
     value: T,

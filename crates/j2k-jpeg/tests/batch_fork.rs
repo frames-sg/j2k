@@ -52,7 +52,6 @@ fn reference(tile: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A batch of `tiles` on four workers, which runs on a batch pool.
 fn decode(tiles: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut session = JpegBatchSession::new(TileBatchOptions {
         workers: NonZeroUsize::new(4),
@@ -78,7 +77,6 @@ fn decode(tiles: &[Vec<u8>]) -> Vec<Vec<u8>> {
 fn a_child_forked_from_an_idle_parent_runs_batches_on_pools_of_its_own() {
     let tiles = tiles(8);
     let expected = tiles.iter().map(|tile| reference(tile)).collect::<Vec<_>>();
-    // The parent builds a batch pool and keeps it, idle, for later batches.
     assert_eq!(decode(&tiles), expected);
 
     // SAFETY: no codec operation is active in the parent. The child runs only

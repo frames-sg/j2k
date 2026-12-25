@@ -86,8 +86,6 @@ impl<'a> Image<'a> {
         })
     }
 
-    /// The region decode of [`Self::decode_native_region_components_rows_with_context`]
-    /// into `sink`.
     fn decode_native_rows(
         &self,
         roi: (u32, u32, u32, u32),
@@ -120,10 +118,8 @@ struct NativePlanesSink<'i> {
     /// One row of samples wider than 16 bits, packed before it is copied.
     scratch: Vec<u8>,
     error: Option<DecodeError>,
-    /// Times the planes were allocated.
     #[cfg(test)]
     allocations: usize,
-    /// Rectangles handed to the sink.
     #[cfg(test)]
     writes: usize,
     #[cfg(test)]
@@ -156,8 +152,6 @@ impl ComponentRowSink for NativePlanesSink<'_> {
 }
 
 impl<'i> NativePlanesSink<'i> {
-    /// A sink for the `dimensions` of a region of `image`, with no planes
-    /// yet.
     fn new(image: &'i Image<'_>, dimensions: (u32, u32)) -> Self {
         Self {
             components: &image.main_header.components
@@ -176,8 +170,6 @@ impl<'i> NativePlanesSink<'i> {
         }
     }
 
-    /// The planes held, as the planes route holds its packed planes, to the
-    /// output allowance, and each to the per-allocation cap.
     fn output_allowance(&self) -> Result<NativeOutputBudget> {
         let samples = checked_decode_sample_count(self.dimensions.0, self.dimensions.1)?;
         let mut allowance = NativeOutputBudget::for_output();
@@ -191,7 +183,6 @@ impl<'i> NativePlanesSink<'i> {
         Ok(allowance)
     }
 
-    /// Allocate every component's plane within the output allowance.
     fn allocate(&mut self) -> Result<()> {
         #[cfg(test)]
         if self.fail_allocation {
@@ -231,7 +222,6 @@ impl<'i> NativePlanesSink<'i> {
     }
 
     /// Preserve the first sink error ahead of a stop or later decode failure.
-    /// A successful decode that handed over no rows has no planes.
     fn finish_decode(self, result: Result<()>) -> Result<Vec<NativeComponentPlane>> {
         if let Some(error) = self.error {
             return Err(error);
@@ -247,7 +237,6 @@ impl<'i> NativePlanesSink<'i> {
         dispatch!(Level::new(), simd => self.try_write_rows_at(simd, x, y, sources))
     }
 
-    /// [`Self::try_write_rows`] at the dispatched SIMD level (see `math`).
     #[expect(
         clippy::inline_always,
         reason = "inlined into each SIMD dispatch target"
@@ -420,8 +409,6 @@ mod tests {
         );
     }
 
-    /// Samples around every bound and rounding tie of each precision, plus
-    /// values far outside it and NaN.
     #[expect(clippy::cast_precision_loss, reason = "bounds of at most 24 bits")]
     fn samples(bit_depth: u8) -> Vec<f32> {
         let mut samples = Vec::from([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0]);
@@ -472,13 +459,9 @@ mod tests {
         context
     }
 
-    /// The rows route allocates its planes when the first rows arrive, once
-    /// per decode. A region decode that falls back to component planes (here
-    /// an RGB image without decomposition levels, which has no Tier-1 bands
-    /// to stream) meets the decode budget before any plane exists: past it,
-    /// the decode fails with a resource limit and the sink allocated
-    /// nothing. Headers only: its SIZ claims 12000 x 12000 samples, whose
-    /// `f32` planes pass the budget before any packet is read.
+    /// With no decomposition levels there are no Tier-1 bands to stream. The
+    /// SIZ dimensions alone exceed the plane budget, so the sink must allocate
+    /// nothing.
     #[test]
     fn native_rows_allocate_the_planes_when_the_first_rows_arrive() {
         let options = EncodeOptions {
@@ -509,9 +492,6 @@ mod tests {
         }
     }
 
-    /// A streamed region decode hands its rows over in many rectangles, one
-    /// or more per tile, and the sink allocates its planes for the first of
-    /// them only. The planes hold the planes route's bytes.
     #[test]
     fn streamed_native_rows_allocate_the_planes_once() {
         let (width, height) = (96_u32, 80_u32);

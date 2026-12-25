@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Interleaved native samples of several components, packed a block of
-//! pixels at a time.
-
 use alloc::vec::Vec;
 
 use crate::j2c::DecodedComponentPlane;
@@ -10,18 +7,12 @@ use crate::math::{dispatch, Level, Simd};
 
 use super::Image;
 
-/// Pixels packed per block, and so per task when the pack is split across
-/// threads.
 const BLOCK_PIXELS: usize = 16 * 1024;
 
 impl Image<'_> {
-    /// Append samples `0..pixel_count` of every component, pixel by pixel,
-    /// as packed little-endian native samples of `bit_depth`. Produces the
-    /// same bytes as [`Self::push_component_native_sample_bytes`] for every
-    /// index and component, but two to four `f32` components of one
-    /// signedness and at most 16 bits are converted as
-    /// [`Self::extend_component_native_sample_bytes`] converts one, a block
-    /// of pixels at a time, the blocks split across threads when `parallel`.
+    /// Packed little-endian samples must match
+    /// [`Self::push_component_native_sample_bytes`]. Block conversion requires
+    /// two to four components of one signedness and at most 16 bits.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "samples are rounded and clamped to the component's 8- or 16-bit range before packing"
@@ -54,8 +45,6 @@ impl Image<'_> {
     }
 }
 
-/// The first `pixel_count` samples of each component, when there are two
-/// to four `f32` components of one signedness.
 fn float_planes(components: &[DecodedComponentPlane], pixel_count: usize) -> Option<[&[f32]; 4]> {
     let first = components.first()?;
     if !(2..=4).contains(&components.len()) {
@@ -73,9 +62,6 @@ fn float_planes(components: &[DecodedComponentPlane], pixel_count: usize) -> Opt
     Some(planes)
 }
 
-/// Append `convert(sample)` of every plane's sample, pixel by pixel, to
-/// `out`, a block of pixels at a time, the blocks split across threads when
-/// `parallel` and the planes are large.
 fn interleave_converted<const N: usize>(
     out: &mut Vec<u8>,
     planes: &[&[f32]],

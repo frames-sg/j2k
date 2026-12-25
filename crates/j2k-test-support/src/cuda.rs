@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Environment gates used by CUDA tests and benches.
-
 use crate::{gpu_device_unavailable_is_skip, gpu_test_gate};
 
 const CUDA_RUNTIME_GATE: &str = "J2K_REQUIRE_CUDA_RUNTIME";
@@ -92,7 +90,6 @@ fn oxide_ptx_missing_is_skip<E: core::fmt::Debug + ?Sized>(
 mod tests {
     use super::oxide_ptx_missing_is_skip;
 
-    /// What a CUDA backend returns when cuda-oxide could not build its PTX.
     const PTX_NOT_BUILT: &str = "cuda-oxide HTJ2K decode PTX was not built; set J2K_REQUIRE_CUDA_OXIDE_BUILD on a Linux cuda-oxide host to require it";
 
     #[test]

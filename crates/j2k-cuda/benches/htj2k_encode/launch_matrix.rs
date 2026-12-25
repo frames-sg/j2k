@@ -178,7 +178,6 @@ fn bench_workload(criterion: &mut Criterion, workload: Workload, options: &Encod
         batch,
         lossless,
     } = workload;
-    // Lossless rows keep their original ids.
     let mode = if lossless { "" } else { "lossy/" };
     let id =
         format!("j2k_cuda_ht_encode_launch_product/{mode}{width}x{height}/c{components}/b{batch}");

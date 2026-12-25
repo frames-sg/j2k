@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Observable reuse and retained-memory counters for CPU batch sessions.
-
 /// Aggregate reuse counters for native workspaces retained by a CPU batch session.
 ///
 /// A CPU batch decodes each prepared image on its own, so the counters of

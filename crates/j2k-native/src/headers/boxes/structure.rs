@@ -10,25 +10,16 @@ use crate::headers::reader::Reader;
 pub(crate) struct BoxType(pub [u8; 4]);
 
 impl BoxType {
-    /// JPEG 2000 Signature box.
     pub(crate) const SIGNATURE: Self = Self(*b"jP  ");
-    /// File Type box.
     pub(crate) const FILE_TYPE: Self = Self(*b"ftyp");
     /// JP2 Header box, a superbox.
     pub(crate) const JP2_HEADER: Self = Self(*b"jp2h");
-    /// Image Header box.
     pub(crate) const IMAGE_HEADER: Self = Self(*b"ihdr");
-    /// Bits Per Component box.
     pub(crate) const BITS_PER_COMPONENT: Self = Self(*b"bpcc");
-    /// Colour Specification box.
     pub(crate) const COLOUR_SPECIFICATION: Self = Self(*b"colr");
-    /// Palette box.
     pub(crate) const PALETTE: Self = Self(*b"pclr");
-    /// Component Mapping box.
     pub(crate) const COMPONENT_MAPPING: Self = Self(*b"cmap");
-    /// Channel Definition box.
     pub(crate) const CHANNEL_DEFINITION: Self = Self(*b"cdef");
-    /// Contiguous Codestream box.
     pub(crate) const CODESTREAM: Self = Self(*b"jp2c");
 }
 
@@ -39,13 +30,10 @@ pub(crate) struct Jp2Box<'a> {
     pub(crate) kind: BoxType,
     /// `DBox`.
     pub(crate) contents: &'a [u8],
-    /// Where the contents start.
     pub(crate) contents_offset: usize,
-    /// Where the box ends and the next one starts.
     pub(crate) end: usize,
 }
 
-/// The fields before the contents.
 #[derive(Clone, Copy)]
 struct Header<'a> {
     kind: BoxType,
@@ -54,11 +42,9 @@ struct Header<'a> {
     /// The length of the box with the header, at least `size`. `None` if the
     /// box goes to the end of the data.
     length: Option<u64>,
-    /// All data after the header.
     after: &'a [u8],
 }
 
-/// Reads one box after another.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BoxReader<'a> {
     data: &'a [u8],
@@ -66,27 +52,23 @@ pub(crate) struct BoxReader<'a> {
 }
 
 impl<'a> BoxReader<'a> {
-    /// Starts at the first byte of `data`, which is a file or the contents of
-    /// a superbox.
+    /// `data` is a file or the contents of a superbox.
     #[must_use]
     pub(crate) const fn new(data: &'a [u8]) -> Self {
         Self::at(data, 0)
     }
 
-    /// Starts at `position`, for example where an earlier reader stopped.
     #[must_use]
     pub(crate) const fn at(data: &'a [u8], position: usize) -> Self {
         Self { data, position }
     }
 
-    /// Where the next box starts.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn position(&self) -> usize {
         self.position
     }
 
-    /// Whether there are no more bytes.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_at_end(&self) -> bool {
@@ -119,12 +101,9 @@ impl<'a> BoxReader<'a> {
         Ok(self.finish(header, contents))
     }
 
-    /// Reads a Contiguous Codestream box whose length goes beyond the data, as
-    /// in a file that was not stored completely. Its contents are all the
-    /// bytes that there are.
-    ///
-    /// `None` for every other box, also for one that is complete, and for a
-    /// header that is cut off or not valid; the position then stays.
+    /// Accepts only a Contiguous Codestream box whose length goes beyond the
+    /// data, as in a file that was not stored completely. On `None` the
+    /// position stays.
     pub(crate) fn next_cut_off_codestream(&mut self) -> Option<Jp2Box<'a>> {
         let header = self.header().ok()?;
         let contents_length = header.length?.saturating_sub(u64::from(header.size));
@@ -136,7 +115,6 @@ impl<'a> BoxReader<'a> {
         Some(self.finish(header, header.after))
     }
 
-    /// Reads the fields before the contents.
     fn header(&self) -> Result<Header<'a>, BoxError> {
         let cut_off = |part, offset| BoxError::CutOff { part, offset };
         let start = self.position;

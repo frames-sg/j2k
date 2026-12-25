@@ -346,7 +346,6 @@ fn distinct_full_rgb_tiles_match_the_cpu_with_and_without_a_backend_session() {
         batch.decode_all().expect("distinct tile batch")
     };
 
-    // Without a session, then twice on one session: planning, then cached plans.
     for (label, batch) in [
         (
             "default session",
@@ -378,8 +377,6 @@ fn distinct_full_rgb_tiles_match_the_cpu_with_and_without_a_backend_session() {
     }
 }
 
-/// Runs `work` on its own thread and fails if it has not finished within
-/// `limit`, so a deadlock fails the test instead of hanging the suite.
 fn finishes_within<T: Send + 'static>(
     limit: std::time::Duration,
     work: impl FnOnce() -> T + Send + 'static,
@@ -393,10 +390,8 @@ fn finishes_within<T: Send + 'static>(
         .expect("the work finishes without deadlocking")
 }
 
-/// Shared tile inputs and their CPU decodes.
 type TilesAndDecodes = (Arc<Vec<Arc<[u8]>>>, Arc<Vec<Vec<u8>>>);
 
-/// Eight distinct 96 x 80 RGB HTJ2K tiles and their CPU decodes.
 fn distinct_rgb_tiles() -> TilesAndDecodes {
     let inputs: Vec<Arc<[u8]>> = (0..8_u8)
         .map(|seed| Arc::from(fixture_ht_rgb_u8_sized(96, 80, seed.wrapping_mul(7))))

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public JPEG Metal batch semantics and source-neutral planning.
-//!
-//! Queue grouping, flushing, and completion remain owned by [`crate::batch`].
-
 #[cfg(target_os = "macos")]
 mod buffer_target;
 #[cfg(target_os = "macos")]

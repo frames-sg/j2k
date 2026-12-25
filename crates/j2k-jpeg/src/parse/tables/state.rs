@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Raw table-version arenas and compact active-slot snapshots.
-
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 

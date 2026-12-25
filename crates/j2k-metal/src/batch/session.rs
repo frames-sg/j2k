@@ -28,7 +28,6 @@ const MAX_YIELDING_WAITS: usize = 4;
 thread_local! {
     /// Flushes running on this thread, as (session, flush number).
     static RUNNING_FLUSHES: RefCell<Vec<(usize, u64)>> = const { RefCell::new(Vec::new()) };
-    /// Waits on this thread that are running other Rayon work.
     static YIELDING_WAITS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -48,7 +47,6 @@ pub(crate) struct SessionState {
 #[derive(Clone)]
 pub(crate) struct SharedSession {
     state: Arc<Mutex<SessionState>>,
-    /// Signalled whenever a flush stores its results.
     flushed: Arc<Condvar>,
     backend: Option<MetalBackendSession>,
 }
@@ -83,14 +81,10 @@ impl SharedSession {
         self.flushed.wait(state).map_err(|_| session_poisoned())
     }
 
-    /// Identifies this session's shared state among the flushes running on
-    /// a thread.
     fn id(&self) -> usize {
         Arc::as_ptr(&self.state).addr()
     }
 
-    /// Whether `flush` of this session is running on this thread, beneath
-    /// the caller.
     fn flush_runs_on_this_thread(&self, flush: u64) -> bool {
         let id = self.id();
         RUNNING_FLUSHES.with(|running| running.borrow().contains(&(id, flush)))
@@ -112,18 +106,10 @@ impl DeviceSubmission for MetalSubmission {
     type Output = Surface;
     type Error = Error;
 
-    /// Returns this request's surface, decoding every queued request first
-    /// if it has not been decoded yet.
-    ///
-    /// Decoding runs without the session lock, so other threads, and Rayon
-    /// tasks the decode's own parallel work runs on this thread, can queue,
-    /// drop and wait on submissions meanwhile. A thread waiting for a
-    /// request another flush has taken waits until that flush stores it.
-    /// On a Rayon worker that flush may be suspended beneath the waiting
-    /// task on the same thread, so the worker decodes the request on its own
-    /// at once when the flush runs on its thread, and otherwise runs other
-    /// work or waits briefly, decoding on its own only after
-    /// [`WORKER_FLUSH_WAIT`] without the result.
+    /// Decode outside the session lock so other submissions can progress. A
+    /// Rayon worker can suspend a flush on its own stack. In that case decode
+    /// the request independently to avoid deadlock. For a flush on another
+    /// thread, allow [`WORKER_FLUSH_WAIT`] before duplicating work.
     fn wait(mut self) -> Result<Self::Output, Self::Error> {
         let slot = self.slot.take().ok_or(Error::MetalStateInvariant {
             state: "J2K Metal submission",
@@ -231,7 +217,6 @@ impl WorkerWait {
     }
 }
 
-/// Restores the count of yielding waits on this thread, also on unwind.
 struct YieldingWaitGuard(usize);
 
 impl Drop for YieldingWaitGuard {
@@ -384,10 +369,6 @@ fn reserve_queue_metadata(
     Ok(())
 }
 
-/// Marks every queued request no flush has taken as taken by a new flush and
-/// returns that flush's number with copies of the requests. When the copies
-/// cannot be allocated, the requests complete with that error instead and
-/// this returns `None`.
 fn take_for_flush(state: &mut SessionState) -> Option<(u64, Vec<QueuedRequest>)> {
     let pending = state
         .queued
@@ -428,8 +409,6 @@ fn take_for_flush(state: &mut SessionState) -> Option<(u64, Vec<QueuedRequest>)>
     Some((flush, requests))
 }
 
-/// Stores a finished flush's results and removes its requests from the
-/// queue, releasing the slots of abandoned ones.
 fn finish_flush(state: &mut SessionState, flush: u64, outcome: Result<BatchCompletions, Error>) {
     let mut outcome = outcome;
     if let Ok(completions) = &outcome {
@@ -460,9 +439,8 @@ fn finish_flush(state: &mut SessionState, flush: u64, outcome: Result<BatchCompl
     });
 }
 
-/// Marks a flush as running on this thread while it decodes, and completes
-/// its requests with an error if it unwinds before storing its results, so
-/// threads waiting for them do not wait forever.
+/// Completes the flush's requests with an error if it unwinds before storing
+/// its results, so waiting threads do not wait forever.
 struct FlushGuard<'a> {
     session: &'a SharedSession,
     flush: u64,
@@ -507,8 +485,7 @@ impl Drop for FlushGuard<'_> {
     }
 }
 
-/// Decodes `request` on its own and returns that result. The flush that
-/// took the request has already been told to release its slot.
+/// The flush that took `request` has already been told to release its slot.
 fn decode_taken_request_alone(
     shared: &SharedSession,
     request: QueuedRequest,
@@ -527,7 +504,6 @@ fn decode_taken_request_alone(
     completions.completed.take(slot)
 }
 
-/// Groups and decodes flushed requests without the session lock.
 fn decode_flushed(
     requests: Vec<QueuedRequest>,
     backend: Option<&MetalBackendSession>,
@@ -562,7 +538,6 @@ fn decode_flushed(
     Ok(completions)
 }
 
-/// The results of one flush's requests and the device submissions it made.
 pub(super) struct BatchCompletions {
     pub(super) submissions: u64,
     pub(super) completed: FlushedOutputs,
@@ -583,8 +558,6 @@ impl BatchCompletions {
     }
 }
 
-/// One flush's results, indexed by output slot like the session's
-/// completion slots.
 pub(super) struct FlushedOutputs {
     /// Output slots in ascending order.
     slots: Vec<usize>,
@@ -605,16 +578,12 @@ impl FlushedOutputs {
         self.results.iter()
     }
 
-    /// Stores `slot`'s result. Every request a flush decodes has its output
-    /// slot here; if one didn't, nothing is stored and that slot's waiter
-    /// gets the missing-surface error from [`Self::take`].
     pub(super) fn set(&mut self, slot: usize, result: Result<Surface, Error>) {
         if let Some(position) = self.position(slot) {
             self.results[position] = Some(result);
         }
     }
 
-    /// Takes `slot`'s result, or an error if the flush produced none.
     fn take(&mut self, slot: usize) -> Result<Surface, Error> {
         self.position(slot)
             .and_then(|position| self.results[position].take())
@@ -642,14 +611,12 @@ fn take_surface(session: &mut SessionState, slot: usize) -> Result<Surface, Erro
         })?
 }
 
-/// Seams the scheduler tests use to observe and steer a worker's wait.
 #[cfg(all(test, target_os = "macos"))]
 mod test_hooks {
     use std::{cell::Cell, time::Duration};
 
     use crate::Error;
 
-    /// A failure to inject into the next request a worker decodes alone.
     #[derive(Clone, Copy, Debug)]
     pub(super) enum AloneFault {
         Error,
@@ -712,7 +679,6 @@ mod tests {
         assert!(empty.to_string().contains("slot 2"), "{empty}");
     }
 
-    /// A small grayscale HTJ2K codestream and its pixels.
     fn cpu_codestream(seed: u8) -> (Arc<[u8]>, Vec<u8>) {
         let pixels = (0..64_u8)
             .map(|index| index.wrapping_mul(seed))
@@ -745,7 +711,6 @@ mod tests {
         .expect("queue CPU request")
     }
 
-    /// Takes every queued request for a flush the test finishes itself.
     fn start_flush(shared: &SharedSession) -> (u64, Vec<QueuedRequest>) {
         take_for_flush(&mut shared.lock().expect("session state")).expect("flush copies")
     }

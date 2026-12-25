@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lightweight JPEG 2000 codestream header inspection.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -292,13 +290,11 @@ pub struct J2kCodestreamCodingStyle {
     pub code_block_size: (u32, u32),
 }
 
-/// What inspection reads from a main header.
 struct InspectedMainHeader<'a> {
     metadata: J2kCodestreamHeaderMetadata,
     reference_grid: J2kCodestreamReferenceGrid,
     coding_style: J2kCodestreamCodingStyle,
     capabilities: CapabilityMarkerState<'a>,
-    /// The main COD's layer count and HT and mixed code-block style bits.
     cod_defaults: (u8, bool, bool),
 }
 
@@ -311,10 +307,9 @@ impl InspectedMainHeader<'_> {
     }
 }
 
-/// Read the main header of `input` with the decoder's own walk and marker
-/// parsers, so that inspection rejects what decoding rejects there and
-/// reports the values decoding uses; see [`inspect_j2k_codestream_header`]
-/// for the differences.
+/// Uses the decoder's own walk and marker parsers so that inspection rejects
+/// what decoding rejects there. See [`inspect_j2k_codestream_header`] for the
+/// differences.
 fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader<'_>, J2kCodestreamHeaderError> {
     if !looks_like_j2k_codestream(input) {
         return Err(signature_error(input));
@@ -355,9 +350,8 @@ fn signature_error(input: &[u8]) -> J2kCodestreamHeaderError {
     }
 }
 
-/// The checks decoding makes once its walk has read the main header, in its
-/// order, but for requiring QCD: COD, Rsiz against CAP, the PLM and PPM
-/// segments, then each component's step sizes.
+/// Keep the same checks in the same order as decoding, except that QCD is
+/// optional here.
 fn check_segments(
     segments: &mut MainHeaderSegments<'_>,
     tile_parts: &BitCursor<'_>,
@@ -567,8 +561,6 @@ fn map_capability_error(error: CapabilityMarkerError) -> J2kCodestreamHeaderErro
     }
 }
 
-/// The inspection error for a main header the decoder's walk rejected at
-/// `position`.
 fn walk_error(
     error: DecodeError,
     input: &[u8],
@@ -583,7 +575,6 @@ fn walk_error(
         return error;
     }
     let Some(marker) = position.marker else {
-        // No marker starts where the walk needs one.
         return match input.get(offset) {
             Some(&byte) if byte != 0xFF => J2kCodestreamHeaderError::InvalidMarker {
                 offset,
@@ -633,8 +624,6 @@ fn walk_error(
     }
 }
 
-/// Whether the input ends before the length field at `length_offset`, or
-/// before the end that length declares.
 fn segment_runs_past(input: &[u8], length_offset: usize) -> bool {
     input
         .get(length_offset..length_offset + 2)
@@ -643,11 +632,8 @@ fn segment_runs_past(input: &[u8], length_offset: usize) -> bool {
         })
 }
 
-/// The inspection error for a main header holding `marker`, at `offset`,
-/// which the decoder's walk does not take there.
 fn unexpected_marker_error(marker: u8, offset: usize) -> J2kCodestreamHeaderError {
     match marker {
-        // The tile-part data starts without a tile-part header.
         markers::SOD | markers::EOC => {
             J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SOT" }
         }
@@ -686,8 +672,6 @@ fn siz_error(error: DecodeError) -> &'static str {
     }
 }
 
-/// The inspection error for PLM or PPM segments that do not make a series
-/// decoding reads: `what`, at the segment where the reading stopped.
 fn series_error(failure: SegmentFailure, what: &'static str) -> J2kCodestreamHeaderError {
     resource_error(failure.error).unwrap_or(J2kCodestreamHeaderError::InvalidSegment {
         offset: failure.length_offset,
@@ -695,7 +679,6 @@ fn series_error(failure: SegmentFailure, what: &'static str) -> J2kCodestreamHea
     })
 }
 
-/// The inspection error for a decoder memory limit or allocation failure.
 fn resource_error(error: DecodeError) -> Option<J2kCodestreamHeaderError> {
     match error {
         DecodeError::AllocationTooLarge { requested, .. } => {
@@ -754,7 +737,6 @@ mod tests {
         ));
     }
 
-    /// Offset of the first COD payload byte (`Scod`) in `bytes`.
     fn cod_payload_offset(bytes: &[u8]) -> usize {
         bytes
             .windows(2)
@@ -805,7 +787,6 @@ mod tests {
         let err = inspect_j2k_coding_style(&bytes).expect_err("oversized code-block");
         assert!(matches!(err, J2kCodestreamHeaderError::InvalidCod { .. }));
 
-        // Header inspection rejects what the decoder rejects.
         let err = inspect_j2k_codestream_header(&bytes).expect_err("oversized code-block");
         assert!(matches!(err, J2kCodestreamHeaderError::InvalidCod { .. }));
     }

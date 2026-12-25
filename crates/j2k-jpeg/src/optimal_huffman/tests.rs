@@ -19,7 +19,6 @@ fn kraft_units(spec: &HuffmanSpec) -> u64 {
         .sum()
 }
 
-/// Check the properties every table the encoder writes must have.
 fn assert_valid(spec: &HuffmanSpec, frequencies: &HuffmanFrequencies) {
     let table = spec.table();
     let coded: usize = spec.bits.iter().map(|&count| usize::from(count)).sum();

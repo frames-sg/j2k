@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host-side validation the Metal kernels depend on, checked through the
-//! public API.
-//!
-//! GPU kernels have no bounds traps and their output buffers are reused across
-//! images, so these properties are enforced before a kernel is planned:
-//!
-//! - a region that is empty or leaves its image is rejected with the CPU
-//!   decoder's `RectOutOfBounds`, never answered with pixels the output buffer
-//!   held from an earlier image;
-//! - a reusable batch output with fewer slots than tiles is rejected before any
-//!   tile is copied into it;
-//! - a restart interval reads only its own entropy bytes, so a short interval
-//!   decodes exactly as the CPU decoder decodes it.
+//! Metal kernels lack bounds traps and reuse output buffers. Check regions and
+//! slot counts before dispatch, and keep entropy reads within each restart
+//! interval.
 #![cfg(target_os = "macos")]
 
 use j2k_core::{
@@ -29,9 +19,7 @@ use j2k_jpeg_metal::{
 };
 use objc2_metal::MTLBuffer;
 
-/// Colour of the image decoded first, whose pixels must never reappear.
 const EARLIER: [u8; 3] = [200, 30, 90];
-/// Colour of the small image whose region request leaves the image.
 const SMALL: [u8; 3] = [10, 220, 40];
 
 const COLOR_SUBSAMPLINGS: [JpegSubsampling; 3] = [
@@ -118,45 +106,38 @@ fn assert_region_rejected<T>(result: Result<T, Error>, roi: Rect, dimensions: (u
     }
 }
 
-/// Regions that have no pixels or are not inside a 64x64 image.
 fn undecodable_regions() -> [Rect; 6] {
     [
-        // Far larger than the image: the audit's reproducer.
         Rect {
             x: 0,
             y: 0,
             w: 2048,
             h: 1024,
         },
-        // One column and one row past the edge.
         Rect {
             x: 0,
             y: 0,
             w: 65,
             h: 65,
         },
-        // Starts inside, ends outside.
         Rect {
             x: 32,
             y: 32,
             w: 64,
             h: 64,
         },
-        // Starts outside.
         Rect {
             x: 64,
             y: 0,
             w: 8,
             h: 8,
         },
-        // Offset plus size overflows u32.
         Rect {
             x: u32::MAX,
             y: 0,
             w: 1,
             h: 1,
         },
-        // No pixels.
         Rect {
             x: 0,
             y: 0,
@@ -202,7 +183,6 @@ fn session_region_outside_a_small_image_is_rejected_after_a_larger_decode() {
         assert_all_near(&surface, EARLIER, "earlier image");
         drop(surface);
 
-        // The same region of the 64x64 image B lies outside it.
         let mut small_decoder = Decoder::new(&small).expect("small decoder");
         let result = small_decoder
             .submit_region_scaled_to_device(
@@ -249,7 +229,6 @@ fn single_metal_region_requests_match_the_cpu_region_contract() {
             }
         }
 
-        // The whole image and an interior window still decode on Metal.
         for roi in [
             Rect {
                 x: 0,
@@ -305,7 +284,6 @@ fn reusable_buffer_batch_reports_each_region_outside_its_image() {
             )
         };
 
-        // The caller's buffer now holds image A in both slots.
         let results = decode(&[&earlier, &earlier], &mut output).expect("earlier batch");
         for result in &results {
             assert_all_near(
@@ -316,14 +294,12 @@ fn reusable_buffer_batch_reports_each_region_outside_its_image() {
         }
         drop(results);
 
-        // Neither tile of the second batch has the region.
         let results = decode(&[&small, &small], &mut output).expect("batch of small images");
         assert_eq!(results.len(), 2);
         for result in results {
             assert_region_rejected(result, roi, (16, 16));
         }
 
-        // A batch that mixes both decodes the valid tile and rejects the other.
         let mut results = decode(&[&earlier, &small], &mut output).expect("mixed batch");
         assert_eq!(results.len(), 2);
         assert_region_rejected(results.pop().expect("second result"), roi, (16, 16));
@@ -460,7 +436,6 @@ fn reusable_buffer_with_too_few_slots_is_rejected_before_any_tile_is_copied() {
         );
     }
 
-    // The same tiles decode once the output has a slot for each.
     let output =
         MetalBatchOutputBuffer::new_rgb8_tiles(&backend, dimensions, 4).expect("four-slot output");
     let inputs: [&[u8]; 4] = [&gray, &gray, &gray, &gray];
@@ -499,7 +474,6 @@ fn restart_jpeg_with_an_empty_first_interval() -> Vec<u8> {
         0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x08, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11,
         0x00, 0x03, 0x11, 0x00,
     ]);
-    // One code of one bit and two of two bits.
     let mut code_counts = [0_u8; 16];
     code_counts[0] = 1;
     code_counts[1] = 2;
@@ -517,7 +491,6 @@ fn restart_jpeg_with_an_empty_first_interval() -> Vec<u8> {
     jpeg.extend_from_slice(&[
         0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x3F, 0x00,
     ]);
-    // Interval 0 (MCU 0) is empty, then RST0.
     jpeg.extend_from_slice(&[0xFF, 0xD0]);
     // Interval 1 (MCU 1): `0` + seven one bits is a DC difference of +127,
     // then end-of-block and zero-difference codes, which are all one bits.
@@ -559,7 +532,6 @@ fn short_restart_interval_decodes_on_metal_as_it_does_on_the_cpu() {
         "Metal must not decode the next restart interval's bytes into MCU 0"
     );
 
-    // A region that selects only the empty interval is bounded the same way.
     let first_mcu = Rect {
         x: 0,
         y: 0,

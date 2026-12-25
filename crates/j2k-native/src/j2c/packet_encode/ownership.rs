@@ -71,8 +71,7 @@ pub(crate) fn owned_packet_retained_bytes_for_public_descriptors(
     )
 }
 
-/// Count scalar adapter metadata while excluding genuinely caller-owned
-/// borrowed code-block payload bytes.
+/// Excludes caller-owned code-block payload bytes.
 pub(crate) fn borrowed_scalar_retained_bytes(
     resolutions: &[J2kPacketizationResolution<'_>],
     descriptors: &[J2kPacketizationPacketDescriptor],

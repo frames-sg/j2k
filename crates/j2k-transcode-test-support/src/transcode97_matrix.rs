@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared JPEG inputs and 9/7 option variants for transcode equality tests.
-//!
-//! The CPU pins and the Metal and CUDA equality tests iterate the same matrix:
-//! grayscale, 4:4:4, 4:2:2 and 4:2:0 sampling, odd and single-block-row
-//! sizes, restart intervals, one axis above the 1024-sample staged GPU limit,
-//! and decomposition-level, code-block and quality-layer variants.
-//!
-//! [`ROUTE_VARIANTS`] adds the encode options that send the coefficients down
-//! different native encoder routes: explicit component sampling, an explicit
-//! whole-image tile, byte targets and packet markers. They are not byte-pinned;
-//! every backend must match the CPU for them.
+//! CPU, Metal and CUDA use the same JPEG fixtures. [`ROUTE_VARIANTS`] selects
+//! alternate encoder routes with no fixed byte expectations, so compare each
+//! backend with the CPU.
 
 use j2k_jpeg::{
     encode_jpeg_baseline, Decoder, JpegBackend, JpegEncodeOptions, JpegSamples, JpegSubsampling,
@@ -438,8 +430,7 @@ fn synthetic_jpeg(spec: SyntheticSpec) -> Vec<u8> {
     .data
 }
 
-/// Smooth gradients plus hard wrap-around edges and a checkerboard so every
-/// subband carries energy.
+/// Puts energy in every subband.
 fn pattern_sample(x: usize, y: usize, channel: usize) -> u8 {
     let ramp = match channel {
         0 => x * 5 + y * 3 + 17,

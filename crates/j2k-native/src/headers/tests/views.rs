@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What all views have in common.
-
 use crate::headers::boxes::{BitsPerComponent, ChannelDefinitions, ChannelMappings, Palette};
 use crate::headers::segments::{Cod, Poc, Qcd, Siz};
 use crate::headers::View;
@@ -9,7 +7,6 @@ use std::prelude::rust_2021::*;
 
 use crate::headers::tests::support::hex;
 
-/// Checks length, iterator and lookup against each other.
 fn check<V: View>(view: V, expected_length: usize)
 where
     V::Item: PartialEq + std::fmt::Debug,

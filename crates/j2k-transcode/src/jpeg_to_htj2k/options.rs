@@ -8,12 +8,9 @@ use j2k::J2kProgressionOrder;
 
 use super::JpegToHtj2kError;
 
-/// Default irreversible quantization multiplier for JPEG direct 9/7 HTJ2K.
-///
-/// Empirically rate-match the explicit lossy comparison profile near the
-/// external comparator output size on the bundled WSI tiles. Lower values
-/// produce larger/higher-quality codestreams; `1.0` matches the native encoder
-/// default but overshoots the external baseline size for this transcode path.
+/// Default irreversible quantization multiplier for direct JPEG-to-HTJ2K 9/7
+/// transcoding. Lower values generally increase quality and output size. Use
+/// `1.0` for the native encoder's scale.
 pub const JPEG_TO_HTJ2K_LOSSY_97_QUANTIZATION_SCALE: f32 = 1.9;
 
 /// HTJ2K encode options used after JPEG coefficient-domain wavelet bands are produced.

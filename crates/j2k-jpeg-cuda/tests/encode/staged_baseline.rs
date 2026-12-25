@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact, independently decoded matrix for promoted staged CUDA baseline
-//! encode. Every frame equals the CPU encoder's frame of the same samples.
-
 use std::io::Cursor;
 
 use j2k_core::PixelFormat;
@@ -194,8 +191,6 @@ fn update_framed_sha256<'a>(hasher: &mut Sha256, frames: impl IntoIterator<Item 
     }
 }
 
-/// The CPU encoder's frame of `samples`, the bytes every baseline backend
-/// produces for them.
 fn cpu_frame(samples: JpegSamples<'_>, options: JpegEncodeOptions) -> Vec<u8> {
     encode_jpeg_baseline(
         samples,

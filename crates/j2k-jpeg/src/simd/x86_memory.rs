@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fixed-size x86 SIMD memory operations.
-
 use core::arch::x86_64::{__m128i, __m256i, _mm256_broadcastsi128_si256, _mm_storel_epi64};
 
 use crate::simd::x86::ExactAvx2;
@@ -120,14 +118,12 @@ pub(crate) fn load_i16x16(src: &[i16; 16]) -> __m256i {
     unsafe { core::ptr::read_unaligned(src.as_ptr().cast::<__m256i>()) }
 }
 
-/// Load 8 `i16` values into both 128-bit lanes (`vbroadcasti128`).
 #[inline]
 #[target_feature(enable = "avx2")]
 pub(crate) fn broadcast_i16x8(src: &[i16; 8]) -> __m256i {
     _mm256_broadcastsi128_si256(load_i16x8(src))
 }
 
-/// Load 16 bytes into both 128-bit lanes (`vbroadcasti128`).
 #[inline]
 #[target_feature(enable = "avx2")]
 pub(crate) fn broadcast_u8x16(src: &[u8; 16]) -> __m256i {

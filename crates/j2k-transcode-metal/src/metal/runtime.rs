@@ -187,7 +187,6 @@ pub(super) struct Dct97ColumnLiftParams {
     pub(super) hh_stride: u32,
 }
 
-/// Parameters shared by the global-memory canonical 9/7 plane kernels.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct Dct97PlaneParams {
@@ -205,7 +204,6 @@ pub(super) struct Dct97PlaneParams {
     pub(super) hh_stride: u32,
     /// Nonzero for a column lifting step.
     pub(super) vertical: u32,
-    /// Lifting step index `0..4`.
     pub(super) step: u32,
 }
 
@@ -450,7 +448,6 @@ mod tests {
         DWT97_LOW_SCALE_F32, IDCT8_BASIS_F32,
     };
 
-    /// Every literal in the emitted prelude, in declaration order.
     fn prelude_literals(source: &str) -> Vec<f32> {
         source
             .lines()

@@ -48,8 +48,6 @@ impl Dwt53Window {
     }
 }
 
-/// Number of low-pass (even) and high-pass (odd) coordinates in
-/// `origin..origin + len`.
 const fn low_high(origin: u32, len: u32) -> (u32, u32) {
     let end = origin + len;
     (end.div_ceil(2) - origin.div_ceil(2), end / 2 - origin / 2)
@@ -74,17 +72,14 @@ pub const DWT53_LONE_SAMPLE_WINDOWS: [Dwt53Window; 10] = [
     Dwt53Window::new(5, 1, 0, 2),
 ];
 
-/// Sample `index` of sub-band `band` (0 LL, 1 HL, 2 LH, 3 HH) of batch item
-/// `instance`.
+/// `band` is 0 LL, 1 HL, 2 LH, 3 HH.
 fn coefficient(instance: usize, band: usize, index: usize) -> i32 {
     let raw = (index * 37 + band * 12 + instance * 6 + 1) % 61;
     i32::try_from(raw).expect("coefficient below 61") - 30
 }
 
-/// Integer sub-band samples of `window` for batch item `instance`.
-///
-/// They are odd and even, positive and negative, and the first of each band
-/// is odd, so every lone sample is.
+/// Integer sub-band samples of `window` for batch item `instance`. Values vary
+/// by band and batch item to exercise both signs and parities.
 pub fn dwt53_bands(window: Dwt53Window, instance: usize) -> [Vec<i32>; 4] {
     let lens = window.band_lens();
     std::array::from_fn(|band| {
@@ -212,9 +207,8 @@ mod tests {
         // Rows at x = 1 are high-pass: HL at even y, HH at odd y.
         let window = Dwt53Window::new(1, 3, 1, 0);
         let bands = [vec![], vec![7, 9], vec![], vec![-5]];
-        // Halved: 3, -3, 4. Predict the even rows from row 1, mirrored at the
-        // ends: 3 - floor((-6 + 2) / 4) = 4 and 4 - floor((-6 + 2) / 4) = 5.
-        // Update row 1 from them: -3 + floor((4 + 5) / 2) = 1.
+        // Halving gives 3, -3, 4. Undo the update at the mirrored ends to get
+        // 4 and 5, then undo the prediction with -3 + floor((4 + 5) / 2) = 1.
         assert_eq!(inverse(window, &bands), [4, 1, 5]);
         assert_eq!(dwt53_bands(window, 0).map(|band| band.len()), [0, 2, 0, 1]);
     }

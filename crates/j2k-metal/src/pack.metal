@@ -149,7 +149,6 @@ kernel void j2k_pack_rgb8(
     out[out_idx + 2] = scale_to_u8(plane2[idx], params.max_values[2], params.u8_scales[2]);
 }
 
-// One pixel of `j2k_pack_mct_rgb8`, shared with the fused last-level kernels.
 inline void j2k_store_mct_rgb8_pixel(
     float y0,
     float y1,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Construction of the retained standard single-tile execution plan.
-
 use crate::j2c::encode::allocation::checked_element_bytes;
 use crate::j2c::encode::{
     ht_target_coding_passes_for_options, maximum_decomposition_levels, requested_guard_bits,

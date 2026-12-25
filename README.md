@@ -14,37 +14,22 @@
 
 ---
 
-JPEG 2000 is the image format behind medical imaging (DICOM), digital pathology
-slide scans, satellite imagery, and archives. Its files are often huge and
-split into tiles, and the format was designed so you can pull a region or a
-lower resolution out of one without decoding the whole image. HTJ2K (High
-Throughput JPEG 2000, Part 15) keeps the format and swaps in a much faster
-block coder.
-
-J2K reads and writes both. The codecs are pure, safe Rust with no C libraries
-underneath. They run on the CPU on Linux, macOS, and Windows, and can hand the
-heavy work to an NVIDIA GPU (CUDA) or an Apple GPU (Metal). The same workspace
-also has JPEG and JPEG-LS codecs, a JPEG-to-HTJ2K transcoder, Python and C
-bindings, and a command-line tool.
+J2K reads and writes JPEG 2000 (Part 1) and HTJ2K (Part 15) in Rust. Use it
+for raw codestreams, JP2 files, or JPH files on Linux, macOS, and Windows.
+The CPU codecs require no external C library.
 
 ## Features
 
-- **Decode** whole images, regions, reduced resolutions, or single tiles.
-  Region and low-resolution decodes only do the work for the pixels you ask
-  for, so a thumbnail or viewport from a multi-gigabyte slide is cheap.
-- **Decode in batches** in parallel, with output grouped by shape and ready to
-  turn into NCHW or NHWC tensors.
-- **Encode** lossless or lossy JPEG 2000 and HTJ2K, to a quality, a file size,
-  a bit rate, or a target PSNR.
-- **Transcode** JPEG to HTJ2K from the DCT coefficients, and classic JPEG 2000
-  to HTJ2K losslessly, without going through pixels when the input allows it.
-- **Read and write** raw codestreams and JP2 and JPH files.
-- **Untrusted input is safe to decode.** Malformed files return errors, memory
-  use is capped, and the decoders are fuzzed in CI.
+- Decode a full image, a region, a tile, or a lower resolution.
+- Decode batches in parallel and group outputs by shape for NCHW or NHWC
+  tensors.
+- Encode losslessly or target a quality, file size, bit rate, or PSNR.
+- Transcode JPEG from DCT coefficients or convert classic JPEG 2000 to
+  HTJ2K losslessly when the input permits.
+- Limit memory use and handle malformed input through typed errors.
 
-J2K implements JPEG 2000 Part 1 and HTJ2K (Part 15). Part 2 (JPX) extensions
-are not supported. The [format support page](book/format-support.md) has the
-details.
+See [format support](book/format-support.md) for precision limits and the
+JP2-compatible subset of JPX. J2K does not implement general Part 2 extensions.
 
 ## Getting started
 
@@ -52,7 +37,7 @@ details.
 cargo add j2k
 ```
 
-Decode a file to 8-bit RGB (or gray or RGBA, depending on the image):
+Decode a file to 8-bit gray, RGB, or RGBA.
 
 ```rust
 use j2k::J2kDecoder;
@@ -71,8 +56,8 @@ Decode a region at reduced resolution
 </summary>
 <br />
 
-This decodes a 1024 x 1024 area at quarter resolution, without touching the
-rest of the image:
+Request a 1024 × 1024 region in full-resolution coordinates and decode it at
+quarter resolution. The plan gives you the output size and row stride.
 
 ```rust
 use j2k::{J2kDecoder, J2kScratchPool, PixelFormat, Rect};
@@ -93,8 +78,7 @@ decoder.decode_region_scaled_pow2_into(
 )?;
 ```
 
-The plan tells you how big the output is before you allocate it. See
-[Decoding](book/decoding.md) for 16-bit and native-depth output, batches,
+See [Decoding](book/decoding.md) for 16-bit and native-depth output, batches,
 memory limits, and cancellation.
 
 </details>
@@ -115,16 +99,15 @@ let encoded = encode_j2k_lossless(samples, &options)?;
 std::fs::write("image.j2c", &encoded.codestream)?;
 ```
 
-`encoded.codestream` is a raw codestream; `wrap_j2k_codestream` puts it in a
-JP2 or JPH file. By default the encoder decodes its own output and checks it
-against the input before returning. See [Encoding](book/encoding.md) for lossy
-encodes and rate targets.
+The encoder checks its output against the input by default. Use
+`wrap_j2k_codestream` to put the raw codestream in JP2 or JPH. See
+[Encoding](book/encoding.md) for lossy encoding and rate targets.
 
 </details>
 
-The [J2K Book](book/README.md) is the user guide. API documentation is on
-[docs.rs](https://docs.rs/j2k), and there are runnable examples in
-`crates/*/examples/` (try `cargo run -p j2k --example decode_generated`).
+For a runnable example, try `cargo run -p j2k --example decode_generated`.
+See the [J2K Book](book/README.md) for guides and [docs.rs](https://docs.rs/j2k)
+for the Rust API.
 
 ## GPU backends
 
@@ -136,19 +119,13 @@ The [J2K Book](book/README.md) is the user guide. API documentation is on
 | JPEG to HTJ2K transcode         | Yes | Yes  | Yes   |
 | Platforms                       | Linux, macOS, Windows | Linux, NVIDIA driver | macOS |
 
-The CPU still parses the file, and the GPU does the expensive parts: block
-decoding, the wavelet transform, colour conversion, and writing pixels.
-Decoded images can stay in GPU memory and go straight into a GPU pipeline.
+Add `j2k-cuda` with `cuda-runtime` or use `j2k-metal`. The CPU parses the file.
+The GPU reconstructs and writes the pixels, which can stay in device memory.
+For classic JPEG 2000, Metal can split block decoding with CPU threads.
 
-You pick a backend with `BackendRequest`. `Cuda`, `Metal`, and `Cpu` do what
-they say, and a GPU request that the GPU can't handle returns an error rather
-than quietly running on the CPU. `Auto`, the default, uses the GPU only for
-the image types and sizes where we measured it to be faster than the CPU with
-identical output, and the CPU for everything else.
-
-GPU support lives in separate crates, `j2k-cuda` and `j2k-metal`, so CPU-only
-users don't build any of it. [GPU decoding and encoding](book/gpu.md) covers
-setup and what runs where.
+`BackendRequest::Auto` selects the GPU for workloads where it measured
+faster with identical output. Explicit `Cuda` and `Metal` requests return an
+error if the device cannot handle the job. See [GPU setup](book/gpu.md).
 
 <details>
 <summary>
@@ -156,23 +133,18 @@ Machine learning pipelines
 </summary>
 <br />
 
-- **PyTorch and NumPy.** The [`j2k` Python package](crates/j2k-python/README.md)
-  decodes straight to tensors in the image's own sample type: single images,
-  batches that mix JPEG and JPEG 2000, regions, reduced resolutions, and
-  selected wavelet bands. Built with CUDA it decodes into PyTorch-owned device
-  memory; built with Metal it returns `mps` tensors.
-- **Burn.** [`j2k-ml`](book/machine-learning.md) decodes batches into Burn
-  tensors on the CPU, CUDA, or Metal.
-- **MPSGraph.** [`j2k-mpsgraph`](book/machine-learning.md) hands
-  Metal-resident batches to MPSGraph without a round trip through the CPU.
-- **Wavelet coefficients.** `J2kDecoder::decode_wavelets` returns the 5/3 or
-  9/7 coefficients for the bands you select, skipping the inverse transform.
+- [Python](crates/j2k-python/README.md) decodes single images, mixed JPEG
+  and JPEG 2000 batches, regions, and selected wavelet bands into NumPy
+  arrays or PyTorch tensors. CUDA can write into PyTorch-owned memory.
+  Metal returns `mps` tensors.
+- [Burn](book/machine-learning.md) accepts batches from CPU, CUDA, and Metal.
+  [MPSGraph](book/machine-learning.md) consumes Metal buffers directly.
+- `J2kDecoder::decode_wavelets` returns selected 5/3 or 9/7 coefficients
+  without the inverse transform.
 
 </details>
 
 ## Crates
-
-Most projects only need `j2k`. Add a GPU crate if you want GPU decoding.
 
 | You want to                                    | Use                                                          |
 | ---------------------------------------------- | ------------------------------------------------------------ |
@@ -187,9 +159,8 @@ Most projects only need `j2k`. Add a GPU crate if you want GPU decoding.
 | Use J2K from Python, C, or C++                 | [`j2k` on PyPI](crates/j2k-python/README.md), [`j2k-c`](crates/j2k-c/README.md) (optional Metal decode) |
 | Use J2K from the shell                         | [`j2k-cli`](crates/j2k-cli/README.md)                        |
 
-The other `j2k-*` crates are building blocks shared by the ones above. The
-[architecture chapter](contributor-book/architecture.md) shows how they fit
-together.
+See the [architecture chapter](contributor-book/architecture.md) for shared
+crates and dependencies.
 
 <details>
 <summary>
@@ -204,23 +175,20 @@ j2k transcode input.jpg output.j2k --htj2k --lossless-53   # JPEG to HTJ2K
 j2k decode -i image.jp2 -d 0,0,1024,1024 -r 2 -o tile.png  # opj_decompress options
 ```
 
-`j2k decode` accepts OpenJPEG's `opj_decompress` options, and the binary
-behaves as `opj_decompress` when run under that name, so image servers such as
-Cantaloupe can use J2K without changes. [Serving IIIF images](book/iiif.md)
-walks through the setup.
+When invoked as `opj_decompress`, the binary accepts the same decode
+options directly. See [Serving IIIF images](book/iiif.md) for Cantaloupe
+setup and supported options.
 
 </details>
 
 ## Correctness
 
-J2K passes the official JPEG 2000 conformance suite (ISO/IEC 15444-4, also
-published as ITU-T T.803) for every profile it supports: all 160 cases, 90 for
-classic JPEG 2000 and 70 for HTJ2K, on Linux, macOS, and Windows, and on the
-CUDA and Metal builds. [Conformance](book/conformance.md) has the details.
+The [T.803 conformance results](book/conformance.md) cover 90 Part 1 and
+70 HTJ2K cases. All 160 passed on the tested CPU, CUDA, and Metal builds.
+The GPU builds ran some cases on the CPU.
 
-The public API is safe Rust. `unsafe` is limited to FFI and GPU calls, SIMD,
-and a few buffer helpers, and every host-side `unsafe` block says why it is
-sound.
+The public Rust API is safe. Host code documents the safety requirements
+of each `unsafe` block, including FFI, SIMD, and buffer access.
 
 ## How it compares
 
@@ -233,27 +201,24 @@ sound.
 | [OpenJPH](https://github.com/aous72/OpenJPH)         | C++      | none                        | BSD-2-Clause     |
 | NVIDIA nvJPEG2000                                    | C        | CUDA only                   | proprietary      |
 
-J2K doesn't depend on any of them. Speed comparisons are in
-[Performance](book/performance.md).
+J2K has no runtime dependency on the other codecs in this table.
+See [Performance](book/performance.md) for measurements.
 
 ## Status
 
-J2K is pre-1.0. `j2k`, `j2k-core`, `j2k-jpeg`, and `j2k-tilecodec` are stable:
-we don't break them in patch releases, and breaking changes in minor releases
-come with migration notes. The GPU, transcode, JPEG-LS, and machine learning
-crates are experimental and change more often. See [API
-stability](book/stability.md).
+The [stable crates](book/stability.md) are `j2k`, `j2k-core`, `j2k-jpeg`,
+and `j2k-tilecodec`. Before 1.0, patch releases preserve the public API.
+Minor releases can introduce breaking changes with migration notes.
 
-Release notes are on [GitHub Releases](https://github.com/frames-sg/j2k/releases),
-and upcoming changes are in the [changelog](CHANGELOG.md). More about the
-project is on [frames-sg.com](https://frames-sg.com/j2k/rust-jpeg2000-codec/).
+[Releases](https://github.com/frames-sg/j2k/releases) ·
+[Changelog](CHANGELOG.md) ·
+[Project website](https://frames-sg.com/j2k/rust-jpeg2000-codec/)
 
 ## Contributing
 
-Read the [contributing guidelines](CONTRIBUTING.md) and the
-[code of conduct](CODE_OF_CONDUCT.md) first. The
-[contributor book](contributor-book/README.md) covers the architecture,
-testing, benchmarks, and releases. Report security issues as described in
+Read the [contributing guidelines](CONTRIBUTING.md) and
+[code of conduct](CODE_OF_CONDUCT.md). The [contributor book](contributor-book/README.md)
+covers development and releases. Report vulnerabilities through
 [SECURITY.md](SECURITY.md).
 
 ## License

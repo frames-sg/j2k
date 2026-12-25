@@ -46,7 +46,6 @@ fn whole_image(bytes: &[u8]) -> Region {
     (0, 0, image.width(), image.height())
 }
 
-/// The largest payload split over several input fragments, if any.
 #[cfg(feature = "parallel")]
 fn largest_fragmented_payload(bytes: &[u8], region: Region) -> Option<usize> {
     let image = Image::new(bytes, &DecodeSettings::default()).expect("classic image");
@@ -137,7 +136,6 @@ fn fragmented_payloads_decode_in_parallel_with_per_task_buffers() {
             let serial = execute_region(&bytes, region, false);
             let parallel = pool.install(|| execute_region(&bytes, region, true));
             assert_eq!(serial.planes, parallel.planes, "{case}");
-            // One prepared workspace per extra task, each beside its buffer.
             let tasks = parallel.task_payloads.len();
             assert!(tasks >= 1, "{case}: no extra task");
             assert_eq!(
@@ -174,8 +172,6 @@ fn parallel_request_on_the_global_pool_matches_serial_bits() {
             Vec::<(usize, usize)>::new(),
             "layers={layers}"
         );
-        // However many workers the global pool has, each extra task keeps
-        // one prepared workspace.
         assert_eq!(
             parallel.workspace_bytes,
             serial.workspace_bytes * (parallel.task_payloads.len() + 1),

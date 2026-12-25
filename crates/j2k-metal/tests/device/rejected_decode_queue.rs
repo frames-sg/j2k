@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Rejected decodes must give their command buffers back to the queue.
-//!
-//! A Metal command queue hands out no further command buffer while 64
-//! uncommitted ones are alive. A decode that is rejected after it created its
-//! command buffer drops that buffer uncommitted, and Metal hands command
-//! buffers out autoreleased: on a thread that never drains an autorelease
-//! pool, a build that does not elide the autoreleased return kept every
-//! dropped buffer alive, and the 65th rejected decode blocked forever inside
-//! `-[MTLCommandQueue commandBuffer]`.
+//! Metal stops issuing command buffers while 64 remain uncommitted. A worker
+//! without an autorelease pool can retain buffers from rejected decodes and block
+//! the next request.
 
 use std::{
     sync::{
@@ -22,13 +16,10 @@ use super::*;
 
 /// More than four times the queue's limit of uncommitted command buffers.
 const REJECTED_DECODES: usize = 300;
-/// The rejected decodes take a few seconds; a hang never finishes.
 const WATCHDOG: Duration = Duration::from_secs(180);
 
-/// A 64x64 classic codestream with three 16-bit components whose SIZ marks the
-/// second one unsigned and the others signed. The Metal decode runs its code
-/// blocks, creates the command buffer of the final pack, and only then rejects
-/// the mixed signedness.
+/// Mixed signedness triggers rejection only after Metal creates the final pack
+/// command buffer.
 fn fixture_mixed_signedness_classic() -> Vec<u8> {
     let mut pixels = Vec::new();
     for index in 0..64_i32 * 64 * 3 {
@@ -52,8 +43,8 @@ fn fixture_mixed_signedness_classic() -> Vec<u8> {
     bytes
 }
 
-/// Runs `work` on a thread without an autorelease pool, as callers' worker
-/// threads are, and fails instead of hanging the suite when it stops.
+/// Use a worker without an autorelease pool to reproduce the caller's queue
+/// lifetime.
 fn run_with_watchdog<T: Send + 'static>(
     what: &str,
     work: impl FnOnce(&AtomicUsize) -> T + Send + 'static,
@@ -101,7 +92,6 @@ fn rejected_surface_decodes_return_their_command_buffers_to_the_queue() {
             );
             progress.store(attempt + 1, Ordering::SeqCst);
         }
-        // The thread's queue still decodes a valid image.
         J2kDecoder::new(&valid)
             .expect("parse valid fixture")
             .decode_request_to_device(MetalDecodeRequest::full(
@@ -116,8 +106,6 @@ fn rejected_surface_decodes_return_their_command_buffers_to_the_queue() {
     assert_eq!(decoded, (0..16).collect::<Vec<u8>>());
 }
 
-/// The same queue limit applies to a session that every attempt shares, whose
-/// queue must still serve a decode into a caller-owned destination afterwards.
 #[test]
 fn rejected_decodes_do_not_exhaust_a_shared_session_queue() {
     if !should_run_metal_runtime() {

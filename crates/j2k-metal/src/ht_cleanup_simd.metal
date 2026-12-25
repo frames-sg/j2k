@@ -1,22 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Two-kernel HT cleanup decode for cleanup-only code blocks.
+// The serial MEL/VLC walk uses one lane per block. Store each quad's (U << 16) |
+// entry in its own output at (q, 2r) for widths up to 64 and (2q, 2r) otherwise.
+// Packing narrow rows halves memory traffic.
 //
-// 1. `..._vlc_...`: one thread per code block walks the serial MEL/VLC
-//    streams (`ht_decode_symbols`). Thirty-two blocks share a SIMD group, so
-//    this latency-bound walk uses every lane. For quad (q, r) it stores
-//    `(U << 16) | entry` in the block's own output word at row 2r, column q for
-//    blocks at most 64 samples wide and 2q otherwise, which the next kernel
-//    overwrites; no scratch allocation is needed. Packing a narrow row's words
-//    into its first half halves the lines this round trip writes and reads.
-// 2. `..._magsgn_...`: one SIMD group per code block decodes each quad row's
-//    MagSgn samples in parallel. Each lane owns one quad, derives its bit
-//    count from the stored VLC data and the previous row's exponents, and
-//    locates its bits with a SIMD prefix sum over a cooperatively destuffed
-//    threadgroup window.
-//
-// Arithmetic, bit consumption, validation and status codes are those of the
-// kernels for one thread; only the schedule differs.
+// MagSgn uses one SIMD group per block. Each lane derives a quad's bit count from
+// that entry and the previous row's exponents. A prefix sum locates its bits in
+// the shared destuffed window before the samples overwrite the entry.
 
 constant uint J2K_HT_SIMD_LANES = 32u;
 constant uint J2K_HT_SIMD_BLOCKS_PER_GROUP = 4u;

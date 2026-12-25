@@ -496,8 +496,6 @@ pub(super) fn component_to_precomputed_htj2k(
     })
 }
 
-/// Irreversible 9/7 bands and validation coefficients at the requested
-/// [`TranscodePrecision`].
 fn irreversible97_component(
     plan: ComponentTranscodePlan<'_>,
     scratch: &mut JpegToHtj2kScratch,
@@ -531,7 +529,6 @@ fn irreversible97_component(
             ))
         }
         TranscodePrecision::F64 => {
-            // Binary64 is CPU-only: no 9/7 job reaches the accelerator.
             let wavelet = float_direct_97_wavelet_from_component(
                 component,
                 decomposition_levels,

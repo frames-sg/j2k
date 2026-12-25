@@ -24,11 +24,9 @@ use crate::adapter::{
 };
 use crate::encoded_frame::{DctFrame, FrameKind, FrameWriter};
 
-/// Largest 12-bit sample.
 const MAX_SAMPLE: u16 = 4095;
 /// Level shift and chroma center of 12-bit samples.
 const CENTER: i32 = 2048;
-/// Largest DC difference category of 12-bit DCT JPEG.
 const MAX_DC_CATEGORY_12BIT: u8 = 15;
 
 /// Borrowed 12-bit samples (0..=4095 in `u16`), row-major and interleaved.
@@ -195,14 +193,12 @@ pub fn encode_jpeg_extended12(
     )
 }
 
-/// One component's samples at its own resolution.
 struct Plane<'a> {
     width: usize,
     height: usize,
     samples: Cow<'a, [u16]>,
 }
 
-/// Color-convert and subsample the input into component planes.
 fn component_planes<'a>(
     data: &'a [u16],
     (width, height): (u32, u32),
@@ -268,7 +264,6 @@ fn component_planes<'a>(
     Ok(vec_of([luma, chroma(cb)?, chroma(cr)?]))
 }
 
-/// The 8-bit encoder's fixed-point RGB to YCbCr conversion at 12 bits.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -285,8 +280,6 @@ fn rgb_to_ycbcr12(r: u16, g: u16, b: u16) -> (u16, u16, u16) {
     (clamp(y), clamp(cb), clamp(cr))
 }
 
-/// Transform and quantize every block covering `plane`, replicating its last
-/// row and column into the blocks' samples past its edge.
 fn plane_blocks(
     plane: &Plane<'_>,
     (cols, rows): (usize, usize),

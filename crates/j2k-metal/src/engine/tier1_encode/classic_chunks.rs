@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host-staged classic Tier-1 batches split into runs whose Metal buffers
-//! each fit one allocation.
-//!
-//! A batch's output buffer reserves the conservative per-block capacity, so a
-//! whole 2048x2048 RGB image asks for about 1 GB in one buffer, past the
-//! allocation limit. Contiguous runs of code blocks are encoded one after
-//! another and their blocks returned in job order; a batch that fits runs as
-//! one dispatch, as before.
+//! Worst-case per-block output can exceed Metal's single-allocation limit.
+//! Contiguous chunks preserve job order across dispatches.
 
 use std::mem::size_of;
 use std::ops::Range;
@@ -63,9 +57,8 @@ pub(crate) fn encode_classic_tier1_code_blocks(
     Ok(encoded)
 }
 
-/// The largest single buffer a classic Tier-1 batch may allocate: the
-/// device's `maxBufferLength`, capped by the host allocation ceiling that
-/// every `j2k-metal-support` buffer allocation enforces.
+/// Every `j2k-metal-support` buffer allocation also enforces the host
+/// allocation ceiling.
 fn classic_tier1_buffer_limit(runtime: &MetalRuntime) -> usize {
     #[cfg(test)]
     if let Some(limit) = crate::engine::test_counters::classic_tier1_buffer_limit_for_test() {
@@ -77,7 +70,6 @@ fn classic_tier1_buffer_limit(runtime: &MetalRuntime) -> usize {
         .min(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES)
 }
 
-/// Bytes `job` adds to each batch buffer, sized as the batch sizes them.
 fn classic_tier1_job_bytes(
     job: &J2kTier1CodeBlockEncodeJob<'_>,
 ) -> Result<ClassicTier1JobBytes, Error> {
@@ -102,9 +94,6 @@ fn classic_tier1_job_bytes(
     ])
 }
 
-/// Splits jobs into contiguous runs, in order, so that each run's summed
-/// bytes stay within `limit` in every buffer. A job that alone exceeds
-/// `limit` forms a run of its own.
 fn classic_tier1_runs(
     job_bytes: &[ClassicTier1JobBytes],
     limit: usize,
@@ -135,7 +124,6 @@ fn classic_tier1_runs(
 mod tests {
     use super::{classic_tier1_runs, ClassicTier1JobBytes};
 
-    /// Each run as its (start, end) job indices.
     fn runs(job_bytes: &[ClassicTier1JobBytes], limit: usize) -> Vec<(usize, usize)> {
         let mut runs = Vec::new();
         classic_tier1_runs(job_bytes, limit, &mut runs);
@@ -150,8 +138,8 @@ mod tests {
 
     #[test]
     fn runs_split_where_any_buffer_would_pass_the_limit() {
-        // At 10, output bytes decide the first split and coefficient bytes the
-        // second; at 11, segment bytes decide the second.
+        // At 10, only output bytes force the first split. At 11, only segment
+        // bytes force the second.
         let jobs = [
             [1, 1, 1, 6, 1],
             [1, 1, 1, 4, 1],

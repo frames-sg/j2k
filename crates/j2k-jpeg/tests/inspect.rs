@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integration tests for `Decoder::inspect`.
-
 use j2k_jpeg::{
     find_scan_ranges, is_sof_marker, iter_segments, parse_dri, parse_sof_info,
     prepare_tiff_jpeg_tile, rewrite_sof_dimensions, ColorSpace, ColorTransform, DecodeOptions,
@@ -593,7 +591,6 @@ fn inspect_returns_typed_error_for_empty_input() {
 
 #[test]
 fn inspect_returns_typed_error_for_missing_sof() {
-    // SOI + EOI, nothing between
     let bytes = &[0xFF, 0xD8, 0xFF, 0xD9];
     let err = Decoder::inspect(bytes).unwrap_err();
     assert!(matches!(err, JpegError::MissingMarker { .. }));
@@ -620,7 +617,6 @@ fn inspect_returns_typed_error_for_future_sof_classes() {
 
 #[test]
 fn inspect_is_api_misuse_predicate_negative_for_all_parse_errors() {
-    // Parse errors are never API misuse.
     let err = Decoder::inspect(&[]).unwrap_err();
     assert!(!err.is_api_misuse());
 }
@@ -679,10 +675,7 @@ fn with_fill_before_post_scan_markers(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// One or more `0xFF` fill bytes may precede any marker (T.81 B.1.1.2). The
-/// inspection scan count used to read a post-scan segment's length from its
-/// first fill byte, so a fill byte there cut `scan_count` short while the
-/// full header parse counted every scan.
+/// T.81 B.1.1.2 permits any number of `0xFF` fill bytes before a marker.
 #[test]
 fn inspect_counts_every_scan_with_fill_bytes_before_post_scan_markers() {
     let bytes = with_fill_before_post_scan_markers(&progressive_8x8_jpeg());
@@ -695,14 +688,10 @@ fn inspect_counts_every_scan_with_fill_bytes_before_post_scan_markers() {
     assert_eq!(&inspected, Decoder::new(&bytes).expect("decoder").info());
 }
 
-/// Offsets of every SOS marker, found by walking the header segments and
-/// skipping each scan's entropy-coded data.
 fn sos_offsets(bytes: &[u8]) -> Vec<usize> {
     scan_bounds(bytes).into_iter().map(|(sos, _)| sos).collect()
 }
 
-/// `bytes` with `segment` inserted straight after the `scan`th scan's
-/// entropy-coded data.
 fn after_scan_data(bytes: &[u8], scan: usize, segment: &[u8]) -> Vec<u8> {
     let at = scan_bounds(bytes)[scan].1;
     let mut out = bytes.to_vec();
@@ -710,8 +699,6 @@ fn after_scan_data(bytes: &[u8], scan: usize, segment: &[u8]) -> Vec<u8> {
     out
 }
 
-/// For every scan, the offset of its SOS marker and where its entropy-coded
-/// data ends.
 fn scan_bounds(bytes: &[u8]) -> Vec<(usize, usize)> {
     let mut offsets = Vec::new();
     let mut at = 2;
@@ -737,7 +724,6 @@ fn scan_bounds(bytes: &[u8]) -> Vec<(usize, usize)> {
     offsets
 }
 
-/// `bytes` with `segment` inserted before the `scan`th SOS marker.
 fn before_scan(bytes: &[u8], scan: usize, segment: &[u8]) -> Vec<u8> {
     let at = sos_offsets(bytes)[scan];
     let mut out = bytes.to_vec();
@@ -751,11 +737,8 @@ fn dri(interval: u16) -> Vec<u8> {
     segment
 }
 
-/// `Decoder::inspect` and the full header parse (`JpegView::parse`, which
-/// `Decoder::new` runs) agree as far as inspect reads: they run the same code
-/// through the first scan header, so an error there is the same error, and
-/// where both succeed they report the same `Info`. Only the full parse reads
-/// on, so only it can fail after that. Returns the full parse's result.
+/// Inspection and full parsing share validation through the first scan header.
+/// A full parse can detect later errors even when inspection succeeds.
 fn inspect_and_parse(name: &str, bytes: &[u8]) -> Result<j2k_jpeg::Info, JpegError> {
     let inspected = Decoder::inspect(bytes);
     let parsed = JpegView::parse(bytes).map(|view| view.info().clone());
@@ -767,15 +750,11 @@ fn inspect_and_parse(name: &str, bytes: &[u8]) -> Result<j2k_jpeg::Info, JpegErr
     parsed
 }
 
-/// The error the full header parse finds after the first scan header,
-/// where inspection, which stops there, succeeds.
 fn error_after_the_first_scan_header(name: &str, bytes: &[u8]) -> JpegError {
     Decoder::inspect(bytes).unwrap_or_else(|error| panic!("{name}: inspect: {error}"));
     inspect_and_parse(name, bytes).expect_err(name)
 }
 
-/// The error both `Decoder::inspect` and the full header parse find up to
-/// and including the first scan header: the same error from both.
 fn error_up_to_the_first_scan_header(name: &str, bytes: &[u8]) -> JpegError {
     let inspected = Decoder::inspect(bytes).expect_err(name);
     let parsed = JpegView::parse(bytes).expect_err(name);
@@ -783,13 +762,11 @@ fn error_up_to_the_first_scan_header(name: &str, bytes: &[u8]) -> JpegError {
     inspected
 }
 
-/// The end of the first scan header: what `Decoder::inspect` needs.
 fn first_scan_header_end(bytes: &[u8]) -> usize {
     let sos = sos_offsets(bytes)[0];
     sos + 2 + usize::from(u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]))
 }
 
-/// Fixtures of every frame kind, intact.
 fn frame_kind_cases() -> Vec<(&'static str, Vec<u8>)> {
     let mut cases = vec![
         ("minimal baseline", minimal_baseline_jpeg()),
@@ -817,8 +794,7 @@ fn frame_kind_cases() -> Vec<(&'static str, Vec<u8>)> {
 
 /// `Decoder::inspect` reads the header walk of `Decoder::new` through the
 /// first scan header only, so they report the same `Info` and the same
-/// errors up to there. Inspect used to read on: it failed on a later scan,
-/// and on prefixes cut inside or after the first scan.
+/// errors up to there.
 #[test]
 fn inspect_and_the_full_header_parse_agree() {
     let progressive = progressive_8x8_jpeg();
@@ -860,9 +836,6 @@ fn inspect_and_the_full_header_parse_agree() {
         Err(JpegError::InvalidSequentialScanCount { count: 2, .. })
     ));
 
-    // A first progressive scan the decoder rejects, which inspect rejects
-    // alike: its parameters, its components, and its place in the scan
-    // script.
     let mut full_spectrum_dc = progressive.clone();
     full_spectrum_dc[first_scan + 12] = 63;
     assert!(matches!(
@@ -892,8 +865,6 @@ fn inspect_and_the_full_header_parse_agree() {
         "DC refinement first"
     );
 
-    // A later scan or a segment between scans the decoder rejects, which
-    // inspect doesn't read.
     let mut bad_later_scan = progressive.clone();
     let third = sos_offsets(&progressive)[2];
     bad_later_scan[third + 5] = 9;
@@ -904,7 +875,6 @@ fn inspect_and_the_full_header_parse_agree() {
         JpegError::InvalidMarker { marker: 0xc8, .. }
     ));
 
-    // Table segments the decoder rejects, which inspect validates alike.
     let bad_table = before_scan(&progressive, 0, &[0xff, 0xc4, 0x00, 0x05, 0x24, 0, 0]);
     assert!(matches!(
         error_up_to_the_first_scan_header("short DHT", &bad_table),
@@ -931,8 +901,7 @@ fn inspect_and_the_full_header_parse_agree() {
 /// `Decoder::inspect` needs only the bytes through the first scan header.
 /// Cut anywhere after it, a file reports the `Info` of the whole file, but
 /// for the scan count of a progressive or split frame: the SOS markers the
-/// prefix holds. Cut before it, inspect fails as the full parse does. It
-/// used to read every scan, and failed on most such prefixes.
+/// prefix holds. Cut before it, inspect fails as the full parse does.
 #[test]
 fn inspect_reads_any_prefix_holding_the_first_scan_header() {
     for (name, bytes) in frame_kind_cases() {
@@ -944,8 +913,6 @@ fn inspect_reads_any_prefix_holding_the_first_scan_header() {
             whole.sof_kind,
             SofKind::Progressive8 | SofKind::Progressive12
         ) || usize::from(bytes[first_sos + 4]) < whole.sampling.components().len();
-        // Every cut of a small file; a sample of a larger one, with every
-        // cut around its scan headers.
         let stride = bytes.len() / 1024 + 1;
         let near_a_scan_header = |cut: usize| {
             sos.iter()
@@ -957,7 +924,6 @@ fn inspect_reads_any_prefix_holding_the_first_scan_header() {
             let prefix = &bytes[..cut];
             let name = format!("{name} cut at {cut}");
             let inspected = Decoder::inspect(prefix);
-            // The full parse reads every scan: compare it at some cuts.
             if cut % (bytes.len() / 97 + 1) == 0 {
                 inspect_and_parse(&name, prefix).ok();
             }
@@ -993,7 +959,6 @@ fn inspect_reads_any_prefix_holding_the_first_scan_header() {
     }
 }
 
-/// Decode the whole image as `fmt` under the strict or lenient policy.
 fn decode_full(
     bytes: &[u8],
     strict: bool,
@@ -1004,16 +969,13 @@ fn decode_full(
         .decode_request(j2k_jpeg::DecodeRequest::full(fmt))
 }
 
-/// `bytes` with `segment` inserted before its final EOI.
 fn before_eoi(bytes: &[u8], segment: &[u8]) -> Vec<u8> {
     let body = bytes.strip_suffix(&[0xff, 0xd9]).expect("ends with EOI");
     [body, segment, &[0xff, 0xd9]].concat()
 }
 
-/// Which markers stand alone (T.81 B.1.1.3) and which may appear where is
-/// one table that every marker walk reads: the header walk, the walk between
-/// scans, the public segment iterator, and TIFF tile preparation. They used
-/// to disagree on a second SOI.
+/// T.81 B.1.1.3 defines standalone markers. A second SOI is invalid in every
+/// marker walk.
 #[test]
 fn every_marker_walk_classifies_markers_alike() {
     use j2k_jpeg::MarkerKind;
@@ -1022,7 +984,6 @@ fn every_marker_walk_classifies_markers_alike() {
     let prepare =
         |bytes: &[u8]| prepare_tiff_jpeg_tile(bytes, None, JpegTilePrepareOptions::default()).err();
 
-    // A second SOI is a duplicate wherever it appears.
     let is_duplicate_soi = |error: Option<JpegError>| {
         matches!(
             error,
@@ -1048,8 +1009,6 @@ fn every_marker_walk_classifies_markers_alike() {
         &soi_between
     ))));
 
-    // Markers with no place in the header, and those with none between
-    // scans either.
     for (name, segment, between) in [
         ("RST0", &[0xff, 0xd0][..], false),
         ("DNL", &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x08], false),
@@ -1072,7 +1031,6 @@ fn every_marker_walk_classifies_markers_alike() {
     }
 }
 
-/// An 8-bit sequential frame that codes its components in separate scans.
 fn split_sequential_jpeg() -> Vec<u8> {
     fixtures::scaled_matrix_cases()
         .into_iter()
@@ -1082,8 +1040,6 @@ fn split_sequential_jpeg() -> Vec<u8> {
         .to_vec()
 }
 
-/// A lossless frame of at most 8 bits that codes its components in
-/// separate scans.
 fn split_lossless_jpeg() -> Vec<u8> {
     fixtures::lossless_matrix_cases()
         .into_iter()
@@ -1093,17 +1049,9 @@ fn split_lossless_jpeg() -> Vec<u8> {
         .to_vec()
 }
 
-/// TEM, a standalone marker T.81 reserves for arithmetic coding, is skipped
-/// wherever the marker table places markers, as libjpeg-turbo skips it: in
-/// the header, between scans, and straight after the data of a scan another
-/// scan or EOI follows in a progressive or split frame. Inspect, decoding
-/// under either policy, the segment iterator, and TIFF tile preparation all
-/// read past it. The header walk used to reject it, and the walk between
-/// scans briefly did.
-///
-/// After the last MCU of a sequential or lossless frame, what may stand in
-/// place of EOI is judged by the scan-tail rules, which leave TEM there an
-/// error, as before.
+/// T.81 reserves TEM for arithmetic coding. Like libjpeg-turbo, skip it at
+/// marker boundaries, but reject it in place of the final EOI of one-scan
+/// sequential and split lossless frames.
 #[test]
 fn tem_is_skipped_wherever_a_marker_may_appear() {
     use j2k_jpeg::PixelFormat;
@@ -1174,9 +1122,8 @@ fn tem_is_skipped_wherever_a_marker_may_appear() {
             assert!(decoded.0 == expected.0, "{name} strict={strict}: pixels");
             assert_eq!(decoded.1, expected.1, "{name} strict={strict}: outcome");
         }
-        // The progressive fixture has a stray byte between two segments,
-        // which the segment iterator and tile preparation refuse; the
-        // others read every TEM.
+        // The progressive fixture has a stray byte between segments, so only
+        // check TEM handling when the original segment walk succeeds.
         if iter_segments(clean).all(|segment| segment.is_ok()) {
             let segments: Result<Vec<_>, _> = iter_segments(&bytes).collect();
             let segments = segments.unwrap_or_else(|error| panic!("{name} segments: {error}"));
@@ -1205,11 +1152,6 @@ fn tem_is_skipped_wherever_a_marker_may_appear() {
     }
 }
 
-/// What follows a TEM between the scans of a multi-scan frame is judged
-/// exactly as if the TEM were not there, under both policies, for lossless
-/// and DCT frames alike, except a restart marker after it in a DCT frame. A
-/// TEM straight after a lossless scan's data used to hide what came after
-/// it, so a DNL there decoded strictly without a warning.
 #[test]
 fn a_tem_between_scans_hides_nothing_after_it() {
     use j2k_jpeg::{PixelFormat, Warning};
@@ -1252,9 +1194,8 @@ fn a_tem_between_scans_hides_nothing_after_it() {
             ),
             ("TEM RST0", [rst0].concat(), [tem, rst0].concat()),
         ] {
-            // The terminal of a DCT scan is the marker its data ends at, the
-            // TEM here; a restart marker after it, like one after a table
-            // segment, belongs to no scan and is skipped, as at HEAD.
+            // A DCT scan ends at the TEM, so the restart marker after it
+            // belongs to no scan and is skipped.
             if name == "split sequential" && label == "TEM RST0" {
                 continue;
             }
@@ -1282,11 +1223,8 @@ fn a_tem_between_scans_hides_nothing_after_it() {
     }
 }
 
-/// DNL straight after a scan's data (T.81 B.2.5), or after `APPn` and COM
-/// segments there, is ignored with a recovery, after the scan of a one-scan
-/// frame as after any scan of a progressive or split frame; after a table
-/// segment between scans it is invalid. Progressive and split frames used
-/// to reject it wherever it appeared.
+/// DNL after scan data (T.81 B.2.5) can follow `APPn` or COM with recovery. A
+/// table definition between scans ends that window.
 #[test]
 fn dnl_after_any_scan_is_judged_as_after_a_one_scan_frame() {
     use j2k_jpeg::{PixelFormat, Warning};
@@ -1380,7 +1318,6 @@ fn dnl_after_any_scan_is_judged_as_after_a_one_scan_frame() {
     }
 }
 
-/// One DQT or DHT marker segment holding `payload`.
 fn table_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
     let mut segment = vec![0xff, marker];
     let length = u16::try_from(payload.len() + 2).expect("segment length");
@@ -1389,7 +1326,6 @@ fn table_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
     segment
 }
 
-/// DQT and DHT payloads, valid and malformed, for every check made on them.
 fn table_payload_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
     let dqt8 = |id: u8, value: u8| {
         let mut definition = vec![id];
@@ -1496,13 +1432,9 @@ fn decoder_and_tile_preparation_parse_tables_alike() {
     }
 }
 
-/// The public segment helpers and the decoder's header walk read DRI, SOI
-/// and the SOF marker class with the same code, and both give the expected
-/// answer.
 #[test]
 fn public_segment_helpers_agree_with_the_decoder_header_walk() {
-    // DRI: exactly two bytes, zero meaning no restart markers. `Err` holds
-    // the length the error reports.
+    // `Err` holds the length the error reports.
     type DriCase = (&'static [u8], Result<Option<u16>, u16>);
     let dri_cases: [DriCase; 6] = [
         (&[], Err(2)),
@@ -1546,7 +1478,6 @@ fn public_segment_helpers_agree_with_the_decoder_header_walk() {
         }
     }
 
-    // SOI: the stream must open with FF D8.
     let unexpected = |found| JpegError::UnexpectedMarker {
         offset: 0,
         expected: j2k_jpeg::MarkerKind::Soi,
@@ -1570,7 +1501,6 @@ fn public_segment_helpers_agree_with_the_decoder_header_walk() {
         assert_eq!(JpegView::parse(bytes).err(), expected, "{bytes:?} parse");
     }
 
-    // SOF class: a two-component frame is rejected by the SOF parser alone.
     for marker in 0xc0..=0xcf {
         let mut bytes = minimal_baseline_jpeg();
         let sof = bytes
@@ -1599,11 +1529,8 @@ fn public_segment_helpers_agree_with_the_decoder_header_walk() {
     }
 }
 
-/// `Info::mcu_geometry` is the grid `restart_interval` counts in, so a
-/// planner can combine them: a single-scan stream holds
-/// `(count - 1) / restart_interval` restart markers. A lossless (SOF3) MCU
-/// is `max_h x max_v` samples, one sample per data unit, where the grid used
-/// to be reported in 8x8 blocks as for DCT frames.
+/// A lossless MCU spans `max_h × max_v` samples, one sample per data unit. Restart
+/// intervals count MCUs.
 #[test]
 fn mcu_geometry_is_the_grid_restart_intervals_count() {
     let cases = [
@@ -1918,8 +1845,6 @@ fn malformed_dri_reports_the_marker_offset_before_and_between_scans() {
 #[test]
 fn inspect_and_decode_report_the_first_restart_interval() {
     let progressive = progressive_8x8_jpeg();
-    // The restart interval in force for the first scan, whatever later
-    // scans use; each scan keeps its own for decoding.
     let changed = before_scan(&before_scan(&progressive, 1, &dri(0)), 0, &dri(4));
     let info = inspect_and_parse("DRI 4 then 0", &changed).expect("DRI 4 then 0");
     assert_eq!(info.restart_interval, Some(4));
@@ -1933,9 +1858,6 @@ fn inspect_and_decode_report_the_first_restart_interval() {
 #[test]
 fn inspect_stops_validating_after_the_first_scan_header() {
     let progressive = progressive_8x8_jpeg();
-    // A sequential frame whose first scan codes every component has one
-    // scan, so inspect reads no further. The full parse counts a second
-    // full scan, and the decoder rejects the file.
     let mut two_scans = minimal_baseline_jpeg();
     let eoi = two_scans.len() - 2;
     let sos = sos_offsets(&two_scans)[0];
@@ -1957,8 +1879,6 @@ fn inspect_stops_validating_after_the_first_scan_header() {
         Err(JpegError::InvalidSequentialScanCount { count: 2, .. })
     ));
 
-    // A later scan or a segment between scans the decoder rejects, which
-    // inspect doesn't read.
     let mut bad_later_scan = progressive.clone();
     let third = sos_offsets(&progressive)[2];
     bad_later_scan[third + 5] = 9;

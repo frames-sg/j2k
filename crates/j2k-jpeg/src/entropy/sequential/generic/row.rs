@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! MCU-row entropy decode and component-plane deposit.
-
 use super::super::deposit::{
     assert_stripe_deposit_capacity, deposit_block, deposit_block_1x1, deposit_block_2x2,
     deposit_block_4x4, FastRowState, FastTile420Components,
@@ -34,9 +32,7 @@ pub(super) struct McuRowContext<'a> {
     pub(super) full_output_rect: bool,
     pub(super) columns: McuColumns,
     pub(super) wide_huffman: bool,
-    /// The dedicated kernel of a reduced-size decode, when the scan has one.
     pub(super) scaled_kernel: Option<ScaledRowKernel>,
-    /// The kernel of a luma-only decode, when the scan has one.
     pub(super) luma_kernel: Option<LumaRowKernel>,
 }
 
@@ -78,9 +74,6 @@ pub(super) fn decode_mcu_row<const N: usize>(
     }
 }
 
-/// A full-size row decoded an MCU at a time, when the scan has a shape
-/// [`decode_mcu_row_by_mcu`] decodes and is dense enough for it; `None` when
-/// the kernels below should decode it.
 #[inline(never)]
 fn decode_mcu_row_full_size_dense<const N: usize>(
     context: &McuRowContext<'_>,
@@ -148,9 +141,8 @@ fn decode_mcu_row_specialized<const N: usize, const FULL_SIZE: bool>(
     mcu_y: u32,
     stripe: &mut StripeBuffer,
 ) -> Result<(), JpegError> {
-    // Decode against locals so the bit accumulator and DC predictors live in
-    // registers for the whole row instead of round-tripping through `state`
-    // on every symbol. They are written back even when the row fails.
+    // Locals keep the bit accumulator and DC predictors in registers for the
+    // whole row. Write them back even when the row fails.
     let mut prev_dc = [0i32; 4];
     let Some(local_dc) = prev_dc.get_mut(..state.prev_dc.len()) else {
         return decode_mcu_row_local::<N, false>(context, state, mcu_y, stripe);

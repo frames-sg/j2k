@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Where a decoded code-block's samples land in its sub-band's storage.
-
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -27,7 +25,6 @@ pub(crate) struct BlockPlacement {
 }
 
 impl BlockPlacement {
-    /// Place `code_block` in a sub-band that stores `stored`.
     pub(crate) fn new(code_block: Rect, stored: Rect) -> Self {
         let x0 = code_block.x.start().max(stored.x.start());
         let y0 = code_block.y.start().max(stored.y.start());
@@ -46,7 +43,6 @@ impl BlockPlacement {
         }
     }
 
-    /// A whole `width` x `height` code-block stored at `target`.
     pub(crate) fn whole(target_x: u32, target_y: u32, width: u32, height: u32) -> Self {
         Self {
             source_x: 0,
@@ -58,7 +54,6 @@ impl BlockPlacement {
         }
     }
 
-    /// Whether the whole `width` x `height` code-block is stored.
     pub(crate) fn is_whole(self, width: u32, height: u32) -> bool {
         self.source_x == 0 && self.source_y == 0 && self.width == width && self.height == height
     }
@@ -81,8 +76,6 @@ impl BlockPlacement {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Check that the kept samples fit a `block_width` x `block_height`
-    /// code-block and a `stored_width` x `stored_height` store.
     #[cfg_attr(
         not(any(test, feature = "parallel")),
         expect(dead_code, reason = "only the parallel writers validate placements")
@@ -108,8 +101,6 @@ impl BlockPlacement {
         }
     }
 
-    /// Copy the kept rows of `rows` into `store`, whose rows are `stride`
-    /// samples apart. Each item of `rows` is one row of the code-block.
     pub(crate) fn store_rows<'r, S: 'r, T>(
         self,
         rows: impl Iterator<Item = &'r [S]>,
@@ -124,14 +115,11 @@ impl BlockPlacement {
         Ok(())
     }
 
-    /// The rows of the code-block that are stored.
     pub(crate) fn kept_rows(self) -> Range<usize> {
         let first = self.source_y as usize;
         first..first + self.height as usize
     }
 
-    /// Copy row `index` of the code-block, one of [`Self::kept_rows`], to its
-    /// place in `store`.
     pub(crate) fn store_row<S, T>(
         self,
         (index, row): (usize, &[S]),
@@ -157,7 +145,6 @@ impl BlockPlacement {
         Ok(())
     }
 
-    /// Copy the kept samples of a row-major `block_width`-wide code-block.
     pub(crate) fn copy_from_block<T: Copy>(
         self,
         block: &[T],
@@ -177,8 +164,6 @@ impl BlockPlacement {
     }
 }
 
-/// Zero columns `columns` of the first `rows` rows of a `stride`-wide
-/// row-major store.
 pub(crate) fn zero_columns(
     store: &mut [f32],
     stride: usize,

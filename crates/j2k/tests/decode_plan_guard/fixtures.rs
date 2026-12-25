@@ -8,20 +8,15 @@ use j2k_core::PixelFormat;
 use j2k_native::{encode, EncodeOptions, EncodeProgressionOrder};
 use j2k_test_support::wrap_jp2_rgba_codestream;
 
-/// Which requests the guard runs on a fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extent {
-    /// Every request at every budget.
     Every,
-    /// An image large enough to change the route policy's choice: the full
-    /// image and half resolution at every budget (and 1 MiB), a region and
-    /// the native components.
+    /// Large enough to change the route policy's choice.
     Large,
 }
 
 pub(super) struct Fixture {
-    /// Stable label: components and precision, size, wavelet and levels,
-    /// and what else sets it apart.
+    /// Stable label that forms part of each case ID.
     pub(super) name: &'static str,
     pub(super) bytes: Vec<u8>,
     pub(super) width: u32,
@@ -102,7 +97,6 @@ fn moved(mut codestream: Vec<u8>, by: u32) -> Vec<u8> {
     codestream
 }
 
-/// The code-block style byte of the codestream's COD marker segment.
 fn code_block_style(codestream: &[u8]) -> u8 {
     let cod = codestream
         .windows(2)
@@ -141,8 +135,6 @@ fn small(
 const GRAY: [PixelFormat; 2] = [PixelFormat::Gray8, PixelFormat::Gray16];
 const RGB: [PixelFormat; 2] = [PixelFormat::Rgb8, PixelFormat::Rgb16];
 
-/// Untiled images: precisions, both wavelets, both block coders, zero
-/// levels, alpha in a JP2 box and more than four components.
 fn untiled() -> Vec<Fixture> {
     let s = (97, 71);
     let ht = |levels_: u8, reversible| EncodeOptions {
@@ -216,8 +208,6 @@ fn untiled() -> Vec<Fixture> {
     ]
 }
 
-/// Tiled images: partial edge tiles, one-sample edge tiles, image and tile
-/// offsets.
 fn tiled() -> Vec<Fixture> {
     let s = (97, 71);
     let tiles = |levels_: u8, reversible, tile| EncodeOptions {
@@ -348,7 +338,6 @@ fn large() -> Vec<Fixture> {
     ]
 }
 
-/// Every fixture, in the order of the table.
 pub(super) fn fixtures() -> Vec<Fixture> {
     let mut all = untiled();
     all.extend(tiled());

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reusable RGB8 batch outputs for batches the fast-packet batch kernels
-//! cannot share: mixed sampling families, restart-coded 4:2:2/4:4:4 full
-//! tiles, and every JPEG class without a fast packet. Each tile is
-//! hybrid-decoded on the session runtime, then copied on the GPU into its
-//! caller-owned output slot.
+//! Handles batches the fast-packet kernels cannot share, such as mixed
+//! sampling families, restart-coded 4:2:2 and 4:4:4 full tiles, and JPEGs
+//! without a fast packet.
 
 use j2k_core::PixelFormat;
 
@@ -16,7 +14,6 @@ use super::{decode_hybrid_to_surface, op_geometry};
 use crate::batch::QueuedRequest;
 use crate::batch_allocation::BatchMetadataBudget;
 
-/// Hybrid-decode every request into `output` tiles, in request order.
 pub(crate) fn decode_hybrid_rgb8_batch_into_output(
     runtime: &MetalRuntime,
     requests: &[QueuedRequest],
@@ -27,8 +24,6 @@ pub(crate) fn decode_hybrid_rgb8_batch_into_output(
         .checked_mul(dimensions.1 as usize)
         .and_then(|pixels| pixels.checked_mul(PixelFormat::Rgb8.bytes_per_pixel()))
         .ok_or_else(|| super::plan::invariant("batch tile size overflowed"))?;
-    // Reject an output with fewer slots than tiles before decoding anything,
-    // with the error the fast-packet batch kernels report for it.
     if output.tile_capacity() < requests.len() {
         return Err(j2k_core::BufferError::OutputTooSmall {
             required: output
@@ -54,8 +49,6 @@ pub(crate) fn decode_hybrid_rgb8_batch_into_output(
     in_request_order(copied, requests.len())
 }
 
-/// Hybrid-decode every request into RGBA8 `output` textures, in request
-/// order.
 pub(crate) fn decode_hybrid_rgb8_batch_into_textures(
     runtime: &MetalRuntime,
     requests: &[QueuedRequest],

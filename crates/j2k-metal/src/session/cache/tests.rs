@@ -62,8 +62,6 @@ fn value(id: usize, host_bytes: usize, device_bytes: usize) -> TestValue {
     }
 }
 
-/// A value owning `contents` and counting them in its host weight, as a
-/// plan owns the codestream copy its payload ranges point into.
 fn value_owning(id: usize, contents: &Arc<[u8]>) -> TestValue {
     TestValue {
         contents: Some(contents.clone()),
@@ -71,7 +69,6 @@ fn value_owning(id: usize, contents: &Arc<[u8]>) -> TestValue {
     }
 }
 
-/// Counts the bytes a digest reads.
 #[derive(Default)]
 struct CountingDigest {
     bytes: usize,
@@ -93,7 +90,6 @@ fn digest_bytes_read(key: PreparedPlanCacheKey<'_>) -> usize {
     digest.bytes
 }
 
-/// A codestream-sized input whose bytes all differ from their neighbours.
 fn large_input(len: usize) -> Vec<u8> {
     (0..len)
         .map(|index| u8::try_from(index % 251).expect("byte"))
@@ -637,7 +633,6 @@ fn key_shares_its_value_copy_of_the_contents_and_counts_it_once() {
     );
     assert_eq!(cache.get(key).map(id), Some(51));
 
-    // A value whose copy has the same length but other bytes is not shared.
     let mut other = source.clone();
     other[10] ^= 1;
     let other_owned = Arc::<[u8]>::from(other.as_slice());
@@ -717,8 +712,6 @@ fn entries_sharing_a_digest_and_input_length_are_capped() {
         assert_eq!(cache.get(key(input)).map(id), Some(index));
     }
 
-    // A cached key can still be replaced, and a colliding input of another
-    // length is still admitted.
     assert_eq!(
         cache
             .insert(key(&admitted[0]), value(100, 0, 0))

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate accounting for allocations created while decoded tile storage is live.
-
 use super::TileRecords;
 use crate::error::{Result, ValidationError};
 use crate::{try_reserve_decode_elements, try_resize_decode_elements, DEFAULT_MAX_DECODE_BYTES};
@@ -17,10 +15,8 @@ pub(crate) struct DecodeAllocationBudget {
 
 impl DecodeAllocationBudget {
     pub(crate) fn for_storage(records: &TileRecords<'_>) -> Result<Self> {
-        // The structural plan carries parsed metadata, channels, coefficient
-        // and graph capacities, ROI arrays, and IDWT workspace. Segment
-        // ownership is intentionally separate so retained capacity and packet
-        // growth can be charged exactly once here.
+        // `structural_workspace_bytes` excludes segment capacity so that it
+        // and packet growth are charged exactly once, here.
         let segment_bytes = records
             .segment_shares
             .capacity()

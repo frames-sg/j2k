@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG marker-level parser. Walks the byte stream until the end of the
-//! headers (the SOS marker) and populates [`crate::info::Info`] plus the
-//! parsed DQT / DHT / DRI / APP14 / SOS state.
+//! Decoding progressive and split frames requires following markers beyond the
+//! first SOS to collect later scans.
 
 pub(crate) mod adobe_app14;
 pub(crate) mod allocation;

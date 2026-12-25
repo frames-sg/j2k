@@ -1,8 +1,6 @@
 # j2k-c module layout
 
-`j2k-c` is a thin adapter over the `j2k` crate, plus `j2k-metal` behind the
-optional `metal` feature, in the same workspace. It doesn't fork or
-reimplement any codec code.
+`j2k-c` exposes the workspace codecs through a C ABI and a C++ wrapper.
 
 | Path | Responsibility |
 | --- | --- |
@@ -12,6 +10,8 @@ reimplement any codec code.
 | `src/operations.rs` | Exact region planning and decoding, sRGB output, operation limits and cancellation |
 | `src/rows.rs` | Row streaming through the caller's callback |
 | `src/encode.rs` | Lossless and lossy encoding, JP2/JPH wrapping |
+| `src/jpegls.rs` | JPEG-LS inspection, decoding and encoding through `j2k-jpegls` |
+| `src/rle.rs` | DICOM RLE frames through `j2k-tilecodec` |
 | `src/error.rs` | Mapping codec and batch errors to status codes, bounded messages |
 | `include/j2k.h` | The C API, mirroring the structs in `src/abi.rs`; compiled by a separate consumer test |
 | `include/j2k.hpp` | Header-only C++ ownership and exceptions |
@@ -20,17 +20,17 @@ reimplement any codec code.
 | `scripts/package.py` | Builds the shared library and the relocatable package, optionally as an archive with a `.sha256` file, and collects dependency license notices |
 | `scripts/test_package.py` | Checks an archive's checksum, unpacks it into a new directory, and builds and runs the consumer tests and examples against it |
 
-`j2k` does the parsing, support checks, geometry, preparation, entropy
-decoding, inverse transforms, color interpretation and encoding. The adapter
-keeps the input and workspaces in `EncodedImage`, `CpuBatchDecoder` and
-`PreparedBatch`, and uses `J2kDecoder` for row streaming and sRGB regions.
-With the `metal` feature it also holds a `j2k-metal` session and routes the
-explicit Metal full-image calls through it; the default packages stay
-CPU-only. It copies finished samples into the caller's buffer, and returns
-encoded output in a buffer the caller frees with `j2k_buffer_free`. A decoder opened with
-`workers` from 1 to 64 owns a Rayon pool of that size; otherwise work runs on
-the codec's shared pool. The adapter adds no codec algorithms and no color or
-sample transforms of its own.
+`j2k` owns parsing, support checks, geometry, preparation, entropy decoding,
+inverse transforms, color interpretation and encoding. The adapter keeps
+input and workspaces in `EncodedImage`, `CpuBatchDecoder` and `PreparedBatch`.
+It uses `J2kDecoder` for row streaming and sRGB regions.
+
+The `metal` feature enables a persistent `j2k-metal` session for explicit
+full-image decodes. Default packages are CPU-only. Metal copies the result
+into caller storage. Free encoded output with `j2k_buffer_free`.
+
+An explicit worker count gives the decoder its own Rayon pool.
+See the [API reference](api.md) for limits and defaults.
 
 All raw-pointer code stays in `src/ffi.rs`, and every unsafe block says what
 it assumes about storage and ownership. The ABI uses opaque handles,
@@ -43,8 +43,6 @@ layout change needs layout tests and a C and C++ consumer build. Don't add an
 ABI symbol without documenting its ownership and errors in `docs/api.md` and
 adding a test that calls it the way a C caller would.
 
-Codec behavior belongs in `j2k` and `j2k-native`. This crate owns the C and
-C++ bindings, packaging, and the support statement in `docs/supported.md`. It
-has `publish = false`: it ships only as native packages built by
-`scripts/package.py`, which never uploads anything. The release workflow
-attaches those packages to each GitHub release.
+Ship `j2k-c` as a native package only. `scripts/package.py` never uploads
+its output. Keep [supported configurations](supported.md) in sync with the
+bindings.

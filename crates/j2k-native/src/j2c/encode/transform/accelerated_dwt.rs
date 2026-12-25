@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Accelerator DWT dispatch, validation, and ownership-safe representation conversion.
-
 use super::super::single_tile::{OwnedDwtComponent, PackedF32DwtComponent};
 use super::super::{
     allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed},

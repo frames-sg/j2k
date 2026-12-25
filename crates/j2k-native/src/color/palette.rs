@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible, aggregate-budgeted palette resolution.
-
 use alloc::vec::Vec;
 
 use crate::error::{Result, ValidationError};

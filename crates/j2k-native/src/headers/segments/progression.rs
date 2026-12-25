@@ -10,15 +10,10 @@ use crate::headers::view::View;
 /// loops from the outside in: layer, resolution level, component, position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProgressionOrder {
-    /// 0: layer, resolution level, component, position.
     Lrcp = 0,
-    /// 1: resolution level, layer, component, position.
     Rlcp = 1,
-    /// 2: resolution level, position, component, layer.
     Rpcl = 2,
-    /// 3: position, component, resolution level, layer.
     Pcrl = 3,
-    /// 4: component, position, resolution level, layer.
     Cprl = 4,
 }
 
@@ -79,13 +74,11 @@ impl<'a> Poc<'a> {
 pub(crate) struct ProgressionChange {
     /// `RSpoc`: the first resolution level.
     pub(crate) resolution_start: u8,
-    /// `REpoc`: the end of the resolution levels, above the start. It can be
-    /// above the number of levels.
+    /// `REpoc`. It can be above the number of levels.
     pub(crate) resolution_end: u8,
     /// `CSpoc`: the first component, which exists.
     pub(crate) component_start: u16,
-    /// `CEpoc`: the end of the components, above the start. It can be above
-    /// the number of components.
+    /// Above the start. May exceed the number of components.
     pub(crate) component_end: u16,
     /// `LYEpoc`: the end of the layers, 1 to 255.
     pub(crate) layer_end: u8,
@@ -114,13 +107,11 @@ impl ProgressionChange {
     }
 }
 
-/// The progressions of a [`Poc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProgressionChanges<'a> {
     records: Records<'a>,
 }
 
-/// The records by the size of their component indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Records<'a> {
     Short(&'a [[u8; 7]]),
@@ -143,7 +134,6 @@ impl<'a> ProgressionChanges<'a> {
     }
 }
 
-/// `bytes` as records of `N` bytes, if nothing is left over.
 fn whole_records<const N: usize>(bytes: &[u8]) -> Option<&[[u8; N]]> {
     let (records, left_over) = bytes.as_chunks();
     left_over.is_empty().then_some(records)
@@ -167,7 +157,6 @@ impl View for ProgressionChanges<'_> {
     }
 }
 
-/// Reads a progression order.
 pub(super) fn progression_order(reader: &mut Reader<'_>) -> Option<ProgressionOrder> {
     reader.u8().and_then(ProgressionOrder::from_byte)
 }

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared harness helpers. Keeping the handle guard and diagnostic checks in
-//! one place makes both targets exercise the same C ABI contract.
-
 use std::ffi::CStr;
 use std::ptr;
 

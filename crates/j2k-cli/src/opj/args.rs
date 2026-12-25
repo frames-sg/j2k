@@ -9,32 +9,24 @@
 
 use std::path::{Path, PathBuf};
 
-/// What one `opj_decompress` command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// Print the option summary.
     Help,
-    /// Decode one input file to one output file.
     Decode(DecodeArgs),
 }
 
-/// A single-image decode request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DecodeArgs {
     pub(crate) input: PathBuf,
     pub(crate) output: PathBuf,
     pub(crate) format: OutputFormat,
-    /// Highest resolution levels to discard (`-r`).
     pub(crate) reduce: u8,
-    /// Decode area on the reference grid (`-d`); `None` decodes the image.
     pub(crate) area: Option<DecodeArea>,
-    /// Decode threads (`-threads`); `None` follows `OPJ_NUM_THREADS`.
     pub(crate) threads: Option<Threads>,
     pub(crate) quiet: bool,
     pub(crate) force_rgb: bool,
 }
 
-/// Output file format, chosen by the `-o` extension as `opj_decompress` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputFormat {
     Bmp,
@@ -56,14 +48,12 @@ pub(crate) struct DecodeArea {
     pub(crate) y1: u32,
 }
 
-/// `-threads N|ALL_CPUS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Threads {
     Count(u32),
     AllCpus,
 }
 
-/// Parse `opj_decompress` options (without the program name).
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut parsed = Parsed::default();
     let mut args = args.into_iter();
@@ -122,7 +112,6 @@ impl Parsed {
     }
 }
 
-/// One-letter options, with the value attached (`-r2`) or following (`-r 2`).
 fn parse_short(
     arg: &str,
     args: &mut impl Iterator<Item = String>,
@@ -219,7 +208,6 @@ fn parse_area(value: &str) -> Result<DecodeArea, String> {
     }
 }
 
-/// The output format `opj_decompress` picks from the name's extension.
 fn output_format(path: &Path) -> Result<OutputFormat, String> {
     let extension = path
         .extension()

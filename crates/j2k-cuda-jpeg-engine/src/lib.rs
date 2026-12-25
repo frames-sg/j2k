@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA JPEG codec-engine boundary.
-//!
-//! The borrowed engine owns JPEG plans, validation, PTX packaging, and launch
-//! orchestration while preserving the low-level
-//! [`CudaContext`] as the public context identity.
+//! CUDA kernels for JPEG. The engine validates plans, packages PTX, and
+//! launches kernels on the caller's [`CudaContext`].
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(missing_docs)]

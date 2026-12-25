@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared codec-trait adapters and tile-batch entry points.
-
 use super::{J2kCodec, J2kDecoder, J2kRowDecodeOptions, J2kView};
 use crate::{context::J2kContext, decode::J2kDecodeWarning, scratch::J2kScratchPool, J2kError};
 use j2k_core::{

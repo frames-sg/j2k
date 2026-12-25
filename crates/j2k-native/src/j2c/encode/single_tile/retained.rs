@@ -51,7 +51,6 @@ pub struct IrreversibleScaleEncoder<'a> {
 struct RetainedTransform {
     decompositions: Vec<OwnedDwtComponent>,
     bytes: usize,
-    /// Plan owner bytes the transform stage was budgeted with.
     plan_bytes: usize,
     /// Reported in the first candidate's profile row only.
     timings: TransformStageTimings,
@@ -139,7 +138,6 @@ impl<'a> IrreversibleScaleEncoder<'a> {
             .map_or(usize::MAX, |options| options.saturating_add(transform))
     }
 
-    /// Validate and plan the whole-image tile; `None` for tiled requests.
     fn plan(
         &self,
         session: &NativeEncodeSession<'_>,
@@ -175,8 +173,8 @@ impl<'a> IrreversibleScaleEncoder<'a> {
         .map(Some)
     }
 
-    /// The ordinary encode's transform stage. The CPU-only accelerator declines
-    /// the whole-tile HT hook, so this staged route is the one it takes.
+    /// Matches the ordinary encode's route because the CPU-only accelerator
+    /// declines the whole-tile HT hook.
     fn transform_tile(&self) -> NativeEncodePipelineResult<Option<RetainedTransform>> {
         let session =
             NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), self.cap)?;
@@ -210,7 +208,6 @@ impl<'a> IrreversibleScaleEncoder<'a> {
         }))
     }
 
-    /// Quantize, code, packetize and write one candidate from `transform`.
     fn encode_transformed(
         &self,
         transform: &mut RetainedTransform,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible allocation helpers that reconcile allocator-reported capacity.
-
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;

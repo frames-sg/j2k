@@ -202,15 +202,9 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_classic_cpu_results_accounted
     Ok(encoded)
 }
 
-/// Waves with fewer blocks than this per worker give each block its own Rayon
-/// task and fresh scratch, as before the queue. At about one block per worker
-/// the queue made some encodes slower (on the Ryzen, lossless 181x181 Gray8
-/// and 128x128 RGB8: 16 and 12 blocks); from two blocks per worker on, it was
-/// faster on both test hosts.
 #[cfg(feature = "parallel")]
 const MIN_QUEUED_BLOCKS_PER_WORKER: usize = 2;
 
-/// One Rayon task per block of a small wave, each with fresh scratch.
 #[cfg(feature = "parallel")]
 fn encode_classic_parallel_per_block(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
@@ -233,7 +227,7 @@ fn encode_classic_parallel_per_block(
 /// Every worker pulls batches of blocks off one queue until the wave is
 /// done, coding them in its own workspace. Batches shrink as the queue
 /// empties, so the last blocks spread over every worker instead of waiting
-/// behind one long batch on a slower core. Results land in their own slots.
+/// behind one long batch. Results land in their own slots.
 #[cfg(feature = "parallel")]
 fn encode_classic_parallel_with_workspaces(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
@@ -305,8 +299,7 @@ fn encode_ht_parallel_with_workspaces(
     slots: &mut [Tier1CpuSlot],
     workspaces: &mut [ht_block_encode::HtEncodeWorkspace],
 ) {
-    // Workers pull small batches so slower cores and denser bands do not
-    // hold the others up; one fixed chunk per worker scaled 1.9x on 10 cores.
+    // Small batches prevent denser bands from holding the other workers up.
     let batch = (jobs.len() / (4 * workspaces.len())).clamp(1, 8);
     let batches = std::sync::Mutex::new(slots.chunks_mut(batch).zip(jobs.chunks(batch)));
     workspaces
@@ -549,7 +542,6 @@ mod tests {
         }; 5];
         let worker =
             bitplane_encode::classic_worker_allocation(4, 4, 1).expect("worker allocation");
-        // Rows: workers, blocks whose output and running scratch fit, expected wave.
         for (workers, fitting, expected) in [
             (1, 1, 1),
             (1, 3, 2),

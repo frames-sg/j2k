@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hybrid Metal decode eligibility: explicit Metal accepts exactly what CPU
-//! decode accepts, resolving to the fast-packet kernels where they apply and
-//! to hybrid decode everywhere else.
-
 use j2k_core::BackendRequest;
 use j2k_jpeg::{
     metal_hybrid_eligibility, Decoder, JpegCapabilityReport, JpegCapabilityRequest, JpegDecodeOp,
@@ -99,7 +95,6 @@ fn jpeg_classes_outside_the_fast_path_resolve_to_hybrid_metal_decode() {
                 JpegResolvedDecodePath::MetalHybrid,
                 "{name} {op:?}"
             );
-            // Auto stays on the CPU until measured workload evidence promotes it.
             assert_eq!(
                 report.resolve_path(BackendRequest::Auto),
                 JpegResolvedDecodePath::CpuHost,
@@ -187,8 +182,6 @@ fn hybrid_metal_eligibility_matches_cpu_eligibility_across_the_matrices() {
     }
 }
 
-/// `jpeg` damaged one way at a time: each restart marker (up to twelve)
-/// renumbered, and the scan cut at each eighth and closed with EOI.
 fn damaged_variants(jpeg: &[u8]) -> Vec<Vec<u8>> {
     let sos = jpeg
         .windows(2)
@@ -217,13 +210,6 @@ fn damaged_variants(jpeg: &[u8]) -> Vec<Vec<u8>> {
     variants
 }
 
-/// The device coefficient decode of a request reads exactly the MCUs CPU
-/// decode of the same request reads, so a damaged stream fails one exactly
-/// when it fails the other: regions above or below the damage decode, and
-/// regions that read it fail, on every route (fast RGB rows, generic RGB
-/// and component rows, scaled).
-/// Restart-coded and plain images of each fast-packet layout, and restart-coded
-/// grayscale.
 fn request_parity_seeds() -> Vec<(&'static str, Vec<u8>)> {
     use j2k_jpeg::{
         encode_jpeg_baseline, JpegBackend, JpegEncodeOptions, JpegSamples, JpegSubsampling,
@@ -268,7 +254,6 @@ fn request_parity_seeds() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// The middle half, the top and bottom thirds, and the bottom-right pixel.
 const fn parity_regions((w, h): (u32, u32)) -> [Rect; 4] {
     [
         Rect {
@@ -298,11 +283,7 @@ const fn parity_regions((w, h): (u32, u32)) -> [Rect; 4] {
     ]
 }
 
-/// The device coefficient decode of a request reads exactly the MCUs CPU
-/// decode of the same request reads, so a damaged stream fails one exactly
-/// when it fails the other: regions above or below the damage decode, and
-/// regions that read it fail, on every route (fast RGB rows, generic RGB
-/// and component rows, scaled).
+/// Damage outside a requested region's read set must not make it fail.
 #[test]
 fn device_request_decode_accepts_exactly_what_cpu_decode_accepts() {
     use j2k_jpeg::adapter::{decode_device_dct_request_into, device_dct_layout};

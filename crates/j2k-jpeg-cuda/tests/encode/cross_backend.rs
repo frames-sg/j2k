@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The CUDA baseline encoder produces the CPU encoder's bytes, and both
-//! produce the cross-backend golden of `j2k_test_support`.
-
 use j2k_core::PixelFormat;
 use j2k_jpeg::{
     encode_jpeg_baseline, JpegBackend, JpegEncodeOptions, JpegSamples, JpegSubsampling,
@@ -19,8 +16,6 @@ use j2k_test_support::{
     replicate_edges, JpegEncodeMatrixCase, JpegEncodeMatrixSampling,
 };
 
-/// The CUDA frame of `case`'s input `data`, coded as a frame of `output`
-/// size.
 fn cuda_frame(
     case: JpegEncodeMatrixCase,
     data: &[u8],
@@ -66,8 +61,6 @@ fn cuda_encoder_matches_the_cpu_encoder_and_the_cross_backend_golden() {
     });
 }
 
-/// The transcode tests' synthetic inputs, which the CPU once encoded
-/// differently on aarch64 and x86-64, encode to the CPU's bytes.
 #[test]
 fn cuda_encodes_the_transcode_fixtures_as_the_cpu_does() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {
@@ -136,8 +129,6 @@ fn cuda_batch_over_the_host_cap_encodes_in_chunks_as_the_cpu_does() {
     }
 }
 
-/// A frame beyond its input codes the input's last column and row, as the
-/// CPU encoder codes the samples beyond its image.
 #[test]
 fn cuda_padded_frames_match_the_cpu_encoding_of_the_edge_replicated_image() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {

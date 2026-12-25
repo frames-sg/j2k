@@ -274,7 +274,6 @@ fn render_reference(decoder: &Decoder<'_>, request: DecodeRequest) -> Vec<u8> {
     out
 }
 
-/// Returns whether CPU decode accepted the request and was compared.
 fn assert_reference_matches_cpu(name: &str, jpeg: &[u8], request: DecodeRequest) -> bool {
     let decoder = Decoder::new(jpeg).expect("decoder");
     // The device contract covers exactly the requests CPU decode accepts.
@@ -441,10 +440,8 @@ fn device_reference_matches_cpu_on_four_component_and_rgb_fixtures() {
     assert!(compared > 32 * 8, "compared {compared}");
 }
 
-/// A reserved Adobe transform reaches device adapters only through a lenient
-/// decoder, which reads it as libjpeg-turbo does (YCbCr for three components,
-/// YCCK for four). The device contract renders the color space that decoder
-/// reports, so device output equals lenient CPU output.
+/// Lenient decode reads a reserved Adobe transform as libjpeg-turbo does,
+/// YCbCr for three components and YCCK for four.
 #[test]
 fn device_reference_matches_lenient_cpu_on_reserved_adobe_transforms() {
     let lenient = crate::DecodeOptions::default().with_strict(false);
@@ -477,8 +474,7 @@ fn device_reference_matches_lenient_cpu_on_reserved_adobe_transforms() {
     assert!(compared > 3000, "compared {compared}");
 }
 
-/// A device window whose end wraps `u32` is outside the scan, in release
-/// builds too (they do not check arithmetic overflow).
+/// Release builds do not check arithmetic overflow.
 #[test]
 fn device_dct_windows_with_wrapping_ends_are_rejected() {
     let jpeg = j2k_test_support::minimal_baseline_420_jpeg();

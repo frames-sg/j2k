@@ -16,8 +16,6 @@ pub(in super::super) struct DirectBandSlice {
     pub(in super::super) window: BandRequiredRegion,
 }
 
-/// Appends the slices of `buffer` that hold a group's member sub-bands, each
-/// given as its band, element offset and window.
 pub(in super::super) fn push_member_band_slices(
     bands: &mut Vec<DirectBandSlice>,
     buffer: &Buffer,

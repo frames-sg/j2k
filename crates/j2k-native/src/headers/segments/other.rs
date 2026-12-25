@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The segments with little or nothing to read: SOT, RGN, PPM, CRG and the
-//! rest.
-
 use super::{component_index, parse, IndexSize, Parsed, SegmentError};
 use crate::headers::reader::Reader;
 
@@ -138,12 +135,7 @@ pub(crate) struct Uninterpreted<'a> {
 }
 
 impl<'a> Uninterpreted<'a> {
-    /// Reads the segment.
-    ///
-    /// # Errors
-    ///
-    /// [`SegmentError::Uninterpreted`] if the length is below 2 or goes beyond
-    /// the data.
+    /// The segment length includes the two-byte length field.
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Parsed<Self>, SegmentError> {
         parse(bytes, SegmentError::Uninterpreted, |reader| {
             let contents = contents(reader)?;
@@ -152,7 +144,6 @@ impl<'a> Uninterpreted<'a> {
     }
 }
 
-/// Reads the length field and takes the bytes that it stands for.
 fn contents<'a>(reader: &mut Reader<'a>) -> Option<&'a [u8]> {
     let length = usize::from(reader.u16()?);
     reader.take(length.checked_sub(2)?)

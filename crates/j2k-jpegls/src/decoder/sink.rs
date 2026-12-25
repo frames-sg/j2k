@@ -5,7 +5,6 @@
 
 use crate::error::JpegLsError;
 
-/// Stores one decoded line of one component into interleaved output.
 pub(crate) trait LineSink {
     fn store(&mut self, line: u32, component: usize, samples: &[i32]) -> Result<(), JpegLsError>;
 }
@@ -46,7 +45,6 @@ impl LineSink for ByteSink<'_> {
     }
 }
 
-/// Interleaved 16-bit samples, tightly packed.
 pub(crate) struct WordSink<'o> {
     pub(crate) out: &'o mut [u16],
     pub(crate) components: usize,

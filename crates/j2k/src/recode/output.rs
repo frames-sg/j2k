@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Ownership-aware final codestream/JPH output routing.
-
 use alloc::vec::Vec;
 
 use crate::allocation::checked_retained_bytes;

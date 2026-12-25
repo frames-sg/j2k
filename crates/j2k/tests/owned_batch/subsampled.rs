@@ -12,7 +12,6 @@ use super::oracles::{
     decoded_samples_for_source, native_exact_request_oracle, native_request_oracle,
 };
 
-/// RGB codestream without MCT whose second and third components use `sampling`.
 fn sampled_rgb_fixture(
     width: u32,
     height: u32,
@@ -23,7 +22,6 @@ fn sampled_rgb_fixture(
     sampled_fixture(width, height, &[(1, 1), sampling, sampling], precision, ht)
 }
 
-/// Codestream without MCT with one component per entry of `factors`.
 fn sampled_fixture(
     width: u32,
     height: u32,
@@ -79,8 +77,6 @@ fn sampled_fixture(
     .expect("encode sampled fixture")
 }
 
-/// Move the SIZ image and tile grids by `offset` without changing their
-/// dimensions or coded samples.
 fn translate_siz_grid(bytes: &mut [u8], offset: (u32, u32)) {
     let siz = bytes
         .windows(2)
@@ -267,7 +263,6 @@ fn subsampled_and_unit_sampled_rgb_tiles_decode_in_separate_groups() {
     }
 }
 
-/// The sample `sampled_fixture` codes at `index` of `component`'s grid.
 fn fixture_sample(index: u32, component: usize, precision: u8) -> u16 {
     let component = u32::try_from(component).expect("component index");
     u16::try_from((index * 37 + component * 101) % (1_u32 << precision)).expect("sample")
@@ -290,11 +285,6 @@ fn widened(samples: &CpuBatchSamples) -> Vec<u16> {
     }
 }
 
-/// Images whose components all share one sampling other than `(1, 1)` decode
-/// on the grid those components lie on: full, region and reduced requests
-/// return that grid's samples in batch dimensions and rectangles on it, and
-/// the image's reference grid reports the sampling. Such images were refused
-/// as non-representable.
 #[test]
 fn uniformly_subsampled_images_decode_on_their_component_grid() {
     const WIDTH: u32 = 17;
@@ -392,7 +382,6 @@ fn uniformly_subsampled_images_decode_on_their_component_grid() {
     }
 }
 
-/// A `sampled_fixture` image whose components all share `factors[0]`.
 #[derive(Clone, Copy)]
 struct SharedSamplingFixture<'a> {
     width: u32,
@@ -400,9 +389,6 @@ struct SharedSamplingFixture<'a> {
     precision: u8,
 }
 
-/// Check that input `source_index`, a request for `region` at `levels` of
-/// reduction prepared in `group`, was planned and decoded on the component
-/// grid of `fixture`.
 fn assert_component_grid_output(
     case: &str,
     group: &j2k::PreparedBatchGroup,
@@ -451,8 +437,6 @@ fn assert_component_grid_output(
     if levels != 0 {
         return;
     }
-    // At full resolution the samples are the ones the fixture codes,
-    // losslessly, for the region.
     let (x, w) = held_samples(region.x, region.w, sampling.0);
     let (y, h) = held_samples(region.y, region.h, sampling.1);
     assert_eq!(output, Rect { x, y, w, h }, "{case}");
@@ -467,16 +451,11 @@ fn assert_component_grid_output(
     assert_eq!(widened(&samples), expected, "{case}");
 }
 
-/// A region between two samples of a uniformly sampled image holds none:
-/// preparing it as a request or as an operation is an unsupported error, as
-/// for the single-image region decode. An operation source prepares on a
-/// region that holds a sample, and its operations decode on the component
-/// grid.
+/// An operation source is prepared on a region that holds a component sample.
 #[test]
 fn uniformly_subsampled_operations_and_sample_less_regions() {
     const SIZE: (u32, u32) = (17, 13);
     let bytes = Arc::<[u8]>::from(sampled_fixture(SIZE.0, SIZE.1, &[(2, 2); 3], 8, false));
-    // Column 1 and row 1 lie between the samples at 0 and 2.
     let between = Rect {
         x: 1,
         y: 1,
@@ -644,7 +623,6 @@ fn single_image_region(name: &str, bytes: &[u8], roi: Rect, levels: u8) -> (Rect
     (covered, out)
 }
 
-/// The whole image of `size`, its interior, a corner and a small window.
 fn t803_regions(size: (u32, u32)) -> [Rect; 4] {
     [
         Rect::full(size),

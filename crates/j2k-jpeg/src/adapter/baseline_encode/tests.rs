@@ -473,8 +473,6 @@ fn gpu_batch_counts_retained_frames_at_their_actual_capacity() {
     assert_eq!(encoded.len(), tiles.len());
 }
 
-/// A tile whose own worst case exceeds the cap fails the batch before the
-/// tiles ahead of it are submitted.
 #[test]
 fn gpu_batch_rejects_a_tile_over_the_cap_alone_before_submission() {
     let tiles = [

@@ -6,12 +6,10 @@
 [![Documentation](https://docs.rs/j2k-codec-math/badge.svg)](https://docs.rs/j2k-codec-math)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-This crate shares codec constants, tables, and small helper algorithms between
-the other J2K crates; use [`j2k`](https://crates.io/crates/j2k) or
-[`j2k-jpeg`](https://crates.io/crates/j2k-jpeg) instead. The CPU code, the
-CUDA kernels, and the Metal shaders take their values from here, which keeps
-the backends' output identical. It is `no_std`, does not allocate, and
-contains no unsafe code.
+Codec constants, tables, and allocation-free helpers shared by the CPU, CUDA,
+and Metal implementations. It is `no_std` and contains no unsafe code. Use
+[`j2k`](https://crates.io/crates/j2k) or
+[`j2k-jpeg`](https://crates.io/crates/j2k-jpeg) directly.
 
 <!-- j2k-crate-footer -->
 

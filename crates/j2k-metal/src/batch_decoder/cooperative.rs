@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit CPU/Metal overlap using the existing prepared plans and completion guards.
-
 use std::{num::NonZeroUsize, sync::Arc};
 
 use super::{
@@ -53,8 +51,8 @@ impl MetalBatchDecoder {
     /// The initial policy admits distinct, full-resolution, reversible classic
     /// RGB8 images with matching plans: at least eight images of at least 16,384
     /// pixels in a group. Other groups, repeated plans, and budgets below two
-    /// workers use the existing GPU route. This is an opt-in scheduling policy,
-    /// not a guarantee of lower latency on every device or input.
+    /// workers use the existing GPU route. This opt-in policy uses fixed
+    /// thresholds across devices and inputs.
     ///
     /// Output layout, source order, preparation warnings, and group-error handling
     /// match [`Self::decode_prepared`]. Results remain densely packed on Metal;
@@ -96,7 +94,6 @@ impl MetalBatchDecoder {
                 group_errors.push(MetalBatchGroupError::new(&prepared.groups()[index], source));
             }
         };
-        // Every GPU group is now committed. CPU workers cannot delay GPU enqueue.
         if let Some(work) = cooperative {
             collect(
                 split.group_index,
@@ -119,8 +116,7 @@ impl MetalBatchDecoder {
         })
     }
 
-    /// Commits the GPU cohort and every other group, sharing one classic
-    /// Tier-1 dispatch. Submission errors are returned in group order.
+    /// The GPU cohort and the other groups share one classic Tier-1 dispatch.
     fn submit_cooperative(
         &mut self,
         prepared: &PreparedBatch,
@@ -252,12 +248,8 @@ impl MetalBatchDecoder {
         let all_pixels = prepared.groups().iter().fold(0u64, |sum, group| {
             sum.saturating_add(eligible_pixels(group))
         });
-        // Calibrated on an M4 Pro (12 CPU cores, 16-core GPU) with all GPU
-        // groups sharing one Tier-1 dispatch: at the full worker budget, 3/8 of
-        // the batch on the CPU was fastest (8-9 of 24 Kodak images); 10 or more
-        // made the CPU the critical path. Partial budgets keep the 1/2 target,
-        // which scales to 8 images at 8 workers and 4 at 4, matching the best
-        // measured splits.
+        // Limit the CPU share so it does not become the critical path. Partial
+        // worker budgets use an even target and a smaller group cap.
         let (cpu_share, group_cap) = if workers == available {
             ((3_u128, 8_u128), (4_usize, 5_usize))
         } else {
@@ -335,7 +327,6 @@ impl Cohort {
     }
 }
 
-/// The split group's cohorts and output before the GPU cohort is submitted.
 struct CooperativeParts {
     cpu: Cohort,
     gpu: Cohort,

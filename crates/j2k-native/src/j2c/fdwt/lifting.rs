@@ -22,8 +22,7 @@ use crate::math::{
 use crate::{EncodeError, EncodeResult};
 
 /// Columns per vertical strip: one 128-byte cache line of `f32` per row. Rows
-/// at least 8 KiB apart get double-width strips, which halves the strip walks
-/// that outrun the page-local prefetchers (4096-wide planes are 30% faster).
+/// at least 8 KiB apart get double-width strips to halve distant strip walks.
 fn strip_columns(stride: usize) -> usize {
     if stride >= 2048 {
         64
@@ -32,8 +31,7 @@ fn strip_columns(stride: usize) -> usize {
     }
 }
 
-/// Scratch samples that give every strip its full width:
-/// `max(width, min(strip, width) * height)`.
+/// Scratch samples that give every strip its full width.
 pub(crate) fn packed_dwt_scratch_len(width: u32, height: u32) -> EncodeResult<usize> {
     let width = usize_from_u32(width, "packed forward DWT scratch width")?;
     let height = usize_from_u32(height, "packed forward DWT scratch height")?;
@@ -65,13 +63,12 @@ pub(crate) fn packed_rgb8_dwt_scratch_len(width: u32, height: u32) -> EncodeResu
         })
 }
 
-/// Levels with fewer samples than this stay on one thread.
 #[cfg(feature = "parallel")]
 const MIN_PARALLEL_SAMPLES: usize = 256 * 256;
 
-/// Lift one level's columns in strips, then its rows. `scratch` holds
-/// `workers` equal parts of at least `max(width, height)` samples each; a part
-/// shorter than [`packed_dwt_scratch_len`] only narrows the strips.
+/// `scratch` holds `workers` equal parts of at least `max(width, height)`
+/// samples. Parts shorter than [`packed_dwt_scratch_len`] only narrow the
+/// strips.
 #[expect(
     clippy::inline_always,
     reason = "the level transform is specialized inside each SIMD dispatch target"
@@ -118,7 +115,6 @@ pub(super) fn transform_level<S: Simd>(
     Ok(())
 }
 
-/// Core rows of each band and pass in a band of [`transform_level_into`].
 const BAND_ROWS: usize = 16;
 /// Rows of each band lifted above and below a band's core. The lifting steps
 /// reach two rows into the other band, so core rows see no block edge.
@@ -320,8 +316,6 @@ where
 /// One band's low-pass and high-pass rows in each plane.
 type PlaneBand<'a, const N: usize> = [(&'a mut [f32], &'a mut [f32]); N];
 
-/// Lift one band `(first core row, each plane's low-pass and high-pass
-/// rows)` of [`transform_planes_from`] in strips of `strip` columns.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
@@ -391,10 +385,8 @@ fn transform_band<S, R, const N: usize>(
     }
 }
 
-/// The level on several workers. Each takes the next column strip, peeled off
-/// every row, and then the next batch of rows as it finishes the last, so
-/// slower cores do not hold the level up. Every strip and row goes through
-/// the same operations as on one thread.
+/// Workers take the next strip or row batch as they finish the last, avoiding
+/// a fixed assignment with a long-running tail.
 #[cfg(feature = "parallel")]
 fn transform_level_parallel<S: Simd>(
     simd: S,
@@ -448,8 +440,6 @@ fn transform_level_parallel<S: Simd>(
         });
 }
 
-/// Peel the next strip of up to `strip` columns off every remaining row into
-/// `segments`; `None` once the rows are used up.
 #[cfg(feature = "parallel")]
 fn next_strip<'p>(
     remaining: &std::sync::Mutex<Vec<&'p mut [f32]>>,
@@ -468,8 +458,8 @@ fn next_strip<'p>(
     (columns > 0).then_some(columns)
 }
 
-/// Run `work` inside `simd`'s target-feature scope. Rayon calls workers
-/// outside the caller's scope, so the lifting kernels would not inline.
+/// Rayon calls workers outside the caller's target-feature scope, where the
+/// lifting kernels would not inline.
 #[cfg(feature = "parallel")]
 #[expect(
     clippy::inline_always,
@@ -486,7 +476,6 @@ fn in_simd_scope<S: Simd>(simd: S, work: impl FnOnce()) {
     }
 }
 
-/// Copy a strip's rows into `block`: its low-pass rows, then its high-pass rows.
 #[expect(
     clippy::inline_always,
     reason = "strip copies are specialized inside each SIMD dispatch target"
@@ -593,8 +582,6 @@ fn lift_row<S: Simd>(
     high[fused..].copy_from_slice(&rest_high[HALO_ROWS..]);
 }
 
-/// Split the interleaved `line` into its `low` and `high` samples; with
-/// `odd_origin` its first sample is high.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"

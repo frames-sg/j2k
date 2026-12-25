@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible move-or-copy construction for legacy 9/7 packet inputs.
-
 use super::super::PreparedCodeBlockCoefficients;
 use super::allocation::ConstructionTracker;
 use super::{
@@ -128,9 +126,8 @@ fn try_prepared_subband_from_preencoded(
     prepared_subband_from_shapes(subband, code_blocks, Some(encoded))
 }
 
-/// Allocate and reconcile the complete destination owner graph while the
-/// source image remains borrowed. Payload vectors are left empty but reserved;
-/// they are filled by move only after the construction session is released.
+/// Payload vectors are reserved but left empty. They are filled by move only
+/// after the construction session is released.
 pub(in crate::j2c::encode) fn try_preencoded_owned_skeleton(
     image: &PreencodedHtj2k97Image,
     tracker: &mut ConstructionTracker<'_, '_>,

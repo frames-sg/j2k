@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public data and error contracts for baseline JPEG encoding.
-
 use alloc::vec::Vec;
 
 use thiserror::Error;

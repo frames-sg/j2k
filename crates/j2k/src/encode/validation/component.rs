@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact component-plane round-trip validation without reference-image copies.
-
 use alloc::{format, vec::Vec};
 
 use j2k_native::NativeComponentPlane;
@@ -16,8 +14,8 @@ use crate::encode::samples::{
 use crate::encode::J2kEncodeValidation;
 use crate::J2kError;
 
-// This intentionally receives the `Vec`: validation budgets its retained
-// allocation capacity, not only the initialized codestream bytes.
+// Round-trip validation needs `Vec` capacity to charge the entire allocation,
+// including unused bytes.
 pub(in crate::encode) fn validate_lossless_component_roundtrip(
     samples: J2kLosslessComponentSamples<'_>,
     codestream: &Vec<u8>,
@@ -42,7 +40,6 @@ pub(in crate::encode) fn validate_lossless_component_roundtrip(
     )
 }
 
-// See `validate_lossless_component_roundtrip` for the `Vec` ownership contract.
 pub(in crate::encode) fn validate_lossless_high_bit_component_roundtrip(
     samples: J2kLosslessComponentSamples<'_>,
     codestream: &Vec<u8>,
@@ -67,7 +64,6 @@ pub(in crate::encode) fn validate_lossless_high_bit_component_roundtrip(
     )
 }
 
-// See `validate_lossless_component_roundtrip` for the `Vec` ownership contract.
 pub(in crate::encode) fn validate_lossless_typed_component_roundtrip(
     samples: J2kLosslessTypedComponentSamples<'_>,
     codestream: &Vec<u8>,
@@ -84,7 +80,6 @@ pub(in crate::encode) fn validate_lossless_typed_component_roundtrip(
     )
 }
 
-// See `validate_lossless_component_roundtrip` for the `Vec` ownership contract.
 fn validate_component_roundtrip<'a>(
     width: u32,
     height: u32,
@@ -123,9 +118,8 @@ fn validate_component_roundtrip<'a>(
     Ok(())
 }
 
-/// The dimensions a decode of the encoded components reports: the image
-/// area, or, when every component shares one sampling other than `(1, 1)`,
-/// the grid those components lie on.
+/// Decoders report the shared component grid when every component has the same
+/// sampling, otherwise the image area.
 fn decoded_dimensions<'a>(
     reference_dimensions: (u32, u32),
     component_count: usize,

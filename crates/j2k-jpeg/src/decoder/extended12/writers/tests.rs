@@ -70,7 +70,6 @@ fn fancy_pairs_match_the_per_pixel_upsamplers() {
                     upsample_extended12_h2v1_at(&curr, x),
                     "h2v1 len {len} x {x}"
                 );
-                // Single-sample rows take the dedicated path in the writers.
                 if len > 1 {
                     let expected = upsample_h2v2_rows_at(&curr, &near, 2 * len, x);
                     assert_eq!(up2, expected, "h2v2 len {len} x {x}");
@@ -116,7 +115,6 @@ fn rects(width: u32, height: u32) -> [Rect; 3] {
     ]
 }
 
-/// Per-pixel reference for the full-resolution subsampled writers.
 fn expected_subsampled(
     planes: &[Extended12Plane; 3],
     dimensions: (u32, u32),

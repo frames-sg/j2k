@@ -34,10 +34,8 @@ pub(crate) fn lifts_exactly(rect: Rect) -> bool {
 
 /// How a buffer of `f32` slots holds the integers a lifting step reads.
 pub(super) trait Load: Copy {
-    /// Samples `0..SIMD_WIDTH` of `samples`.
     fn block<S: Simd>(simd: S, samples: &[f32]) -> i32x8<S>;
 
-    /// One sample.
     fn sample(sample: f32) -> i32;
 }
 
@@ -90,7 +88,6 @@ impl Load for Bits {
     }
 }
 
-/// The integer whose bits `slot` holds.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
@@ -100,7 +97,6 @@ pub(super) fn bits(slot: f32) -> i32 {
     slot.to_bits().cast_signed()
 }
 
-/// The slot that holds `value` as bits.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
@@ -130,7 +126,6 @@ pub(super) fn high_step(s: i32, left: i32, right: i32) -> i32 {
     s.wrapping_add(left.wrapping_add(right) >> 1)
 }
 
-/// [`low_step`] on eight lanes.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
@@ -140,7 +135,6 @@ fn low_lanes<S: Simd>(simd: S, s: i32x8<S>, left: i32x8<S>, right: i32x8<S>) -> 
     s - (left + right + i32x8::splat(simd, 2)).shr::<2>()
 }
 
-/// [`high_step`] on eight lanes.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
@@ -150,27 +144,19 @@ fn high_lanes<S: Simd>(s: i32x8<S>, left: i32x8<S>, right: i32x8<S>) -> i32x8<S>
     s + (left + right).shr::<1>()
 }
 
-/// Rows narrower than this lift one sample at a time (see
-/// `banded::MIN_SIMD_ROW_WIDTH`).
 const MIN_SIMD_ROW_WIDTH: usize = 2 * SIMD_WIDTH;
 
 /// Pairs before the row's remaining pairs that their multi-pass lifting
 /// starts from, as in `banded`.
 const WINDOW_HALO_PAIRS: usize = 2;
 
-/// Pairs that [`lift_row_window`] lifts in a row with `high_len` high-pass
-/// samples: whole blocks of `SIMD_WIDTH` pairs, each followed by the block
-/// its window reads.
 fn window_pairs(high_len: usize) -> usize {
     high_len.saturating_sub(2 * SIMD_WIDTH) / SIMD_WIDTH * SIMD_WIDTH
 }
 
-/// The horizontal 5/3 synthesis (F.3.6) of one row from its low-pass band
-/// row `low_source`, held as `L` holds it, and its high-pass band row
-/// `high_source`, decoded coefficients, written interleaved into `row` as
-/// bits. `x0` is the row's first absolute column; column `x0` is low-pass
-/// when it is even. `low` and `high` are scratch of two samples more than
-/// their band rows.
+/// Horizontal 5/3 synthesis (F.3.6) of one row, interleaved into `row` as
+/// bits. `x0` is its first absolute column. `low` and `high` are scratch two
+/// samples longer than their band rows.
 #[expect(
     clippy::inline_always,
     reason = "specialized inside each SIMD dispatch target"
@@ -235,8 +221,6 @@ pub(super) fn synthesize_row<S: Simd, L: Load>(
     }
 }
 
-/// Interleave a row's low and high band rows into `row` as bits, the low
-/// samples at even offsets when `low_first`.
 fn interleave_into<L: Load>(low_first: bool, low: &[f32], high: &[f32], row: &mut [f32]) {
     let (low_offset, high_offset) = if low_first { (0, 1) } else { (1, 0) };
     for (index, &sample) in low.iter().enumerate() {
@@ -299,9 +283,6 @@ pub(super) fn synthesize_level(rect: Rect, bands: [&[f32]; 4], ll_bits: bool, ta
     });
 }
 
-/// [`synthesize_level`] inside a SIMD dispatch, its LL band held as `L`
-/// holds it: each row as the banded synthesis lifts it ([`synthesize_row`]),
-/// then the columns.
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
@@ -362,10 +343,6 @@ fn synthesize_level_at<S: Simd, L: Load>(
     filter_columns(simd, target, width, rect.y.start() as usize);
 }
 
-/// Interleave a row's low band row, held as `L` holds it, and its high band
-/// row of decoded coefficients into `row` as bits, the low samples at even
-/// offsets when `low_first`: whole blocks of `SIMD_WIDTH` pairs in lanes,
-/// the rest a sample at a time.
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
@@ -425,11 +402,8 @@ fn filter_step_horizontal(row: &mut [f32], first: usize, step: impl Fn(i32, i32,
 /// Copy `source`, held as `L` holds it, into `buffer[1..]` as bits, leaving
 /// room for a ghost at each end.
 ///
-/// On x86, whole blocks load in lanes. Its scalar `f32` to `i32` conversion
-/// saturates in several instructions, which the compiler leaves a sample at
-/// a time, and that made 256x256 images decode slower than in `f32` on an
-/// AMD Zen 3 CPU. Elsewhere the compiler vectorizes the plain loop, or makes
-/// it a copy for bits, which measured faster on an Apple M5 Max.
+/// On x86, whole blocks load in lanes because scalar `f32` to `i32` saturation
+/// expands to several instructions. Other targets use a plain loop or bit copy.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the dispatched row synthesis"
@@ -452,9 +426,8 @@ fn load_ghosted<S: Simd, L: Load>(simd: S, buffer: &mut [f32], source: &[f32]) {
     buffer[source.len() + 1] = 0.0;
 }
 
-/// One horizontal lifting step over band scratch of bits: `target[k] =
-/// f(target[k], source[k + a], source[k + b])` with ghost-relative offsets,
-/// after the source ghosts mirror its edge samples.
+/// `target[k] = f(target[k], source[k + a], source[k + b])` with
+/// ghost-relative offsets, after the source ghosts mirror its edge samples.
 #[expect(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
@@ -591,8 +564,7 @@ fn lift_row_window<S: Simd, L: Load>(simd: S, low: &[f32], high: &[f32], row: &m
     }
 }
 
-/// Equation (F-5) on `current` from the rows above and below it, all bits,
-/// or (F-6) when `high`.
+/// Equation (F-5), or (F-6) when `high`, on rows held as bits.
 #[expect(
     clippy::inline_always,
     reason = "the vertical lifting step is specialized inside each SIMD dispatch target"
@@ -632,10 +604,8 @@ pub(super) fn lift_rows<S: Simd>(
     }
 }
 
-/// `(ROWS - 2) / 2` consecutive 5/3 wavefronts on the `ROWS` rows of
-/// `rows`, all bits, as `banded::lift_window` runs them: wavefront `j` runs
-/// (F-5) on row `2 + 2j` and then (F-6) on row `1 + 2j`, each from that
-/// row's two neighbors, with every column's rows in registers.
+/// Wavefront `j` runs (F-5) on row `2 + 2j` and then (F-6) on row `1 + 2j`, as
+/// in `banded::lift_window`. Every column's rows stay in registers.
 #[expect(
     clippy::needless_range_loop,
     reason = "constant-index loops over the window unroll into registers; iterator adaptors keep it in memory"
@@ -689,8 +659,7 @@ pub(super) fn lift_window<S: Simd, const ROWS: usize>(simd: S, rows: &mut [&mut 
     }
 }
 
-/// The `VER_SR` procedure (F.3.5) on a whole level of bits, `width` samples
-/// wide, whose first row is absolute row `y0`. A level of one row at an odd
+/// The `VER_SR` procedure (F.3.5). `y0` is the first absolute row. A lone odd
 /// row is halved with a floor (see [`filter_row`]).
 #[expect(
     clippy::inline_always,
@@ -724,7 +693,6 @@ pub(crate) fn values_from_bits(samples: &mut [f32], addend: f32) {
     dispatch!(Level::new(), simd => values_from_bits_at(simd, samples, addend));
 }
 
-/// [`values_from_bits`] inside a SIMD dispatch.
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"

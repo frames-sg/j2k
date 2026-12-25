@@ -8,7 +8,6 @@ use crate::{DecodeError, DecodeSettings, DecoderContext, EncodeError, EncodeResu
 #[cfg(test)]
 mod tests;
 
-/// What the image in a codestream has to look like.
 pub(super) struct OutputShape {
     pub(super) width: u32,
     pub(super) height: u32,

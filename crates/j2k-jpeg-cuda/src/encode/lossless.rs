@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA lossless (SOF3) JPEG encode of a CUDA-resident image.
-
 #[cfg(feature = "cuda-runtime")]
 use j2k_core::PixelFormat;
 #[cfg(feature = "cuda-runtime")]

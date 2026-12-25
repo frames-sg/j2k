@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Map codec failures without exposing Rust objects across the ABI.
-
 #![forbid(unsafe_code)]
 
 use crate::abi::{
@@ -140,7 +138,6 @@ impl Error {
         Self::new(code, error.to_string())
     }
 
-    /// Keep the underlying failure category when decoding through Metal.
     #[cfg(feature = "metal")]
     pub(crate) fn metal(error: &j2k_metal::Error) -> Self {
         use j2k_metal::Error as Metal;
@@ -193,8 +190,6 @@ impl From<J2kError> for Error {
     }
 }
 
-/// The status of a buffer validation or allocation failure, whichever error
-/// type carries it.
 fn buffer_code(error: &BufferError) -> u32 {
     match error {
         BufferError::OutputTooSmall { .. } => J2K_BUFFER_TOO_SMALL,

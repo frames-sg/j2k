@@ -272,7 +272,6 @@ fn materialize_packet_states<'a>(
         drop(seed);
         Ok(PacketState { subbands })
     };
-    // States are independent: on the pool each one's tag trees are one task.
     #[cfg(feature = "parallel")]
     if pool {
         use rayon::prelude::*;

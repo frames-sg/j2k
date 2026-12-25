@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Session-owned native and prepared direct-plan caches.
-
 use std::sync::{Arc, Mutex};
 
 use j2k_core::PixelFormat;

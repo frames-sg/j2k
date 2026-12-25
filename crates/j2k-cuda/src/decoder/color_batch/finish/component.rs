@@ -41,9 +41,8 @@ pub(super) fn run_pending_color_idwt(
     )
 }
 
-/// Replicate a component decoded on its own sampling grid onto the image
-/// grid, as the CPU decoder does before its store, and point the component's
-/// store at the replicated plane.
+/// Replicates samples onto the image grid before the store, matching the CPU
+/// decoder.
 fn expand_sampled_component(
     context: &j2k_cuda_runtime::CudaContext,
     pool: &CudaBufferPool,

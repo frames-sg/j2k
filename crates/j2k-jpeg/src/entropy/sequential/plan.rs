@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared baseline component metadata and fast-path shape predicates.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{checked_add_allocation_bytes, checked_allocation_bytes};
@@ -16,15 +14,13 @@ use crate::adapter::{fast_packet_family_for_shape, JpegFastPacketFamily};
 mod resolved;
 pub(crate) use self::resolved::ResolvedPreparedComponentPlan;
 
-/// Primary Huffman width selected once while preparing a sequential plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HuffmanPrimaryWidth {
     Narrow8,
     Full12,
 }
 
-/// Per-component decode context. One entry per component declared in the
-/// SOF, in scan order.
+/// One entry per SOF component, in scan order.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedComponentPlan {
     pub(crate) h: u8,
@@ -143,7 +139,6 @@ impl PreparedDecodePlan {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast420)
     }
 
-    /// Coded 4:2:2 YCbCr whose full-size chroma libjpeg-turbo smooths.
     pub(crate) fn matches_fast_422_shape(&self) -> bool {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast422)
     }

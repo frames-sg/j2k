@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual-capacity accounting for parsed-to-prepared decoder construction.
-
 use alloc::vec::Vec;
 #[cfg(test)]
 use core::mem::size_of;

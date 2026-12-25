@@ -8,24 +8,16 @@ use super::MqContext;
 const TOP_SHIFT: u32 = 48;
 /// The smallest interval that needs no renormalization, 0x8000 in A.
 const INTERVAL_MIN: u64 = 0x8000 << TOP_SHIFT;
-/// Number of bits below Chigh, all usable for bits read ahead.
 const LOOKAHEAD_BITS: u32 = TOP_SHIFT;
-/// Bytes loaded at once when none of them needs special treatment.
 const BULK_BYTES: usize = LOOKAHEAD_BITS as usize / 8;
 
-/// Arithmetic decoder (C.3) over the bytes of one codeword segment.
+/// Use the software conventions of T.800 J.1. They agree with Annex C on valid
+/// data. On damaged input, 0x80–0x8F following 0xFF can carry the code value
+/// outside the interval. At exhaustion or a marker (0xFF followed by a byte
+/// above 0x8F), supply ones indefinitely (C.3.4, D.4.1).
 ///
-/// Decisions are the ones the software-conventions decoder of Annex J.1 makes,
-/// for every input. On data written by an encoder that is the same as Annex C.
-/// The two differ only on invalid data, after a byte 0x80 to 0x8F that follows
-/// 0xFF has moved the code value out of the interval.
-///
-/// When the segment is exhausted, or a marker (0xFF followed by a byte above
-/// 0x8F) is reached, the decoder keeps supplying 1 bits as C.3.4 and D.4.1
-/// specify, so decoding can continue indefinitely and never fails.
-///
-/// In a hot loop, work on a local copy (`let mut local = decoder.clone()`) and
-/// store it back afterwards, so that the registers can stay in CPU registers.
+/// Decode on a local copy and write it back after the loop to keep state in
+/// registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MqDecoder<'a> {
     data: &'a [u8],
@@ -43,7 +35,7 @@ pub(crate) struct MqDecoder<'a> {
 }
 
 impl<'a> MqDecoder<'a> {
-    /// Starts decoding at the first byte of `data` (INITDEC, Figure J.1).
+    /// INITDEC, Figure J.1.
     #[must_use]
     pub(crate) fn new(data: &'a [u8]) -> Self {
         let first = data.first().copied().unwrap_or(0xFF);
@@ -60,8 +52,7 @@ impl<'a> MqDecoder<'a> {
         decoder
     }
 
-    /// Decodes one decision in context `cx` and adapts the context (DECODE,
-    /// Figure J.2). Returns 0 or 1.
+    /// DECODE, Figure J.2. Returns 0 or 1.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     pub(crate) fn decode(&mut self, cx: &mut MqContext) -> u32 {
@@ -108,9 +99,8 @@ impl<'a> MqDecoder<'a> {
     /// to be its MPS without renormalization, and therefore without changing the
     /// context. The decision after them is an LPS or renormalizes.
     ///
-    /// Asking pays off when many decisions in the same, strongly skewed context
-    /// are expected. Before every decision of ordinary data it makes decoding
-    /// slower, because whether the answer is zero is hard to predict for the CPU.
+    /// Use when many decisions are expected in the same strongly skewed
+    /// context; ordinary data does not provide such a predictable run.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     #[must_use]
@@ -163,15 +153,10 @@ struct Batch {
     next: usize,
 }
 
-/// Performs as many BYTEIN procedures (Figure J.3) as fit and are safe to do
-/// early. The caller has used up every bit read before.
-///
-/// A byte that follows 0xFF is entered one position higher, so its top bit
-/// lands on a bit that was read earlier. If that bit is set it is a carry, and
-/// applying it before the standard would could change decisions on invalid data.
-/// Such a byte is therefore only taken as the first of a batch, when the
-/// standard reads it too. All other bytes only fill empty positions, which no
-/// decision looks at until they are shifted into Chigh.
+/// In BYTEIN (Figure J.3), the byte after 0xFF enters one bit higher. Its high
+/// bit can carry into previously read data and change decisions on malformed
+/// input. Read that byte only at the start of a batch. Other bytes fill unused
+/// positions until they shift into Chigh.
 #[cold]
 #[inline(never)]
 fn read_ahead(data: &[u8], mut next: usize) -> Batch {
@@ -222,7 +207,6 @@ fn read_ahead(data: &[u8], mut next: usize) -> Batch {
     Batch { addend, bits, next }
 }
 
-/// Whether any byte of `word` is 0xFF.
 #[inline]
 fn contains_ff(word: u64) -> bool {
     const LOW_BITS: u64 = 0x0101_0101_0101_0101;

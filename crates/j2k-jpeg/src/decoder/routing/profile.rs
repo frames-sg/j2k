@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Structured decode profiling kept out of output dispatch.
-
 use super::super::{
     downscale_profile_name, emit_jpeg_profile_fields, output_format_profile_name, DecodeOutcome,
     DownscaleFactor, Instant, OutputFormat, ProfileField, Rect,

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Default resident chunk used to size warm private-buffer retention.
 pub(crate) const DEFAULT_RESIDENT_CHUNK_TILES: usize = 512;
 
 const MAX_RESIDENT_COMPONENTS: usize = 3;

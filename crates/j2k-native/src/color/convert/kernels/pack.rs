@@ -60,11 +60,6 @@ pub(crate) fn pack_2<S: Simd>(simd: S, planes: [&[f32]; 2], out: &mut [u8]) -> R
     Ok(())
 }
 
-/// Like [`pack_2`] for three planes.
-///
-/// # Errors
-///
-/// Those of [`pack_2`].
 #[inline(always)]
 pub(crate) fn pack_3<S: Simd>(simd: S, planes: [&[f32]; 3], out: &mut [u8]) -> Result<(), Error> {
     let out = needed(planes, out)?;
@@ -72,11 +67,6 @@ pub(crate) fn pack_3<S: Simd>(simd: S, planes: [&[f32]; 3], out: &mut [u8]) -> R
     Ok(())
 }
 
-/// Like [`pack_2`] for four planes.
-///
-/// # Errors
-///
-/// Those of [`pack_2`].
 #[inline(always)]
 pub(crate) fn pack_4<S: Simd>(simd: S, planes: [&[f32]; 4], out: &mut [u8]) -> Result<(), Error> {
     let out = needed(planes, out)?;
@@ -84,7 +74,6 @@ pub(crate) fn pack_4<S: Simd>(simd: S, planes: [&[f32]; 4], out: &mut [u8]) -> R
     Ok(())
 }
 
-/// The part of the output that will be written.
 #[inline(always)]
 fn needed<'a, const N: usize>(
     planes: [&[f32]; N],

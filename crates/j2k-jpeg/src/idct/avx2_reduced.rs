@@ -81,7 +81,6 @@ const ODD2: [i32; 2] = [
 /// `(p0, p0)` gains whose products add up to `p0 << (CONST_BITS + 2)`.
 const EVEN2: i32 = madd_pair(1 << (CONST_BITS + 1), 1 << (CONST_BITS + 1));
 
-/// The gain a pair table applies to input `k`.
 const fn pair_gain(pairs: [i32; 2], k: usize) -> i32 {
     let packed = pairs[k / 4];
     #[expect(
@@ -96,8 +95,6 @@ const fn pair_gain(pairs: [i32; 2], k: usize) -> i32 {
     gain as i32
 }
 
-/// Whether the gain tables reproduce the shared 1-D transforms on the unit
-/// input at index `k`.
 const fn gains_match_unit_input(k: usize) -> bool {
     let mut p = [0i32; 8];
     p[k] = 1;
@@ -125,7 +122,6 @@ const fn gains_match_unit_input(k: usize) -> bool {
     }
 }
 
-// The gain tables reproduce the shared 1-D transforms on every unit input.
 const _: () = {
     let mut k = 0;
     while k < 8 {
@@ -168,23 +164,18 @@ fn idct_2x2_scalar(input: &[i16; 64], output: &mut [u8; 4]) {
     idct::islow_block_2x2(input, output);
 }
 
-/// `vpmaddwd` gain pairs: the low 128-bit lane applies `low`, the high lane
-/// `high`.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lane_gains(low: i32, high: i32) -> __m256i {
     _mm256_setr_epi32(low, low, low, low, high, high, high, high)
 }
 
-/// `vpmaddwd` gain pairs: even 32-bit lanes apply `even`, odd lanes `odd`.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn alternating_gains(even: i32, odd: i32) -> __m256i {
     _mm256_setr_epi32(even, odd, even, odd, even, odd, even, odd)
 }
 
-/// Whether every 32-bit lane of every register holds a value in the `i16`
-/// range.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn fit_i16<const COUNT: usize>(values: [__m256i; COUNT]) -> bool {
@@ -251,7 +242,6 @@ fn idct_4x4_i16(input: &[i16; 64], output: &mut [u8; 16]) -> bool {
         rounding,
     );
     let odd_inner = _mm256_permute2x128_si256::<0x31>(inner_lo, inner_hi);
-    // First-pass rows 0..3, each holding columns 0..7.
     let rows = [
         _mm256_add_epi32(even_outer, odd_outer),
         _mm256_add_epi32(even_inner, odd_inner),
@@ -289,7 +279,6 @@ fn idct_4x4_i16(input: &[i16; 64], output: &mut [u8; 16]) -> bool {
         ],
     );
     let rounding = _mm256_set1_epi32(1 << (PASS2_SHIFT_4 - 1));
-    // Each row's `(output 0, output 3)` and `(output 1, output 2)`.
     let outputs03 =
         _mm256_srai_epi32::<PASS2_SHIFT_4>(_mm256_add_epi32(sum_and_difference(outer), rounding));
     let outputs12 =
@@ -318,7 +307,6 @@ const PAIR_COLUMNS: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14
 /// `[o0, o1, o2, o3, o0', o1', o2', o3']`; the high eight bytes repeat it.
 const ROWS_FROM_OUTPUT_PAIRS: [u8; 16] = [0, 4, 5, 1, 2, 6, 7, 3, 0, 4, 5, 1, 2, 6, 7, 3];
 
-/// Sum of the products of two input-pair registers with their gain pairs.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn pair_terms(pairs: [__m256i; 2], gains: [__m256i; 2]) -> __m256i {
@@ -340,12 +328,8 @@ fn sum_and_difference(terms: __m256i) -> __m256i {
     )
 }
 
-/// Reduced 2x2 IDCT in 16-bit lanes. Returns `false`, leaving `output`
-/// untouched, when a first-pass output does not fit in `i16`.
-///
-/// The 2-point transform reads inputs 0, 1, 3, 5 and 7. Pass 1 computes all
-/// eight columns from those rows; pass 2 reads columns 0, 1, 3, 5 and 7 of
-/// its two rows.
+/// Returns `false`, leaving `output` untouched, when a first-pass output does
+/// not fit in `i16`. The 2-point transform reads only inputs 0, 1, 3, 5 and 7.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn idct_2x2_i16(input: &[i16; 64], output: &mut [u8; 4]) -> bool {
@@ -355,7 +339,6 @@ fn idct_2x2_i16(input: &[i16; 64], output: &mut [u8; 4]) -> bool {
     let p3 = x86_memory::load_i16x8(&rows[3]);
     let p5 = x86_memory::load_i16x8(&rows[5]);
     let p7 = x86_memory::load_i16x8(&rows[7]);
-    // `(p1, p3)` and `(p5, p7)` pairs of columns 0..7.
     let p13 = _mm256_set_m128i(_mm_unpackhi_epi16(p1, p3), _mm_unpacklo_epi16(p1, p3));
     let p57 = _mm256_set_m128i(_mm_unpackhi_epi16(p5, p7), _mm_unpacklo_epi16(p5, p7));
     let odd = pair_terms(

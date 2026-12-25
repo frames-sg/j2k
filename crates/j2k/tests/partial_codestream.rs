@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoding the start of a codestream, as a progressive viewer does while
-//! the rest is still arriving.
-
 use j2k::{
     encode_j2k_lossless, wrap_j2k_codestream, DecodeSettings, J2kBlockCodingMode, J2kDecoder,
     J2kError, J2kFileWrapOptions, J2kLosslessEncodeOptions, J2kLosslessSamples, J2kMarkerSegment,
@@ -21,7 +18,6 @@ struct Source {
     format: PixelFormat,
 }
 
-/// A 12-bit gray image with structure at every scale, like a CT slice.
 fn gray12() -> Source {
     let mut bytes = Vec::with_capacity((WIDTH * HEIGHT * 2) as usize);
     for y in 0..HEIGHT {
@@ -112,7 +108,6 @@ fn decode_at(
     Ok(out)
 }
 
-/// What the complete codestream decodes to at each reduction.
 fn references(codestream: &[u8], format: PixelFormat) -> Vec<Vec<u8>> {
     let mut decoder = J2kDecoder::new(codestream).expect("complete codestream");
     (0..=LEVELS)
@@ -120,7 +115,6 @@ fn references(codestream: &[u8], format: PixelFormat) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Prefix lengths to try: a spread over the whole input, plus the last bytes.
 fn prefix_lengths(len: usize) -> Vec<usize> {
     let step = (len / 240).max(1);
     let mut lengths: Vec<usize> = (1..len).step_by(step).collect();
@@ -438,8 +432,6 @@ impl j2k_core::RowSink<u16> for CollectRows {
     }
 }
 
-/// Every whole-image decode refuses a prefix that lacks full resolution
-/// rather than returning samples decoded from missing packets.
 #[test]
 fn every_full_resolution_decode_refuses_missing_packets() {
     let source = gray12();
@@ -504,7 +496,6 @@ fn every_full_resolution_decode_refuses_missing_packets() {
         "decode_native_components_at_reduction",
     );
 
-    // The reported reduction decodes through the other entry points too.
     let native = open()
         .decode_native_components_at_reduction(reduction)
         .expect("native components at the reported reduction");

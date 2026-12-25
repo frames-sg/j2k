@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Heap-free raw JPEG table payloads.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HuffmanValues {
     bytes: [u8; 256],

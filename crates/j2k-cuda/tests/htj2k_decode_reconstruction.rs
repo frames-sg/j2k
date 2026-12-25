@@ -319,7 +319,6 @@ fn cuda_htj2k_irreversible_midpoint_matches_native_bits_when_required() {
     );
 }
 
-/// Decodes one block on CUDA and on the CPU and returns both outputs' bits.
 #[cfg(feature = "cuda-runtime")]
 fn cuda_and_native_bits(native_job: HtCodeBlockDecodeJob<'_>) -> (Vec<u32>, Vec<u32>) {
     let mut expected = vec![0.0_f32; native_job.width as usize * native_job.height as usize];

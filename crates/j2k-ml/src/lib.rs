@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Thin Burn tensor adapter for JPEG, JPEG 2000, and HTJ2K batch codecs.
+//! Decode JPEG, JPEG 2000, and HTJ2K batches into Burn integer tensors.
 //!
-//! The codec crates own parsing, grouping, decoding, and accelerator execution.
-//! This crate materializes CPU groups, decodes CUDA groups directly into
-//! Burn-owned device storage, or stages completed CUDA and Metal codec output
-//! through host memory before an ordinary Burn upload. Casting and normalization
-//! stay in ordinary Burn tensor operations after decode.
+//! CPU output can upload to any Burn backend. CUDA can write directly into
+//! Burn memory. The CUDA and Metal upload adapters stage through host memory.
+//! Cast and normalize with Burn after decoding.
 //!
-//! JPEG output is RGB `U8`, with grayscale expanded to three identical
-//! channels. Grayscale JPEG 2000 and HTJ2K stay one channel.
+//! JPEG always produces RGB `U8`, replicating gray into three channels.
+//! Grayscale JPEG 2000 and HTJ2K retain one channel.
 
 #![deny(missing_docs)]
 

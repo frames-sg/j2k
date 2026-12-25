@@ -95,7 +95,6 @@ class EncodeTests(unittest.TestCase):
         self.assertEqual((info["color_specification"], info["icc_profile"]), ("none", None))
 
     def test_samples_take_as_many_bytes_as_their_bit_depth_needs(self):
-        # Drop the padding byte from each little-endian uint32.
         values = (np.arange(WIDTH * HEIGHT, dtype=np.uint32) * 40503 + 7) % (1 << 24)
         deep = values.astype("<u4").view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
         data = j2k.encode(deep, WIDTH, HEIGHT, components=1, bit_depth=24, codec="j2k")

@@ -7,7 +7,6 @@ use super::{
     restart_segment_capacity, DecodeIntegrity, RestartSegment,
 };
 
-/// The crate's default policy, strict.
 fn strict() -> DecodeIntegrity {
     DecodeIntegrity::sequential(DecodeOptions::default(), 3)
 }
@@ -127,8 +126,6 @@ fn restart_index_classifies_marker_failures() {
             })
         );
     }
-    // With every restart marker in place, a marker that may not follow the
-    // last MCU is unexpected there.
     assert!(matches!(
         restart_index_for_stream(
             &[0x11, 0xff, 0xd0, 0x22, 0xff, 0xc0],
@@ -139,8 +136,6 @@ fn restart_index_classifies_marker_failures() {
         ),
         Err(JpegError::UnexpectedMarker { found: 0xc0, .. })
     ));
-    // An input that ends, inside fill bytes or not, before the restart
-    // marker the geometry needs.
     for bytes in [&[0xff][..], &[0]] {
         assert_eq!(
             restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),

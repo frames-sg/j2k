@@ -6,8 +6,8 @@
 [![Documentation](https://docs.rs/j2k-types/badge.svg)](https://docs.rs/j2k-types)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-This crate shares types between `j2k`, `j2k-native`, and the GPU crates; use
-[`j2k`](https://crates.io/crates/j2k) instead. `j2k` re-exports the ones
+Types shared by `j2k`, `j2k-native`, and the GPU crates. Use
+[`j2k`](https://crates.io/crates/j2k) directly. `j2k` re-exports the types
 applications need, such as the wavelet types returned by
 `J2kDecoder::decode_wavelets`. The rest are the jobs and dispatch reports of
 the encode-stage accelerator trait, and the decode plans the GPU crates run.

@@ -1,9 +1,7 @@
 #![no_main]
 
-//! Decodes a codestream at native bit depth, and depending on the input
-//! length also a small region and the reversible 5/3 coefficients. Taking the
-//! options from the length rather than from a leading byte keeps seed
-//! codestreams valid from their first byte.
+//! Options come from the input length so seed codestreams stay valid from
+//! their first byte.
 
 use j2k_native::{DecodeSettings, Image};
 use libfuzzer_sys::fuzz_target;

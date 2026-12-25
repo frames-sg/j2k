@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lazily extended entropy checkpoints used by CPU region decoding.
-//!
-//! Checkpoints sit on a fixed grid: every MCU-row start plus every
-//! [`CheckpointGrid::span_mcus`] MCUs (about [`CHECKPOINT_SPAN_PX`] pixels)
-//! within a row. Each is stored compactly as the canonical data position of
-//! the next unread bit (see `BitReader::data_position`) and the DC
-//! predictors; its MCU index is implied by its grid slot, and a
-//! [`DeviceCheckpoint`] is rebuilt from it on demand. One caller at a time
-//! extends the published prefix with the entropy-only skip traversal; it
-//! publishes each checkpoint as it is reached and never holds the lock
-//! across the traversal, so concurrent lookups keep making progress.
+//! Checkpoints store the next unread bit position and DC predictors. The grid
+//! slot implies the MCU index, so device checkpoints can be rebuilt on demand.
+//! A single writer traverses the entropy stream outside the lock and publishes
+//! batches so concurrent lookups can proceed.
 
 use alloc::vec::Vec;
 use std::sync::{Mutex, MutexGuard};
@@ -39,12 +32,10 @@ pub(super) use self::allocation::{
 /// Approximate output width between span checkpoints within an MCU row.
 pub(crate) const CHECKPOINT_SPAN_PX: u32 = 256;
 
-/// Grid of checkpoint slots for one sequential scan: row starts plus spans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CheckpointGrid {
     pub(crate) mcus_per_row: u32,
     pub(crate) mcu_rows: u32,
-    /// MCUs between checkpoints within a row.
     pub(crate) span_mcus: u32,
     pub(crate) spans_per_row: u32,
 }
@@ -62,12 +53,10 @@ impl CheckpointGrid {
         }
     }
 
-    /// Number of checkpoint slots.
     pub(crate) fn len(self) -> usize {
         self.mcu_rows as usize * self.spans_per_row as usize
     }
 
-    /// Slot of the last checkpoint at or before `mcu` (clamped to the grid).
     pub(crate) fn slot_at_or_before(self, mcu: u32) -> usize {
         let mcus_per_row = self.mcus_per_row.max(1);
         let row = mcu / mcus_per_row;
@@ -78,7 +67,6 @@ impl CheckpointGrid {
         row as usize * self.spans_per_row as usize + span as usize
     }
 
-    /// First MCU of `slot`.
     pub(crate) fn mcu_at(self, slot: usize) -> u32 {
         let spans = self.spans_per_row.max(1) as usize;
         let row = u32::try_from(slot / spans).unwrap_or(u32::MAX);
@@ -87,13 +75,11 @@ impl CheckpointGrid {
             .saturating_add(span.saturating_mul(self.span_mcus))
     }
 
-    /// Host bytes a fully populated cache of this grid retains.
     pub(crate) fn full_cache_bytes(self) -> Result<usize, JpegError> {
         checked_allocation_bytes::<CompactCheckpoint>(self.len())
     }
 }
 
-/// One published checkpoint: canonical data position and DC predictors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompactCheckpoint {
     /// `byte << 3 | bit` of the next unread data bit in the scan.
@@ -124,7 +110,6 @@ impl CompactCheckpoint {
             })
     }
 
-    /// The [`DeviceCheckpoint`] for this checkpoint at `mcu_index`.
     pub(crate) fn device(
         self,
         mcu_index: u32,
@@ -143,7 +128,6 @@ impl CompactCheckpoint {
 struct CacheState {
     /// Published checkpoints for grid slots `0..len`, in MCU order.
     checkpoints: Vec<CompactCheckpoint>,
-    /// Whether one caller is extending `checkpoints`.
     extending: bool,
     /// The scan's validated restart-marker index, once built, so restart
     /// seeks stop rescanning the entropy data.
@@ -221,11 +205,9 @@ impl CpuCheckpointCache {
             .reserve(capacity, retained_baseline_bytes, allocation_cap)
     }
 
-    /// Run `seek` against the cached restart index. Without one, record an
-    /// uncached seek and return `Err(build)`, where `build` says whether this
-    /// is the decoder's second such seek, the one that should build the
-    /// index: the first scans only up to its marker, and after a build that
-    /// failed or did not fit, seeks keep scanning.
+    /// Without a cached index, returns `Err(build)`. `build` is true only for
+    /// the second uncached seek because the first scans only up to its marker.
+    /// If the build fails or does not fit, later seeks keep scanning.
     pub(crate) fn with_restart_index<R>(
         &self,
         seek: impl FnOnce(&RestartIndex) -> R,
@@ -238,9 +220,8 @@ impl CpuCheckpointCache {
         Ok(Err(state.uncached_restart_seeks == 2))
     }
 
-    /// Keep `index` when it fits beside the decoder baseline and this cache
-    /// under the host cap. An index that does not fit is not retained; its
-    /// callers then seek by rescanning the entropy data, as before.
+    /// If the index exceeds the remaining host budget, callers can still
+    /// seek by rescanning the entropy data.
     pub(crate) fn retain_restart_index(
         &self,
         index: RestartIndex,
@@ -276,7 +257,6 @@ impl CpuCheckpointCache {
     }
 }
 
-/// Clears the extending flag however the extension ends.
 struct ExtendingGuard<'a>(&'a CpuCheckpointCache);
 
 impl Drop for ExtendingGuard<'_> {
@@ -287,9 +267,8 @@ impl Drop for ExtendingGuard<'_> {
     }
 }
 
-/// The checkpoint at the last grid slot at or before `target_mcu`, extending
-/// the published prefix up to it on first use. `None` means "decode from the
-/// scan start". Restart-coded scans seek by restart marker instead.
+/// `None` means decode from the scan start. Restart-coded scans seek by
+/// restart marker instead.
 pub(crate) fn checkpoint_before_mcu(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
@@ -316,8 +295,8 @@ pub(crate) fn checkpoint_before_mcu(
             return device(target_slot, found);
         }
         if state.extending {
-            // Another caller is publishing further checkpoints: resume from
-            // the latest one rather than waiting for it.
+            // Resume from the latest checkpoint without waiting for the active
+            // writer.
             let Some(last_slot) = state.checkpoints.len().checked_sub(1) else {
                 return Ok(None);
             };
@@ -359,11 +338,8 @@ pub(crate) fn checkpoint_before_mcu(
     device(target_slot, reached)
 }
 
-/// Checkpoints published per lock acquisition while extending.
 const PUBLISH_BATCH: usize = 32;
 
-/// Skip from `start` (grid `start_slot`) to `target_slot`, publishing every
-/// grid checkpoint on the way. Returns the target checkpoint.
 fn extend_checkpoints<const N: usize>(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],

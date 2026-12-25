@@ -26,7 +26,6 @@ fn bench_micro(c: &mut Criterion) {
         });
     });
 
-    // Time the marker walk and index allocation independently of header parsing.
     let view = JpegView::parse(JPEG_BASELINE_444_RESTART_67X45).expect("restart fixture");
     c.bench_function("micro/restart_index_444", |b| {
         b.iter(|| {
@@ -54,8 +53,6 @@ fn bench_micro(c: &mut Criterion) {
         });
     });
 
-    // Entropy-only passes over every baseline JPEG under J2K_BENCH_INPUTS
-    // (files or directories): block decode without IDCT, and the skip path.
     let files: Vec<Vec<u8>> = paths_from_env("J2K_BENCH_INPUTS")
         .iter()
         .flat_map(|path| collect_jpeg_paths(path))
@@ -91,8 +88,6 @@ fn bench_micro(c: &mut Criterion) {
         });
     });
 
-    // Scalar-vs-SIMD one-block parity workload on a mid-complexity coefficient
-    // block.
     let mut coeffs = [0i16; 64];
     coeffs[0] = 480;
     coeffs[1] = -120;
@@ -188,8 +183,7 @@ fn bench_micro(c: &mut Criterion) {
                 });
             });
 
-            // `bottom_half_zero` also fits the 4x4 quadrant; its 2x2 corner
-            // feeds the 2x2 entry point.
+            // `bottom_half_zero` also fits the 4x4 quadrant.
             let mut top_left_2x2 = [0i16; 64];
             for index in [0, 1, 8, 9] {
                 top_left_2x2[index] = bottom_half_zero[index];
@@ -224,8 +218,7 @@ fn bench_micro(c: &mut Criterion) {
         }
     }
 
-    // Chroma fancy upsample over two output rows. 128 chroma samples ⇒ 256
-    // luma columns per row — typical of a 256-wide WSI tile's 4:2:0 chroma.
+    // 128 chroma samples match one 4:2:0 chroma row of a 256-wide WSI tile.
     let mut upsample = BenchUpsampleH2V2Scratch::new(128);
     c.bench_function("micro/upsample_h2v2_fancy_rows_128", |b| {
         b.iter(|| {
@@ -281,8 +274,6 @@ fn bench_micro(c: &mut Criterion) {
         });
     });
 
-    // Scalar YCbCr→RGB conversion across a 256-pixel row, the baseline for
-    // the SIMD variants.
     let mut color = BenchColorRowScratch::new(256);
     c.bench_function("micro/ycbcr_to_rgb_row_scalar_256", |b| {
         b.iter(|| {

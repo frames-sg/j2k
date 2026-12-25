@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Correctness eligibility for Metal decode surfaces and resident batches.
-
 use super::{
     cpu::cpu_eligibility, JpegBackendEligibility, JpegCapabilityReport, JpegCapabilityRequest,
     JpegDecodeOp,
@@ -63,8 +61,6 @@ pub fn metal_hybrid_eligibility(
     JpegBackendEligibility::eligible()
 }
 
-/// Word the common output-format rejections for Metal callers; every other
-/// rejection keeps the CPU decoder's reason.
 fn metal_rejection_for(
     info: &Info,
     fmt: PixelFormat,

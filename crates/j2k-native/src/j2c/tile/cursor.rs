@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free decode cursors over immutable retained tile-part metadata.
-
 use super::{PltPacketLengths, TilePartPackets};
 use crate::reader::BitCursor;
 
@@ -80,7 +78,6 @@ impl<'data> TilePartCursor<'_, 'data> {
         }
     }
 
-    /// Advance a validated derived range, without touching PLT expectations.
     #[cfg(feature = "std")]
     pub(crate) fn skip_derived_packet(&mut self, start: usize, end: usize) -> Option<()> {
         let Self::Merged {
@@ -152,19 +149,14 @@ impl<'data> TilePartCursor<'_, 'data> {
         (actual == expected as usize).then_some(())
     }
 
-    /// Skip up to `count` whole packets, header and body, by their PLT
-    /// lengths, stopping after a packet that ends the tile-part's data. Only
-    /// in-band packet headers can be skipped this way. Returns how many were
-    /// skipped and whether the next skip would have succeeded: `false` when
-    /// the length is not signalled, the headers live in PPM/PPT, or the length
-    /// runs past the tile-part, which consumes nothing of that packet.
+    /// PLT lengths cover both header and body only for in-band headers. Stop at
+    /// the tile-part boundary. An absent length, packed header or overrun
+    /// leaves the packet untouched and reports that skipping cannot continue.
     ///
     /// # Errors
     ///
-    /// A length below `min_length`, the fewest bytes a packet with an in-band
-    /// header takes (its header's first byte, and an EPH marker where the
-    /// coding style requires one): skipping by it would read the next packet
-    /// from the bytes of the one it skips.
+    /// Lengths below `min_length` would misalign the next packet. Every header
+    /// needs one byte plus EPH when required.
     pub(crate) fn skip_packets(
         &mut self,
         count: usize,

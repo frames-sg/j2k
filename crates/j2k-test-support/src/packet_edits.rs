@@ -39,7 +39,6 @@ fn tile_part_end(codestream: &[u8], sot: usize) -> usize {
     sot + usize::try_from(psot).expect("Psot fits usize")
 }
 
-/// The tile-parts of `codestream`, each from its `SOT` marker to its end.
 fn tile_parts(codestream: &[u8]) -> Vec<Range<usize>> {
     let mut parts = Vec::new();
     let mut at = first_tile_part(codestream);
@@ -396,8 +395,6 @@ mod tests {
         assert_eq!(moved[ranges[1].clone()], [4, 5]);
     }
 
-    /// A tile-part of `tile` whose header holds `header` and whose data is
-    /// `data`.
     fn tile_part(tile: u16, header: &[u8], data: &[u8]) -> Vec<u8> {
         let psot = u32::try_from(12 + header.len() + 2 + data.len()).expect("small");
         let mut part = vec![0xff, 0x90, 0, 10];

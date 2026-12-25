@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Multi-layer rate-control model and focused assignment/contribution modules.
-
 use super::{bitplane_encode, CodeBlockStyle, Vec};
 
 mod assignment;

@@ -16,7 +16,6 @@ use super::{
 const FUSED_DWT53_TILE: u32 = 32;
 const FUSED_DWT53_THREADS: usize = 256;
 
-/// The `(width, height)` of each 5/3 level the forward transform runs.
 pub(super) fn forward_dwt53_levels(
     job: J2kLosslessDevicePrepareJob<'_>,
 ) -> Result<Vec<(u32, u32)>, Error> {

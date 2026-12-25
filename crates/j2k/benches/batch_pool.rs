@@ -1,29 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `decode_tiles_into` batches in a process whose application also uses
-//! Rayon's global pool: right before each batch, right after it, or all
-//! through it on another thread. Prints the median batch time and the
-//! median time of the application's job for each case, next to each alone.
-//!
-//! The application runs one of two jobs on the global pool. `read` reads
-//! every output of the batch, as post-processing of the decoded images
-//! would, so it also moves the outputs through the caches. `spin` keeps
-//! every global-pool thread computing on registers for 200 microseconds and
-//! touches no memory, so it shows only what the pool's threads cost the
-//! batch as they go idle, or the batch's threads cost the pool. Output
-//! buffers are kept between batches, so the allocator plays no part.
-//!
-//! - `J2K_BENCH_POOL_INPUTS`: a directory of codestreams decoded as one
-//!   batch (Gray8, Gray16 or RGB8 output). Default: 58 generated 512 x 512
-//!   12-bit HTJ2K images.
-//! - `J2K_BENCH_POOL_REPEATS`: timed batches per case. Default: 21.
-//! - `J2K_BENCH_POOL_WORKERS`: the batch's worker count. Default: J2K's own
-//!   policy. `RAYON_NUM_THREADS` sizes the global pool and J2K's batch
-//!   threads alike.
-//!
-//! ```bash
-//! RAYON_NUM_THREADS=16 J2K_BENCH_POOL_INPUTS=<dir> cargo bench -p j2k --bench batch_pool
-//! ```
+//! Reusing outputs isolates contention between the global Rayon pool and the
+//! codec's workers.
 
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -44,12 +22,9 @@ struct Input {
     len: usize,
 }
 
-/// What the application runs on the global pool.
 #[derive(Clone, Copy)]
 enum Job {
-    /// Read every cache line of every output.
     Read,
-    /// Compute on registers on every global-pool thread for [`SPIN`].
     Spin,
 }
 
@@ -97,7 +72,6 @@ fn main() {
             .workers
             .map_or_else(|| "auto".to_string(), |workers| workers.to_string()),
     );
-    // Warm up: J2K's pools and workspaces, the global pool, the outputs.
     decode_batch(&inputs, &mut outputs, options);
     for job in Job::ALL {
         job.run(&outputs);
@@ -142,8 +116,7 @@ fn main() {
     }
 }
 
-/// The batches while another thread runs `job` without pause, reading
-/// buffers of its own; returns the batch times and the job's mean time.
+/// Returns batch times and the mean job time, in milliseconds.
 fn during_batches(
     job: Job,
     inputs: &[Input],
@@ -187,7 +160,6 @@ fn decode_batch(inputs: &[Input], outputs: &mut [Vec<u8>], options: TileBatchOpt
     decode_tiles_into(&mut jobs, format, options).expect("batch decode");
 }
 
-/// Reads every cache line of every output on the global pool.
 fn read_outputs(outputs: &[Vec<u8>]) -> u64 {
     outputs
         .par_iter()
@@ -200,7 +172,6 @@ fn read_outputs(outputs: &[Vec<u8>]) -> u64 {
         .sum()
 }
 
-/// Computes on registers on every global-pool thread for [`SPIN`].
 fn spin_every_thread() {
     rayon::broadcast(|_| {
         let started = Instant::now();
@@ -291,7 +262,6 @@ fn load_inputs(dir: &Path) -> Vec<Input> {
     inputs
 }
 
-/// `count` distinct `side` x `side` 12-bit images, lossless HTJ2K.
 fn generated_inputs(count: usize, side: u32) -> Vec<Input> {
     let mut options = J2kLosslessEncodeOptions::default();
     options.backend = EncodeBackendPreference::CpuOnly;
@@ -306,7 +276,6 @@ fn generated_inputs(count: usize, side: u32) -> Vec<Input> {
                     state ^= state >> 17;
                     state ^= state << 5;
                     let (x, y) = (pixel % side, pixel / side);
-                    // A smooth body with noise, in 12 bits.
                     let body =
                         (x * 3 + y * 5 + 40 * u32::try_from(index).expect("small count")) % 3000;
                     let sample = u16::try_from((body + (state >> 26)) & 0x0FFF).expect("12 bits");

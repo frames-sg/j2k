@@ -133,7 +133,6 @@ impl JpegLayout {
             .cloned()
     }
 
-    /// Scan data with restart markers cut out.
     fn entropy_ranges(&self) -> Vec<Range<usize>> {
         let mut ranges = Vec::new();
         for scan in &self.scans {
@@ -513,7 +512,6 @@ fn mutate_dri(out: &mut Vec<u8>, layout: &JpegLayout, rng: &mut SplitMix64) {
         out[dri.at + 4..dri.at + 6].copy_from_slice(&value.to_be_bytes());
         return;
     }
-    // Insert a DRI segment before the first SOS.
     if let Some(sos) = layout.segments_of(SOS).first() {
         let mut segment = vec![0xff, DRI, 0x00, 0x04];
         segment.extend_from_slice(&value.to_be_bytes());

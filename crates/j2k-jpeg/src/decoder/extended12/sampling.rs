@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sampling-shape validation for extended and progressive precision paths.
-
 use super::super::{
     Info, JpegError, LosslessColorSampling, PreparedDecodePlan, PreparedProgressivePlan, SofKind,
 };
@@ -15,14 +13,11 @@ pub(super) enum Extended12ColorSampling {
     S420,
 }
 
-/// How a 12-bit three- or four-component layout is rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extended12Layout {
     /// 4:4:4, 4:2:2 or 4:2:0: the direct writers handle full-size decodes.
     Direct(Extended12ColorSampling),
-    /// Any other layout whose factors divide the maximum factors, such as
-    /// 4:4:0, 4:1:1, 4:1:0 or 1x4. Only the component-plane pipeline renders
-    /// it, at every scale.
+    /// Other whole-ratio layouts, such as 4:4:0, 4:1:1, 4:1:0 or 1x4.
     Planes,
 }
 

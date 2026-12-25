@@ -116,10 +116,8 @@ fn generic_worker_claims_are_bounded_by_the_given_limit() {
 fn dynamically_admitted_direct_batch_is_not_clamped_to_generic_workers() {
     let plan = select_direct_batch_plan(16, 12).expect("bounded direct metadata plan");
 
-    // Workers claim jobs dynamically, so all 12 desired workers run over 16
-    // jobs. Aggregate direct allocations are admitted at runtime, so the
-    // fixed four-generic-worker ceiling must not truncate this metadata-only
-    // plan.
+    // Direct allocations are admitted at runtime, so the generic worker limit
+    // does not apply to this metadata plan.
     assert_eq!(plan.worker_count, 12);
     assert!(plan.metadata_bytes <= J2K_BATCH_METADATA_ALLOWANCE_BYTES);
 }

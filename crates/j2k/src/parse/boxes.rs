@@ -38,9 +38,8 @@ pub(crate) fn extract_jp2_codestream_payload(
     ))
 }
 
-/// Parse `input` as a JP2/JPH file with the container recoveries
-/// `settings` allows a decode, so that the metadata returned is the
-/// metadata that decode uses.
+/// Applies the decode's container recoveries so the returned metadata matches
+/// what that decode uses.
 pub(super) fn parse_jp2(
     input: &[u8],
     settings: crate::DecodeSettings,

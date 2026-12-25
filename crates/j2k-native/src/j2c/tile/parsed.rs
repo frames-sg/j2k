@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parsed tile ownership and its carried live-allocation baseline.
-
 use alloc::vec::Vec;
 use core::ops::Deref;
 
@@ -12,7 +10,6 @@ pub(crate) struct ParsedTiles<'a> {
     tiles: Vec<TileToDecode<'a>>,
     structural_workspace_bytes: usize,
     metadata_owner_bytes: usize,
-    /// A partial codestream ended before its EOC marker.
     #[cfg(feature = "std")]
     stream_truncated: bool,
 }

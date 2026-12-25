@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K payload-record traversal and flattened-plan sizing.
-
 use j2k_core::BatchInfrastructureError;
 use j2k_native::{
     HtCodeBlockPayloadRanges, J2kDirectCodeBlockIndex, J2kDirectGrayscalePlan,

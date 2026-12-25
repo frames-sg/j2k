@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive 12-bit routing and grayscale rendering.
-
 use super::super::{
     decode_progressive_dct_blocks, ensure_decodable_rect, scaled_rect_covering, try_clone_warnings,
     ColorSpace, DecodeOutcome, Decoder, DownscaleFactor, JpegError, Rect, SofKind,

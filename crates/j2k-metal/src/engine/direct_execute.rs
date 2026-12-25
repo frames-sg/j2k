@@ -101,7 +101,6 @@ pub(crate) fn crop_prepared_direct_color_plan_to_output_region(
     Ok(())
 }
 
-/// [`prune_prepared_direct_grayscale_plan_to_stores`] for every component.
 pub(crate) fn prune_prepared_direct_color_plan_to_stores(
     plan: &mut PreparedDirectColorPlan,
 ) -> Result<(), Error> {

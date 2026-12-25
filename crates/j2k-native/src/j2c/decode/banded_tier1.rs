@@ -33,11 +33,9 @@ pub(super) use self::ring::{
 };
 use self::schedule::{decode_bands, stream_rows};
 
-/// Whether a tile's Tier-1 decodes in bands, given that it feeds the
-/// streamed IDWT: in stored windows clipped to it, on the calling thread
-/// alone, so banding costs it no parallelism, and every component has a level
-/// to reconstruct. Everything here is known before the tile is laid out, so
-/// `streams_rows` can require it of every tile up front.
+/// Uses only what is known before the tile is laid out, so `streams_rows` can
+/// require it of every tile up front. Bands decode on the calling thread, so
+/// they apply only where Tier-1 is serial anyway.
 pub(super) fn applies(
     main_header: &MainHeader<'_>,
     tile: &TileToDecode<'_>,
@@ -64,9 +62,6 @@ pub(super) fn tier1_runs_serially(parallelism: CpuDecodeParallelism) -> bool {
     }
 }
 
-/// Decode component `component_index` of a banded tile: run the streamed IDWT,
-/// decoding each band of its sub-bands as the IDWT reaches it, then the bands
-/// it never reached.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -129,8 +124,8 @@ pub(super) fn decode_tile_rows<'a>(
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<()> {
-    // `streams_rows` required every tile to band, by the same `tile_bands`
-    // check that laid this one out.
+    // `streams_rows` required serial or pool bands of every tile, and a
+    // declined pool route falls back to serial bands.
     debug_assert!(records.banded_tier1, "a streamed tile must band");
     if !records.banded_tier1 {
         return Err(
@@ -161,10 +156,9 @@ pub(super) fn decode_tile_rows<'a>(
     record_workspace(tile_workspace, records, 0)
 }
 
-/// When a lockstep decode fails, rerun Tier-1 over whole windows one
-/// component at a time, in the order the planes path decodes them, and
-/// return the first error. If the whole windows don't fit the cap, or the
-/// rerun succeeds, keep the banded error.
+/// Reruns Tier-1 in the planes path's component order to report the error that
+/// path would. Keeps the banded error if whole windows don't fit the cap or
+/// the rerun succeeds.
 pub(super) fn whole_window_tile_error<'a>(
     tile: &TileToDecode<'a>,
     main_header: &MainHeader<'_>,
@@ -206,10 +200,9 @@ pub(super) fn whole_window_tile_error<'a>(
     banded_error
 }
 
-/// When a banded decode fails, rerun the component's Tier-1 over whole
-/// windows, the old way, and return its error, which is the one the
-/// whole-window path reports. If the whole windows don't fit the cap, or the
-/// rerun succeeds, keep the banded error.
+/// Retry serially to preserve whole-window error order. Cancellation and
+/// sink errors are final. Keep the banded error if the retry cannot fit or
+/// finds no error.
 pub(super) fn whole_window_error<'a>(
     tile: &TileToDecode<'a>,
     component_index: usize,

@@ -343,7 +343,6 @@ fn explicit_metal_dct97_codeblock_batch_matches_canonical_quantized_layout() {
     // This measures CPU command encoding, which can round down to zero
     // microseconds. Dispatch and coefficient checks above prove execution.
     assert!(timings.column_lift_us <= call_us);
-    // The staged route materializes four resident subbands per job.
     assert_eq!(timings.resident_dwt_handoff_count, jobs.len() * 4);
     assert!(timings.quantize_codeblock_us > 0);
     assert!(timings.readback_us > 0);
@@ -356,10 +355,6 @@ fn explicit_metal_dct97_codeblock_batch_accepts_zero_guard_bits_and_matches_cano
         return;
     }
 
-    // The old Metal-only validator rejected guard_bits == 0; the shared
-    // validator accepts it (CUDA and the native encoder always did). This
-    // pins the Metal kernel against the CPU oracle for the newly reachable
-    // option so the widening cannot silently produce divergent code-blocks.
     let blocks = structured_blocks_with_offset(4, 4, 19.0);
     let jobs = [DctGridToHtj2k97CodeBlockJob {
         blocks: &blocks,
@@ -403,8 +398,6 @@ fn explicit_metal_dct97_codeblock_batch_accepts_zero_guard_bits_and_matches_cano
     assert_prequantized_component_coefficients_eq(&actual[0], &expected);
 }
 
-/// The code-block route on a component wider than the staged limit runs the
-/// global-memory kernels and still quantizes canonical bits.
 #[cfg(target_os = "macos")]
 #[test]
 fn explicit_metal_dct97_codeblock_batch_above_staged_axis_matches_canonical() {

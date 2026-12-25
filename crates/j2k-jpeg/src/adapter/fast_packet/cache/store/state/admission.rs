@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible metadata reservation, replacement, and deterministic eviction.
-
 use alloc::vec::Vec;
 use std::hash::BuildHasher;
 

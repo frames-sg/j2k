@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual retained host/device accounting for prepared direct-plan owners.
-
 use core::mem::size_of;
 
 use super::{
@@ -79,17 +77,14 @@ impl PreparedDirectGrayscalePlan {
         referenced_input_total(&inputs)
     }
 
-    /// An encoded input of `len` bytes that HT payload ranges point into.
     pub(crate) fn referenced_input_of_len(&self, len: usize) -> Option<std::sync::Arc<[u8]>> {
         referenced_sources(self).find_map(|input| (input.len() == len).then(|| input.clone()))
     }
 }
 
 impl PreparedDirectGrayscalePlan {
-    /// Device bytes one execution of this plan holds until its command
-    /// buffer completes, besides its output surface: the Tier-1 inputs,
-    /// statuses and coefficients of every dispatch, the HT payloads it
-    /// uploads, and every inverse-transform level.
+    /// Device bytes held by one execution until its command buffer completes,
+    /// excluding the output surface.
     pub(crate) fn execution_device_bytes(&self) -> Result<usize, &'static str> {
         let mut bytes = ExecutionBytes::default();
         let mut step_idx = 0;
@@ -247,8 +242,6 @@ impl PreparedDirectColorPlan {
         Ok(retained)
     }
 
-    /// [`PreparedDirectGrayscalePlan::referenced_input_bytes`] over all
-    /// components, each input counted once.
     pub(crate) fn referenced_input_bytes(&self) -> Result<usize, &'static str> {
         let mut inputs = Vec::new();
         for component in &self.component_plans {
@@ -257,8 +250,6 @@ impl PreparedDirectColorPlan {
         referenced_input_total(&inputs)
     }
 
-    /// [`PreparedDirectGrayscalePlan::referenced_input_of_len`] over all
-    /// components.
     pub(crate) fn referenced_input_of_len(&self, len: usize) -> Option<std::sync::Arc<[u8]>> {
         self.component_plans
             .iter()
@@ -273,7 +264,6 @@ impl PreparedDirectColorPlan {
     }
 }
 
-/// The inputs `plan`'s HT payload ranges point into, repeats included.
 fn referenced_sources(
     plan: &PreparedDirectGrayscalePlan,
 ) -> impl Iterator<Item = &std::sync::Arc<[u8]>> {

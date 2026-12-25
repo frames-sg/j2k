@@ -1,18 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hybrid Metal decode against CPU decode for JPEG classes outside the
-//! fast-packet kernels: progressive, grayscale, 4:4:0 sampling, and CMYK,
-//! plus any JPEG listed in `J2K_BENCH_INPUTS` (12-bit and lossless files, for
-//! example). Inputs CPU decode rejects are reported and skipped.
-//!
-//! Each iteration parses the JPEG and decodes it to a full-size surface, so
-//! both sides pay the same header and entropy costs; the Metal side also
-//! waits for the GPU. Output bytes are checked once per input before timing.
-//!
-//! ```sh
-//! J2K_REQUIRE_METAL_BENCH=1 cargo bench --locked -p j2k-jpeg-metal --bench hybrid \
-//!     --profile release-bench -- --sample-size 10 --noplot
-//! ```
+//! Both routes include parsing and entropy decoding. Wait for GPU completion
+//! before stopping the Metal timer.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use j2k_core::{BackendRequest, PixelFormat};
@@ -117,8 +106,6 @@ fn synthetic_inputs() -> Vec<HybridInput> {
     ]
 }
 
-/// Files from `J2K_BENCH_INPUTS`, decoded to the widest RGB format CPU
-/// decode accepts for their precision.
 fn external_inputs() -> Vec<HybridInput> {
     let mut inputs = Vec::new();
     for path in j2k_test_support::paths_from_env("J2K_BENCH_INPUTS") {

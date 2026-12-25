@@ -13,7 +13,6 @@ use super::{
 };
 use crate::CpuDecodeParallelism;
 
-/// A private pool, so tests never share threads with each other.
 fn private_pool(threads: usize) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -21,9 +20,6 @@ fn private_pool(threads: usize) -> rayon::ThreadPool {
         .expect("test pool")
 }
 
-/// Every way workers run, with `workers` workers: spawned threads, a pool
-/// with a thread per worker, one with fewer threads than workers, and the
-/// codec's own batch pools.
 fn thread_choices(workers: usize) -> Vec<(&'static str, BatchThreads)> {
     vec![
         (
@@ -242,8 +238,6 @@ fn a_panic_outranks_an_earlier_failure() {
     }
 }
 
-/// Wait until `count` reaches `target`, or panic after a generous timeout so
-/// a scheduling bug fails instead of hanging.
 fn wait_for(count: &AtomicUsize, target: usize, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while count.load(Ordering::SeqCst) < target {
@@ -390,8 +384,7 @@ fn admission_workers_decode_in_parallel_only_on_the_shared_pool() {
     assert!(serial.inner_pool().is_none());
 }
 
-/// Pools of their own for one test, so leases of concurrent tests don't
-/// change what it sees.
+/// Isolated from leases held by concurrent tests.
 fn test_pools() -> &'static BatchPools {
     Box::leak(Box::new(BatchPools::new("j2k-test-batch", MAX_BATCH_POOLS)))
 }
@@ -406,8 +399,6 @@ fn a_fifth_concurrent_batch_runs_on_spawned_threads() {
         let threads = BatchThreads::for_batch_from(pools, 3, planned);
         assert_eq!(threads.kind(), WorkerThreads::Spawned);
         assert!(!threads.inner_parallel());
-        // A lone worker needs no batch pool: it parallelizes, if at all, on
-        // the shared pool.
         let lone = BatchThreads::for_batch_from(pools, 1, planned);
         assert_eq!(lone.kind(), WorkerThreads::Caller);
         assert_eq!(lone.inner_parallel(), planned == CpuDecodeParallelism::Auto);

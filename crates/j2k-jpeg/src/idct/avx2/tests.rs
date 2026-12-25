@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exactness of the AVX2 IDCT against `scalar::idct_islow` on structured
-//! inputs: the dispatch everywhere, the 16-bit kernel inside its range bound,
-//! the bound's tightness, the 32-bit kernel outside it, and every sparse
-//! shape kernel on the blocks its shape admits. Randomized coverage lives in
+//! Use `scalar::idct_islow` as the reference. Randomized cases live in
 //! `tests/idct_parity.rs`.
 
 use super::{
@@ -56,7 +53,6 @@ fn i32_kernel(avx2: ExactAvx2, input: &[i16; 64]) -> [u8; 64] {
     out
 }
 
-/// Largest per-column `sum(|x|)`, the quantity the range check bounds.
 fn max_column_abs_sum(input: &[i16; 64]) -> i32 {
     (0..8)
         .map(|col| {
@@ -68,9 +64,6 @@ fn max_column_abs_sum(input: &[i16; 64]) -> i32 {
         .expect("eight columns")
 }
 
-/// The dispatch, the 32-bit kernel, and every shape kernel that admits the
-/// block always equal scalar; the check accepts exactly the blocks within
-/// the bound, and on those the 16-bit kernel equals scalar too.
 fn assert_exact(avx2: ExactAvx2, input: &[i16; 64]) {
     let expected = scalar(input);
     assert_eq!(dispatch(avx2, input), expected, "dispatch on {input:?}");
@@ -107,7 +100,6 @@ fn set_column(block: &mut [i16; 64], col: usize, values: [i16; 8]) {
     }
 }
 
-/// `magnitude` carrying the sign of `gain`.
 fn signed_like(gain: i32, magnitude: i16) -> i16 {
     if gain < 0 {
         -magnitude
@@ -207,13 +199,11 @@ fn worst_case_columns_at_the_bound_match_scalar() {
             .max_by_key(|&k| gains[k].abs())
             .expect("eight inputs");
         for col in 0..8 {
-            // All weight on the largest gain into this output, both signs.
             for value in [bound, -bound] {
                 let mut block = [0i16; 64];
                 block[strongest * 8 + col] = value;
                 assert_exact(avx2, &block);
             }
-            // The bound spread with this output's sign pattern, and negated.
             for flip in [1, -1] {
                 let mut block = [0i16; 64];
                 let column = core::array::from_fn(|k| flip * signed_like(gains[k], spread[k]));
@@ -256,8 +246,7 @@ fn bound_is_tight_one_past_it_the_unchecked_16_bit_kernel_diverges() {
     };
     let past = MAX_COLUMN_ABS_SUM_I16 + 1;
     for col in 0..8 {
-        // Input row 1 has the largest gain (11,363) into output row 0: its
-        // first-pass value is (11,363 * 5,906 + 1,024) >> 11 = 32,769.
+        // Row 1's gain into row 0 makes (11,363 * 5,906 + 1,024) >> 11 = 32,768.
         let mut block = [0i16; 64];
         block[8 + col] = past;
         assert!(!fits_i16(avx2, &block), "col {col}");
@@ -298,7 +287,7 @@ fn rows_reduced_to_dc_match_the_scalar_shortcut() {
     let Some(avx2) = ExactAvx2::detect() else {
         return;
     };
-    // One nonzero column makes every first-pass row DC-only. From 2^18 up
+    // Only a nonzero column 0 makes every first-pass row DC-only. From 2^18 up
     // the scalar's `(p0 + 16) >> 5` differs from the wrapped full transform,
     // which the 32-bit kernel must not fall back to.
     for col in 0..8 {

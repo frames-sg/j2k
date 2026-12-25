@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reporting which reductions of a partial codestream can be decoded.
-
 use alloc::vec::Vec;
 
 use super::J2kDecoder;

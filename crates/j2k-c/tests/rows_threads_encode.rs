@@ -67,7 +67,6 @@ impl Handle {
         }
     }
 
-    /// The full image, tightly packed.
     fn decode_full(&self) -> Vec<u8> {
         let options = J2kCDecodeOptions::default();
         let info = self.output_info(&options).unwrap();
@@ -169,7 +168,6 @@ fn options(workers: u32, flags: u32) -> J2kCOpenOptions {
     }
 }
 
-/// Interleaved test samples of `bits` and their encoded bytes.
 fn image(width: u32, height: u32, channels: u16, bits: u8, signed: bool, ht: bool) -> Vec<u8> {
     let count = width as usize * height as usize * usize::from(channels);
     let mut input = Vec::new();
@@ -213,10 +211,6 @@ fn rows_equal_decode_into_for_every_native_row_layout_and_thread_count() {
     }
 }
 
-/// An image whose components all share one sampling decodes on the grid
-/// those components lie on: the full decode and the row decode report that
-/// grid and write its samples, and a region and a reduced decode cover the
-/// samples they hold. The native decodes once refused such images.
 #[test]
 fn shared_sampling_images_decode_and_stream_their_component_grid() {
     for (components, sampling, ht) in [(1, (2, 1), false), (3, (2, 2), true), (3, (1, 2), false)] {
@@ -294,7 +288,6 @@ fn shared_sampling_images_decode_and_stream_their_component_grid() {
             (grid.0.div_ceil(2), grid.1.div_ceil(2)),
             "{case}"
         );
-        // A region between two samples holds none.
         if sampling.0 > 1 {
             let between = J2kCDecodeOptions {
                 x: 1,
@@ -403,9 +396,7 @@ fn a_callback_stops_the_decode_and_the_decoder_stays_usable() {
     assert_eq!(status, J2K_INVALID_ARGUMENT);
 }
 
-/// What a row callback that calls back into its own decoder observed.
 struct Reentry {
-    /// The caller's slot holding the decoder being streamed.
     slot: *mut *mut J2kCDecoder,
     rows: u32,
     info: Option<(u32, String)>,
@@ -413,9 +404,8 @@ struct Reentry {
     slot_after_close: *mut J2kCDecoder,
 }
 
-/// Breaks the contract on row 0: queries and then closes the decoder whose
-/// rows it receives, as a caller following a "close and recreate" diagnostic
-/// from inside the callback would.
+/// Deliberately breaks the callback contract, as a caller following a "close
+/// and recreate" diagnostic from inside the callback would.
 unsafe extern "C" fn reenter_row(user_data: *mut c_void, y: u32, _: *const u8, _: usize) -> i32 {
     // SAFETY: The test passes its `Reentry`, used only through `user_data`.
     let state = unsafe { &mut *user_data.cast::<Reentry>() };
@@ -477,7 +467,6 @@ fn closing_a_decoder_inside_its_row_callback_is_refused_and_the_decode_completes
             state.slot_after_close, decoder,
             "{case}: a refused close leaves the slot"
         );
-        // The decoder is neither released nor poisoned by the refused calls.
         assert_eq!(handle.0, decoder);
         assert_eq!(handle.decode_full(), expected, "{case}");
         let mut error = J2kCError::default();
@@ -522,7 +511,6 @@ fn row_layout_probe_ignores_the_whole_image_cap_without_admitting_cached_output(
             .output_info(&J2kCDecodeOptions::default())
             .unwrap();
         let expected_bytes = unrestricted.decode_full();
-        // A limit of exactly one row: rows stream, the whole image does not.
         let handle = Handle::open(
             &encoded,
             &J2kCOpenOptions {
@@ -551,7 +539,6 @@ fn row_layout_probe_ignores_the_whole_image_cap_without_admitting_cached_output(
             "the row probe does not admit the whole image"
         );
 
-        // Below one row, rows are refused before any decode, as is output.
         let handle = Handle::open(
             &encoded,
             &J2kCOpenOptions {
@@ -652,7 +639,6 @@ fn image_info_reports_the_reference_grid() {
     assert_eq!((info.tile_width, info.tile_height), (26, 22));
 }
 
-/// Encode through the C ABI: the status, and the bytes on success.
 fn encode(samples: &[u8], options: &J2kCEncodeOptions) -> (u32, Vec<u8>, String) {
     let mut data = ptr::null_mut();
     let mut length = 0;
@@ -752,8 +738,7 @@ fn lossless_encode_rejects_bad_arguments_and_leaves_the_result_empty() {
     ] {
         assert_eq!(encode(&samples, &options).0, J2K_INVALID_ARGUMENT, "{case}");
     }
-    // j2k.h documents bit depths 1 to 16. Deeper samples, which the codec
-    // would read at three bytes each, are outside that contract.
+    // The codec would read samples deeper than 16 bits at three bytes each.
     let deep = [0_u8; 8 * 8 * 3];
     let (status, _, text) = encode(
         &deep,
@@ -785,9 +770,7 @@ fn lossless_encode_rejects_bad_arguments_and_leaves_the_result_empty() {
     unsafe { j2k_buffer_free(ptr::null_mut(), 0) };
 }
 
-/// A reversible 5/3 codestream of one tile from `origin` to `extent` on the
-/// reference grid, with one 8-bit component sampled `sampling` x `sampling`,
-/// `levels` decomposition levels and empty packets, which decode to mid-grey.
+/// Empty packets in this reversible 8-bit stream decode to mid-gray.
 fn uniformly_sampled(extent: (u32, u32), origin: (u32, u32), sampling: u8, levels: u8) -> Vec<u8> {
     let mut bytes = Vec::from([0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0]);
     for value in [
@@ -808,9 +791,7 @@ fn uniformly_sampled(extent: (u32, u32), origin: (u32, u32), sampling: u8, level
     bytes
 }
 
-/// The 89-byte image's area, `[1, 2) x [0, 2)`, holds no sample of its one
-/// component's 2 x 2 grid. Opening it is an input error, not a decoder whose
-/// first decode panics.
+/// The interval `[1, 2)` contains no sample on a grid with stride two.
 #[test]
 fn an_image_without_samples_is_refused_at_open() {
     let encoded = uniformly_sampled((2, 2), (1, 0), 2, 0);

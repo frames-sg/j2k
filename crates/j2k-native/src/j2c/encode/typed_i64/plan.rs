@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible high-bit plan construction and consume-only phase transitions.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::checked_add_bytes;

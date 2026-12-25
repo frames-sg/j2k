@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region decodes of images whose components all share one sampling other
-//! than `(1, 1)` write the component samples the region holds (ITU-T T.800
-//! B.2), at full and reduced resolution, as `OpenJPEG`'s
-//! `opj_set_decode_area` decodes them, and as the whole-image decode at the
-//! same reduction writes them.
-//!
-//! The vendored `OpenJPEG` decodes HTJ2K regions wrongly, even of images
-//! without subsampling, so HTJ2K regions are compared with its whole-image
-//! decode, cropped to the area it would decode.
-//!
-//! The T.803 conformance files with such sampling are checked when
-//! `J2K_T803_CORPUS` names the extracted corpus (`cargo xtask t803 fetch`
-//! puts it under `target/t803/corpus-<sha256>`):
+//! Uniform sampling maps regions to the component grid (T.800 B.2). The bundled
+//! `OpenJPEG` can misdecode HTJ2K regions, so crop its whole-image decode for
+//! those comparisons. Use `cargo xtask t803 fetch` for the optional corpus.
 //!
 //! ```text
-//! J2K_T803_CORPUS=target/t803/corpus-<sha256> cargo test -p j2k-compare --test shared_sampling_regions
+//! J2K_T803_CORPUS="$PWD/target/t803/corpus-<sha256>" \
+//!     cargo test -p j2k-compare --test shared_sampling_regions
 //! ```
 
 use std::path::PathBuf;
@@ -25,8 +16,6 @@ use j2k_compare::{openjpeg, ExternalDecodeColor, ExternalDecodeRequest};
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_native::{EncodeOptions, EncodeTypedComponentPlane};
 
-/// A `size` image of `components` 8-bit components that all share
-/// `sampling`, coded losslessly with two decomposition levels.
 fn fixture(components: u16, sampling: (u8, u8), size: (u32, u32), ht: bool) -> Vec<u8> {
     let grid = (
         size.0.div_ceil(u32::from(sampling.0)),
@@ -68,8 +57,6 @@ fn fixture(components: u16, sampling: (u8, u8), size: (u32, u32), ht: bool) -> V
     .expect("encode shared-sampling fixture")
 }
 
-/// Regions of an image of `size`: the whole image, edges, odd and even
-/// corners, and strips one sample wide.
 fn regions((width, height): (u32, u32)) -> Vec<Rect> {
     let rect = |x, y, w, h| Rect { x, y, w, h };
     let mut regions = vec![
@@ -93,27 +80,21 @@ fn regions((width, height): (u32, u32)) -> Vec<Rect> {
     regions
 }
 
-/// What one region decode of `bytes` at `levels` gives, against `OpenJPEG`.
 struct Case<'a> {
     label: String,
     bytes: &'a [u8],
-    /// Whether the codestream uses HTJ2K block coding.
     ht: bool,
     roi: Rect,
     levels: u8,
 }
 
-/// How a region compared with `OpenJPEG`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Compared {
-    /// `OpenJPEG` decoded the area, and the samples were compared.
     Samples,
-    /// The area holds no sample, or `OpenJPEG` can't decode the image.
     Nothing,
 }
 
-/// `rows` of `src` (`width` samples of `channels` bytes wide) inside
-/// `inner`, a rectangle of `outer`'s coordinates.
+/// `src` covers `outer`, and `inner` uses the same coordinates.
 fn crop(src: &[u8], outer: Rect, inner: Rect, channels: usize) -> Vec<u8> {
     let row = outer.w as usize * channels;
     (inner.y - outer.y..inner.y - outer.y + inner.h)
@@ -124,8 +105,6 @@ fn crop(src: &[u8], outer: Rect, inner: Rect, channels: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Check one region decode of `case` on every CPU region API against the
-/// whole-image decode at its reduction and against `OpenJPEG`.
 fn check(case: &Case<'_>, failures: &mut Vec<String>) -> Compared {
     let label = &case.label;
     let mut decoder = J2kDecoder::new(case.bytes).expect("decoder");
@@ -155,7 +134,6 @@ fn check(case: &Case<'_>, failures: &mut Vec<String>) -> Compared {
         case.levels,
     );
     if covering.w == 0 || covering.h == 0 {
-        // The region holds no sample of the component grid.
         if !matches!(result, Err(J2kError::Unsupported(_))) {
             failures.push(format!("{label}: empty {covering:?} gave {result:?}"));
         }
@@ -207,7 +185,6 @@ fn check(case: &Case<'_>, failures: &mut Vec<String>) -> Compared {
     }
 }
 
-/// The whole image decoded at `levels` of reduction.
 fn whole_image(decoder: &mut J2kDecoder<'_>, fmt: PixelFormat, levels: u8) -> Vec<u8> {
     let scale = [
         Downscale::None,
@@ -268,8 +245,6 @@ fn openjpeg_area(
     )
 }
 
-/// The sRGB region decode, and at full resolution the component region
-/// decodes, write the same samples as the packed region decode.
 fn check_other_region_apis(
     decoder: &mut J2kDecoder<'_>,
     case: &Case<'_>,
@@ -318,11 +293,6 @@ fn check_other_region_apis(
     }
 }
 
-/// Gray and RGB images whose components share (2, 1), (1, 2), (2, 2),
-/// (3, 2) or (4, 4) sampling, classic and HTJ2K: every region at zero to
-/// two levels of reduction decodes `OpenJPEG`'s samples for the area it
-/// holds, within the rectangle the decoder reports. Such regions once
-/// returned an unsupported error.
 #[test]
 fn shared_sampling_regions_match_openjpeg() {
     let mut failures = Vec::new();
@@ -369,9 +339,6 @@ const T803_SHARED_SAMPLING: &[&str] = &[
     "files/htj2k_bsets_profile1/p1_01_bset/ds1_ht_01_b12.j2k",
 ];
 
-/// Region decodes of the T.803 files above, at zero to three levels of
-/// reduction, write the samples of the whole-image decode at that reduction
-/// and, for the classic files, `OpenJPEG`'s region samples.
 #[test]
 fn t803_shared_sampling_regions_match_openjpeg() {
     let Some(corpus) = std::env::var_os("J2K_T803_CORPUS").map(PathBuf::from) else {

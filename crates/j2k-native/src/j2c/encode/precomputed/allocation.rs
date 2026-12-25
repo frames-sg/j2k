@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact retained-owner accounting for non-compact precomputed 9/7 inputs.
-
 use alloc::vec::Vec;
 
 use super::{

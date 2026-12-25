@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device planning from the decoder's already validated image at the requested reduction.
-
 use super::J2kDecoder;
 use crate::{DecodeSettings, NativeBackendError};
 use j2k_core::{Downscale, Rect};

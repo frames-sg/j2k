@@ -135,8 +135,6 @@ impl OwnedBatchTimings {
     }
 }
 
-/// Prepares, submits, and completes `inputs` through the owned
-/// `MetalBatchDecoder`, keeping output resident; returns stage timings.
 #[cfg(not(debug_assertions))]
 fn time_owned_batch(
     inputs: &[Arc<[u8]>],
@@ -260,7 +258,6 @@ fn time_external_group(inputs: &[Arc<[u8]>], session: &crate::MetalBackendSessio
     elapsed_ms
 }
 
-/// Prepares and decodes `inputs` with the CPU batch decoder; returns elapsed ms.
 #[cfg(not(debug_assertions))]
 fn time_cpu_batch(inputs: &[Arc<[u8]>]) -> f64 {
     let started = std::time::Instant::now();
@@ -278,8 +275,6 @@ fn time_cpu_batch(inputs: &[Arc<[u8]>]) -> f64 {
     elapsed_ms
 }
 
-/// Decodes `inputs` one at a time to resident surfaces, waiting for each;
-/// returns elapsed ms.
 #[cfg(not(debug_assertions))]
 fn time_per_image(inputs: &[Arc<[u8]>], session: &crate::MetalBackendSession) -> f64 {
     let started = std::time::Instant::now();

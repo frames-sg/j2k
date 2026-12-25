@@ -12,9 +12,8 @@ use alloc::vec::Vec;
 
 use crate::tiles::header::HeaderBits;
 
-/// The leaf array's dimensions, and the node order that follows from them:
-/// level by level from the single top node down to the leaves, each level in
-/// raster order.
+/// Leaf dimensions. Nodes run level by level from the root to the leaves, each
+/// level in raster order.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shape {
     pub(super) width: u32,
@@ -22,7 +21,6 @@ pub(super) struct Shape {
 }
 
 impl Shape {
-    /// How often the array is halved to reach a single node, at most 32.
     const fn halvings(self) -> u32 {
         // One halving for each significant bit of the largest coordinate.
         (self.width.saturating_sub(1) | self.height.saturating_sub(1)).bit_width()
@@ -32,8 +30,7 @@ impl Shape {
         self.halvings() + 1
     }
 
-    /// Width and height after `halvings` halvings, rounding up each time. A
-    /// side without leaves counts as one, so that every tree has a top node.
+    /// A side without leaves counts as one, so that every tree has a top node.
     pub(super) const fn level_size(self, halvings: u32) -> (usize, usize) {
         (
             self.width.saturating_sub(1).unbounded_shr(halvings) as usize + 1,
@@ -41,8 +38,6 @@ impl Shape {
         )
     }
 
-    /// Nodes of all levels. An array without leaves keeps a lone top node.
-    /// `None` if the number doesn't fit.
     pub(super) fn node_count(self) -> Option<usize> {
         if self.width == 0 || self.height == 0 {
             return Some(1);
@@ -68,7 +63,6 @@ impl Shape {
     }
 }
 
-/// What the bits seen so far say about one node.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TagTreeNode {
     /// The node's value is not below this.
@@ -77,17 +71,15 @@ pub(crate) struct TagTreeNode {
     pub(super) fixed: bool,
 }
 
-/// A tag tree being decoded. Its nodes are a run of a node list that many
-/// trees share, so a tree itself is small and `Copy`.
+/// Nodes live in a list that many trees share, which keeps each tree small and
+/// `Copy`.
 #[derive(Clone, Copy)]
 pub(crate) struct TagTree {
     shape: Shape,
-    /// Where the tree's nodes start, once it has any.
     start: Option<usize>,
 }
 
 impl TagTree {
-    /// A tree of `width` by `height` leaves on nodes appended to `nodes`.
     pub(crate) fn new(width: u32, height: u32, nodes: &mut Vec<TagTreeNode>) -> Self {
         let shape = Shape { width, height };
         let count = shape.node_count().unwrap_or(0);
@@ -101,8 +93,7 @@ impl TagTree {
         }
     }
 
-    /// A tree that has no nodes until [`Self::place`] gives it some. It can't
-    /// be read before that.
+    /// [`Self::read`] returns `None` until [`Self::place`] assigns nodes.
     pub(crate) const fn unplaced(width: u32, height: u32) -> Self {
         Self {
             shape: Shape { width, height },
@@ -118,7 +109,6 @@ impl TagTree {
         self.shape.height
     }
 
-    /// Nodes the tree needs.
     pub(crate) fn node_count(&self) -> usize {
         self.shape.node_count().unwrap_or(usize::MAX)
     }
@@ -138,7 +128,6 @@ impl TagTree {
         Some(())
     }
 
-    /// Give up the nodes. The tree keeps its dimensions.
     pub(crate) fn unplace(&mut self) {
         self.start = None;
     }

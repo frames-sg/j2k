@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Single-pass scan validation and temporary missing-EOI ownership.
-
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
@@ -9,7 +7,6 @@ use super::allocation::{checked_live_bytes, element_capacity_bytes, host_allocat
 use crate::error::{JpegError, MarkerKind};
 use crate::parse::markers::{may_follow_last_mcu, next_entropy_marker, EntropyMarker};
 
-/// Where a validated scan's bytes end for the packet walks.
 #[derive(Debug, Clone, Copy)]
 enum ScanBytesEnd {
     /// Just past an EOI marker's code.
@@ -17,7 +14,6 @@ enum ScanBytesEnd {
     /// At the first fill byte of another marker that may follow a scan's
     /// last MCU; whether it may is judged once the MCUs are walked.
     Marker(usize),
-    /// The input ends without a marker that ends the scan.
     Missing,
 }
 
@@ -37,9 +33,8 @@ impl<'a> ValidatedScanBytes<'a> {
         }
     }
 
-    /// The bytes from the scan's start to the end of the input, which the
-    /// end of the scan is judged in (see `scan_end_warnings`), as CPU decode
-    /// judges it.
+    /// Runs to the end of the input because `scan_end_warnings` judges the
+    /// scan end in the bytes CPU decode reads.
     pub(crate) const fn source(&self) -> &'a [u8] {
         self.bytes
     }
@@ -61,7 +56,6 @@ impl<'a> ValidatedScanBytes<'a> {
         }
     }
 
-    /// The bytes [`Self::walk_bytes_with_live_budget`] copies.
     pub(crate) fn walk_copy_len(&self, allocation_cap: usize) -> Result<usize, JpegError> {
         match self.end {
             ScanBytesEnd::Eoi(_) | ScanBytesEnd::Marker(_) => Ok(0),
@@ -82,8 +76,6 @@ impl<'a> ValidatedScanBytes<'a> {
             })
     }
 
-    /// The payload ending in EOI: borrowed when it does, else a copy with
-    /// EOI appended.
     pub(crate) fn terminated_with_live_budget(
         &self,
         initial_live_bytes: usize,
@@ -116,8 +108,7 @@ impl<'a> ValidatedScanBytes<'a> {
     }
 }
 
-/// The restart markers a scan of `total_mcus` MCUs with `restart_interval`
-/// holds: one after each interval but the last.
+/// No restart marker follows the last interval.
 pub(crate) fn expected_restart_markers(total_mcus: u32, restart_interval: Option<u16>) -> u32 {
     match restart_interval {
         Some(interval) if interval > 0 => total_mcus.saturating_sub(1) / u32::from(interval),

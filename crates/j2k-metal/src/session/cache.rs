@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Collision-safe, byte-bounded prepared-plan cache.
-
 use std::{collections::hash_map::RandomState, hash::BuildHasher, mem::size_of, sync::Arc};
 
 mod key;
@@ -12,10 +10,9 @@ pub(crate) use key::DIGEST_SAMPLED_BYTES;
 
 pub(crate) const PREPARED_PLAN_CACHE_MAX_HOST_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const PREPARED_PLAN_CACHE_MAX_DEVICE_BYTES: usize = 256 * 1024 * 1024;
-/// Most entries whose keys share one digest and input length. A lookup
-/// compares the whole input of every such entry, and inputs that differ only
-/// outside the digest's sample always share a digest, so this bounds a
-/// lookup's work for crafted inputs.
+/// A lookup compares the whole input of every entry sharing its digest and
+/// length. Inputs that differ only outside the digest's sample always share a
+/// digest, so this bounds a lookup's work for crafted inputs.
 const PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST: usize = 4;
 
 #[derive(Debug)]
@@ -87,10 +84,8 @@ struct PreparedPlanCacheEntry<V> {
     last_used: u64,
 }
 
-/// The key of an insertion that replaces an existing entry's value.
 struct ReplacementKey<'a> {
     borrowed: PreparedPlanCacheKey<'a>,
-    /// The owned key sharing the new value's copy of the key's bytes.
     shared: Option<OwnedPreparedPlanCacheKey>,
 }
 
@@ -105,16 +100,9 @@ fn key_sharing_value_contents<V: PreparedPlanCacheValue>(
     OwnedPreparedPlanCacheKey::sharing_value_contents(key, candidate)
 }
 
-/// Flat LRU prepared-plan cache with randomized digests and full-key validation.
-///
-/// Digests are only lookup accelerators, computed from a bounded sample of a
-/// contents key's bytes. Every hit compares the owned input and all semantic
-/// key fields, and at most [`PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST`]
-/// entries share a digest and input length. Host accounting includes copied-key capacities or retained
-/// input `Arc` allocations, entry-vector capacity, and each value's nested
-/// owners; a contents key that shares its value's own copy of the bytes adds
-/// nothing beyond the value. Device accounting uses each retained Metal
-/// buffer's reported length.
+/// Host capacity covers the entry vector, keys and nested owners. A key
+/// sharing the value's input counts once. Each retained Metal buffer is
+/// charged by its reported length.
 pub(crate) struct PreparedPlanCache<V, S = RandomState> {
     entries: Vec<PreparedPlanCacheEntry<V>>,
     digest_builder: S,
@@ -355,8 +343,6 @@ where
         Ok(PreparedPlanCacheInsert::Cached)
     }
 
-    /// Whether a replacement entry of `key_bytes` and `value_weight` fits the
-    /// limits with no other entry cached.
     fn replacement_fits_alone(
         &self,
         key_bytes: usize,
@@ -462,8 +448,6 @@ where
             .position(|entry| entry.digest == digest && entry.key.matches(key))
     }
 
-    /// Entries a lookup of `key` compares in full: those with its digest and
-    /// input length.
     fn colliding_entries(&self, digest: u64, key: PreparedPlanCacheKey<'_>) -> usize {
         let len = key.compared_len();
         self.entries

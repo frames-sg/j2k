@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible transform guard-bit and marker-exponent reconciliation.
-
 use super::super::{
     ComputedStepSize, Vec, MAX_CLASSIC_REVERSIBLE_MARKER_BITPLANES,
     MAX_REVERSIBLE_NO_QUANT_EXPONENT, MAX_REVERSIBLE_NO_QUANT_GUARD_BITS,

@@ -116,7 +116,6 @@ mod tests {
         let cases = lossless_matrix_cases();
         assert_eq!(cases.len(), 81);
         for case in cases {
-            // SOI, then a SOF3 frame header somewhere before the scan.
             assert_eq!(&case.jpeg[..2], &[0xFF, 0xD8], "{}", case.name);
             let sof3 = case
                 .jpeg

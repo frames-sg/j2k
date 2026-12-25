@@ -535,7 +535,6 @@ fn requested_format_precision_thresholds_preserve_native_store_contract() {
 
 #[test]
 fn signed_requested_u16_samples_match_cpu_storage() {
-    // As the CPU decoder: two's complement at every precision.
     for (bits, sample, expected) in [
         (1, -1.0, 0xffff),
         (1, 0.0, 0),

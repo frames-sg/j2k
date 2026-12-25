@@ -20,7 +20,6 @@ const ORDERS: [Progression; 5] = [
     Progression::Cprl,
 ];
 
-/// What the loops know about a component and resolution level.
 struct Level {
     /// The denominators in the conditions: subsampling * 2^(PP + NL - r).
     distance: (u32, u32),
@@ -38,7 +37,6 @@ struct Level {
 struct Loops<'a> {
     tile: &'a OwnedTile,
     levels: Vec<Vec<Level>>,
-    /// The next precinct for each component and resolution level.
     next: Vec<Vec<u64>>,
     volume: Volume,
     packets: Vec<Packet>,
@@ -75,7 +73,6 @@ impl<'a> Loops<'a> {
         self.volume.component_start.into()..end.min(self.tile.parameters.len())
     }
 
-    /// Every (x, y) of the tile in the order of the loops.
     fn points(&self) -> impl Iterator<Item = (u32, u32)> {
         let Rect { x, y } = self.tile.area;
         (y.start()..y.end()).flat_map(move |y| (x.start()..x.end()).map(move |x| (x, y)))
@@ -128,7 +125,6 @@ impl<'a> Loops<'a> {
         self.packets
     }
 
-    /// The two inner loops of LRCP and RLCP.
     fn all_precincts(&mut self, l: u16, r: u8) {
         for i in self.components() {
             let count = self.levels[i]
@@ -244,7 +240,6 @@ fn random_volume(random: &mut Random) -> Volume {
     }
 }
 
-/// Whether a range of the volume has nothing in the tile.
 fn is_empty(tile: &OwnedTile, volume: Volume) -> bool {
     let levels = tile.parameters.iter().map(|p| p.levels).max().unwrap();
     volume.layer_start >= volume.layer_end.min(tile.layers.into())
@@ -341,8 +336,6 @@ fn memory(tile: &OwnedTile, changes: &[ProgressionChange]) -> (Vec<Cursor>, Vec<
     )
 }
 
-/// The loops for each change, without the packets that are in a set of those
-/// that have come before.
 #[test]
 fn progression_changes() {
     let mut random = Random(5);

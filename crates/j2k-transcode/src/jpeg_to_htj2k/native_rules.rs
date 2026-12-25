@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Adapters from transcoder options to the shared native encode rules.
-
 use super::{map_encode_error, JpegToHtj2kEncodeOptions, JpegToHtj2kError};
 use j2k_native::EncodeError;
 
-/// Option limits shared by native coefficient encodes, including the
-/// cumulative byte targets used by rate control.
 pub(super) fn validate_encode_options(
     options: &JpegToHtj2kEncodeOptions,
 ) -> Result<(), JpegToHtj2kError> {
@@ -63,8 +59,8 @@ pub(super) fn validate_image_options(
     .map_err(invalid_input)
 }
 
-/// Check the packet-input 9/7 route after validating the encode options.
-/// The precomputed single-image route handles options outside this subset.
+/// Call after validating the options. The precomputed single-image route
+/// handles options outside this subset.
 pub(super) fn packet_route_accepts(options: &JpegToHtj2kEncodeOptions) -> bool {
     j2k_native::encode_rules::packet_route_accepts(
         options.num_layers,
@@ -73,8 +69,6 @@ pub(super) fn packet_route_accepts(options: &JpegToHtj2kEncodeOptions) -> bool {
     )
 }
 
-/// Apply the native compact-packet rule to the transcoder's marker flags and
-/// tile-part limit.
 pub(super) fn compact_route_accepts(options: &JpegToHtj2kEncodeOptions) -> bool {
     j2k_native::encode_rules::compact_route_accepts(
         packet_route_accepts(options),

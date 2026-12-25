@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained cross-image compressed arenas for the CPU prepared fast path.
-
 use alloc::vec::Vec;
 
 use j2k_core::{BatchInfrastructureError, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
@@ -21,7 +19,6 @@ use self::plan::{checked_metadata_bytes, reserve_reused};
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only cap on a group's flattened metadata, on this thread.
     pub(super) static FLATTENED_METADATA_CAP_OVERRIDE: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
 }
@@ -45,15 +42,8 @@ pub(super) fn classic_flattened_metadata_bytes(image_count: usize, payload_count
     .unwrap_or(usize::MAX)
 }
 
-/// Whether flattening `images`, a classic group for the staged route in its
-/// order, stays within the caps `CpuGroupFastWorkspace::prepare_group` and
-/// the staged windows enforce: the flattened metadata and compressed arena
-/// of the whole group, and the entropy jobs of its widest window, counted as
-/// if a window's code-blocks shared one tile. A group that does not fit
-/// decodes its plans one image at a time instead, which needs none of them.
-///
-/// # Errors
-/// Only when the per-image counts cannot be allocated.
+/// Counts metadata and compressed data for the entire group, but entropy jobs
+/// only for the widest window.
 pub(super) fn classic_staging_fits<'a>(
     images: impl ExactSizeIterator<Item = &'a CpuPreparedImage>,
 ) -> Result<bool, BatchInfrastructureError> {

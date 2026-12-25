@@ -33,8 +33,7 @@ struct J2kForwardDwt97Params {
     uint origin_phase;
 };
 
-// T.800 F-9/F-10 with symmetric extension, for odd-origin lines. The existing
-// even-origin SIMD path remains unchanged.
+// T.800 F-9/F-10 with symmetric extension, for odd-origin lines.
 inline float j2k_fdwt53_odd_predict(
     device const float *src, uint base, uint stride, uint length, uint high_index
 ) {

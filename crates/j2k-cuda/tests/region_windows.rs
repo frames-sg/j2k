@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA region decodes that reconstruct only windows of each band return the
-//! CPU decoder's samples, wherever the region sits in the image.
-
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_core::{
@@ -100,7 +97,6 @@ fn codestream(components: u16, reversible: bool, ht: bool) -> Vec<u8> {
     encoder(&pixels, WIDTH, HEIGHT, components, 8, false, &options).expect("encode source")
 }
 
-/// CPU and CUDA decodes of `roi` at `scale`, and the CUDA surface residency.
 fn decode_both(
     bytes: &[u8],
     format: PixelFormat,

@@ -116,10 +116,9 @@ windows-sys = "0.61"
 log    = "0.4"
 memchr = { version = "2.8", default-features = false }
 image = { version = "0.25.8", default-features = false, features = ["bmp", "jpeg", "png", "pnm", "tiff"] }
-# Exact on purpose. `j2k`'s sRGB decode charges the heap moxcms holds for an
-# ICC conversion against the caller's memory limit, and that figure
-# (`icc_conversion_working_bytes`) is measured for this version. Re-measure
-# with crates/j2k/tests/icc_memory.rs before changing it.
+# The ICC memory budget uses this version's measured heap usage.
+# Recheck `icc_conversion_working_bytes` with crates/j2k/tests/icc_memory.rs
+# before changing the pin.
 moxcms = { version = "=0.8.1", default-features = false }
 jpeg-encoder = "0.7.0"
 jpeg-decoder = { version = "0.3.2", default-features = false }
@@ -145,10 +144,7 @@ burn-cubecl = { version = "0.21.0", default-features = false, features = ["fusio
 burn-fusion = { version = "0.21.0", default-features = false, features = ["std"] }
 burn-ir = { version = "0.21.0", default-features = false, features = ["std"] }
 
-# Shared strict-lint policy for safe crates. Crates with genuinely different
-# needs (SIMD/FFI crates that use `unsafe`, crates with documented temporary
-# allow lists) keep their own [lints] tables until later cleanup phases
-# narrow them.
+# Crates that need unsafe SIMD or FFI set their own lint policy.
 [workspace.lints.rust]
 unsafe_code            = "forbid"
 unsafe_op_in_unsafe_fn = "deny"

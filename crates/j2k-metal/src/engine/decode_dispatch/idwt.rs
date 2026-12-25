@@ -784,8 +784,6 @@ pub(in crate::engine) fn dispatch_reversible53_repeated_buffers_in_encoder_with_
     dispatch_reversible53_vertical_repeated(encoder, kernels, decoded, params);
 }
 
-/// The inputs of a last inverse wavelet level whose output a grayscale store
-/// consumes directly.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct FusedIdwtStoreSource<'a> {
@@ -806,7 +804,6 @@ fn fused_idwt_gray_store_pipeline(
     }
 }
 
-/// Whether `source` can run as one tile kernel writing a `kind` store.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn fused_idwt_gray_store_supported(
     kernels: &crate::engine::runtime::DecodeKernels,
@@ -865,8 +862,6 @@ fn fused_idwt_mct_rgb8_pipeline(
     }
 }
 
-/// Whether a `width` x `height` last level can run as one tile kernel for
-/// three components that writes MCT RGB8.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn fused_idwt_mct_rgb8_supported(
     kernels: &crate::engine::runtime::DecodeKernels,
@@ -881,8 +876,8 @@ pub(in crate::engine) fn fused_idwt_mct_rgb8_supported(
     )
 }
 
-/// Encodes the last level of three components of one transform and size with
-/// every pixel written as `j2k_pack_mct_rgb8` writes the planes it replaces.
+/// `sources` must share one transform and size. Output matches
+/// `j2k_pack_mct_rgb8`.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn dispatch_fused_idwt_mct_rgb8(
     encoder: &ComputeCommandEncoderRef,
@@ -968,8 +963,7 @@ fn dispatch_fused_idwt_grid(
     );
 }
 
-/// The batched last-level kernel writing a stacked grayscale group of `kind`,
-/// or `None` for a kind stacked groups do not produce.
+/// Returns `None` for a kind stacked groups do not produce.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn fused_idwt_stacked_gray_store_pipeline(
     kernels: &crate::engine::runtime::DecodeKernels,
@@ -983,8 +977,6 @@ pub(in crate::engine) fn fused_idwt_stacked_gray_store_pipeline(
     pipelines.get(kind as usize)
 }
 
-/// One level of every image of a stacked batch, stored by the batched
-/// grayscale kernel into `output`.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct FusedStackedGrayStore<'a> {
@@ -996,9 +988,7 @@ pub(in crate::engine) struct FusedStackedGrayStore<'a> {
     pub(in crate::engine) store: super::J2kStackedGrayStoreParams,
 }
 
-/// Encodes one level for every image of a stacked batch with each sample
-/// written to that image's range of the output as the group's component store
-/// and grayscale pack would write it.
+/// Output matches the group's component store followed by its grayscale pack.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn dispatch_fused_idwt_stacked_gray_store(
     encoder: &ComputeCommandEncoderRef,

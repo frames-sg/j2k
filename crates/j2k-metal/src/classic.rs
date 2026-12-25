@@ -1193,13 +1193,8 @@ mod tests {
         job.missing_bit_planes = encoded.missing_bit_planes;
         job.strict = true;
 
-        // Drop the trailing bytes of one raw segment so its coding passes read
-        // past its coded data, which both decoders pad with one bits. The
-        // following segments keep their own data (their offsets slide down), so
-        // the coding-pass chain and the total payload length stay consistent.
-        // Keep at least one byte, not ending in 0xFF, so a cleanly exhausted
-        // read is exercised rather than a missing stuff bit, which strict mode
-        // rejects on both decoders.
+        // The kept bytes must not end in 0xFF, or strict mode rejects the
+        // missing stuff bit on both decoders.
         let raw = job
             .segments
             .iter()

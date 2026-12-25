@@ -7,7 +7,6 @@ use super::BoxError;
 use crate::headers::depth::{BitDepth, BitDepths};
 use crate::headers::reader::Reader;
 
-/// The compression type of JPEG 2000, the only one there is.
 const JPEG_2000: u8 = 7;
 
 /// The `BPC` of an image whose components have different depths.

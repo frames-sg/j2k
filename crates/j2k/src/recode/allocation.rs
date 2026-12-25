@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate fallible allocations owned by facade recode paths.
-
 use alloc::vec::Vec;
 
 use crate::allocation::AllocationBudget;

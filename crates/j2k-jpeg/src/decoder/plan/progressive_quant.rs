@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! First-use quantization-table binding for progressive frame components.
-
 use crate::error::{JpegError, MarkerKind};
 use crate::parse::header::ParsedHeader;
 

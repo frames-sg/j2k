@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Borrowed single-tile part planning and phase-bounded codestream handoff.
-
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -19,8 +17,6 @@ struct BorrowedTilePartRange {
     packets: Range<usize>,
 }
 
-/// Finalize one packetized tile without cloning its payload, packet lengths,
-/// or separated headers into temporary owned tile parts.
 pub(in crate::j2c::encode) fn write_single_tile_packetized_codestream_for_session(
     params: &codestream_write::CodestreamHeaderValues,
     packetized_tile: &packet_encode::WrittenTilePackets,

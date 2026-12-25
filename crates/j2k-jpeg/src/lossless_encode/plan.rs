@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validated parameters of one lossless encode, shared by the CPU encoder and
-//! the device encoders.
-
 use j2k_codec_math::jpeg::lossless::{initial_predictor, MAX_PREDICTOR};
 use j2k_core::PixelFormat;
 

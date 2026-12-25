@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public resident GPU single-tile baseline JPEG orchestration.
-
 use super::allocation::{checked_encode_host_live_bytes, checked_gpu_tile_live_bytes};
 use super::frame::assemble_jpeg_baseline_frame;
 use super::planning::jpeg_baseline_gpu_encode_tile_plan;

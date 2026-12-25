@@ -116,7 +116,6 @@ exact_avx2_kernel! {
             store_rgb_chunk(chunk, ycbcr_chunk_to_rgb(y, cb, cr));
         }
 
-        // Convert the last partial chunk through zero-padded copies.
         let offset = sources.offset();
         if offset < width {
             let tail = width - offset;
@@ -359,7 +358,6 @@ fn store_420_row_chunk(
         store_rgb_chunk(out, convert(load_u8x32(y)));
         return;
     }
-    // The last partial chunk, through zero-padded copies.
     let tail = y_row.len() - x;
     let mut y = [0; LANES];
     y[..tail].copy_from_slice(&y_row[x..]);
@@ -368,7 +366,6 @@ fn store_420_row_chunk(
     dst[x * 3..(x + tail) * 3].copy_from_slice(&pixels[..tail * 3]);
 }
 
-/// 32 bytes as two 16-byte loads.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn load_u8x32(bytes: &[u8; LANES]) -> __m256i {
@@ -411,8 +408,7 @@ pub(crate) fn fill_rgb_row_pair_from_420_cropped(
     );
     let y_top = &y_top[..crop_end];
     let dst_top = &mut dst_top[..width * 3];
-    // Normalization fits the width to both bottom rows when both are given;
-    // a bottom row without its partner is not converted.
+    // Normalization fits the width to both bottom rows when both are given.
     let bottom = y_bottom
         .and_then(|row| row.get(..crop_end))
         .zip(dst_bottom.and_then(|row| row.get_mut(..width * 3)));
@@ -471,7 +467,6 @@ exact_avx2_kernel! {
         interior: &mut [u8],
     ) -> usize {
         h2v2_fancy_pair_blocks(curr, near, interior, |c0, c1, n0, n1, out| {
-            // Column sums of samples `i` (left) and `i + 1` (right), in u16.
             let left = column_sums(c0, n0);
             let right = column_sums(c1, n1);
             // At most 3 * 1020 + 1020 + 8 = 4088, so the u16 lanes cannot wrap.
@@ -489,7 +484,6 @@ exact_avx2_kernel! {
     }
 }
 
-/// `3 * curr + near` for sixteen samples, widened to u16 lanes.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn column_sums(curr: &[u8; 16], near: &[u8; 16]) -> __m256i {
@@ -556,7 +550,6 @@ fn rgb_from_halves(y: [__m256i; 2], cb: [__m256i; 2], cr: [__m256i; 2]) -> [__m2
     rgb_from_centred_halves(y, centred(cb), centred(cr))
 }
 
-/// [`rgb_from_halves`] with `Cb` and `Cr` already centred (minus 128).
 #[inline]
 #[target_feature(enable = "avx2")]
 fn rgb_from_centred_halves(
@@ -578,7 +571,6 @@ fn rgb_from_centred_halves(
 const R_CR_FRACTION: i32 = FIX_1_40200 - (1 << 16);
 /// Fractional `Cb` gain of blue: `FIX_1_77200 = 2 * 2^16 - 14,942`.
 const B_CB_FRACTION: i32 = FIX_1_77200 - (2 << 16);
-/// Half the blue fraction, the `vpmulhrsw` multiplier.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the fractional gain is asserted below to fit in i16"
@@ -591,7 +583,6 @@ const _: () = {
     // The halving trick and `vpmulhrsw` below round by exactly 2^15.
     assert!(ROUND == 1 << 15);
     assert!(-32_768 < R_CR_FRACTION && R_CR_FRACTION < 32_768);
-    // The blue fraction also halves exactly.
     assert!(-32_768 < B_CB_FRACTION && B_CB_FRACTION < 32_768 && B_CB_FRACTION % 2 == 0);
 };
 
@@ -681,7 +672,6 @@ const INTERLEAVE_MASKS: [[[u8; 16]; 3]; 3] = {
     masks
 };
 
-/// Interleave 32 pixels of `R`, `G` and `B` bytes into 96 bytes of RGB.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store_rgb_chunk(dst: &mut [u8; LANES * 3], [r, g, b]: [__m256i; 3]) {

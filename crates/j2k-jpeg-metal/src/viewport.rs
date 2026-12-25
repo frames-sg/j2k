@@ -80,8 +80,6 @@ pub fn decode_viewport_to_surface(
             ViewportSurfaceStrategy::HybridComposite | ViewportSurfaceStrategy::HybridContiguous
         )
     {
-        // No fast-packet kernel covers this JPEG: entropy-decode it once on the
-        // CPU and reconstruct every tile on Metal.
         return compose_viewport_metal_hybrid(decoder, workload);
     }
     match plan.strategy {
@@ -149,7 +147,6 @@ fn compose_viewport_metal_hybrid(
 }
 
 #[cfg(target_os = "macos")]
-/// Compose a multi-tile viewport through the Metal hybrid path.
 pub(crate) fn compose_viewport_hybrid(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -169,7 +166,6 @@ pub(crate) fn compose_viewport_hybrid(
 }
 
 #[cfg(target_os = "macos")]
-/// Decode a contiguous viewport region through the Metal hybrid path.
 pub(crate) fn decode_viewport_region_hybrid(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -191,7 +187,6 @@ pub(crate) fn decode_viewport_region_hybrid(
 }
 
 #[cfg(not(target_os = "macos"))]
-/// Return `Error::MetalUnavailable` for hybrid viewport decode requests.
 pub(crate) fn decode_viewport_region_hybrid(
     _decoder: &CpuDecoder<'_>,
     _pool: &mut ScratchPool,
@@ -203,7 +198,6 @@ pub(crate) fn decode_viewport_region_hybrid(
 }
 
 #[cfg(not(target_os = "macos"))]
-/// Return `Error::MetalUnavailable` for hybrid viewport composition requests.
 pub(crate) fn compose_viewport_hybrid(
     _decoder: &CpuDecoder<'_>,
     _pool: &mut ScratchPool,

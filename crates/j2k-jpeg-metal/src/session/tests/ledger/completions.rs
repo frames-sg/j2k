@@ -176,7 +176,6 @@ fn abandoned_submission_cancels_queue_and_reuses_slot_without_retaining_input() 
     drop(state);
     let next = cpu_submission(&shared, std::sync::Arc::from(BASELINE_420));
     assert_eq!(next.slot, slot);
-    // Keep a second request sharing the same owners while cancelling one.
     let (other_slot, owner_bytes, capacity) = {
         let mut state = shared.lock().expect("shared pending owners");
         let request = state.queued[0].clone();

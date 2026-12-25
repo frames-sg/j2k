@@ -41,7 +41,6 @@ impl<I: IntoIterator<Item = Step> + Clone> Contents for Qcc<I> {
 /// The step sizes of a component and how they are given (Table A.28).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Quantization<I> {
-    /// How the step sizes are given.
     pub(crate) style: QuantizationStyle,
     /// The number of guard bits, 0 to 7.
     pub(crate) guard_bits: u8,
@@ -70,7 +69,6 @@ impl<I: IntoIterator<Item = Step> + Clone> Quantization<I> {
         Ok(())
     }
 
-    /// The number of step sizes, or 2 if there are more.
     fn steps_up_to_2(&self) -> usize {
         self.steps.clone().into_iter().take(2).count()
     }
@@ -80,8 +78,8 @@ impl<I: IntoIterator<Item = Step> + Clone> Quantization<I> {
 /// [`StepSize`], which was read, it can have more bits than its field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Step {
-    /// The exponent. Without quantization it must be at most 31. Otherwise only
-    /// the low five bits are written.
+    /// At most 31 without quantization. Otherwise only the low five bits are
+    /// written.
     pub(crate) exponent: u16,
     /// The mantissa. Only the low eleven bits are written, and nothing without
     /// quantization.

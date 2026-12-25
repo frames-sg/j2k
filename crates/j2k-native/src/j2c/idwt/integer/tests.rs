@@ -10,7 +10,6 @@ use super::super::levels::{filter_row as filter_row_f32, filter_window_i64};
 use super::*;
 use crate::j2c::codestream::Transformation;
 
-/// Deterministic integers within `limit` in magnitude.
 fn noise(count: usize, seed: u32, limit: u32) -> Vec<i32> {
     let mut state = seed | 1;
     let span = 2 * i64::from(limit) + 1;
@@ -148,9 +147,6 @@ fn integer_rows_synthesize_as_the_f32_rows_do() {
     }
 }
 
-/// Levels and windows of one sample at an odd column or row, which `f32`
-/// halves into a fraction, keep the `f32` lifting; all others lift in
-/// lanes.
 #[test]
 fn only_odd_single_samples_keep_the_f32_lifting() {
     for (rect, exact) in [
@@ -165,8 +161,6 @@ fn only_odd_single_samples_keep_the_f32_lifting() {
     }
 }
 
-/// The interleaved integer filter matches the exact integer reference of
-/// the whole-window path, including a single sample at an odd column.
 #[test]
 fn integer_row_filter_matches_the_exact_integer_reference() {
     for x0 in 0..4_u32 {
@@ -228,7 +222,6 @@ fn integer_vertical_steps_are_exact_floor_divisions() {
     }
 }
 
-/// A window of wavefronts lifts every row as the steps one at a time do.
 #[test]
 fn integer_wavefront_windows_match_single_steps() {
     const ROWS: usize = 6;

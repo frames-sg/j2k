@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Full-image explicit Metal decodes of multi-tile codestreams.
-
 use super::*;
 use crate::decoder::tiled::{
     hook_tile_groups_for_test, planned_group_bytes_for_test, reset_tile_groups_for_test,
@@ -17,8 +15,8 @@ use crate::engine::{
     reset_retired_tier1_status_checks_for_test, retired_tier1_status_checks_for_test,
 };
 
-/// 4 x 3 tiles of 64 x 64 whose last column and row are 8 samples, so edge
-/// tiles take fewer decomposition levels than the interior ones would.
+/// The last tile column and row are 8 samples, so edge tiles take fewer
+/// decomposition levels.
 const DIMENSIONS: (u32, u32) = (200, 136);
 const TILE: (u32, u32) = (64, 64);
 const TILES: usize = 12;
@@ -64,7 +62,6 @@ fn cpu_pixels(bytes: &[u8], fmt: PixelFormat) -> Vec<u8> {
         .into_owned()
 }
 
-/// What one explicit Metal decode of `bytes` cost.
 struct MetalDecode {
     pixels: Vec<u8>,
     command_buffers: usize,
@@ -96,12 +93,8 @@ fn metal_decode(
     }
 }
 
-/// A multi-tile image decodes in one command buffer, plus the one that
-/// shares classic Tier-1 with the CPU pool, and its tiles' code blocks share
-/// one Tier-1 dispatch per component. Decoding tile by tile through the
-/// native decoder's hooks committed and waited on a command buffer for every
-/// sub-band, inverse transform and store of every tile, and the first
-/// all-tile plan still ran one Tier-1 dispatch per tile and component.
+/// Sharing classic Tier-1 with the CPU can cost one extra command buffer. Tile
+/// count must not multiply Tier-1 dispatch groups.
 #[test]
 fn tiled_full_decode_batches_every_tile_into_one_command_buffer() {
     use PixelFormat::{Gray16, Gray8, Rgb16, Rgb8};
@@ -114,8 +107,6 @@ fn tiled_full_decode_batches_every_tile_into_one_command_buffer() {
     {
         return;
     }
-    // RGBA output of a three-component image takes another route on Metal,
-    // tiled or not.
     let cases = [(1, Gray8), (1, Gray16), (3, Rgb8), (3, Rgb16)];
     for ht in [false, true] {
         for (components, fmt) in cases {
@@ -141,8 +132,7 @@ fn tiled_full_decode_batches_every_tile_into_one_command_buffer() {
 /// The tiles of a classic grayscale image decode their code blocks on the
 /// GPU and the CPU pool together, as a colour image's components do, in a
 /// command buffer ahead of the transforms and stores; HTJ2K blocks stay on
-/// the GPU. The GPU decoded every classic block alone, so a 16384 x 16384
-/// Gray8 image in 1024 x 1024 tiles took 570 ms, more than the CPU's 500 ms.
+/// the GPU.
 #[test]
 fn tiled_classic_gray_decodes_share_tier1_with_the_cpu_pool() {
     if !should_run_metal_runtime()
@@ -168,7 +158,6 @@ fn tiled_classic_gray_decodes_share_tier1_with_the_cpu_pool() {
     }
 }
 
-/// The session route takes the same all-tile plan as the plain one.
 #[test]
 fn tiled_full_decode_with_session_matches_cpu() {
     if !should_run_metal_runtime() {
@@ -191,7 +180,6 @@ fn tiled_full_decode_with_session_matches_cpu() {
     }
 }
 
-/// A decoder keeps its all-tile plan, so a second decode plans nothing.
 #[test]
 fn tiled_full_decode_reuses_the_decoder_plan() {
     if !should_run_metal_runtime() {
@@ -222,7 +210,6 @@ fn tiled_full_decode_reuses_the_decoder_plan() {
     assert_eq!(second.as_bytes().expect("second pixels").as_ref(), expected);
 }
 
-/// Restores the default tile-group budget when a test ends.
 struct GroupBudget;
 
 impl GroupBudget {
@@ -238,8 +225,6 @@ impl Drop for GroupBudget {
     }
 }
 
-/// Makes one tile group of each decode fail as a group whose code blocks
-/// the Metal kernels reject does, until the test ends.
 struct RejectedGroup;
 
 impl RejectedGroup {
@@ -255,12 +240,9 @@ impl Drop for RejectedGroup {
     }
 }
 
-/// One explicit Metal decode of a tiled image.
 struct BudgetedDecode {
     pixels: Vec<u8>,
-    /// The tile groups it took.
     groups: usize,
-    /// The most device bytes one of its command buffers held.
     peak_bytes: usize,
     /// The most device bytes one of its groups was charged, which groups
     /// are split by. It doesn't depend on how much of a classic image's
@@ -280,10 +262,6 @@ fn budgeted_decode(bytes: &[u8], fmt: PixelFormat) -> BudgetedDecode {
     }
 }
 
-/// A tiled image whose working set is over the device budget decodes in
-/// several groups of tiles, each command buffer holding no more than the
-/// budget, to the same pixels. One plan of every tile held the whole
-/// image's working set until it completed.
 #[test]
 fn tiled_full_decode_splits_into_groups_under_the_device_budget() {
     if !should_run_metal_runtime()
@@ -337,8 +315,6 @@ fn tiled_full_decode_splits_into_groups_under_the_device_budget() {
     }
 }
 
-/// A tile that alone needs more device memory than a group may hold fails
-/// with the allocation-size error an oversized single-tile image returns.
 #[test]
 fn tiled_full_decode_rejects_a_tile_over_the_device_budget() {
     if !should_run_metal_runtime() {
@@ -369,10 +345,6 @@ fn tiled_full_decode_rejects_a_tile_over_the_device_budget() {
     );
 }
 
-/// The routing measurements cover single-tile codestreams, so `Auto` sends a
-/// half-size decode of a large single-tile RGB8 image to Metal and keeps the
-/// same image on the CPU when it is tiled. Metal decoded a tiled half-size
-/// request tile by tile, hundreds of times slower than the CPU.
 #[test]
 fn auto_keeps_tiled_half_size_decodes_on_the_cpu() {
     if !should_run_metal_runtime() {

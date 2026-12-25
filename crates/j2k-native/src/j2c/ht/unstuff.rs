@@ -33,9 +33,7 @@ fn word_at(bytes: &[u8], at: usize) -> u64 {
 /// The bit in the most significant position after a byte 0xFF is stuffed.
 #[derive(Clone, Copy)]
 pub(crate) struct Forward {
-    /// Number of bits written.
     pub(crate) bits: usize,
-    /// The bits below `bits` in the byte that is not complete.
     pending: u8,
     last: u8,
 }
@@ -59,9 +57,8 @@ impl Forward {
         f
     }
 
-    /// Fills up the buffer with `byte`, which has to be 0 or 0xFF, after the last bit: all of
-    /// it, or 16 bytes, which is more than a proper bit-stream needs. Returns the number of bits
-    /// that are right then.
+    /// `byte` has to be 0 or 0xFF. 16 bytes are more than a proper bit-stream
+    /// needs.
     #[inline(always)]
     pub(crate) fn fill(self, byte: u8, all: bool, out: &mut [u8]) -> usize {
         let at = self.bits / 8;
@@ -145,7 +142,6 @@ pub(crate) struct Backward {
     pending: u64,
     count: u32,
     last: u8,
-    /// Number of bytes written.
     at: usize,
 }
 

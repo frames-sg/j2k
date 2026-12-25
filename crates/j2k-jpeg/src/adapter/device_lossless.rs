@@ -201,8 +201,6 @@ pub fn decode_device_lossless_differences_into(
             reason: "device lossless difference storage disagrees with the layout",
         });
     }
-    // Split the storage into frame-order planes, then hand each scan its
-    // components' planes in scan order.
     let mut frame_planes: [Option<&mut [u16]>; JPEG_DEVICE_LOSSLESS_MAX_COMPONENTS] =
         [None, None, None];
     let mut rest = diffs;

@@ -69,10 +69,8 @@ fn decode_tiles_into_retains_workspaces_until_released() {
     late_gray16_images_keep_streaming();
 }
 
-/// Once a batch of 384 x 384 RGB tiles has run, the next batch of the same
-/// shape allocates no buffer of 1 MiB or more: every image-sized buffer
-/// (component planes, Tier-1 coefficient storage, IDWT rows) is reused. The
-/// coefficients alone of one such tile take 1.7 MiB.
+/// One tile's coefficients alone exceed 1 MiB, so the allocation limit detects
+/// failure to reuse its workspace.
 fn kept_workspaces_spare_a_repeated_batch_its_large_allocations() {
     const SIDE: u32 = 384;
     let tiles = (0..3_u32)
@@ -127,8 +125,7 @@ fn kept_workspaces_spare_a_repeated_batch_its_large_allocations() {
     release_tile_batch_workspaces();
 }
 
-/// 512 x 512 12-bit HTJ2K images, lossless: a 16-bit output this size streams
-/// its rows on one thread.
+/// A 16-bit output this size streams its rows on one thread.
 fn gray12_ct_like_inputs(count: u32) -> Vec<Vec<u8>> {
     const SIDE: u32 = 512;
     let mut options = J2kLosslessEncodeOptions::default();
@@ -154,12 +151,8 @@ fn gray12_ct_like_inputs(count: u32) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// With the codec's own worker count and more images than workers, the
-/// HTJ2K images claimed late in the batch, which may decode in parallel,
-/// still stream their 16-bit rows as on one thread instead of filling
-/// whole-image planes: a repeated batch allocates no buffer of 512 KiB or more. A
-/// streamed image allocates its 256 KiB of band coefficients; the planes of
-/// one take 1 MiB.
+/// The 512 KiB cutoff separates streamed band coefficients (256 KiB) from
+/// whole-image planes (1 MiB). Late claims can use inner parallelism.
 fn late_gray16_images_keep_streaming() {
     const SIDE: usize = 512;
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);

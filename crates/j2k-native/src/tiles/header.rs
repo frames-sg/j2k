@@ -16,10 +16,8 @@ use core::num::NonZeroU8;
 #[cfg(test)]
 pub(crate) const LBLOCK_START: u32 = 3;
 
-/// The longest length field that is read, in bits.
 const MAX_LENGTH_BITS: u32 = 255;
 
-/// The bits of a packet header.
 pub(crate) trait HeaderBits {
     /// The next `count` bits, 0 to 32, as a number with the first bit as its
     /// most significant one. `None` if fewer are left.
@@ -45,14 +43,10 @@ pub(crate) trait TagTree {
     ) -> Option<Option<u32>>;
 }
 
-/// Why a field cannot be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HeaderError {
-    /// The bits end within the field.
     EndOfData,
-    /// More than 255 zero bit-planes.
     ZeroBitPlanes,
-    /// Lblock does not fit in 32 bits.
     Lblock,
     /// The length field has more than 255 bits.
     LengthBits,
@@ -79,14 +73,10 @@ impl Default for CodeBlockState {
     }
 }
 
-/// Where a code-block stands in the packet that is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CodeBlockPlace {
-    /// The layer of the packet.
     pub(crate) layer: u8,
-    /// The column in the grid of code-blocks, and in the tag trees.
     pub(crate) column: u32,
-    /// The row.
     pub(crate) row: u32,
 }
 

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Private host-allocation accounting for resident Metal JPEG encode.
-
 use core::mem::size_of;
 
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
@@ -9,18 +7,15 @@ use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 use j2k_core::{HostPhaseBudget, HostPhaseError};
 use j2k_jpeg::JpegEncodeError;
 
-/// The phase each encode host vector is checked against, alone.
 #[cfg(target_os = "macos")]
 const ENCODE_HOST_VECTOR: &str = "Metal JPEG encode host vector";
 
-/// Check one returned entropy owner using its requested or actual capacity.
 pub(crate) fn checked_single_output_bytes(
     output_capacity: usize,
 ) -> Result<usize, JpegEncodeError> {
     checked_peak(output_capacity)
 }
 
-/// Check the phase that temporarily retains both parameter ABI vectors.
 pub(super) fn checked_batch_conversion_bytes<NeutralParams, MetalParams>(
     neutral_param_capacity: usize,
     metal_param_capacity: usize,
@@ -30,11 +25,8 @@ pub(super) fn checked_batch_conversion_bytes<NeutralParams, MetalParams>(
     checked_peak(saturated_sum([neutral_params, metal_params]))
 }
 
-/// Check actual Rust host owners during Metal command/readback phases.
-///
-/// Device buffers are intentionally excluded. The status readback remains live
-/// while returned chunks are copied, so parameters, statuses, the outer result,
-/// and actual chunk capacities are counted together.
+/// Device buffers are excluded. The status readback stays live while returned
+/// chunks are copied, so all four host owners are counted together.
 pub(crate) fn checked_batch_runtime_bytes<MetalParams, Status>(
     metal_param_capacity: usize,
     status_capacity: usize,
@@ -52,7 +44,6 @@ pub(crate) fn checked_batch_runtime_bytes<MetalParams, Status>(
     ]))
 }
 
-/// A fallible vector under the default host cap, checked before allocating.
 #[cfg(target_os = "macos")]
 pub(crate) fn try_vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, crate::Error> {
     HostPhaseBudget::new(ENCODE_HOST_VECTOR)
@@ -60,7 +51,6 @@ pub(crate) fn try_vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, crate:
         .map_err(host_phase_error)
 }
 
-/// A filled fallible vector under the default host cap, checked before allocating.
 #[cfg(target_os = "macos")]
 pub(crate) fn try_vec_filled<T: Clone>(len: usize, value: T) -> Result<Vec<T>, crate::Error> {
     HostPhaseBudget::new(ENCODE_HOST_VECTOR)

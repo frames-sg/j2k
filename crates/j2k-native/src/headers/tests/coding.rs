@@ -16,7 +16,6 @@ fn cod() -> Vec<u8> {
     hex("000C 00  01 0003 01  05 04 03 00 01")
 }
 
-/// The place of each field in [`cod`].
 const STYLE: usize = 2;
 const PROGRESSION: usize = 3;
 const LAYERS: usize = 4;
@@ -27,7 +26,6 @@ const HEIGHT: usize = 9;
 const CODE_BLOCK_STYLE: usize = 10;
 const TRANSFORMATION: usize = 11;
 
-/// The segment with one byte changed, or `None` if that is a fault.
 fn changed<T>(place: usize, byte: u8, field: impl Fn(Cod<'_>) -> T) -> Option<T> {
     let mut bytes = cod();
     bytes[place] = byte;

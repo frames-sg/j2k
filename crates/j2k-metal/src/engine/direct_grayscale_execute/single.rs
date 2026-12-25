@@ -25,7 +25,6 @@ struct GrayscalePlanExecutionRequest<'a> {
     retained_buffers: &'a mut Vec<Buffer>,
     status_checks: &'a mut Vec<DirectStatusCheck>,
     scratch_buffers: &'a mut Vec<DirectScratchBuffer>,
-    /// The plan's first Tier-1 group, decoded ahead of this command buffer.
     decoded: Option<DecodedFirstGroup>,
 }
 
@@ -62,8 +61,6 @@ pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_in_command_buffer
     )
 }
 
-/// [`encode_prepared_direct_grayscale_plan_in_command_buffer`] for the steps
-/// after the plan's `decoded` first group, when it has one.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_after_first_group_in_command_buffer(
     runtime: &MetalRuntime,
@@ -138,8 +135,6 @@ pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_into_in_encoder(
     Ok(())
 }
 
-/// Encode one plan whose final store writes the request's destination with
-/// the same format conversion as a surface decode, in its own compute encoder.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_as_surface_into_command_buffer(
     request: DirectGrayscaleDestinationExecutionRequest<'_>,
@@ -275,8 +270,6 @@ fn encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
     result
 }
 
-/// Adds the bands of a `decoded` first group to `bands`, and returns the
-/// step after it (0 without it).
 #[cfg(target_os = "macos")]
 fn resume_after(
     bands: &mut Vec<super::DirectBandSlice>,
@@ -315,8 +308,6 @@ fn fuse_last_level_into_store() -> bool {
     }
 }
 
-/// How many times to encode `step`: once, except under
-/// `single_image_step_profile`.
 #[cfg(target_os = "macos")]
 fn step_repeats(step: &super::PreparedDirectGrayscaleStep) -> u8 {
     #[cfg(test)]

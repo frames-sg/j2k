@@ -1,17 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! MCU-row kernels for reduced-size decodes of three-component scans whose
-//! second and third components are coded 1x1: 4:4:4, 4:2:2, 4:4:0, 4:2:0 and
-//! 4:1:1.
-//!
-//! Each kernel is compiled for one luma sampling and one pair of reduced IDCT
-//! sizes, so the per-block work has no sampling loops or size dispatch and
-//! the entropy reader and DC predictors stay in registers, as in the
-//! full-size fast routes. A 1x1 block needs only its DC coefficient: its AC
-//! coefficients are entropy-skipped, never stored or dequantized.
-//!
-//! The kernels decode, skip and deposit exactly the blocks the generic
-//! kernel in [`super::row`] would, in the same order.
+//! Specialize by luma sampling and IDCT size to keep predictors and entropy
+//! state in registers. A 1x1 IDCT needs only DC, so skip AC data without
+//! dequantizing it. Block order must match [`super::row`].
 
 use super::super::deposit::{
     assert_stripe_deposit_capacity, deposit_block, deposit_block_1x1, deposit_block_2x2,
@@ -31,21 +22,17 @@ use crate::idct::idct_islow_dc_only_pixel;
 use crate::info::DownscaleFactor;
 use crate::internal::bit_reader::BitReader;
 
-/// The coded shape and reduced IDCT sizes of a scan the kernels here decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ScaledRowKernel {
     /// Coded luma sampling factors; both chroma components are 1x1.
     luma: (u8, u8),
-    /// Reduced IDCT output size of a luma block: 4, 2 or 1.
     luma_size: u32,
-    /// Reduced IDCT output size of a chroma block; twice the luma size for
-    /// 4:2:0, whose chroma libjpeg-turbo decodes at output resolution.
+    /// Twice the luma size for 4:2:0, whose chroma libjpeg-turbo decodes at
+    /// output resolution.
     chroma_size: u32,
 }
 
 impl ScaledRowKernel {
-    /// The kernel for a reduced-size decode of `plan`'s scan, when it has one
-    /// of the shapes above with its components in output order.
     pub(super) fn for_scan(
         plan: &PreparedDecodePlan,
         downscale: DownscaleFactor,
@@ -65,7 +52,6 @@ impl ScaledRowKernel {
         (scaled.component(2).idct_size == chroma_size && kernel.is_compiled()).then_some(kernel)
     }
 
-    /// Whether [`decode_mcu_row_scaled`] has a kernel for this shape.
     const fn is_compiled(self) -> bool {
         matches!(
             (self.luma, self.luma_size, self.chroma_size),
@@ -79,8 +65,6 @@ impl ScaledRowKernel {
     }
 }
 
-/// The sampling factors of the first component of `plan`'s scan, when the
-/// scan codes three components in output order and the other two 1x1.
 pub(super) fn luma_sampling_with_1x1_chroma(plan: &PreparedDecodePlan) -> Option<(u8, u8)> {
     let in_output_order = plan
         .components
@@ -96,7 +80,6 @@ pub(super) fn luma_sampling_with_1x1_chroma(plan: &PreparedDecodePlan) -> Option
     (in_output_order && plan.components.len() == 3).then_some(luma)
 }
 
-/// Decode MCU row `mcu_y` of a scan `kernel` describes into `stripe`.
 pub(super) fn decode_mcu_row_scaled<const N: usize>(
     kernel: ScaledRowKernel,
     context: &McuRowContext<'_>,
@@ -140,8 +123,6 @@ pub(super) fn decode_mcu_row_scaled<const N: usize>(
     }
 }
 
-/// The row decoded an MCU at a time, when the scan is dense enough for it;
-/// `None` when the kernels below should decode it.
 #[inline(never)]
 fn decode_mcu_row_scaled_dense<const N: usize>(
     kernel: ScaledRowKernel,
@@ -209,10 +190,9 @@ fn decode_mcu_row_scaled_shape<
         .ok_or(JpegError::InternalInvariant {
             reason: "reduced-size row decode requires three DC predictors",
         })?;
-    // Decode against locals so the bit accumulator and DC predictors live in
-    // registers for the whole row. They are written back even when the row
-    // fails. Separate locals, not one struct: a use that keeps one of them
-    // in memory then leaves the others in registers.
+    // Separate locals keep the bit accumulator and DC predictors in registers
+    // even when a use forces one of them into memory. Write them back even
+    // when the row fails.
     let mut br = state.br.clone();
     let [mut y_dc, mut cb_dc, mut cr_dc] = *dc;
     let result = decode_mcu_row_scaled_local::<N, LUMA_H, LUMA_V, LUMA_SIZE, CHROMA_SIZE>(
@@ -236,7 +216,6 @@ fn decode_mcu_row_scaled_shape<
     result
 }
 
-/// The entropy reader and DC predictors a row decodes against.
 struct RowEntropy<'a, 'b> {
     br: &'a mut BitReader<'b>,
     y_dc: &'a mut i32,
@@ -376,7 +355,6 @@ fn decode_mcu_row_scaled_local<
     Ok(())
 }
 
-/// What a block decode works in besides the entropy state.
 pub(super) struct BlockScratch<'a> {
     /// Dequantized coefficients of the block being decoded; its AC
     /// coefficients are zero between blocks.

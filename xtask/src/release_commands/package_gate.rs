@@ -1,5 +1,3 @@
-//! Dependency-aware construction of publishable workspace packages.
-
 mod consumer;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -13,8 +13,6 @@ enum HuffmanRole {
     Ac,
 }
 
-// Both decode plans store the same six tables. Keep their validation
-// order and component labels together.
 macro_rules! validate_decode_tables {
     ($plan:ident) => {{
         validate_huffman_table(&$plan.y_dc_table, HuffmanRole::Dc, "Y DC")?;

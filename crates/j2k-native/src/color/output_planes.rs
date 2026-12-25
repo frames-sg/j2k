@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoded component-plane owners and named facade handoff contracts.
-
 use alloc::vec::Vec;
 
 use super::ColorSpace;

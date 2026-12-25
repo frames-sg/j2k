@@ -27,7 +27,6 @@ impl CudaContext {
         Ok(output)
     }
 
-    /// Create a CUDA stream owned by this context.
     #[cfg(test)]
     pub(crate) fn create_stream(&self) -> Result<CudaStream, CudaError> {
         CudaStream::with_flags(self, handles::CU_STREAM_DEFAULT)

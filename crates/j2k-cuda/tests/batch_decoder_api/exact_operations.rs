@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact CUDA operations against the CPU operation oracle.
-
 use std::sync::Arc;
 
 use j2k::{
@@ -26,7 +24,6 @@ fn prepare(bytes: Arc<[u8]>, layout: BatchLayout) -> PreparedBatch {
     prepare_single(bytes, layout)
 }
 
-/// Per-operation samples read back from each resident group's dense output.
 fn cuda_operations(
     decoder: &mut CudaBatchDecoder,
     operations: &[PreparedImageOperation<'_>],
@@ -60,7 +57,6 @@ fn cuda_operations(
     images
 }
 
-/// Reversible and irreversible 9/7 paths both match the CPU exactly.
 fn assert_operations_match(actual: &[Decoded], expected: &[Decoded], label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label}");
     for (index, ((rect, samples), (expected_rect, expected_samples))) in
@@ -141,8 +137,6 @@ fn exact_operations_of_an_odd_origin_image_match_the_cpu_at_every_level_when_run
     }
 }
 
-/// Allocate and wrap a caller-owned destination for `len` bytes of 8-bit
-/// samples, decode `group` into it, and read it back.
 fn decode_group_externally(
     context: &CudaContext,
     decoder: &mut CudaBatchDecoder,
@@ -243,7 +237,6 @@ fn operation_controls_fail_only_their_own_operations_when_runtime_required() {
         errors.iter().map(|error| error.index).collect::<Vec<_>>(),
         [1, 2, 3, 4]
     );
-    // Errors are in operation order: positions 0, 1 and 2 hold operations 1, 2 and 3.
     let message = |position: usize| errors[position].source.to_string().to_lowercase();
     assert!(message(0).contains("output"), "{}", message(0));
     assert!(message(1).contains("working-memory"), "{}", message(1));
@@ -405,7 +398,6 @@ fn subsampled_operations_fail_their_group_instead_of_decoding_wrong_samples_when
         (0..operations.len()).collect::<Vec<_>>(),
         "every subsampled shape lacks an offset plan (levels 0..={max_levels})"
     );
-    // Prepared CUDA batches refuse the same source the same way.
     let legacy = decoder
         .decode_prepared(&prepared)
         .expect("CUDA prepared batch");
@@ -422,10 +414,8 @@ fn subsampled_operations_fail_their_group_instead_of_decoding_wrong_samples_when
     );
 }
 
-/// Images whose components all share one sampling prepare for any decoder,
-/// on their component grid. A group or operation the CUDA decoder decodes
-/// holds the CPU batch decoder's samples and rectangle, on CUDA; a shape
-/// its prepared routes don't cover is an error, never a CPU decode.
+/// Components that share one sampling prepare on their component grid. A shape
+/// the prepared CUDA routes don't cover is an error, never a CPU decode.
 #[test]
 fn shared_sampling_groups_decode_on_cuda_or_are_errors_when_runtime_required() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {
@@ -465,7 +455,6 @@ fn shared_sampling_groups_decode_on_cuda_or_are_errors_when_runtime_required() {
             [Rect::full((33, 31)), region].map(|roi| PreparedImageOperation::new(image, roi, 0));
         let expected = cpu_operations(&operations, BatchLayout::Nhwc);
 
-        // The prepared full image is operation 0.
         let whole = decoder
             .decode_prepared(&prepared)
             .expect("CUDA prepared batch");

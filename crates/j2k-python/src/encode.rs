@@ -30,7 +30,6 @@ impl<T> Targets<T> {
     }
 }
 
-/// The coding parameters `encode` accepts, as the codec names them.
 struct Coding {
     block_mode: j2k::J2kBlockCodingMode,
     progression: j2k::J2kProgressionOrder,
@@ -76,7 +75,6 @@ impl Coding {
     }
 }
 
-/// What the codec measured on an encoded codestream.
 struct Report {
     codestream_bytes: u64,
     bits_per_pixel: f64,

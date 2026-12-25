@@ -109,8 +109,8 @@ fn error_sums(reference: &[i64], decoded: &[i64]) -> Result<(u64, u128), Compari
 }
 
 fn mse_from_exact_sum(squared_error: u128, sample_count: usize) -> Result<f64, ComparisonError> {
-    // T.803 defines MSE as a real-valued average. Accumulation stays exact;
-    // conversion happens once at the required floating-point comparison.
+    // T.803 defines MSE as a real-valued average. Convert only after exact
+    // accumulation.
     let sample_count = u128::try_from(sample_count).map_err(|_| ComparisonError::Overflow)?;
     Ok(u128_as_f64(squared_error)? / u128_as_f64(sample_count)?)
 }

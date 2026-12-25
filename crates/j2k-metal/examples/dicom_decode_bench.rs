@@ -1,27 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Compare CPU and Metal decode on DICOM-style JPEG 2000 / HTJ2K frames.
-//!
-//! For every codestream this times a single-image CPU decode, a single-image
-//! Metal decode into a device surface, and CPU and Metal owned-batch decodes
-//! of `J2K_METAL_BENCH_BATCH` copies (default 16). Metal output is read back
-//! once, outside the timers, and must equal the CPU output byte for byte.
-//! `J2K_METAL_BENCH_ONLY=metal-single` times only the single-image Metal
-//! decode, for profiling it; `J2K_METAL_BENCH_ONLY=auto` reports the backend
-//! `BackendRequest::Auto` selects for each file and times that decode.
-//! `J2K_METAL_BENCH_ONLY=metal-into` times one reused decoder decoding into a
-//! fresh surface against decoding into one reused caller-owned buffer, with
-//! the two measurements interleaved; with `J2K_METAL_BENCH_CAPTURE` set to an
-//! absolute `.gputrace` path (and `MTL_CAPTURE_ENABLED=1`), one warmed-up
-//! decode of the first file into the buffer is also captured there, for
-//! Xcode's GPU profiler. `J2K_METAL_BENCH_ONLY=metal-batch` times
-//! only the Metal owned-batch decode; with `J2K_METAL_BENCH_DISTINCT` its batch
-//! holds distinct frames (the decoded image with a per-frame offset, re-encoded
-//! as lossless HTJ2K) instead of copies of one codestream, which share one
-//! decode.
-//!
-//! Run with:
-//! `cargo run --release -p j2k-metal --example dicom_decode_bench -- <file-or-dir> [...]`
+//! Read back Metal output outside the timed section and compare it byte for
+//! byte with CPU output.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -129,7 +109,6 @@ mod bench {
                 continue;
             };
             let metal_ms = if std::env::var_os("J2K_METAL_BENCH_REUSE").is_some() {
-                // One decoder: its prepared plan and device payloads are reused.
                 let mut decoder = J2kDecoder::new(&bytes).map_err(|error| error.to_string())?;
                 let request = || MetalDecodeRequest::full(format, BackendRequest::Metal);
                 decoder
@@ -255,8 +234,6 @@ mod bench {
         Ok(())
     }
 
-    /// `count` lossless HTJ2K frames of the image in `bytes`, each with its
-    /// samples offset by a different amount.
     fn distinct_frames(
         bytes: &[u8],
         info: &j2k_core::Info,
@@ -395,8 +372,6 @@ mod bench {
         Ok(())
     }
 
-    /// Runs `decode` inside a Metal GPU capture of `device`, written to the
-    /// `.gputrace` document at `trace` for Xcode to open and profile.
     fn capture_gpu_trace(
         device: &objc2::runtime::ProtocolObject<dyn objc2_metal::MTLDevice>,
         trace: &Path,

@@ -58,8 +58,8 @@ where
     Ok(HostPhaseBudget::new(what).try_collect_exact(iter)?)
 }
 
-/// Grow `values` by `additional` while its whole capacity stays under the
-/// host cap, checked before the allocator is asked and on what it returns.
+/// Enforces the host cap on the whole vector capacity before and after
+/// allocation.
 #[cfg(any(feature = "cuda-runtime", test))]
 pub(crate) fn try_vec_reserve<T>(
     values: &mut Vec<T>,
@@ -160,7 +160,6 @@ mod tests {
             [4, 5]
         );
 
-        // The cap refuses the growth before the allocator is asked.
         let error = try_vec_reserve(&mut values, usize::MAX, "test values").unwrap_err();
         assert!(matches!(
             error,
@@ -187,8 +186,7 @@ mod tests {
         ));
         assert_eq!(values.capacity(), 0, "nothing was allocated");
 
-        // The cap covers the whole vector, not only its growth. Zeroed pages
-        // stay untouched, so this holds no real memory.
+        // Untouched zeroed pages hold no real memory.
         let mut values = vec![0_u8; cap / 2 + 1];
         let before = values.capacity();
         assert!(matches!(

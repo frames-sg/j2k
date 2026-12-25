@@ -161,7 +161,6 @@ fn expected_host_decode_case(
     expected
 }
 
-/// Reversible and irreversible 9/7 surfaces both match the CPU exactly.
 fn assert_bytes_equal(actual: &[u8], expected: &[u8], label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label} length");
     let mut max_delta = 0u8;
@@ -188,7 +187,6 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
         return;
     }
-    // Single RGB8 irreversible images qualify from 2592 x 1944, the measured size.
     let bytes = fixture_classic(2592, 1944, 3, false);
     let support = j2k::J2kDecoder::inspect_support(&bytes).expect("inspect promoted workload");
     assert_eq!(support.info.dimensions, (2592, 1944));
@@ -273,7 +271,6 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
             && surface.residency() == SurfaceResidency::CudaResidentDecode
     }));
 
-    // A 640 x 480 single image measured slower on CUDA and stays on the CPU.
     let retained = fixture_classic(640, 480, 3, false);
     let retained_support =
         j2k::J2kDecoder::inspect_support(&retained).expect("inspect retained workload");
@@ -2026,8 +2023,6 @@ fn decode_tiles_to_device_explicit_cuda_returns_cuda_surfaces_or_clear_unavailab
     }
 }
 
-/// A 17x13 gray image sampled `sampling`, coded losslessly on its component
-/// grid.
 fn shared_subsampling_gray(sampling: (u8, u8)) -> Vec<u8> {
     let grid = (
         17_u32.div_ceil(u32::from(sampling.0)),
@@ -2055,8 +2050,6 @@ fn shared_subsampling_gray(sampling: (u8, u8)) -> Vec<u8> {
     .expect("encode shared-subsampling gray")
 }
 
-/// The CPU decode of `bytes` at `scale` in tightly packed rows, and their
-/// dimensions.
 fn cpu_gray8_rows(bytes: &[u8], scale: Downscale) -> (Vec<u8>, (u32, u32)) {
     let mut cpu = j2k::J2kDecoder::new(bytes).expect("CPU decoder");
     let (width, height) = cpu.info().dimensions;
@@ -2078,8 +2071,6 @@ fn cpu_gray8_rows(bytes: &[u8], scale: Downscale) -> (Vec<u8>, (u32, u32)) {
     (rows, (written.w, written.h))
 }
 
-/// The CPU decode of `roi` of `bytes` at `scale` in tightly packed rows,
-/// and their dimensions.
 fn cpu_gray8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, (u32, u32)) {
     let mut cpu = j2k::J2kDecoder::new(bytes).expect("CPU decoder");
     let levels = u8::try_from(scale.denominator().trailing_zeros()).expect("levels");
@@ -2103,13 +2094,6 @@ fn cpu_gray8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>,
     (out, (written.w, written.h))
 }
 
-/// Components that all share one sampling other than `(1, 1)` decode to
-/// their smaller component grid. CPU surfaces of full, scaled and region
-/// decodes must have the size and samples the CPU decode writes: the grid,
-/// or the component samples a region holds. The surfaces once kept the
-/// image area's size around the grid, and regions were unsupported. An
-/// explicit CUDA decode of the same requests returns the same samples on a
-/// CUDA surface; it once declined these images.
 #[test]
 fn cpu_surfaces_of_shared_subsampling_take_the_component_grid() {
     let roi = Rect {
@@ -2198,8 +2182,6 @@ fn cpu_surfaces_of_shared_subsampling_take_the_component_grid() {
     }
 }
 
-/// An explicit CUDA decode of `roi` of `bytes` at `scale` returns the CPU's
-/// `expected` rows of `dimensions`, on a CUDA surface.
 fn assert_explicit_cuda_region_matches(
     bytes: &[u8],
     roi: Rect,
@@ -2224,8 +2206,6 @@ fn assert_explicit_cuda_region_matches(
     assert_eq!(cuda, expected, "{label}");
 }
 
-/// An explicit CUDA decode of `bytes` at `scale` returns the CPU's
-/// `expected` rows of `dimensions`, on a CUDA surface.
 fn assert_explicit_cuda_matches(
     bytes: &[u8],
     scale: Downscale,
@@ -2252,8 +2232,6 @@ fn assert_explicit_cuda_matches(
     assert_eq!(cuda, expected, "{label}");
 }
 
-/// A lossless `size` image of three 8-bit components that all share
-/// `sampling`, with or without the reversible colour transform.
 fn shared_subsampling_rgb(sampling: (u8, u8), size: (u32, u32), ht: bool, mct: bool) -> Vec<u8> {
     let grid = (
         size.0.div_ceil(u32::from(sampling.0)),
@@ -2293,8 +2271,6 @@ fn shared_subsampling_rgb(sampling: (u8, u8), size: (u32, u32), ht: bool, mct: b
     .expect("encode shared-subsampling RGB")
 }
 
-/// The CPU decode of `roi` of `bytes` at `scale` as tightly packed RGB8
-/// rows, and their dimensions.
 fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, (u32, u32)) {
     let mut cpu = j2k::J2kDecoder::new(bytes).expect("CPU decoder");
     let levels = u8::try_from(scale.denominator().trailing_zeros()).expect("levels");
@@ -2319,11 +2295,7 @@ fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, 
     (out, (written.w, written.h))
 }
 
-/// Explicit CUDA decodes of RGB images whose components all share one
-/// sampling return the CPU's samples of the component grid, for the whole
-/// image, a region and their half-size decodes, with and without the
-/// reversible colour transform, classic and HTJ2K. A region between two
-/// component samples is the CPU's unsupported error.
+/// A region between two component samples is the CPU's unsupported error.
 #[test]
 fn explicit_cuda_decodes_rgb_with_shared_subsampling_on_the_component_grid() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -2378,9 +2350,6 @@ fn explicit_cuda_decodes_rgb_with_shared_subsampling_on_the_component_grid() {
     }
 }
 
-/// A lossless `size` image of three unsigned components of `bit_depth` bits
-/// with the given samplings, `levels` decomposition levels and no colour
-/// transform.
 fn sampled_rgb(
     samplings: [(u8, u8); 3],
     size: (u32, u32),
@@ -2433,10 +2402,6 @@ fn sampled_rgb(
     .expect("encode RGB with sampled components")
 }
 
-/// The samplings of three components that differ: 4:2:2, 4:4:0, 4:2:0, a
-/// factor of three, a subsampled first component, three different samplings,
-/// one subsampled component between two others, and no component on the
-/// image grid.
 const MIXED_SAMPLINGS: [[(u8, u8); 3]; 8] = [
     [(1, 1), (2, 1), (2, 1)],
     [(1, 1), (1, 2), (1, 2)],
@@ -2448,8 +2413,6 @@ const MIXED_SAMPLINGS: [[(u8, u8); 3]; 8] = [
     [(2, 1), (1, 2), (2, 2)],
 ];
 
-/// An explicit CUDA decode of the whole of `bytes` returns the CPU's samples
-/// on a CUDA surface.
 fn assert_explicit_cuda_full_decode_matches_cpu(
     bytes: &[u8],
     format: PixelFormat,
@@ -2475,10 +2438,8 @@ fn assert_explicit_cuda_full_decode_matches_cpu(
     assert!(cuda == expected, "{label}: differs from the CPU decode");
 }
 
-/// Explicit CUDA decodes of whole RGB images whose components differ in
-/// sampling return the CPU's samples: each subsampled component is
-/// replicated onto the image grid on the device. Sizes that are not
-/// multiples of the sampling clip the last column and row of footprints.
+/// Sizes that are not multiples of the sampling clip the last column and row
+/// of footprints.
 #[test]
 fn explicit_cuda_decodes_rgb_whose_components_differ_in_sampling() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -2593,11 +2554,10 @@ fn explicit_cuda_declines_other_decodes_of_components_that_differ_in_sampling() 
 }
 
 /// `Auto` keeps images whose components differ in sampling on the CPU,
-/// whatever their size: no routing measurement covers them. An explicit
-/// CUDA request for the same image decodes on the device.
+/// whatever their size: the routing policy excludes them. An explicit CUDA
+/// request for the same image decodes on the device.
 #[test]
 fn auto_keeps_mixed_sampling_images_on_the_cpu() {
-    // Large enough for a measured RGB8 lossless routing cell.
     let size = (704_u32, 512_u32);
     let luma = (0..size.0 * size.1)
         .map(|index| u8::try_from(index * 7 % 251).expect("sample"))

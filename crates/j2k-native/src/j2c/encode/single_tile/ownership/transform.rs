@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Nested sample-plane and DWT owner accounting.
-
 use alloc::vec::Vec;
 
 use super::super::super::allocation::{
@@ -78,9 +76,8 @@ pub(in crate::j2c::encode::single_tile) fn dwt_component_sources_retained_bytes(
     Ok(bytes)
 }
 
-/// Peak owner bytes created by the CPU DWT for one component while its input
-/// plane remains owned by the caller. Extracted bands partition the source
-/// grid, so the larger overlap is two full planes plus level metadata.
+/// Peak bytes beyond the caller-owned input plane. Extracted bands partition
+/// the source grid, so the peak is two full planes plus level metadata.
 pub(in crate::j2c::encode) fn cpu_dwt_transient_bytes(
     sample_count: usize,
     level_count: u8,

@@ -34,7 +34,6 @@ fn band_error(source: j2k_metal_support::MetalSupportError) -> Error {
     metal_kernel_support_error("J2K Metal surface row band", source)
 }
 
-/// The bytes of a completed band, or the error a surface's readback reports.
 fn band_bytes(band: &ResidentMetalImage) -> Result<&[u8], Error> {
     // SAFETY: A banded `Surface` is returned only after the decode that wrote
     // its bands completed, and safe APIs expose the bands as immutable.
@@ -45,11 +44,8 @@ fn band_bytes(band: &ResidentMetalImage) -> Result<&[u8], Error> {
 }
 
 impl Surface {
-    /// A surface of `dimensions` in `fmt` whose rows are split across
-    /// `buffers`, `band_rows` rows each (the last may hold fewer).
-    ///
-    /// The buffers' producer must not have exposed them, and the surface
-    /// must not be handed out before that producer completes.
+    /// The buffers' producer must not have exposed them, and the surface must
+    /// not be handed out before that producer completes.
     pub(crate) fn from_metal_bands(
         buffers: Vec<Buffer>,
         dimensions: (u32, u32),
@@ -100,8 +96,6 @@ impl Surface {
         })
     }
 
-    /// Copies the rows of every band into one host allocation, which the
-    /// host allocation cap bounds as it bounds a CPU surface.
     pub(super) fn banded_bytes(&self, bands: &MetalBands) -> Result<Vec<u8>, Error> {
         let len = j2k_core::DeviceSurface::byte_len(self);
         if len > j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES {
@@ -124,7 +118,6 @@ impl Surface {
         Ok(bytes)
     }
 
-    /// Copies every band into its rows of the caller's strided `out`.
     pub(super) fn download_bands_into(
         &self,
         bands: &MetalBands,

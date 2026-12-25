@@ -346,7 +346,6 @@ fn skipped_resolution_idwt_workspace_uses_padded_active_high_water() {
     assert_eq!(ll_only.finish(ll).unwrap(), Some(4));
 }
 
-/// A one-component image of noise, `levels` decompositions deep.
 #[cfg(feature = "parallel")]
 fn gray_noise_codestream(width: u32, height: u32, levels: u8, reversible: bool) -> Vec<u8> {
     let mut state = 0x9e37_79b9_u32;
@@ -461,10 +460,9 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
     }
 }
 
-/// The build of a tile whose two finest IDWT levels pair admits it exactly
-/// at the budget: from a retained baseline of the budget less its charge,
-/// with one byte more refused before any storage is reserved. The IDWT part
-/// of that charge is what the admitted decode's IDWT then holds at most.
+/// The baseline leaves exactly the tile's charge, so one more byte must fail
+/// before any storage is reserved. The IDWT part of the charge equals the most
+/// the admitted decode's IDWT holds.
 #[cfg(feature = "parallel")]
 #[test]
 fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {

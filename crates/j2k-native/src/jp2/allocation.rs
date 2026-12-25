@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate, fallible ownership accounting for JP2/JPH metadata.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -47,7 +45,6 @@ impl Jp2AllocationBudget {
         Ok(values)
     }
 
-    /// The items of `view`, copied out of the file.
     pub(super) fn try_copy_view<V: View>(
         &mut self,
         view: V,

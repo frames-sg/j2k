@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reference-grid expansion for resolved JP2 palette/mapping components.
-
 use super::{bytes_per_sample, checked_plane_bytes, dimension_usize, AllocationBudget};
 use crate::J2kError;
 use alloc::vec::Vec;

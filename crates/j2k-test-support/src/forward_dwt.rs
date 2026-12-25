@@ -66,7 +66,6 @@ fn forward_2d(
     plane
 }
 
-/// Transforms the `count` values that start at `first` and are `stride` apart.
 fn transform_line(
     plane: &mut [f32],
     first: usize,
@@ -106,8 +105,7 @@ fn lift_97(line: &mut [f32]) {
     }
 }
 
-/// Replaces every second value, from `first` on, by `step` of itself and its two neighbors.
-/// At an end of the line, symmetric extension makes both neighbors the same one.
+/// Symmetric extension reuses the sole neighbor at either end of the line.
 fn lifting_step(line: &mut [f32], first: usize, step: impl Fn(f32, f32, f32) -> f32) {
     for i in (first..line.len()).step_by(2) {
         let left = if i > 0 { line[i - 1] } else { line[i + 1] };

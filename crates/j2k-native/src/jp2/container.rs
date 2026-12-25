@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JP2/JPH container traversal and native decode parse orchestration.
-
 mod header;
 
 use crate::error::{FormatError, Result};
@@ -299,7 +297,6 @@ pub(super) fn implicit_mapping_budget(
     allocation::Jp2AllocationBudget::from_live_bytes(live_bytes)
 }
 
-/// How strictly a JP2/JPH container is read.
 #[derive(Clone, Copy)]
 struct ContainerPolicy {
     strict: bool,
@@ -399,7 +396,6 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
     }
 
     if policy.partial && codestream.is_none() && reader.all_read() {
-        // The file is cut off before its codestream box.
         return Err(FormatError::TruncatedAt {
             offset: reader.byte_position(),
             segment: "codestream box",
@@ -417,9 +413,8 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
     })
 }
 
-/// Whether only zero bytes too few for a box header are left. DICOM pads each
-/// encapsulated frame to an even length, so a JP2 file of odd length stored in
-/// one gains a zero byte after its last box.
+/// DICOM pads encapsulated frames to an even length, so an odd-length JP2 file
+/// gains a zero byte after its last box.
 fn ends_in_padding(reader: &BitCursor<'_>) -> bool {
     reader
         .remaining_bytes()

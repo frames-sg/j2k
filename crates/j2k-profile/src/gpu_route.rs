@@ -12,12 +12,10 @@ use crate::{profile_stage_mode_from_env, ProfileStageMode, ProfileSummary};
 #[cfg(any(feature = "std", test))]
 use crate::{ProfileField, ProfileLimits, ProfileResult, SummaryLabel};
 
-/// Environment variable that controls GPU route profiling rows or summaries.
 #[cfg(feature = "std")]
 const GPU_ROUTE_PROFILE_ENV: &str = "J2K_GPU_ROUTE_PROFILE";
 
 #[cfg(feature = "std")]
-/// Returns the cached GPU route profiling mode from the process environment.
 pub(crate) fn gpu_route_profile_stage_mode() -> ProfileStageMode {
     static MODE: std::sync::OnceLock<ProfileStageMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| profile_stage_mode_from_env(GPU_ROUTE_PROFILE_ENV))

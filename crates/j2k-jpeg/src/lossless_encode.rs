@@ -190,8 +190,6 @@ struct LosslessEntropy {
     bytes: Vec<u8>,
 }
 
-/// Check the range of every sample, gather statistics, build the table, and
-/// code the scan.
 fn encode_entropy<T: Copy + Into<u16>>(
     data: &[T],
     plan: &JpegLosslessEncodePlan,
@@ -228,7 +226,6 @@ fn encode_entropy<T: Copy + Into<u16>>(
     })
 }
 
-/// Receives each sample's difference category, in scan order.
 trait DifferenceSink {
     /// A restart interval ends before the next difference.
     fn restart(&mut self) -> Result<(), JpegEncodeError>;
@@ -318,8 +315,7 @@ fn for_each_difference<T: Copy + Into<u16>, S: DifferenceSink>(
     Ok(())
 }
 
-/// Entropy bytes the scan will take, with a margin for byte stuffing; the
-/// writer grows past it if a scan needs more.
+/// The writer grows if a scan exceeds this estimate.
 fn entropy_size_estimate(
     plan: &JpegLosslessEncodePlan,
     histogram: &[u64; DIFFERENCE_SYMBOLS],

@@ -422,7 +422,6 @@ pub fn decode_device_dct_blocks_into(
             let plan = &decoder.plan;
             decode_scan_dct_blocks_into(plan, &decoder.bytes[plan.scan_offset..], blocks)
         }
-        // Progressive and split (multi-scan) sequential frames.
         SofKind::Baseline8
         | SofKind::Extended8
         | SofKind::Extended12

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CUDA JPEG2000 Rust - J2K</title>
-  <meta name="description" content="CUDA JPEG2000 Rust support in J2K: NVIDIA CUDA backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths.">
+  <meta name="description" content="Decode JPEG 2000 and HTJ2K to NVIDIA GPU memory from Rust. Use CUDA for JPEG encoding and JPEG-to-HTJ2K transforms on Linux.">
   <link rel="canonical" href="https://frames-sg.com/j2k/cuda-jpeg2000-rust/">
   <meta property="og:title" content="CUDA JPEG2000 Rust">
-  <meta property="og:description" content="CUDA JPEG2000 Rust support in J2K: NVIDIA CUDA backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths.">
+  <meta property="og:description" content="Decode JPEG 2000 and HTJ2K to NVIDIA GPU memory from Rust. Use CUDA for JPEG encoding and JPEG-to-HTJ2K transforms on Linux.">
   <meta property="og:url" content="https://frames-sg.com/j2k/cuda-jpeg2000-rust/">
   <meta property="og:type" content="article">
   <meta property="og:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
@@ -15,7 +15,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="CUDA JPEG2000 Rust">
-  <meta name="twitter:description" content="CUDA JPEG2000 Rust support in J2K: NVIDIA CUDA backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths.">
+  <meta name="twitter:description" content="Decode JPEG 2000 and HTJ2K to NVIDIA GPU memory from Rust. Use CUDA for JPEG encoding and JPEG-to-HTJ2K transforms on Linux.">
   <meta name="twitter:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
@@ -24,7 +24,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "CUDA JPEG2000 Rust",
-    "description": "CUDA JPEG2000 Rust support in J2K: NVIDIA CUDA backends for supported JPEG 2000 / HTJ2K decode, encode-stage, and transcode paths.",
+    "description": "Decode JPEG 2000 and HTJ2K to NVIDIA GPU memory from Rust. Use CUDA for JPEG encoding and JPEG-to-HTJ2K transforms on Linux.",
     "url": "https://frames-sg.github.io/j2k/cuda-jpeg2000-rust/",
     "isPartOf": { "@type": "SoftwareSourceCode", "name": "J2K", "codeRepository": "https://github.com/frames-sg/j2k", "programmingLanguage": "Rust" }
   }
@@ -46,22 +46,22 @@
   <aside class="site-move" aria-label="Primary Frames website">
     <div class="wrap site-move-inner">
       <span class="site-move-label">Primary site</span>
-      <p class="site-move-copy">J2K has a new home on <strong>frames-sg.com</strong>.</p>
-      <a class="site-move-link" href="https://frames-sg.com/j2k/cuda-jpeg2000-rust/">Open the current CUDA JPEG 2000 page <span aria-hidden="true">↗</span></a>
+      <p class="site-move-copy">J2K on <strong>frames-sg.com</strong></p>
+      <a class="site-move-link" href="https://frames-sg.com/j2k/cuda-jpeg2000-rust/">Open the CUDA JPEG 2000 page <span aria-hidden="true">↗</span></a>
     </div>
   </aside>
   <main>
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">CUDA JPEG2000 Rust</p>
-          <h1>CUDA JPEG2000 Rust</h1>
-          <p class="lead">J2K provides NVIDIA CUDA backends for supported JPEG 2000 / HTJ2K device-output and encode-stage paths, plus supported coefficient-domain stages of JPEG-to-HTJ2K transcode workflows.</p>
+          <p class="eyebrow">NVIDIA GPUs on Linux</p>
+          <h1>JPEG 2000 with CUDA</h1>
+          <p class="lead">Decode directly to CUDA memory, encode device buffers, or convert JPEG to HTJ2K on Linux.</p>
           <div class="actions">
             <a class="button primary" href="https://crates.io/crates/j2k-cuda">j2k-cuda</a>
             <a class="button" href="https://docs.rs/j2k-cuda">CUDA API docs</a>
           </div>
-          <p class="note"><strong>Release status:</strong> See <a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> for the current version.</p>
+          <p class="note"><a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> list current releases.</p>
         </div>
         <img class="diagram" src="../assets/j2k-gpu-pipeline.svg?v=4" alt="CUDA JPEG2000 Rust pipeline">
       </div>
@@ -69,35 +69,35 @@
     <section class="section">
       <div class="wrap grid three">
         <article class="card">
-          <h2>Codec backend</h2>
-          <p><code>j2k-cuda</code> exposes CUDA-backed JPEG 2000 / HTJ2K decode and encode-stage APIs.</p>
+          <h2>JPEG 2000 and HTJ2K</h2>
+          <p>Use <code>j2k-cuda</code> to decode images or accelerate encoding on an NVIDIA GPU.</p>
           <pre class="code">cargo add j2k-cuda --features cuda-runtime</pre>
         </article>
         <article class="card">
           <h2>JPEG input</h2>
-          <p><code>j2k-jpeg-cuda</code> provides CUDA device-output integration for supported JPEG decode surfaces, plus baseline and lossless JPEG encode from CUDA buffers.</p>
+          <p><code>j2k-jpeg-cuda</code> decodes supported JPEGs to device memory and encodes baseline or lossless JPEG from CUDA buffers.</p>
           <pre class="code">cargo add j2k-jpeg-cuda --features cuda-runtime</pre>
         </article>
         <article class="card">
-          <h2>Transcode backend</h2>
-          <p><code>j2k-transcode-cuda</code> accelerates supported coefficient-domain stages of JPEG-to-HTJ2K transcode; packetization remains outside those transform stages.</p>
+          <h2>JPEG to HTJ2K</h2>
+          <p><code>j2k-transcode-cuda</code> transforms JPEG coefficients on the GPU. The CPU assembles packets.</p>
           <pre class="code">cargo add j2k-transcode-cuda --features cuda-runtime</pre>
         </article>
       </div>
     </section>
     <section class="section alt">
       <div class="wrap copy">
-        <h2>Testing</h2>
-        <p>CUDA performance numbers come from self-hosted NVIDIA benchmark runs; hosted CI does not measure GPU performance.</p>
-        <p><code>cuda-runtime</code> exposes CUDA Driver API dispatch, but product CUDA Oxide PTX is built only on supported Linux cuda-oxide hosts. Set <code>J2K_REQUIRE_CUDA_OXIDE_BUILD=1</code> on CUDA validation and benchmark hosts so placeholder PTX fails the build; runtime errors for placeholder kernels state that CUDA Oxide PTX was not built.</p>
-        <p>The CUDA backends support the same formats as the main crate: JPEG 2000 Part 1, JP2 files, HTJ2K Part 15, and JPH files. Unsupported shapes return an error for explicit CUDA requests and stay on the CPU under <code>Auto</code>. Device decodes of signed grayscale and color sources follow the CPU's sample conversion.</p>
+        <h2>Runtime requirements</h2>
+        <p>Install an NVIDIA driver and enable <code>cuda-runtime</code>. The prebuilt kernels target compute capability 8.0 or newer.</p>
+        <p>Building PTX from source requires Linux and cuda-oxide. Set <code>J2K_REQUIRE_CUDA_OXIDE_BUILD=1</code> to fail the build if PTX is missing. A placeholder kernel otherwise returns a runtime error.</p>
+        <p>Explicit CUDA requests reject unsupported inputs. <code>Auto</code> can select CPU before dispatch. Signed samples follow CPU conversion rules.</p>
         <p class="note">Benchmark results, with the hardware and commands used, are in the <a href="https://github.com/frames-sg/j2k/blob/main/book/performance.md">J2K Book</a>.</p>
       </div>
     </section>
   </main>
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>CUDA JPEG2000 Rust documentation for J2K.</p>
+      <p>J2K on NVIDIA GPUs.</p>
       <p><a href="../sitemap.xml">Sitemap</a></p>
     </div>
   </footer>

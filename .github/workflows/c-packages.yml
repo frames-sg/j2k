@@ -217,7 +217,6 @@ jobs:
             --fixture "${RUNNER_TEMP}/fixture/fixture.j2c" \
             --work "${RUNNER_TEMP}/consumer" ${floor[@]+"${floor[@]}"}
 
-  # One of these two builds the macOS package and tests it from its archive.
   mac-hosted:
     name: Build and test (macos-aarch64)
     needs: [version, fixture]

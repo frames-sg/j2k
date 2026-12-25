@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Geometry and workspace ownership for row-streamed window reconstruction.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -41,7 +39,6 @@ pub(crate) struct WindowedTile<'a> {
     pub(crate) stores: [J2kDirectStoreStep; 3],
 }
 
-/// Allocation-free validation of a dense, ordered multi-tile cropped output.
 pub(crate) struct WindowedImagePlan<'a> {
     geometry: J2kReferencedImageGeometry<'a>,
     kind: WindowedImageKind,
@@ -373,11 +370,9 @@ impl WindowedLinePlan {
         })
     }
 
-    /// Build the window plan and band-slot mapping from a retained direct
-    /// component plan. Returns `None` when the plan has no IDWT level.
-    ///
-    /// The returned store places the crop in the output. The band identifiers
-    /// are in the slot order read through [`super::SubBandRows`].
+    /// Returns `None` when the plan has no IDWT level. The returned store
+    /// places the crop in the output. Band identifiers are in
+    /// [`super::SubBandRows`] slot order.
     pub(crate) fn from_direct_steps(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<(Self, J2kDirectStoreStep)>> {
@@ -426,7 +421,6 @@ impl WindowedLinePlan {
         Ok(Some((windowed, summary.store)))
     }
 
-    /// Size the retained f32 row storage and the live geometry and reconstruction descriptors.
     pub(crate) fn direct_scratch_size(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<WindowScratchSize>> {
@@ -454,7 +448,6 @@ impl WindowedLinePlan {
         }))
     }
 
-    /// Validated final store for a direct plan with active IDWT levels.
     pub(crate) fn direct_store(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<J2kDirectStoreStep>> {
@@ -472,7 +465,6 @@ impl WindowedLinePlan {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Bytes retained by this plan's owned geometry and direct-band mapping.
     pub(crate) fn metadata_bytes(&self) -> Result<usize> {
         self.windows
             .capacity()
@@ -493,12 +485,11 @@ impl WindowedLinePlan {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Direct-plan band identifiers in the slot order read by reconstruction.
+    /// In the slot order read by reconstruction.
     pub(crate) fn into_direct_band_ids(self) -> Option<Vec<J2kDirectBandId>> {
         self.direct_band_ids
     }
 
-    /// Start reconstruction in an exactly admitted workspace.
     pub(crate) fn reconstruction<'r>(
         &self,
         workspace: &'r mut [f32],
@@ -522,7 +513,6 @@ impl WindowedLinePlan {
         )
     }
 
-    /// Whether the reconstruction runs the data check.
     pub(crate) const fn is_checked(&self) -> bool {
         self.checked.is_some()
     }

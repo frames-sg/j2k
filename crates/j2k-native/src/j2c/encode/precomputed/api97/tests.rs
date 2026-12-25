@@ -590,9 +590,6 @@ fn public_compact_preencoded_97_keeps_invalid_input_category() {
     );
 }
 
-/// Every coefficient-input route treats a caller's `component_sampling` the
-/// same way: equal to the image's sampling is accepted, anything else is
-/// invalid input. None of them overwrites or ignores it.
 #[test]
 fn every_coefficient_route_checks_requested_sampling_against_the_image() {
     const DIFFERS: &str = "component sampling differs from the coefficient image's sampling";

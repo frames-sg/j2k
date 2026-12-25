@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Valid seed inputs for the malformed-input harness: checked-in fixtures,
-//! codestreams generated with the native encoder, and JPEG fixtures.
-
 use std::path::Path;
 
 /// Checked-in JPEG 2000 and HTJ2K fixtures used as seeds.
@@ -66,8 +63,6 @@ fn seed_name(file: &str) -> String {
     format!("file-{}", stem.replace('.', "_"))
 }
 
-/// One generated seed: name, block coder, size, components, bit depth, and
-/// encoder options.
 #[cfg(feature = "j2k-native-fixtures")]
 struct GeneratedSpec {
     name: &'static str,
@@ -192,8 +187,7 @@ pub fn generated_j2k_seed_bytes() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Gradient plus deterministic noise, so every band carries several bit
-/// planes; samples wider than 8 bits are little-endian `u16`.
+/// The noise gives every band several bit planes.
 #[cfg(feature = "j2k-native-fixtures")]
 fn noisy_samples(width: u32, height: u32, components: u16, bit_depth: u8) -> Vec<u8> {
     let mut rng = super::SplitMix64::new(u64::from(width * 31 + height) ^ u64::from(bit_depth));
@@ -262,7 +256,6 @@ pub fn jpeg_fixture_seed_bytes() -> Vec<(String, Vec<u8>)> {
         .into_iter()
         .map(|(name, bytes)| (name.to_string(), bytes))
         .collect::<Vec<_>>();
-    // A spread of the lossless matrix: predictors, precisions, restarts.
     for case in crate::lossless_matrix_cases().into_iter().step_by(9) {
         seeds.push((format!("lossless-{}", case.name), case.jpeg.to_vec()));
     }

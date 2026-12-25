@@ -21,7 +21,6 @@ pub(super) struct StoredNativeColorBatch {
 
 pub(super) type NativeColorPendingCompletion = PendingDecodeCompletion<ChunkedHtj2kCleanup>;
 
-/// Code-block jobs that precede a pending chunk within its whole colour group.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ColorJobIndexBases {
     pub(super) ht: usize,

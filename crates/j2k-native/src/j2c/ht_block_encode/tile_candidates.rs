@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Whole-tile convex selection across alternate HT sets.
-
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 

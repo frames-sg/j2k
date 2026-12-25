@@ -61,8 +61,6 @@ fn styles() {
     }
 }
 
-/// The error or the bytes used and the number of steps, for a length and a
-/// style in front of plenty of data.
 fn with_length(length: u16, style: u8) -> Result<(usize, usize), SegmentError> {
     let mut bytes = length.to_be_bytes().to_vec();
     bytes.push(style);
@@ -86,7 +84,6 @@ fn qcd_length_gives_the_number_of_steps() {
     assert_eq!(with_length(3, 1), Ok((5, 1)));
     assert_eq!(with_length(5, 1), Ok((5, 1)));
     assert_eq!(with_length(0xFFFF, 1), Ok((5, 1)));
-    // A last odd byte is not read.
     assert_eq!(with_length(3, 2), Ok((3, 0)));
     assert_eq!(with_length(4, 2), Ok((3, 0)));
     assert_eq!(with_length(5, 2), Ok((5, 1)));
@@ -134,14 +131,11 @@ fn qcc_component_and_length_limits() {
     assert_eq!(parse("0003 05 41 4801", 6), fault);
 }
 
-/// A QCD segment with these step sizes.
 fn qcd(style: u8, step_bytes: &[u8]) -> Vec<u8> {
     let length = u16::try_from(3 + step_bytes.len()).unwrap();
     [&length.to_be_bytes()[..], &[style], step_bytes].concat()
 }
 
-/// The step size of a sub-band, looked up in the segment. A copy of the steps
-/// must give the same.
 fn look_up(
     quantization: Quantization<'_>,
     band: SubBand,
@@ -185,7 +179,6 @@ fn check_against_the_levels() {
 
 #[test]
 fn signalled_steps_by_sub_band() {
-    // Entry i has the exponent i.
     let steps: Vec<u8> = (0..7).map(|exponent| exponent << 3).collect();
     let bytes = qcd(0, &steps);
     let quantization = quantization(&bytes);

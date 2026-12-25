@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The streamed IDWT's rings, and the rows they finish handed over to the
-//! tile's row target.
-
 use alloc::vec::Vec;
 
 use crate::error::{DecodingError, ValidationError};
@@ -22,11 +19,9 @@ mod batches;
 #[cfg(feature = "parallel")]
 mod exact;
 
-/// Plan every component's streamed reconstruction of its active levels.
-/// No plans when no component has rows to reconstruct; every component of
-/// a 1x1-sampled tile reconstructs the same rows.
-/// Pull each component's active levels before constructing its line plan,
-/// preserving the serial caller's band-push and error order.
+/// Every component of a 1x1-sampled tile reconstructs the same rows. Pull each
+/// component's active levels before constructing its line plan to preserve the
+/// serial caller's band-push and error order.
 pub(in crate::j2c::decode) fn plan_tile_lines(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -66,7 +61,6 @@ pub(in crate::j2c::decode) fn plan_tile_lines(
     Ok(line_plans)
 }
 
-/// Build every component's reconstruction in its own slice of the ring buffer.
 pub(in crate::j2c::decode) fn line_reconstructions<'a>(
     plans: &[LinePlan],
     ring_lens: &[usize],
@@ -84,8 +78,6 @@ pub(in crate::j2c::decode) fn line_reconstructions<'a>(
     Ok(lines)
 }
 
-/// Take the context's ring buffer, grown to hold every plan's rings and
-/// `scratch_len` more samples, and return it with each plan's ring length.
 pub(in crate::j2c::decode) fn take_line_buffer(
     workspace: &mut TileWorkspace,
     records: &TileRecords<'_>,
@@ -122,12 +114,8 @@ pub(in crate::j2c::decode) fn take_line_buffer(
     Ok((buffer, ring_lens))
 }
 
-/// Where a streamed tile hands its rows over.
 pub(in crate::j2c::decode) enum RowTarget<'o, 'l> {
-    /// The decode's row sink.
     Sink(&'o mut (dyn ComponentRowSink + 'l)),
-    /// A tile worker's own lines of the RGB8 region the decode's sink
-    /// offers (see `tile_workers::decode_region_tiles`).
     #[cfg_attr(
         not(feature = "parallel"),
         expect(dead_code, reason = "only tile workers hand a tile its own lines")
@@ -137,7 +125,6 @@ pub(in crate::j2c::decode) enum RowTarget<'o, 'l> {
 
 #[cfg(feature = "parallel")]
 impl<'l> RowTarget<'_, 'l> {
-    /// The same target, borrowed for a shorter time.
     pub(in crate::j2c::decode) fn reborrow(&mut self) -> RowTarget<'_, 'l> {
         match self {
             Self::Sink(sink) => RowTarget::Sink(&mut **sink),
@@ -147,8 +134,7 @@ impl<'l> RowTarget<'_, 'l> {
 }
 
 impl RowTarget<'_, '_> {
-    /// Hand rows of component samples to the sink. Lines take only packed
-    /// RGB8 rows, so they refuse samples.
+    /// Lines take only packed RGB8 rows, so they refuse samples.
     fn write_rows(&mut self, x: u32, y: u32, planes: &[ComponentPlane<'_>]) -> Result<()> {
         match self {
             Self::Sink(sink) => {
@@ -166,7 +152,6 @@ impl RowTarget<'_, '_> {
         }
     }
 
-    /// Whether the target takes rows of component samples as integers.
     fn takes_integer_rows(&self) -> bool {
         match self {
             Self::Sink(sink) => sink.takes_integer_rows(),
@@ -174,7 +159,6 @@ impl RowTarget<'_, '_> {
         }
     }
 
-    /// Hand rows of component samples to the sink as integers.
     fn write_integer_rows(
         &mut self,
         x: u32,
@@ -195,19 +179,18 @@ impl RowTarget<'_, '_> {
 /// `ComponentRowSink::rgb8_region`): for each row the tile reconstructs, the
 /// bytes of exactly its columns, which no other tile's lines hold.
 pub(in crate::j2c::decode) struct TileLines<'l> {
-    /// The rows and columns the tile reconstructs, relative to the region.
+    /// Relative to the region.
     pub(in crate::j2c::decode) rect: Rect,
     /// A line of `3 * rect.width()` bytes for each of `rect`'s rows.
     pub(in crate::j2c::decode) lines: Vec<&'l mut [u8]>,
 }
 
-/// Where a tile's reconstructed rows go: transformed, then to the target.
 pub(in crate::j2c::decode) struct RowOutput<'o, 't, 'l> {
     tile: &'o TileToDecode<'t>,
     target: RowTarget<'o, 'l>,
     round_irreversible_output: bool,
     control: crate::DecodeOperationControl,
-    /// Each component's bit depth and signedness.
+    /// Each pair holds precision in bits followed by signedness.
     depths: [(u8, bool); 4],
     /// The rows, in the coordinates of `region`, that the tile reconstructs.
     copy: Rect,
@@ -215,11 +198,9 @@ pub(in crate::j2c::decode) struct RowOutput<'o, 't, 'l> {
     /// The inverse MCT of three 8-bit components, which finishes their rows
     /// for an RGB8 destination (see [`DeferredMct::pack_rgb8_row`]).
     mct: Option<DeferredMct>,
-    /// Whether the tile's inverse RCT follows reconstructions that run the
-    /// data check (see `reversible_exact`), so that a row whose bounds
-    /// don't show the `f32` transform exact runs it in integers.
+    /// Runs the inverse RCT in integers for rows whose bounds don't show the
+    /// `f32` transform exact (see `reversible_exact`).
     pub(in crate::j2c::decode) checked_rct: bool,
-    /// Rows whose inverse RCT ran in integers.
     #[cfg(test)]
     pub(in crate::j2c::decode) integer_rct_rows: usize,
     /// Samples handed to the sink.
@@ -227,8 +208,6 @@ pub(in crate::j2c::decode) struct RowOutput<'o, 't, 'l> {
 }
 
 impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
-    /// The output of `tile`'s rows `copy`, in the coordinates of `region`,
-    /// to `target`.
     pub(in crate::j2c::decode) fn new(
         tile: &'o TileToDecode<'t>,
         target: RowTarget<'o, 'l>,
@@ -263,10 +242,6 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
         }
     }
 
-    /// The target's RGB8 rows for `rows` rows of the tile from row `y`,
-    /// when it has a destination for three 8-bit components. A tile's own
-    /// lines must be the rows and columns it reconstructs, and only take
-    /// three 8-bit components.
     fn rgb8_rows(&mut self, y: u32, rows: usize) -> Result<Option<Rgb8Rows<'_, 'l>>> {
         let (copy, region) = (self.copy, self.region);
         let rgb8 = self.depths.len() >= 3
@@ -452,10 +427,6 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
 }
 
 impl RowOutput<'_, '_, '_> {
-    /// The level shift of each component when the tile's rows go to the
-    /// target as integers: it has no inverse MCT, its target takes integers
-    /// and no RGB8 pack, and every component's last level lifts in `i32`
-    /// lanes, with a level shift `i32` holds.
     fn integer_addends(&self, lines: &[LineReconstruction<'_>]) -> Option<[i32; 4]> {
         let rgb8 = self.tile.components.len() == 3
             && self.depths[..3].iter().all(|(depth, _)| *depth == 8);
@@ -474,8 +445,6 @@ impl RowOutput<'_, '_, '_> {
         Some(addends)
     }
 
-    /// [`Self::write`] for a tile whose rows go to the target as integers
-    /// (see [`Self::integer_addends`]).
     fn write_integers(
         &mut self,
         lines: &mut [LineReconstruction<'_>],
@@ -527,24 +496,18 @@ impl RowOutput<'_, '_, '_> {
     }
 }
 
-/// Output rows that take three 8-bit components packed as RGB8.
 struct Rgb8Rows<'o, 'l> {
-    /// One output line per reconstructed row.
     lines: Rgb8Lines<'o, 'l>,
     /// Where the reconstructed samples start in each output line, in bytes.
     x: usize,
 }
 
-/// The lines of [`Rgb8Rows`].
 enum Rgb8Lines<'o, 'l> {
-    /// Whole output rows, `stride` bytes each.
     Strided { out: &'o mut [u8], stride: usize },
-    /// A tile worker's own lines (see [`TileLines`]).
     Lines(&'o mut [&'l mut [u8]]),
 }
 
 impl Rgb8Rows<'_, '_> {
-    /// The pixels of line `index` that `width` reconstructed samples fill.
     fn pixels(&mut self, index: usize, width: usize) -> Result<&mut [u8]> {
         let line = match &mut self.lines {
             Rgb8Lines::Strided { out, stride } => index
@@ -556,7 +519,6 @@ impl Rgb8Rows<'_, '_> {
             .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// The first `rows` lines, and the rest.
     #[cfg(feature = "parallel")]
     fn split_at(self, rows: usize) -> (Self, Self) {
         let x = self.x;

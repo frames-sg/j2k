@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only conversion from the internal 5/3 decomposition to the typed API output.
-
 use super::super::single_tile::ownership::dwt_decompositions_retained_bytes;
 #[cfg(test)]
 use super::super::NativeEncodeRetainedInput;

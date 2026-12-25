@@ -145,15 +145,11 @@ pub struct BatchDecodeOptions {
 }
 
 impl BatchDecodeOptions {
-    /// The per-decode planned execution bound under these options.
     pub(crate) fn planned_decode_bound(self, default: usize) -> usize {
         self.max_working_memory_bytes
             .map_or(default, |limit| default.min(limit.get()))
     }
 
-    /// The worker setting to schedule `held` retained workers with: the
-    /// caller's own unless a working-memory limit made the workers fewer
-    /// than it asks for.
     pub(crate) fn scheduled_workers(self, held: usize) -> Option<NonZeroUsize> {
         let requested = self.workers.map_or_else(
             crate::batch::scheduler::batch_pool_threads,
@@ -165,7 +161,6 @@ impl BatchDecodeOptions {
         self.workers
     }
 
-    /// The worker count these options allow, of `requested`.
     pub(crate) fn worker_limit(self, requested: usize) -> usize {
         let claims = self.max_working_memory_bytes.map_or(usize::MAX, |limit| {
             (limit.get() / crate::batch::allocation::GENERIC_WORKER_CLAIM_BYTES).max(1)
@@ -284,7 +279,6 @@ impl BatchGroupInfo {
             .checked_mul(self.color.channels())
     }
 
-    /// Bytes in one native sample represented by this group.
     pub(super) const fn sample_bytes(&self) -> Option<usize> {
         match self.sample_type {
             SampleType::U8 => Some(1),
@@ -293,7 +287,6 @@ impl BatchGroupInfo {
         }
     }
 
-    /// Bytes in the dense native output of `image_count` images.
     pub(super) fn output_bytes(&self, image_count: usize) -> Option<usize> {
         self.samples_per_image()?
             .checked_mul(image_count)?

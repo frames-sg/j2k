@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Entropy decoding and buffer retention for fast JPEG packets.
 use super::{
     bind_fast_decode_entropy_inputs, decode_status_buffer, dispatch_1d_pipeline,
     entropy_checkpoints_buffer, entropy_decode_thread_count, fast_packet_huffman_tables,

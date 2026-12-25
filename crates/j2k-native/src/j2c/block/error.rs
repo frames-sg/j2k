@@ -3,7 +3,6 @@
 use alloc::collections::TryReserveError;
 use core::fmt;
 
-/// Why a code-block could not be coded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum Error {
@@ -20,12 +19,10 @@ pub(crate) enum Error {
     /// The sample buffer is too small for the block, or the stride is smaller
     /// than the width.
     BufferTooSmall,
-    /// A buffer could not be allocated.
     OutOfMemory,
     /// The segmentation symbol after this coding pass (counted from 0) was not
     /// 1010. Only reported in strict mode.
     SegmentationSymbol {
-        /// The cleanup pass that the symbol belongs to.
         pass: u8,
     },
     /// A 0xFF byte in a raw segment is not followed by a byte with its top bit

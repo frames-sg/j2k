@@ -349,9 +349,7 @@ fn linearized_97_from_sample_slice(samples: &[f64]) -> Dwt97OneDimensional {
     }
 }
 
-/// The four lifting steps as one pipeline that a line runs through from left to right. It
-/// keeps what the next samples need: the last even sample, and the last value that each of
-/// the first three steps gave.
+/// The four lifting steps as one left-to-right pipeline.
 struct Lifting {
     even: f64,
     first_high: f64,
@@ -379,8 +377,8 @@ impl Lifting {
     }
 }
 
-/// The sample that whole-sample symmetric extension puts at `index`, or at `-index`, of a
-/// line whose last sample is `last`, which is not 0.
+/// Whole-sample symmetric extension of `index` or `-index` onto `0..=last`,
+/// where `last` must not be 0.
 #[inline]
 fn extended(mut index: usize, last: usize) -> usize {
     while index > last {
@@ -613,20 +611,10 @@ mod tests {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Independent CDF 9/7 ground truth.
-    //
-    // The CUDA 9/7 kernel is parity-tested against `forward_lift_97` /
-    // `linearized_97_2d_from_plane`, so a bug in the lifting would be faithfully
-    // reproduced by the kernel and pass that parity test unnoticed. These tests
-    // close that gap by validating the lifting against an *independent*
-    // implementation: a direct FIR filter bank using the canonical, fully
-    // normalized CDF 9/7 analysis taps and JPEG2000 whole-sample symmetric
-    // extension. Different arithmetic, same transform.
-    //
-    // The taps themselves are checked against their defining mathematical
-    // properties (DC gains and high-pass vanishing moments) so they cannot
-    // silently drift to "match" a buggy lifting.
+    // A direct FIR filter bank provides an independent check of the CDF 9/7
+    // lifting steps. Use normalized analysis taps and JPEG 2000 whole-sample
+    // symmetric extension. Check the taps against their DC gains and high-pass
+    // vanishing moments.
 
     /// Canonical CDF 9/7 analysis low-pass filter (9 taps, even-symmetric).
     /// Fully normalized so its DC gain is 1 (a constant maps unchanged into the
@@ -656,9 +644,7 @@ mod tests {
         0.091_271_763_114_250,
     ];
 
-    /// Whole-sample symmetric reflection: mirror about index 0 and `n - 1`
-    /// without repeating the endpoints. This is the boundary extension
-    /// `forward_lift_97` implements at the array edges.
+    /// Whole-sample symmetric reflection about 0 and `n - 1`.
     fn ws_reflect(i: isize, n: usize) -> usize {
         debug_assert!(n >= 1);
         if n == 1 {
@@ -679,7 +665,6 @@ mod tests {
     fn ref_analysis_1d(signal: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let n = signal.len();
         if n < 2 {
-            // The lifting leaves <2-length signals unchanged (low = the sample).
             return (signal.to_vec(), Vec::new());
         }
         let mut low = vec![0.0; low_len(n)];
@@ -707,8 +692,6 @@ mod tests {
         (low, high)
     }
 
-    /// Independent separable 2D forward 9/7 (rows then columns) producing the
-    /// same four-band layout as `linearized_97_2d_from_plane`.
     fn ref_analysis_2d(samples: &[f64], width: usize, height: usize) -> Dwt97TwoDimensional<f64> {
         let low_width = low_len(width);
         let high_width = high_len(width);
@@ -754,7 +737,6 @@ mod tests {
         }
     }
 
-    /// Small deterministic PRNG (LCG) for reproducible test signals in [-1, 1).
     #[expect(
         clippy::cast_precision_loss,
         reason = "the deterministic PRNG intentionally maps its upper 53 bits into an f64 fraction"
@@ -783,14 +765,11 @@ mod tests {
         reason = "tiny filter-tap indices are exactly representable in f64"
     )]
     fn reference_cdf97_taps_satisfy_their_defining_properties() {
-        // Low-pass DC gain 1, high-pass DC gain 0 — the normalization the
-        // lifting's KAPPA scaling targets.
         let lp_dc: f64 = REF_LP.iter().sum();
         assert!((lp_dc - 1.0).abs() < 1e-9, "low-pass DC gain = {lp_dc}");
         let hp_dc: f64 = REF_HP.iter().sum();
         assert!(hp_dc.abs() < 1e-9, "high-pass DC gain = {hp_dc}");
 
-        // Even symmetry.
         for k in 0..4 {
             assert!(
                 (REF_LP[k] - REF_LP[8 - k]).abs() < 1e-15,
@@ -855,7 +834,6 @@ mod tests {
                 })
                 .collect();
             let lifted = linearized_97_from_sample_slice(&signal);
-            // Skip the first/last high-pass coefficients (boundary support).
             let interior = &lifted.high[3..lifted.high.len() - 3];
             assert_all_close(interior, 0.0, 1e-6);
         }
@@ -929,13 +907,8 @@ mod tests {
         assert_all_close(&t.hh, 0.0, 1e-9);
     }
 
-    // -------------------------------------------------------------------------
-    // Ground truth: exact mathematical inverse DCT for the float 9/7 path.
-    //
-    // The 9/7 transcode oracle (`dct8x8_blocks_then_dwt97_float`) feeds
-    // `idct8x8_sample` into the wavelet. Validate that IDCT against the defining
-    // DCT-III cosine sum so a basis/normalization/transpose bug cannot hide
-    // inside both the oracle and its CUDA port.
+    // Check `idct8x8_sample` against the DCT-III cosine sum to catch basis,
+    // normalization and transpose errors in the reference transform.
     #[expect(
         clippy::cast_precision_loss,
         reason = "IDCT sample and frequency indices are bounded to the 8x8 block domain"
@@ -985,7 +958,6 @@ mod tests {
 
     #[test]
     fn idct8x8_sample_dc_only_is_uniform() {
-        // DC-only block -> uniform plane equal to F(0,0) / 8.
         let mut block = [[0.0f64; 8]; 8];
         block[0][0] = 320.0;
         for y in 0..8 {

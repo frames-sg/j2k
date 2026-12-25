@@ -43,30 +43,24 @@ fn active_levels<'s>(
     )
 }
 
-/// Where [`apply`] writes a level.
 enum LevelTarget<'t> {
-    /// A buffer that grows to the size of the level.
     Buffer(&'t mut Vec<f32>),
     /// The plane of another component that has room for the level.
     Plane(&'t mut [f32]),
 }
 
-/// Two buffers are enough for all levels, because a level reads only the one
-/// before it: they are written in turns. This says whether write `index` of
-/// `writes` goes to the scratch buffer, so that the last one doesn't.
+/// A level reads only the one before it, so two buffers alternate. The last
+/// write must not go to scratch.
 const fn writes_scratch(index: usize, writes: usize) -> bool {
     (writes - index).is_multiple_of(2)
 }
 
-/// Adds the samples of a level over `rect` to `total`, and returns their number.
 fn count_level(total: &mut usize, rect: Rect) -> Result<usize> {
     let samples = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
     *total = total.saturating_add(samples);
     Ok(samples)
 }
 
-/// Give `buffer` room for the largest level it will hold, which covers `rect`.
-///
 /// When fresh buffers come zeroed from the allocator, an empty one is
 /// allocated zeroed here, so that `try_grow_level_buffer` doesn't zero-fill it
 /// on this thread before parallel workers write it.
@@ -148,8 +142,6 @@ pub(crate) fn apply(
         return apply_full_i64(records, workspace, component_index, main_header);
     }
 
-    // A last level left to the RGB8 pack stays in its sub-bands, like the levels
-    // above the resolution that is wanted.
     let (decompositions, ll_sub_band) =
         active_levels(records, workspace, component_index, main_header);
 
@@ -179,9 +171,8 @@ pub(crate) fn apply(
         &mut workspace.idwt_band_scratch,
     );
 
-    // Earlier components have consumed every coefficient before their
-    // finest high bands. Reconstruct into that dead prefix while preserving
-    // component zero's LL in `output.coefficients` until the final pack.
+    // The previous component's buffer prefix is free. Its finest high bands
+    // and component zero's LL must survive until the final pack.
     let mut prefix = if workspace.fused_last_level.is_some() && component_index > 0 {
         let rect = decompositions.last().unwrap().combined_area;
         let len = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
@@ -190,8 +181,6 @@ pub(crate) fn apply(
         None
     };
 
-    // All components leave the final level to the same row reconstruction and
-    // packing code that handles retained plans.
     if workspace.fused_last_level.is_some()
         && transform == Transformation::Reversible53
         && !decompositions.is_empty()
@@ -241,7 +230,6 @@ pub(crate) fn apply(
     }
 
     let Some(finest) = decompositions.last() else {
-        // The LL sub-band is all there is.
         let samples = &records.coefficients_f32[ll_sub_band.coefficients.clone()];
         output.samples_f32.clear();
         try_reserve_decode_elements(&mut output.samples_f32, samples.len())?;
@@ -271,7 +259,6 @@ pub(crate) fn apply(
         prepare_level_buffer(&mut output.samples_f32, finest.combined_area)?;
     }
     if writes > 1 {
-        // The largest level that isn't the last one written.
         prepare_level_buffer(scratch_buf, decompositions[writes - 2].combined_area)?;
     }
 
@@ -369,16 +356,10 @@ pub(crate) fn apply(
     Ok(())
 }
 
-/// The `f32` IDWT workspace [`apply`] holds at most for a component whose
-/// finest active level is `highest`, above `second` and `third` when it has
-/// them, planned for the pool: the finest level's output, the band scratch,
-/// and the intermediate buffer of the level written before the last. Level
-/// by level, that is `second` with the finest level's band scratch. When
-/// the two finest levels pair (see [`planned_pair_band_scratch_elements`]),
-/// their one pass writes only the finest level, so the buffer holds `third`
-/// and the band scratch is the pair's. A serial decode or a code-block
-/// decoder hook keeps the level passes, so a component whose levels pair is
-/// planned for the larger of both.
+/// Separate passes retain `second` as the intermediate level. Pairing the
+/// finest two retains `third` instead. Include the corresponding band scratch
+/// and finest output. Budget the larger peak because serial and hooked decodes
+/// still run separate passes.
 pub(crate) fn planned_workspace_elements(
     highest: Rect,
     [second, third]: [Option<Rect>; 2],
@@ -430,7 +411,6 @@ fn apply_lanes(
         &mut workspace.reconstructed,
         &mut workspace.idwt_band_scratch,
     );
-    // The two finest levels may run as one pass on the pool, as in `apply`.
     #[cfg(feature = "parallel")]
     let pair = parallel
         && decompositions.len() >= 2
@@ -507,8 +487,6 @@ fn apply_lanes(
     Ok(())
 }
 
-/// One 5/3 level on `i64` samples from `input`, its LL band, and the stored
-/// others into `target`.
 pub(super) fn apply_level_i64(
     input: IntegerSubBandSamples<'_>,
     target: &mut Vec<i64>,

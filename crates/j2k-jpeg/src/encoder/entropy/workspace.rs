@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact host-live capacity for parallel restart entropy orchestration.
-
 use core::mem::size_of;
 
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;

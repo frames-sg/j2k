@@ -25,7 +25,6 @@ impl ContextInner {
         self.resource_lifecycle.ensure_available()
     }
 
-    /// Serialize a context-bound driver operation and recover its context.
     pub(crate) fn with_current_resource_operation<T>(
         &self,
         operation: impl FnOnce() -> Result<T, CudaError>,
@@ -45,7 +44,6 @@ impl ContextInner {
             .run_completion(|| self.set_current_for_resource_release(), operation)
     }
 
-    /// Run a resource state transition, quarantining uncertain failure.
     pub(crate) fn with_current_stateful_operation<T>(
         &self,
         operation: impl FnOnce() -> Result<T, CudaError>,

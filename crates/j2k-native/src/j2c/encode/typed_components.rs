@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible 5/3 encoding for independently typed component planes.
-
 use alloc::vec::Vec;
 
 use j2k_types::encode_geometry::maximum_decomposition_levels;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The public decoder.
-
 use alloc::vec::Vec;
 
 use crate::j2c::ht::cleanup::{
@@ -31,7 +29,6 @@ pub(crate) struct Block<'a> {
     /// Coding passes in the set: 1 is the cleanup pass, 2 adds `SigProp`, 3 adds `MagRef`. A block
     /// with 0 passes is zero.
     pub(crate) passes: u8,
-    /// The HT cleanup segment.
     pub(crate) cleanup: &'a [u8],
     /// The HT refinement segment. If it is empty, or 29 or more bit-planes are missing, only the
     /// cleanup pass is decoded.
@@ -64,7 +61,6 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
-    /// Allocates nothing.
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
@@ -117,7 +113,6 @@ impl Decoder {
         Ok(bytes + 4 * words + 8 * (ROW_Y + lengths.line))
     }
 
-    /// The memory allocated at present.
     #[must_use]
     pub(crate) fn allocated_bytes(&self) -> usize {
         self.vlc.capacity()
@@ -130,19 +125,10 @@ impl Decoder {
             + 4 * self.words.capacity()
     }
 
-    /// Decodes a block to words with sign and magnitude.
-    ///
-    /// Line `y` of the block goes to `out[y * stride..][..width]`. A word has the sign in bit 31
-    /// and the magnitude below, with the first bit-plane of the block in bit 30 for every number
-    /// of bit-planes. The bit below the lowest bit-plane decoded for a sample is 1, which adds
-    /// half of that bit-plane: T.800 Formula (E-6) with r = 1/2. Samples that are zero are 0.
-    ///
-    /// After an error, what these places contain is not specified.
-    ///
-    /// # Errors
-    ///
-    /// There is a variant of [`Error`] for each reason. Damaged segments mostly give samples, and
-    /// not errors.
+    /// Bit 31 holds the sign and bit 30 the first magnitude plane. For nonzero
+    /// samples set the bit below the last decoded plane for the T.800 E-6
+    /// midpoint (r = 1/2). Damaged segments can produce samples without an
+    /// error. Output is unspecified on error.
     #[cfg(any(test, not(feature = "simd")))]
     pub(crate) fn decode(
         &mut self,
@@ -156,18 +142,9 @@ impl Decoder {
         )
     }
 
-    /// Applies the refinement passes of `block` to the words in `out`.
-    ///
-    /// They must be the ones that `Decoder::decode` has written for the same block with only
-    /// one pass, and this must be the last block that this decoder has decoded. The result is
-    /// the same as from `decode` with all passes. This can be repeated: with the words from the
-    /// first pass in `out` again, the result is the same again.
-    ///
-    /// Otherwise the words are not specified. Without refinement passes nothing happens.
-    ///
-    /// # Errors
-    ///
-    /// Those of `Decoder::decode` that do not depend on the cleanup segment.
+    /// Requires the unmodified cleanup output of the last block decoded by this
+    /// decoder. Restore those words before repeating refinement. The result
+    /// matches decoding all passes together. Errors exclude cleanup failures.
     #[cfg(any(test, not(feature = "simd")))]
     pub(crate) fn refine(
         &mut self,
@@ -224,11 +201,6 @@ impl Decoder {
         self.decode_on(crate::j2c::ht::lanes::Vector(simd), block, out, stride)
     }
 
-    /// `Decoder::refine` with the instructions `simd` stands for.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `Decoder::refine`.
     #[cfg(feature = "simd")]
     #[inline(always)]
     pub(crate) fn refine_with<S: fearless_simd::Simd>(
@@ -241,11 +213,6 @@ impl Decoder {
         self.refine_on(crate::j2c::ht::lanes::Vector(simd), block, out, stride)
     }
 
-    /// `Decoder::decode_f32` with the instructions `simd` stands for.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `Decoder::decode`.
     #[cfg(feature = "simd")]
     #[inline(always)]
     pub(crate) fn decode_f32_with<S: fearless_simd::Simd>(
@@ -484,7 +451,6 @@ impl Decoder {
         }
         if passes(block) == 1 {
             if let Some((more, factor)) = scale(block, step, midpoint) {
-                // Anything unusual is left to the second way.
                 match self.cleanup_f32(l, block, more, factor, out, stride) {
                     Ok(true) => return Ok(()),
                     Ok(false) | Err(Error::Exponent) => {}
@@ -492,7 +458,6 @@ impl Decoder {
                 }
             }
         }
-        // First to words, then to numbers.
         extend(
             &mut self.words,
             (block.width * block.height).next_power_of_two(),
@@ -588,7 +553,6 @@ impl Decoder {
     }
 }
 
-/// The most entries that each part of the memory of a decoder can have for blocks up to a size.
 struct Lengths {
     vlc: usize,
     mag_sgn: usize,
@@ -637,7 +601,6 @@ fn mag_sgn_bytes(block: &Block<'_>, fill: bool) -> (usize, usize) {
     )
 }
 
-/// The memory of a decoder. All parts can be used that have been allocated.
 struct Work<'a> {
     vlc: &'a mut BackwardBuffer,
     mag_sgn: &'a mut [u8],
@@ -684,7 +647,6 @@ fn area(block: &Block<'_>, fill: bool) -> Area {
     }
 }
 
-/// With this many missing bit-planes, refinement passes are left out.
 pub(crate) const NOT_REFINED: u8 = 29;
 
 /// The bit-plane of the cleanup pass, if the first one of the block is number 30.
@@ -701,7 +663,6 @@ fn passes(block: &Block<'_>) -> u8 {
     }
 }
 
-/// Checks everything that is known without looking into the segments.
 fn check(block: &Block<'_>, out: usize, stride: usize) -> Result<(), Error> {
     check_size(block.width, block.height)?;
     check_buffer(block.width, block.height, out, stride)?;
@@ -755,7 +716,7 @@ fn scale(block: &Block<'_>, step: f32, midpoint: bool) -> Option<(u32, f32)> {
         (false, 0) => 1,
         (false, _) => return None,
     };
-    // 2^(plane - 1 - lowest), which is from 2^-28 to 2^29.
+    // 2^(plane - 1 - lowest), which is from 2^-27 to 2^29.
     let unit = f32::from_bits((127 + plane - 1 - lowest).cast_unsigned() << 23);
     let factor = step * unit;
     // The product has to be exact, or it would not be the same as the one in `to_f32`.
@@ -763,7 +724,6 @@ fn scale(block: &Block<'_>, step: f32, midpoint: bool) -> Option<(u32, f32)> {
     exact.then_some((more, factor))
 }
 
-/// Turns words into numbers, as `Decoder::decode_f32` says.
 #[expect(clippy::cast_precision_loss, reason = "large magnitudes are rounded")]
 #[inline(always)]
 fn to_f32(bitplanes: u8, from: &[u32], step: f32, midpoint: bool, to: &mut [f32]) {

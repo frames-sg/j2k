@@ -13,7 +13,6 @@ pub(in crate::engine) struct GrayStoreDestinationRequest<'a> {
     pub(in crate::engine) fmt: PixelFormat,
     pub(in crate::engine) destination: &'a MetalImageDestination,
     pub(in crate::engine) destination_item_index: usize,
-    /// How the source maps to output samples; see `gray_store_pipeline`.
     pub(in crate::engine) signing: super::GraySourceSigning,
 }
 

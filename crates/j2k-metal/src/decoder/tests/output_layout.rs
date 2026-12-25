@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit Metal decodes the CPU decoder refuses fail with the CPU's error,
-//! before any Metal work.
-
 use super::*;
 use j2k::{J2kDecoder as CpuDecoder, J2kError, J2kScratchPool};
 
@@ -42,7 +39,6 @@ fn requests(fmt: PixelFormat) -> [MetalDecodeRequest; 3] {
     ]
 }
 
-/// The CPU decoder's error for `request`, or `None` when it decodes it.
 fn cpu_error(bytes: &[u8], request: MetalDecodeRequest) -> Option<J2kError> {
     let mut decoder = CpuDecoder::new(bytes).expect("CPU decoder");
     let fmt = request.fmt;
@@ -67,8 +63,6 @@ fn cpu_error(bytes: &[u8], request: MetalDecodeRequest) -> Option<J2kError> {
     }
 }
 
-/// Every request in `formats` fails on the CPU, and explicit Metal fails
-/// with the same error without encoding a command buffer.
 fn assert_rejected_like_cpu(bytes: &[u8], formats: &[PixelFormat], case: &str) {
     let session = MetalBackendSession::system_default().expect("Metal session");
     for &fmt in formats {
@@ -99,8 +93,7 @@ fn colour_the_cpu_cannot_write_is_rejected_before_metal_work() {
     if !should_run_metal_runtime() {
         return;
     }
-    // Sixteen components have no colour space a packed format holds; Metal
-    // used to decode every one of them before its pack refused them.
+    // Sixteen components have no colour space a packed format holds.
     assert_rejected_like_cpu(
         &encode_components(16),
         &[
@@ -215,9 +208,8 @@ fn srgb_profile_keeps_rgb_samples_on_metal() {
     }
 }
 
-/// Three lossless components of 12, 10 and 12 bits. The component encoder
-/// writes one tile only, so a tiled image is a 12-bit one whose SIZ marker
-/// says its second component has 10 bits.
+/// The component encoder writes one tile only, so a tiled image is 12-bit with
+/// its second component's SIZ precision patched to 10 bits.
 fn mixed_precision(ht: bool, tile_size: Option<(u32, u32)>, offset: u16) -> Vec<u8> {
     let (width, height) = (24_u32, 20_u32);
     let depths = [12_u8, if tile_size.is_some() { 12 } else { 10 }, 12];

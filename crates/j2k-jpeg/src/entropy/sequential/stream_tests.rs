@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The streaming fast routes (4:2:0, 4:2:2, and 4:4:4 coded as YCbCr or
-//! identity RGB) against the stripe-at-a-time generic route, which shares no
-//! row windowing or emission code with them, across partial edge MCUs,
-//! restart intervals, writer kinds, and regions.
+//! The stripe-based reference shares neither row windowing nor emission with
+//! the streaming kernels.
 
 use super::decode_scan_baseline_rgb;
 use crate::info::{DownscaleFactor, Rect};
@@ -65,7 +63,6 @@ pub(crate) fn noisy_jpeg(
     .data
 }
 
-/// Coded layouts the streaming routes decode.
 #[derive(Clone, Copy, Debug)]
 enum Shape {
     Ycbcr420,
@@ -97,7 +94,6 @@ fn encode(shape: Shape, width: u32, height: u32, restart_interval: Option<u16>) 
     )
 }
 
-/// A decoder of `bytes` that takes the shape's streaming route.
 fn decoder(bytes: &[u8], shape: Shape) -> Decoder<'_> {
     let dec = match shape {
         Shape::Ycbcr420 | Shape::Ycbcr422 | Shape::Ycbcr444 => Decoder::new(bytes),
@@ -138,7 +134,6 @@ fn generic_rgb(dec: &Decoder<'_>) -> Vec<u8> {
     out
 }
 
-/// The streaming route writing straight into an RGB8 buffer.
 fn streamed_rgb8(dec: &Decoder<'_>) -> Vec<u8> {
     let (width, height) = dec.info.dimensions;
     let stride = width as usize * 3;
@@ -166,7 +161,6 @@ impl RowSink<u8> for CollectRows {
     }
 }
 
-/// The streaming route through a row sink.
 fn streamed_rows_rgb(dec: &Decoder<'_>) -> Vec<u8> {
     let (width, height) = dec.info.dimensions;
     let stride = width as usize * 3;

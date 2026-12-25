@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The cross-backend baseline JPEG encode matrix.
-//!
-//! The CPU, Metal and CUDA baseline encoders produce identical bytes for the
-//! same samples and options: they share the colour conversion, sampling,
-//! tables and entropy coding, and the integer forward DCT of
-//! `j2k_codec_math::jpeg::fdct`. Every backend encodes these cases and checks
-//! the framed digest of its frames against the one golden,
+//! The CPU, Metal and CUDA baseline encoders must produce identical bytes for
+//! the same samples and options, so all share one golden,
 //! [`JPEG_ENCODE_MATRIX_SHA256`].
 
 use sha2::{Digest, Sha256};
@@ -22,8 +17,7 @@ const DIGEST_DOMAIN: &[u8] = b"J2K-JPEG-BASELINE-ENCODE-MATRIX\0";
 /// directions, and one that spans several MCUs of every sampling.
 const SIZES: [(u32, u32); 4] = [(1, 1), (17, 9), (33, 31), (70, 45)];
 
-/// Low and high quality; quality 100 quantizes by one, where rounding ties
-/// are most frequent.
+/// Quality 100 quantizes by one, where rounding ties are most frequent.
 const QUALITIES: [u8; 2] = [20, 100];
 
 const RESTART_INTERVALS: [Option<u16>; 2] = [None, Some(2)];
@@ -184,8 +178,7 @@ pub fn jpeg_encode_transcode_fixtures() -> Vec<JpegEncodeFixture> {
         .collect()
 }
 
-/// The transcode matrix's sample: ramps that wrap around, plus a
-/// checkerboard of 3x5 cells, so every subband carries energy.
+/// Wrapping ramps and a 3x5 checkerboard put energy in every subband.
 fn pattern_sample(x: u32, y: u32, channel: u32) -> u8 {
     let ramp = match channel {
         0 => x * 5 + y * 3 + 17,

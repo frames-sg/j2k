@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K packet contributions and codeword-segment lengths.
-
 use super::{
     classic, decode_num_coding_passes, read_inclusion, read_segment_length, Inclusion,
     PacketResult, PacketSkips, SegmentSink, MAX_BITPLANE_COUNT,

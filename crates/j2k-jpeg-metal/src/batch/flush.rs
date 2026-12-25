@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Session flush, fallback execution, and completion transfer.
-
 use super::{add_execution_external_live_bytes, group_compatible_requests, QueuedRequest};
 use crate::{Error, Surface};
 

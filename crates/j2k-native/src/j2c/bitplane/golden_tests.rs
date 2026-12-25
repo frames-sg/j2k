@@ -67,7 +67,6 @@ fn coefficient_hash(coefficients: &[i32]) -> u64 {
     hash_bytes([bytes.as_slice()])
 }
 
-/// Writes down which passes were decoded.
 #[derive(Default)]
 struct PassOrder(String);
 

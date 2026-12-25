@@ -61,7 +61,6 @@ int main(int argc, char **argv) {
         catch (const j2k::error &error) { rejected = error.status() == J2K_INVALID_ARGUMENT; }
         if (!rejected) throw std::runtime_error("moved-from handle was not rejected");
 
-        // Rows: the full image in order, a stop, and an exception that crosses no C frame.
         std::vector<uint8_t> streamed;
         const auto layout = target.decode_rows([&](uint32_t, const uint8_t *row, size_t bytes) {
             streamed.insert(streamed.end(), row, row + bytes);
@@ -101,7 +100,6 @@ int main(int argc, char **argv) {
         operation.cancellation = nullptr;
         target.set_operation_cache_limit(0);
 
-        // Encode and decode again.
         j2k_encode_options options = J2K_ENCODE_OPTIONS_INIT;
         options.width = 32; options.height = 24; options.components = 1; options.bit_depth = 8;
         const auto codestream = j2k::encode_lossless(pixels.data(), pixels.size(), options);
@@ -112,7 +110,6 @@ int main(int argc, char **argv) {
         if (!again.icc_profile().empty() || again.color_info().specification != J2K_COLOR_NONE)
             throw std::runtime_error("a raw codestream reported a colour specification");
 
-        // Lossy to a rate target, as a JP2 file with an ICC profile.
         const std::vector<uint8_t> profile{'t', 'e', 's', 't', '-', 'i', 'c', 'c'};
         const double rate[] = {1.5};
         j2k_encode_params params = J2K_ENCODE_PARAMS_INIT;
@@ -137,7 +134,6 @@ int main(int argc, char **argv) {
         catch (const j2k::error &error) { rejected = error.status() == J2K_INVALID_ARGUMENT; }
         if (!rejected) throw std::runtime_error("an unknown encode flag was not rejected");
 
-        // JPEG-LS and DICOM RLE round trips through the wrappers.
         j2k_jpegls_encode_options jpegls = J2K_JPEGLS_ENCODE_OPTIONS_INIT;
         jpegls.width = 32; jpegls.height = 24; jpegls.components = 1; jpegls.bit_depth = 8;
         const auto jpegls_bytes = j2k::jpegls_encode(pixels.data(), pixels.size(), jpegls);

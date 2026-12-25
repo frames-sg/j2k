@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared ordering and monotonicity rules for layer assignment.
-
 use super::super::{NativeEncodePipelineError, NativeEncodePipelineResult, Ordering};
 use super::{LayeredPreparedBlock, LayeredPreparedPacket, SegmentAssignmentCandidate};
 

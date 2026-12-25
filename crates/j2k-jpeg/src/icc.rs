@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! ICC profile assembly from JPEG APP2 marker chunks.
-
 use alloc::vec::Vec;
 
 use crate::{iter_segments, JpegError};
@@ -253,14 +251,14 @@ pub fn insert_icc_profile(input: &[u8], profile: &[u8]) -> Result<Vec<u8>, IccPr
 
 /// Set the ICC profile in a complete JPEG interchange stream.
 ///
-/// When no profile is present this behaves like [`insert_icc_profile`]. When
-/// an ordered, complete ICC profile already exists, all of its APP2 chunks are
-/// replaced. Unrelated APP2 markers and every non-ICC byte are preserved.
+/// Without a profile this behaves like [`insert_icc_profile`]. Replace every
+/// APP2 chunk of an existing complete profile regardless of chunk order.
+/// Preserve unrelated APP2 markers and every non-ICC byte.
 ///
 /// # Errors
 ///
-/// Returns [`IccProfileError`] for malformed JPEG or existing ICC metadata,
-/// an empty or oversized replacement profile, length overflow, or allocation
+/// Returns [`IccProfileError`] for malformed JPEG or existing ICC metadata, an
+/// empty or oversized replacement profile, length overflow, or allocation
 /// failure.
 pub fn set_icc_profile(input: &[u8], profile: &[u8]) -> Result<Vec<u8>, IccProfileError> {
     if extract_icc_profile(input)?.is_none() {

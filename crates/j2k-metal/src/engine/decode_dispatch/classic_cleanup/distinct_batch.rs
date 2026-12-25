@@ -107,23 +107,16 @@ fn append_distinct_classic_batch(
     Ok(())
 }
 
-// Each dense lane runs one serial MQ stream, and lanes sharing a SIMD group
-// diverge, so a group lasts roughly as long as its heaviest job times a
-// slowdown that grows with the number of jobs in the group. A kernel dispatch
-// lasts as long as its slowest group. Packing 32 heavy jobs per group therefore
-// stretches the whole dispatch, while one job per group wastes throughput.
-//
-// Slowdown x100 for (jobs per SIMD group), measured on an M4 Pro.
+// Serial MQ streams diverge within a SIMD group. Weights by job count
+// use 100 for a single job to keep the packing calculation integral.
 const DENSE_GROUP_SLOWDOWN: [(u32, u64); 6] =
     [(32, 435), (16, 350), (8, 260), (4, 193), (2, 137), (1, 100)];
 // Upper bound on concurrent SIMD groups implied by a packing, expressed in
-// units of the target duration. Calibrated on a 16-core M4 Pro GPU; above it
-// the GPU is throughput-bound and wider groups win.
+// units of the target duration.
 const DENSE_OCCUPANCY_LIMIT: u128 = 360;
 
-/// Estimated decode work for one code block, in arbitrary units. Fitted to
-/// single-thread decode time (r = 0.985 on lossless 5/3 photographs): coded
-/// bytes dominate, plus one unit per coefficient visit per coding pass.
+/// Estimated decode work for one code block: coded bytes plus coefficient
+/// visits per coding pass, in arbitrary units.
 fn classic_dense_job_cost(job: &J2kClassicCleanupBatchJob) -> u64 {
     634 * u64::from(job.coded_len)
         + 4 * u64::from(job.width) * u64::from(job.height) * u64::from(job.number_of_coding_passes)
@@ -152,9 +145,8 @@ fn dense_lane_groups(costs: &[u64], target_x100: u64, mut emit: impl FnMut(usize
     occupancy
 }
 
-/// Orders jobs heaviest first and splits them into SIMD groups of 1..=32 jobs,
-/// returning `(first job, job count)` per group. The tightest duration target
-/// whose implied occupancy fits the GPU is chosen; when none fits, every group holds 32 jobs as before.
+/// Return each group's first job and count. If no target fits, use the
+/// widest groups available, including a partial final group.
 fn pack_distinct_classic_jobs_for_dense_dispatch(
     jobs: &mut [J2kClassicCleanupBatchJob],
     source_indices: &mut [usize],
@@ -215,7 +207,6 @@ fn pack_distinct_classic_jobs_for_dense_dispatch(
     Ok(groups)
 }
 
-/// Packs `jobs` for the dense kernel and uploads the SIMD-group table.
 fn dense_lane_group_buffer(
     runtime: &MetalRuntime,
     jobs: &mut [J2kClassicCleanupBatchJob],
@@ -268,7 +259,6 @@ fn gather_distinct_classic_batches<'a>(
     Ok((metadata, zero_fill_word_count))
 }
 
-/// Whether the dense plain kernel can decode `jobs` on this device.
 fn uses_dense_plain_path(
     runtime: &MetalRuntime,
     jobs: &[J2kClassicCleanupBatchJob],
@@ -286,8 +276,7 @@ fn uses_dense_plain_path(
     Ok(kernel.maxTotalThreadsPerThreadgroup() >= 32 && kernel.threadExecutionWidth() == 32)
 }
 
-/// Decodes every batch in one Tier-1 dispatch. The status check attributes each
-/// job to the index of its batch.
+/// The status check attributes each job to the index of its batch.
 pub(in crate::engine) fn encode_distinct_classic_batches_to_buffer_in_encoder<'a>(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,

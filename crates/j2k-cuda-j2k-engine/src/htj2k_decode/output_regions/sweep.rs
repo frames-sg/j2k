@@ -135,7 +135,6 @@ fn ordered_rows_are_disjoint(regions: &[Htj2kOutputRegion]) -> bool {
     regions.iter().copied().all(|region| ordered.push(region))
 }
 
-/// Validate that strided rectangular output regions do not overlap.
 #[doc(hidden)]
 pub(crate) fn validate_disjoint_output_regions(
     regions: &mut [Htj2kOutputRegion],
@@ -147,7 +146,6 @@ pub(crate) fn validate_disjoint_output_regions(
     sweep_disjoint_output_regions(regions, live_region_bytes)
 }
 
-/// General overlap sweep for regions that are not in disjoint row order.
 pub(super) fn sweep_disjoint_output_regions(
     regions: &mut [Htj2kOutputRegion],
     live_region_bytes: usize,

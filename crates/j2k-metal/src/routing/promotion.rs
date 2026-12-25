@@ -42,9 +42,9 @@ pub(crate) fn auto_scaled_decode_uses_metal(
         )
 }
 
-/// Single full-image decodes. Cells are measured on one-component sources
-/// decoded to `Gray8` and three-component sources decoded to `Rgb8`; other
-/// pairings stay on the CPU.
+/// Single full-image decodes. Only one-component sources decoded to `Gray8`
+/// and three-component sources decoded to `Rgb8` are eligible; other pairings
+/// stay on the CPU.
 pub(crate) fn auto_full_decode_uses_metal(
     dimensions: (u32, u32),
     source_components: u16,

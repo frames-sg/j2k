@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The encoder against the plain one, and encoder to decoder round trips.
-
 use std::fmt::Debug;
 
 use super::support::check::{all_passes, ORIENTATIONS};
@@ -11,12 +9,11 @@ use crate::j2c::block::{Block, BlockDecoder, BlockEncoder, Coded, Mode, Sample, 
 
 struct Coder {
     encoder: BlockEncoder,
-    /// Encodes the same values as plain signed numbers.
     numbers: BlockEncoder,
     decoder: BlockDecoder,
 }
 
-/// A value as a plain signed number. A magnitude of 2^63 is `i64::MIN`.
+/// A magnitude of 2^63 becomes `i64::MIN`.
 fn signed((negative, magnitude): (bool, u64)) -> i64 {
     let number = magnitude as i64;
     if negative {
@@ -44,7 +41,6 @@ impl Coder {
         }
     }
 
-    /// Encodes, compares the segments with those of the reference, and decodes.
     fn check<T: Sample + PartialEq + Debug>(
         &mut self,
         block: &Block,
@@ -79,7 +75,6 @@ impl Coder {
         );
         let segments: Vec<Segment> = encoded.segments().collect();
         assert_same_segments(&segments, &expected, &context());
-        // Plain signed numbers give the same.
         let numbers: Vec<i64> = values.iter().map(|&value| signed(value)).collect();
         let result = self.numbers.encode(block, &numbers, width, pass_limit);
         let same = result.unwrap();
@@ -134,7 +129,6 @@ fn every_style_and_content() {
     }
 }
 
-/// Every depth in 32-bit samples, and up to 63 bit-planes in 64-bit ones.
 #[test]
 fn every_depth() {
     let mut coder = Coder::new();
@@ -149,7 +143,6 @@ fn every_depth() {
                     style: Style::from_bits(bits),
                 };
                 let mut values = content(&mut rng, kind, 22, 10, bitplanes);
-                // Make sure that the depth is reached.
                 if values.iter().any(|&(_, magnitude)| magnitude != 0) {
                     values[rng.below(220) as usize] = (true, (1 << bitplanes) - 1);
                 }
@@ -240,7 +233,6 @@ fn block_of_zeros() {
         orientation: ORIENTATIONS[0],
         style: Style::default(),
     };
-    // Negative zeros have no bits either.
     for zero in [0, 0x8000_0000u32] {
         let encoded = encoder.encode(&block, &[zero; 4096], 64, None).unwrap();
         assert_eq!((encoded.bitplanes(), encoded.passes()), (0, 0));

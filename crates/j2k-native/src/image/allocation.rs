@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained allocation accounting for the parsed image owner.
-
 use core::mem::size_of;
 
 use crate::color::ColorSpace;
@@ -11,7 +9,6 @@ use crate::j2c::{DecodedComponentPlane, MainHeader};
 use crate::jp2::Jp2BoxContents;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 
-/// Shared checked accounting for simultaneously live decode-side owners.
 #[derive(Default)]
 pub(crate) struct DecodeOwnerBudget {
     bytes: usize,

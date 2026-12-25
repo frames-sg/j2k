@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal lossless (SOF3) encode must equal CPU lossless encode byte for byte.
-
 #![cfg(target_os = "macos")]
 
 use j2k_core::PixelFormat;
@@ -18,8 +16,6 @@ fn should_run_metal_runtime() -> bool {
     j2k_test_support::metal_runtime_gate(module_path!())
 }
 
-/// Samples in a padded device layout: `offset` spare bytes in front and
-/// four spare bytes after each row.
 struct DeviceImage {
     bytes: Vec<u8>,
     offset: usize,

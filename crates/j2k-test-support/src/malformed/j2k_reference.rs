@@ -86,9 +86,6 @@ pub fn cpu_request(bytes: &[u8], op: Op, fmt: PixelFormat) -> Result<Vec<u8>, St
             let roi = region_of(dims);
             let stride = roi.w as usize * bpp;
             let mut out = vec![0u8; stride * roi.h as usize];
-            // The outcome says what the decode wrote: the region, or the
-            // component samples it holds when the components all share one
-            // subsampling.
             cpu.decode_region_into(&mut pool, &mut out, stride, fmt, roi)
                 .map(|outcome| packed_rows(&out, stride, outcome.decoded, bpp))
                 .map_err(|error| label(&error))
@@ -216,8 +213,6 @@ pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
     select_from(config, seeds, |_| true)
 }
 
-/// The `rect.w` x `rect.h` pixels at the start of `out`, whose rows are
-/// `stride` bytes apart, tightly packed.
 fn packed_rows(out: &[u8], stride: usize, rect: Rect, bpp: usize) -> Vec<u8> {
     let row = rect.w as usize * bpp;
     (0..rect.h as usize)
@@ -225,7 +220,6 @@ fn packed_rows(out: &[u8], stride: usize, rect: Rect, bpp: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Payload ranges from the CPU's prepared plan of a valid seed.
 fn plan_targets(bytes: &Arc<[u8]>) -> J2kTargets {
     let mut targets = J2kTargets::default();
     let Ok(prepared) = j2k::prepare_batch(

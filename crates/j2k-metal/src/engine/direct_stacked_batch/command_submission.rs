@@ -42,7 +42,6 @@ struct SubmissionContext<'a, 'p, 'r> {
     broadcast_tier1_inputs: bool,
     profile_stages: bool,
     round_centered_store: bool,
-    /// Where the last wavelet level may store a grayscale group directly.
     gray_output: Option<StackedGrayOutput<'a>>,
     resources: &'r mut StackedComponentResources,
 }

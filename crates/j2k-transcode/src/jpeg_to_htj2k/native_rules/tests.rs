@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Compare the transcoder's route selection with the result of encoding the
-//! same coefficient image through each native 9/7 input route.
-
 use j2k_native::{
     encode_precomputed_htj2k_97, encode_precomputed_htj2k_97_batch_with_accelerator,
     encode_preencoded_htj2k_97, encode_preencoded_htj2k_97_compact_owned_with_accelerator,
@@ -32,8 +29,6 @@ use j2k::{PrecomputedHtj2k97Component, PrecomputedHtj2k97Image, PreencodedHtj2k9
 use j2k_test_support::{JPEG_BASELINE_420_16X16, JPEG_BASELINE_444_8X8, JPEG_GRAYSCALE_8X8};
 use j2k_transcode_test_support::{compact_component, encode_component};
 
-/// The canonical wavelets of one JPEG, as the transcoder hands them to the
-/// native encoder.
 struct CoefficientImage {
     width: u32,
     height: u32,
@@ -161,10 +156,8 @@ impl CoefficientImage {
     }
 }
 
-/// Code-block options the coefficient image is built with: the request's,
-/// or, where the request is outside the encoder's limits, the nearest options
-/// that still build an image (the encoder rejects the request's options
-/// before it reads the image).
+/// Invalid requests fail before the encoder reads the image, so the fixture
+/// can use valid fallback options.
 fn image_codeblock_options(options: &JpegToHtj2kOptions, levels: u8) -> Htj2k97CodeBlockOptions {
     let requested = htj2k97_codeblock_options(&options.encode_options);
     if validate_htj2k97_levels(requested, levels).is_ok() {
@@ -180,8 +173,6 @@ fn image_codeblock_options(options: &JpegToHtj2kOptions, levels: u8) -> Htj2k97C
     htj2k97_codeblock_options(&JpegToHtj2kOptions::lossy_97().encode_options)
 }
 
-/// What the transcoder decides before any transform: the error it returns,
-/// or whether the packet-input and compact routes take the options.
 fn transcoder_gate(
     options: &JpegToHtj2kOptions,
     image: &CoefficientImage,
@@ -202,14 +193,12 @@ fn transcoder_gate(
 
 type RouteOutcome = (&'static str, Result<(), JpegToHtj2kError>);
 
-/// An edit of the transcode options that an option case applies.
 type OptionsEdit = fn(&mut JpegToHtj2kOptions);
 
 fn outcome<T>(result: j2k_native::EncodeResult<T>) -> Result<(), JpegToHtj2kError> {
     result.map(drop).map_err(map_encode_error)
 }
 
-/// The native encoder's verdict on every 9/7 coefficient-input route.
 fn native_outcomes(options: &JpegToHtj2kOptions, image: &CoefficientImage) -> [RouteOutcome; 5] {
     let native = options.encode_options.to_native().expect("native options");
     let codeblock = image_codeblock_options(options, image.levels);
@@ -284,7 +273,6 @@ const PACKET_OPTION_CASES: [(&str, OptionsEdit); 11] = [
     }),
 ];
 
-/// One-factor option variants on top of `lossy_97`, for one image.
 fn option_cases(image: &CoefficientImage) -> Vec<(String, JpegToHtj2kOptions)> {
     let mut cases = Vec::new();
     let mut push = |name: String, edit: &dyn Fn(&mut JpegToHtj2kOptions)| {
@@ -364,9 +352,6 @@ fn option_cases(image: &CoefficientImage) -> Vec<(String, JpegToHtj2kOptions)> {
     cases
 }
 
-/// Check each native route's result and error kind against the transcoder's
-/// option checks. Packet routes reject all explicit tiles, even a zero-size
-/// tile that the precomputed route reports as invalid input.
 #[test]
 fn native_rules_agree_with_the_native_encoder() {
     for (name, jpeg) in [
@@ -427,9 +412,7 @@ fn native_rules_agree_with_the_native_encoder() {
     }
 }
 
-/// The smallest power-of-two fraction of `scale` at which the most
-/// bitplanes any subband of a `levels`-deep decomposition needs reaches
-/// `bitplanes`.
+/// Start at 1 and halve the scale until a sub-band reaches `bitplanes`.
 fn scale_reaching(options: Htj2k97CodeBlockOptions, levels: u8, bitplanes: u8) -> f32 {
     let mut scale = 1.0f32;
     loop {
@@ -462,8 +445,6 @@ fn scale_reaching(options: Htj2k97CodeBlockOptions, levels: u8, bitplanes: u8) -
     }
 }
 
-/// One boundary case: code-block options, the decomposition
-/// depth they are used at, and whether every path accepts them.
 type CodeblockLimitRow = (&'static str, Htj2k97CodeBlockOptions, u8, bool);
 
 fn edited(
@@ -475,7 +456,6 @@ fn edited(
     options
 }
 
-/// Boundary cases for the default 9/7 code-block options.
 fn codeblock_limit_rows(base: Htj2k97CodeBlockOptions) -> Vec<CodeblockLimitRow> {
     let max = MAX_HTJ2K_CODED_BITPLANES;
     let at_most = scale_reaching(base, 1, max);
@@ -537,8 +517,6 @@ fn codeblock_limit_rows(base: Htj2k97CodeBlockOptions) -> Vec<CodeblockLimitRow>
     ]
 }
 
-/// The shared validator, the CPU canonical route and the native encoder all
-/// accept `requested`, or all refuse it.
 fn assert_codeblock_row(
     (name, requested, _, accepted): CodeblockLimitRow,
     image: &CoefficientImage,
@@ -562,7 +540,6 @@ fn assert_codeblock_row(
     let cpu = prequantized_component_from_wavelet_f32(&image.wavelets[0], 1, 1, options);
     assert_eq!(cpu.is_ok(), accepted, "CPU canonical route, {name}");
 
-    // The native encoder quantizes the same bands itself.
     let native = j2k_native::EncodeOptions {
         guard_bits: requested.guard_bits,
         code_block_width_exp: options.code_block_width_exp,
@@ -595,9 +572,6 @@ fn assert_codeblock_row(
     }
 }
 
-/// Which 9/7 code-block options (bit depth, guard bits,
-/// code-block exponents, quantization scale) are valid. The shared validator,
-/// the CPU canonical route and the native encoder must give the same answer.
 #[test]
 fn codeblock_limits_agree_across_validator_cpu_route_and_native_encoder() {
     let base = Htj2k97CodeBlockOptions {
@@ -622,8 +596,6 @@ fn codeblock_limits_agree_across_validator_cpu_route_and_native_encoder() {
     }
 }
 
-/// The guard-bit copy agrees with the native encoder's quantization marker
-/// field: the transcoder accepts what a pixel encode accepts.
 #[test]
 fn guard_bit_limit_matches_the_native_encoder() {
     for guard_bits in 0..=9 {

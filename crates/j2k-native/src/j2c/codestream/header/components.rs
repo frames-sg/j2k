@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible construction of per-component header metadata.
-
 use alloc::vec::Vec;
 
 use super::super::{
@@ -72,8 +70,7 @@ pub(super) fn build_component_infos(
     Ok(components)
 }
 
-/// The coding style a component's parameters come from: its main-header COC,
-/// or else COD (ITU-T T.800 A.6.2).
+/// A main-header COC overrides COD (ITU-T T.800 A.6.2).
 pub(super) fn component_coding_source<'s>(
     coding_override: Option<&'s ComponentCoding>,
     coding_default: &'s CodingDefaults,

@@ -175,8 +175,6 @@ impl J2kCudaEngine<'_> {
     }
 }
 
-/// Timing events around work queued by
-/// [`J2kCudaEngine::queue_timed_stage`].
 pub(crate) struct QueuedStageTiming {
     start: j2k_cuda_runtime::CudaEvent,
     end: j2k_cuda_runtime::CudaEvent,

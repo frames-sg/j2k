@@ -16,22 +16,18 @@ use crate::j2c::block::{Block, Error, Segment};
 /// Bit-planes of the largest magnitude, that of `i64::MIN`.
 const MAX_BITPLANES: u8 = 64;
 
-/// Encodes code-blocks. Its buffers are kept between blocks.
 #[derive(Default)]
 pub(crate) struct BlockEncoder {
     grid: Grid,
-    /// The magnitude bits, all words of the highest bit-plane first.
+    /// All words of the highest bit-plane first.
     planes: Vec<u64>,
-    /// The signs of all words.
     negative: Vec<u64>,
     mq: MqEncoder,
-    /// All segments, one after the other.
     data: Vec<u8>,
     /// Length and number of passes of each segment.
     segments: Vec<(usize, u8)>,
 }
 
-/// An encoded code-block.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Encoded<'a> {
     bitplanes: u8,
@@ -41,27 +37,25 @@ pub(crate) struct Encoded<'a> {
 }
 
 impl<'a> Encoded<'a> {
-    /// Magnitude bit-planes from the highest one that is not zero down, 0 for a
-    /// block of zeros. The packet header signals Mb minus this number (B.10.5).
+    /// 0 for a block of zeros. The packet header signals Mb minus this number
+    /// (B.10.5).
     #[must_use]
     pub(crate) fn bitplanes(&self) -> u8 {
         self.bitplanes
     }
 
-    /// The number of coding passes.
     #[must_use]
     pub(crate) fn passes(&self) -> u8 {
         self.passes
     }
 
-    /// The bytes of all segments in order.
     #[must_use]
     pub(crate) fn data(&self) -> &'a [u8] {
         self.data
     }
 
-    /// The codeword segments. Their lengths and pass counts are the ones to
-    /// signal in packet headers (B.10.7.2).
+    /// The lengths and pass counts are those to signal in packet headers
+    /// (B.10.7.2).
     pub(crate) fn segments(&self) -> impl ExactSizeIterator<Item = Segment<'a>> + use<'a> {
         let mut rest = self.data;
         self.segments.iter().map(move |&(len, passes)| {
@@ -72,9 +66,7 @@ impl<'a> Encoded<'a> {
     }
 }
 
-/// The word being coded, as the encoder knows it.
 struct Truth<'a> {
-    /// The words of the current bit-plane and of the signs.
     plane: &'a [u64],
     negative: &'a [u64],
     ones: u64,
@@ -98,8 +90,8 @@ impl<'a> Truth<'a> {
     }
 }
 
-/// Symbols for the arithmetic encoder. The encoder and the contexts are held by
-/// value, so that they can stay in CPU registers during a pass.
+/// Holds the encoder and contexts by value so they can stay in CPU registers
+/// during a pass.
 struct Arithmetic<'a> {
     encoder: MqEncoder,
     contexts: Contexts,
@@ -175,7 +167,6 @@ impl RunSymbols for Arithmetic<'_> {
         let zero = (ones.trailing_zeros() / 4).min(columns);
         let mut left = zero;
         while left > 0 {
-            // As long as 0 is the MPS, many columns can be encoded at once.
             let context = self.contexts[RUN_LENGTH];
             if context.mps() == 0 {
                 left -= self.encoder.put_mps_run(context, left);
@@ -197,7 +188,6 @@ impl RunSymbols for Arithmetic<'_> {
     }
 }
 
-/// Symbols that bypass the arithmetic coder.
 struct Raw<'a> {
     writer: RawWriter,
     out: &'a mut Vec<u8>,
@@ -270,7 +260,6 @@ fn max_data(shape: Shape, bitplanes: u8) -> Option<usize> {
 const MQ_MARGIN: usize = 2 * WORD_DECISIONS;
 
 impl BlockEncoder {
-    /// Creates an encoder without allocating.
     #[must_use]
     #[cfg(test)]
     pub(crate) const fn new() -> Self {
@@ -306,7 +295,6 @@ impl BlockEncoder {
         )
     }
 
-    /// The memory that the encoder holds, in bytes.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn allocated_bytes(&self) -> usize {

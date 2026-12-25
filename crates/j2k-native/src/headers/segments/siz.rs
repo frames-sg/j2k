@@ -10,14 +10,11 @@ use crate::headers::depth::BitDepth;
 use crate::headers::reader::Reader;
 use crate::headers::view::View;
 
-/// The most tiles that are accepted.
 const MAX_TILES: u64 = 65_536;
 
-/// The part of SIZ before the components.
-///
-/// `Siz::parse` reads the whole segment. This type is for a caller that
-/// wants to check the image area and the number of components against its own
-/// limits before the components are read.
+/// The part of SIZ before the components, so that a caller can check the image
+/// area and the number of components against its own limits before the
+/// components are read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SizStart<'a> {
     capabilities: u16,
@@ -130,11 +127,7 @@ pub(crate) struct Siz<'a> {
 }
 
 impl<'a> Siz<'a> {
-    /// Reads the segment. `Lsiz` is not looked at.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`SizStart::parse`], then those of [`SizStart::finish`].
+    /// Parse fields independently of the declared `Lsiz`.
     #[cfg(test)]
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Parsed<Self>, SegmentError> {
         SizStart::parse(bytes)?.finish()
@@ -183,15 +176,13 @@ impl<'a> Siz<'a> {
         self.y.tiles()
     }
 
-    /// The number of tiles, 1 to 65536.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn tile_count(&self) -> u32 {
         self.tiles_across().saturating_mul(self.tiles_down())
     }
 
-    /// The part of the image area that tile `index` covers on the reference
-    /// grid: Equations (B-6) to (B-10). `None` if there is no such tile.
+    /// Equations (B-6) to (B-10).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn tile(&self, index: u32) -> Option<Rect> {
@@ -201,7 +192,6 @@ impl<'a> Siz<'a> {
         Some(Rect { x0, y0, x1, y1 })
     }
 
-    /// The components in codestream order.
     #[must_use]
     pub(crate) const fn components(&self) -> Components<'a> {
         self.components
@@ -220,7 +210,6 @@ pub(crate) struct Component {
 }
 
 impl Component {
-    /// A component as a test needs it.
     #[cfg(test)]
     pub(crate) fn of(bits: u8, signed: bool, separation: (u8, u8)) -> Self {
         let separated = |by| NonZeroU8::new(by).expect("a component keeps some samples");
@@ -256,7 +245,6 @@ impl Component {
     }
 }
 
-/// The components of a [`Siz`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Components<'a> {
     records: &'a [[u8; 3]],

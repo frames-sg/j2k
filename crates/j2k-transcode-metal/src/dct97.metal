@@ -95,8 +95,6 @@ struct Dct97PlaneParams {
 // contraction and reassociation even though the library default enables
 // fast math. TRANSCODE97_* constants come from the generated prelude.
 
-// One output of the separable IDCT: the vertical pass T[local_y][u], then
-// the horizontal dot product of basis row local_x with T[local_y].
 static inline float transcode97_idct_sample(
     device const float *block,
     uint local_x,
@@ -132,10 +130,7 @@ static inline float transcode97_scale(float value, bool odd) {
     return value * (odd ? TRANSCODE97_HIGH_SCALE : TRANSCODE97_LOW_SCALE);
 }
 
-// Lifting steps on one interleaved signal held in threadgroup memory. Odd
-// samples update on steps 0 and 2, even samples on steps 1 and 3. Signals
-// shorter than two samples are left unchanged. `n` is uniform across the
-// threadgroup, so every thread reaches each barrier.
+// `n` is uniform across the threadgroup, so every thread reaches each barrier.
 static inline void transcode97_lift_in_threadgroup(
     threadgroup float *data,
     uint n,
@@ -284,11 +279,9 @@ kernel void dct97_column_lift_batch(
     }
 }
 
-// Global-memory canonical transform for components with an axis above the
-// staged threadgroup limit: IDCT into an interleaved plane, four in-place
-// row lifting steps, row scaling, four in-place column lifting steps, then a
-// split that applies the column scaling. In-place interleaved lifting
-// performs the same operations as the deinterleaved CPU lifting.
+// For components with an axis above the staged threadgroup limit. In-place
+// interleaved lifting performs the same operations as the deinterleaved CPU
+// lifting.
 
 kernel void dct97_idct_plane_batch(
     device const float *blocks [[buffer(0)]],
@@ -305,8 +298,6 @@ kernel void dct97_idct_plane_batch(
         transcode97_idct_sample(blocks + block_base, gid.x % 8u, gid.y % 8u);
 }
 
-// One lifting step along rows (gid.x = sample pair, gid.y = row) or columns
-// (gid.x = column, gid.y = sample pair).
 kernel void dct97_lift_plane_step_batch(
     device float *plane [[buffer(0)]],
     constant Dct97PlaneParams &params [[buffer(1)]],

@@ -31,7 +31,6 @@ fn layout(
     .map_err(value_error)
 }
 
-/// Describe what a lenient decode accepted, or `None` for a conformant frame.
 fn leniency(report: j2k_tilecodec::DicomRleDecodeReport) -> Option<String> {
     if report.is_conformant() {
         return None;

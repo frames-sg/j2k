@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public legacy 9/7 adapters over typed, phase-accounted orchestration.
-
 #[cfg(test)]
 use super::allocation::{
     precomputed_97_image_retained_bytes, prequantized_97_image_retained_bytes,
@@ -359,12 +357,8 @@ fn try_packet_metadata(
     )
 }
 
-/// The deepest component precision any 9/7 coefficient-input route encodes:
-/// precomputed bands, single or batched, prequantized and preencoded code
-/// blocks, and compact preencoded payloads.
 const MAX_COEFFICIENT_97_BIT_DEPTH: u8 = 16;
 
-/// Image header checks shared by every 9/7 coefficient-input route.
 pub(in crate::j2c::encode) fn validate_common_image(
     width: u32,
     height: u32,

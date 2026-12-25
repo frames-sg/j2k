@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Environment gates used by Metal tests and validation.
-
 use crate::{gpu_device_unavailable_is_skip, gpu_test_gate};
 
 const METAL_RUNTIME_GATE: &str = "J2K_REQUIRE_METAL_RUNTIME";
@@ -21,7 +19,6 @@ pub fn metal_device_unavailable_is_skip(context: &str) -> bool {
     gpu_device_unavailable_is_skip(metal_runtime_required(), METAL_RUNTIME_GATE, context)
 }
 
-/// Set in the child process [`run_under_metal_api_validation`] starts.
 const API_VALIDATION_CHILD: &str = "J2K_METAL_API_VALIDATION_CHILD";
 
 /// Runs the calling test again in a child process with Metal API validation

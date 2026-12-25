@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free walk over the table definitions of one DQT or DHT
-//! segment. The decoder (`parse_dqt`, `parse_dht`) and TIFF table
-//! normalization read segments through it, so both accept and reject the
-//! same segments with the same errors.
+//! Shared by the decoder and TIFF table normalization so both accept and
+//! reject the same segments with the same errors.
 
 use crate::error::{JpegError, TableKind};
 
 /// Largest table identifier (`Tq`, `Th`): four slots per table kind.
 const MAX_TABLE_ID: u8 = 3;
-/// Largest Huffman table class (`Tc`): 0 is DC, 1 is AC.
 const MAX_HUFFMAN_CLASS: u8 = 1;
 
-/// Which table slot a definition fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TableKey {
     Quant(u8),
@@ -45,9 +41,7 @@ pub(crate) struct TableDefinition<'a> {
     pub(crate) bytes: &'a [u8],
 }
 
-/// Visits each definition of the DQT or DHT segment `marker` whose payload
-/// starts at absolute offset `payload_offset`. A segment with no definitions
-/// is valid, as libjpeg-turbo reads it.
+/// A segment with no definitions is valid, as in libjpeg-turbo.
 pub(crate) fn for_each_table_definition<'a>(
     marker: u8,
     payload: &'a [u8],
@@ -63,9 +57,8 @@ pub(crate) fn for_each_table_definition<'a>(
     }
 }
 
-/// Visits each quantization table of a DQT payload (T.81 B.2.4.1): a
-/// `Pq`/`Tq` byte, then 64 values of 8 bits (`Pq` 0) or 16 bits (`Pq` 1).
-/// Every value must be nonzero.
+/// T.81 B.2.4.1 layout, a `Pq`/`Tq` byte then 64 nonzero values of 8 bits
+/// (`Pq` 0) or 16 bits (`Pq` 1).
 pub(crate) fn for_each_dqt_definition<'a>(
     payload: &'a [u8],
     payload_offset: usize,
@@ -134,9 +127,8 @@ pub(crate) fn quant_values(definition: &[u8]) -> [u16; 64] {
     values
 }
 
-/// Visits each Huffman table of a DHT payload (T.81 B.2.4.2): a `Tc`/`Th`
-/// byte, 16 code counts, then as many values as the counts sum to, at most
-/// 256.
+/// T.81 B.2.4.2 layout, a `Tc`/`Th` byte, 16 code counts, then as many values
+/// as the counts sum to, at most 256.
 pub(crate) fn for_each_dht_definition<'a>(
     payload: &'a [u8],
     payload_offset: usize,

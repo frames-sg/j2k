@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Adobe-style CMYK/YCCK to RGB conversion.
-
 use crate::color::ycbcr::{ycbcr12_to_rgb16, ycbcr_to_rgb};
 
 #[expect(
@@ -20,10 +18,8 @@ fn multiply_u12(a: u16, b: u16) -> u16 {
     ((u32::from(a) * u32::from(b) + 2047) / 4095) as u16
 }
 
-/// Convert complemented Adobe CMYK samples to RGB.
-///
-/// Adobe CMYK JPEG stores samples in the complemented domain, so each channel
-/// acts like the amount of display light remaining after ink coverage.
+/// Adobe CMYK JPEG stores complemented samples, so each channel is the light
+/// remaining after ink coverage.
 pub(crate) fn inverted_cmyk_to_rgb(c: u8, m: u8, y: u8, k: u8) -> (u8, u8, u8) {
     (multiply_u8(c, k), multiply_u8(m, k), multiply_u8(y, k))
 }
@@ -72,7 +68,6 @@ pub(crate) fn ycck_to_rgb(y: u8, cb: u8, cr: u8, k: u8) -> (u8, u8, u8) {
     inverted_cmyk_to_rgb(u8::MAX - red, u8::MAX - green, u8::MAX - blue, k)
 }
 
-/// Convert 12-bit Adobe YCCK samples directly to native-range RGB16.
 pub(crate) fn ycck12_to_rgb16(y: u16, cb: u16, cr: u16, k: u16) -> (u16, u16, u16) {
     const MAX_12BIT: u16 = 4095;
     let (red, green, blue) = ycbcr12_to_rgb16(y, cb, cr);
@@ -97,7 +92,6 @@ mod tests {
 
     #[test]
     fn ycck_complements_the_ycc_triple_before_applying_black() {
-        // White YCC is no ink: (255, 255, 255) complemented CMY is 0.
         assert_eq!(ycck_to_rgb(255, 128, 128, 255), (0, 0, 0));
         assert_eq!(ycck_to_rgb(0, 128, 128, 255), (255, 255, 255));
     }

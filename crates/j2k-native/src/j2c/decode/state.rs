@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned tile decode state and its allocation accounting.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::ops::Range;
@@ -25,7 +23,6 @@ use crate::j2c::DecodedComponentPlane;
 #[cfg(feature = "parallel")]
 use crate::J2kCodeBlockDecodeWorkspace;
 
-/// The sub-bands of one tile-component.
 #[derive(Clone)]
 pub(crate) struct TileComponentRecord {
     /// In [`TileRecords::sub_bands`].
@@ -35,8 +32,7 @@ pub(crate) struct TileComponentRecord {
 }
 
 impl TileComponentRecord {
-    /// The indices of the sub-bands that `resolution` adds: LL for the lowest
-    /// one, and HL, LH and HH for each other.
+    /// LL for the lowest resolution, else HL, LH and HH.
     pub(crate) fn sub_bands_added(
         &self,
         resolution: u8,
@@ -52,10 +48,10 @@ impl TileComponentRecord {
     }
 }
 
-/// Owned decomposition workspace for one active tile.
-///
-/// Within an image, reset retains capacities and the next build counts them in
-/// its live baseline. Crossing to a new image drops every retained allocation.
+/// Owned decomposition workspace for one active tile. Within an image, reset
+/// retains capacities and the next build counts them in its live baseline.
+/// Between images, [`Self::release_into`] can keep the lifetime-free buffers'
+/// capacity in [`DecompositionOwners`].
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -72,16 +68,12 @@ pub(crate) struct TileRecords<'a> {
     pub(crate) sub_bands: Vec<SubBandRecord>,
     pub(crate) decomposition_levels: Vec<DecompositionLevelRecord>,
     pub(crate) tile_components: Vec<TileComponentRecord>,
-    /// The structure this decode has built, over all tiles.
     pub(crate) structure_work: StructureWork,
-    /// Set if only a region of the image is decoded.
     pub(crate) region_plan: Option<RoiPlan>,
-    /// Whether the tile uses `coefficients_i64`.
     pub(crate) decodes_integers: bool,
     /// Whether a data-dependent exact decode has widened this tile's planned
     /// IDWT workspace charge from `f32` to `i64`.
     pub(crate) data_checked_integer_idwt_charged: bool,
-    /// How the built sub-bands' coefficient ranges share `coefficients`.
     pub(crate) coefficient_layout: build::CoefficientLayout,
     /// Whether `coefficients` still holds the previous component's samples.
     /// Tier-1 must zero what it does not decode before the IDWT reads it.
@@ -94,7 +86,6 @@ pub(crate) struct TileRecords<'a> {
     /// Whether the region IDWT writes each component's last level into the
     /// padding of its `component_planes` plane, for `store` to compact in place.
     pub(crate) last_idwt_level_in_channels: bool,
-    /// Whether the region IDWT streams this tile's levels a row at a time.
     pub(crate) line_region_idwt: bool,
     /// Whether Tier-1 decodes each component in bands of code-block rows as
     /// the streamed IDWT reaches them. Each sub-band's `coefficients` then
@@ -127,8 +118,7 @@ pub(crate) struct TileRecords<'a> {
     /// Whether every component's IDWT rings are live at once, because the
     /// tile streams its rows to a sink, finishing them in the rings.
     pub(crate) lockstep_lines: bool,
-    /// How the component the streamed IDWT reconstructs next, one component
-    /// at a time, checks its transform values (see `reversible_exact`).
+    /// For the component the streamed IDWT reconstructs next.
     pub(crate) line_check: super::reversible_exact::LineCheck,
     /// IDWT workspace elements charged for this tile, in its active sample type.
     pub(crate) roi_idwt_charge_elements: usize,
@@ -151,12 +141,11 @@ pub(crate) struct TileRecords<'a> {
     pub(crate) deferred_idwt_workspace_elements: Option<usize>,
     /// Allocation/cap failure raised from the option-based packet parser.
     pub(crate) packet_workspace_error: Option<DecodeError>,
-    /// The scratch precincts parsed-only precincts borrow during parsing.
     pub(crate) parse_scratch: Option<build::ParseScratch>,
 }
 
-/// The code-blocks of `sub_band`, one precinct after the other. It takes the
-/// two lists by themselves, so that the coefficients can change meanwhile.
+/// Takes the two lists separately so that the coefficients can change
+/// meanwhile.
 pub(crate) fn code_blocks_of<'s>(
     precincts: &'s [PrecinctRecord],
     code_blocks: &'s [CodeBlockRecord],
@@ -215,7 +204,6 @@ impl TileRecords<'_> {
         self.parse_scratch = None;
     }
 
-    /// Empty records of a decode that counts its structure in `work`.
     pub(crate) fn counted_in(work: &StructureWork) -> Self {
         Self {
             structure_work: work.clone(),
@@ -236,10 +224,8 @@ impl TileRecords<'_> {
         owners.keep_larger(records);
     }
 
-    /// Take over `owners`' cleared buffers wherever they hold more capacity
-    /// than this storage. Called once the decode's baseline has charged
-    /// them, before the first tile is built; the build then counts them by
-    /// capacity, as it counts a previous tile's buffers.
+    /// Call after the decode's baseline has charged `owners` and before the
+    /// first tile is built. The build then counts the adopted capacity.
     pub(crate) fn adopt(&mut self, owners: &mut DecompositionOwners) {
         let owned = core::mem::take(owners);
         adopt_larger(&mut self.layers, owned.layers);
@@ -294,8 +280,6 @@ pub(crate) struct DecompositionOwners {
 }
 
 impl DecompositionOwners {
-    /// Keep `storage`'s buffers, cleared, where they hold more capacity than
-    /// the ones already kept.
     fn keep_larger(&mut self, storage: TileRecords<'_>) {
         adopt_larger(&mut self.layers, storage.layers);
         adopt_larger(&mut self.code_blocks, storage.code_blocks);
@@ -308,19 +292,16 @@ impl DecompositionOwners {
         adopt_larger(&mut self.tile_decompositions, storage.tile_components);
     }
 
-    /// The kept sub-band coefficient buffer's address and capacity.
     #[cfg(test)]
     pub(crate) fn coefficient_owner_for_test(&self) -> (*const f32, usize) {
         (self.coefficients.as_ptr(), self.coefficients.capacity())
     }
 
-    /// Keep an empty coefficient buffer of `capacity`, as a decode would.
     #[cfg(test)]
     pub(crate) fn keep_coefficients_for_test(&mut self, capacity: usize) {
         self.coefficients = Vec::with_capacity(capacity);
     }
 
-    /// The bytes of capacity kept, checked against the decode cap.
     pub(crate) fn capacity_bytes(&self) -> Result<usize> {
         let mut bytes = 0_usize;
         include_capacity::<LayerRecord>(&mut bytes, self.layers.capacity())?;
@@ -336,9 +317,6 @@ impl DecompositionOwners {
     }
 }
 
-/// Replace `kept` with `offered`, cleared, when `offered` has more capacity;
-/// the smaller buffer is freed. Stale values are never kept: both are empty
-/// afterwards.
 fn adopt_larger<T>(kept: &mut Vec<T>, mut offered: Vec<T>) {
     if offered.capacity() > kept.capacity() {
         offered.clear();
@@ -361,31 +339,24 @@ fn include_capacity<T>(bytes: &mut usize, capacity: usize) -> Result<()> {
     Ok(())
 }
 
-/// What decoding a tile needs besides the tile itself. Buffers and settings
-/// stay for the next tile, the rest is set again for each one.
+/// Buffers and settings stay for the next tile. The rest is set again for each
+/// one.
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the rounding, deferred-MCT and row-streamed IDWT switches are independent, and test builds add switches that pin the per-sub-band HT, whole-code-block storage, separate last-level IDWT and staged RGB8 pack paths"
 )]
 pub(crate) struct TileWorkspace {
-    /// Current operation policy; it is cleared before retaining a workspace.
+    /// Cleared before the workspace is retained.
     pub(crate) operation_control: crate::DecodeOperationControl,
-    /// The samples of the component that was transformed last.
     pub(crate) reconstructed: ReconstructedComponent,
-    /// A scratch buffer used during IDWT.
     pub(crate) wavelet_scratch: Vec<f32>,
     /// Per-worker band buffers for the row-banded IDWT.
     pub(crate) idwt_band_scratch: Vec<f32>,
-    /// A scratch buffer used during exact reversible integer IDWT.
     pub(crate) idwt_scratch_buffer_i64: Vec<i64>,
-    /// The rings of rows the row-streamed region IDWT keeps for each level.
     pub(crate) idwt_line_rings: Vec<f32>,
-    /// Buffers of the Part 1 block decoder.
     pub(crate) classic_block: ClassicBlockWorkspace,
-    /// Reusable buffers for decoding bitplanes.
     pub(crate) classic_segments: JoinedSegments,
-    /// Buffers of the HTJ2K block decoder.
     pub(crate) ht_block_decode_context: HtBlockDecodeContext,
     /// Scratch an HTJ2K code-block that the sub-band stores only part of
     /// decodes into before its stored part is copied out, sized with the
@@ -393,7 +364,6 @@ pub(crate) struct TileWorkspace {
     pub(crate) ht_clipped_block_scratch: Vec<f32>,
     #[cfg(feature = "parallel")]
     pub(in crate::j2c::decode) ht_task_workspaces: Vec<workspace::HtTaskWorkspace>,
-    /// One classic workspace per worker of the tile-wide route.
     #[cfg(feature = "parallel")]
     pub(in crate::j2c::decode) classic_task_workspaces:
         Vec<workspace::TaskWorkspace<J2kCodeBlockDecodeWorkspace>>,
@@ -473,22 +443,16 @@ pub(crate) struct TileWorkspace {
     /// serial bands (see `choose_region_idwt`).
     #[cfg(test)]
     pub(crate) planes_budget: Option<usize>,
-    /// The planes of all components.
     pub(crate) component_planes: Vec<DecodedComponentPlane>,
-    /// Optional output window for region-local decode storage.
     pub(crate) wanted_output: Option<WantedOutput>,
-    /// Whether irreversible samples are being decoded for an integer output.
     pub(crate) round_irreversible_output: bool,
-    /// Whether the inverse MCT is left to the caller's RGB8 pack, set
-    /// around a decode like `round_irreversible_output`.
+    /// The caller's RGB8 pack can apply the inverse MCT.
     pub(crate) defer_mct: bool,
-    /// Whether a single-component grayscale decode may leave its final IDWT
-    /// level to the caller's native sample pack.
+    /// Whether grayscale or RGB packing may perform the last IDWT level.
     pub(crate) defer_native_last_level: bool,
     /// Whether this context's decodes share their pool with other images
     /// decoding at the same time (see `DecoderContext::set_shared_pool`).
     pub(crate) shared_pool: bool,
-    /// The inverse MCT this decode left to the caller.
     pub(crate) deferred_mct: Option<mct::DeferredMct>,
     /// The final IDWT level and shift a single-component grayscale decode left
     /// to the caller's native sample pack.
@@ -496,8 +460,6 @@ pub(crate) struct TileWorkspace {
     /// Tiles whose inverse RCT runs in integers: their samples' bounds
     /// don't show the `f32` transform exact (see `reversible_exact`).
     pub(crate) exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
-    /// What the last checked component's streamed IDWT wrote into its
-    /// plane, for the tile's colour transform (see `reversible_exact`).
     pub(crate) checked_line_samples: Option<super::reversible_exact::StreamedSamples>,
     /// The last IDWT level this decode leaves to the RGB8 pack with the
     /// deferred MCT: the IDWT stops one level short, at the level's LL band,
@@ -506,7 +468,6 @@ pub(crate) struct TileWorkspace {
     /// Samples, over all components, that `store` must write because the
     /// planes were reused without zeroing; zero when the planes were zeroed.
     pub(crate) unzeroed_plane_samples: usize,
-    /// Component-plane samples `store` wrote during the current decode.
     pub(crate) stored_plane_samples: usize,
     /// The sample count of the last component's plane when `reset` left it
     /// unallocated for a fused RGB8 decode to fill with its coefficients.
@@ -515,23 +476,17 @@ pub(crate) struct TileWorkspace {
     /// padded size, so a tile covering the whole region can write its last
     /// IDWT level into them.
     pub(crate) last_idwt_level_padding: Option<(u32, u32)>,
-    /// Whether the current call may use the row-streamed region IDWT. Set
-    /// around a decode by the outputs that allow it, like `wanted_output`.
+    /// Set around one decode by the outputs that allow it.
     pub(crate) line_region_idwt_permitted: bool,
-    /// Whether this decode streams the region IDWT a row at a time.
     pub(crate) line_region_idwt: bool,
-    /// Whether this decode hands the region's samples to a row sink as the
-    /// streamed IDWT finishes them, with no component planes.
+    /// Streaming rows directly to the sink skips the component planes.
     pub(crate) stream_rows: bool,
     /// Whether decoded output undoes premultiplied alpha in source code
     /// values before colour conversion, scoped around one decode.
     pub(crate) straight_alpha_output: bool,
-    /// Samples, over all components, handed to the row sink this decode.
+    /// Over all components, this decode.
     pub(crate) streamed_samples: usize,
-    /// Debug counters for tests and ROI instrumentation.
     pub(crate) debug_counters: DecodeDebugCounters,
-    /// Decomposition buffers kept from the previous image, charged as
-    /// retained scratch until the next decode's storage adopts them.
     pub(crate) decomposition_owners: DecompositionOwners,
 }
 
@@ -674,10 +629,6 @@ impl TileWorkspace {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Tier-1 scratch, and the decomposition buffers (sub-band coefficients
-    /// and code-block records) kept from the previous image, which a decode
-    /// moves into its storage before the first tile: what a workspace
-    /// reports as its retained Tier-1 bytes.
     pub(crate) fn retained_tier1_bytes(&self) -> Result<usize> {
         self.tier1_capacity_bytes()?
             .checked_add(self.decomposition_owners.capacity_bytes()?)

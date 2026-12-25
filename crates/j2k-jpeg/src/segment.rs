@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public JPEG marker-level utilities.
-
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_vec_with_capacity,
 };
@@ -381,7 +379,6 @@ fn repair_tile_dimensions(
     bytes[repair.payload_offset + 3] = width[0];
     bytes[repair.payload_offset + 4] = width[1];
 
-    // Check all frame headers again after rewriting the dimensions.
     let mut saw_sof = false;
     for segment in iter_segments(bytes) {
         let segment = segment?;
@@ -584,7 +581,6 @@ impl<'a> JpegSegmentIter<'a> {
                 offset: marker_offset,
                 marker,
             }),
-            // The stream's SOI was read first; another is a duplicate.
             0xd8 => Err(JpegError::DuplicateMarker {
                 offset: marker_offset,
                 marker: MarkerKind::Soi,

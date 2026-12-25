@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sequential traversal of chosen MCU rows into a window of device blocks.
-
 use core::ops::Range;
 
 use super::{sequential_mcu_grid, DeviceBlockGrid, McuWindow};
@@ -13,18 +11,9 @@ use crate::error::{JpegError, Warning};
 use crate::internal::checkpoint::DeviceCheckpoint;
 use alloc::vec::Vec;
 
-/// Decode the MCU rows of a sequential scan that a CPU decode reads.
-///
-/// The blocks of `traversal.window` go to caller-owned dequantized storage.
-///
-/// The scan is entered through `scan_position_before_mcu` at the first of
-/// `rows` (at `checkpoint`, the decoder's resume point for that row, or the
-/// nearest restart marker, or the scan start); MCUs outside `window` are
-/// skipped entropy-only; and after the last row the end of the scan is
-/// checked when `validate_eoi`. Blocks of `window` in rows outside `rows` are
-/// zeroed, since nothing that reads only `rows` samples them. `blocks` holds
-/// each component's `window.cols * h` by `window.rows * v` block grid back to
-/// back in plane order.
+/// Resume at or before the first requested MCU row, skipping outside columns in
+/// entropy order. Zero unused rows within each plane's `window.cols * h` by
+/// `window.rows * v` block grid. Check the scan tail only for `validate_eoi`.
 pub(crate) fn decode_scan_dct_rows_into(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
@@ -43,13 +32,11 @@ pub(crate) fn decode_scan_dct_rows_into(
     }
 }
 
-/// What [`decode_scan_dct_rows_into`] reads and keeps.
 pub(crate) struct DctRowsTraversal<'a> {
     /// The MCUs whose blocks are kept.
     pub(crate) window: McuWindow,
     /// The MCU rows entropy-decoded, in scan order.
     pub(crate) rows: Range<u32>,
-    /// The decoder's resume point for the first of `rows`.
     pub(crate) checkpoint: Option<&'a DeviceCheckpoint>,
     /// Whether the end of the scan follows `rows` and is checked.
     pub(crate) validate_eoi: bool,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed component-plane conversion and packet-tree ownership.
-
 use alloc::vec::Vec;
 
 use super::{prepare_i64_component_packets, I64ComponentPrepareRequest};
@@ -24,7 +22,6 @@ pub(in crate::j2c::encode::typed_i64) struct TypedPlanePacketRequest<'a, 'input>
     pub(in crate::j2c::encode::typed_i64) component_step_sizes: &'a [Vec<ComputedStepSize>],
     pub(in crate::j2c::encode::typed_i64) num_levels: u8,
     pub(in crate::j2c::encode::typed_i64) subband_settings: I64SubbandEncodeSettings<'a>,
-    /// Whole-component ROI maxshift for each component.
     pub(in crate::j2c::encode::typed_i64) component_roi_shifts: &'a [u8],
     pub(in crate::j2c::encode::typed_i64) retained_base_bytes: usize,
     pub(in crate::j2c::encode::typed_i64) session: &'a NativeEncodeSession<'input>,

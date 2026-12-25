@@ -40,10 +40,8 @@ open("source_23x17.rgb", "wb").write(body)
 open("source_23x17.ppm", "wb").write(f"P6\n{width} {height}\n255\n".encode() + body)
 PY
 
-# Image origin (3, 5) on the reference grid: odd at every resolution, so each
-# reduced image spans [ceil(origin / s), ceil(extent / s)) and is narrower
-# than ceil(size / s). Three decomposition levels, one tile, reversible 5/3
-# with the reversible colour transform, lossless.
+# At origin (3, 5), reducing the image extent and origin separately gives
+# a different height from rounding the image size alone at every level.
 opj_compress -i source_23x17.ppm -o rgb_23x17_origin_3_5.j2k -d 3,5 -n 4
 ojph_compress -i source_23x17.ppm -o rgb_23x17_origin_3_5_ht.j2c -num_decomps 3 \
     -reversible true -colour_trans true -image_offset "{3,5}"

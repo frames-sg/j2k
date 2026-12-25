@@ -105,8 +105,6 @@ pub(in crate::decoder) fn with_pending_coefficient_clears<T>(
     }
 }
 
-/// Completes queued clears and drops dequantization bands when no entropy job
-/// is left to read them.
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::decoder) fn retire_jobless_coefficient_clears(
     context: &j2k_cuda_runtime::CudaContext,
@@ -176,8 +174,6 @@ pub(in crate::decoder) fn run_component_cleanup_dequant_batches(
     )
 }
 
-/// Runs classic and HT cleanup/dequantization once coefficient clears are
-/// enqueued.
 #[cfg(feature = "cuda-runtime")]
 #[expect(
     clippy::too_many_lines,

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Writing segments: bytes worked out from the tables, the limits, and reading
-//! back what was written.
-
 use std::iter::{empty, repeat, repeat_n};
 use std::num::{NonZeroU32, NonZeroU8};
 use std::prelude::rust_2021::*;
@@ -34,7 +31,6 @@ fn written(segment: &impl Segment) -> Result<Vec<u8>, WriteError> {
     result.map(|()| bytes)
 }
 
-/// Reads a segment back, which must take all of its bytes.
 fn read_back<'a, T>(
     bytes: &'a [u8],
     parse: impl Fn(&'a [u8]) -> Result<Parsed<T>, SegmentError>,
@@ -87,7 +83,6 @@ fn tile_size(x: u32, y: u32) -> (NonZeroU32, NonZeroU32) {
     (NonZeroU32::new(x).unwrap(), NonZeroU32::new(y).unwrap())
 }
 
-/// A small image with these components.
 fn siz<I>(components: I) -> Siz<I> {
     Siz {
         capabilities: 0x4001,
@@ -347,7 +342,6 @@ fn step_limits() {
         } else {
             assert_eq!(result, Err(WriteError::StepExponent), "{exponent}");
         }
-        // Here the high bits are dropped.
         for style in [Derived, Expounded] {
             for mantissa in [0, 1, 0x07FF, 0x0800, 0xF801, 0xFFFF] {
                 let bytes = written(&qcd(style, [step(exponent, mantissa)])).unwrap();
@@ -487,7 +481,6 @@ fn random_siz_is_read_back() {
         assert_eq!(back.tile_size(), siz.tile_size);
         assert_eq!(back.tile_origin(), siz.tile_origin);
         assert!(back.components().iter().eq(components.iter().copied()));
-        // What was read can be written again as it is.
         let again = Siz {
             capabilities: back.capabilities(),
             image_area: back.image_area(),
@@ -551,7 +544,6 @@ fn random_cod_is_read_back() {
     }
 }
 
-/// Compares step sizes that were read with those that were written.
 fn check_quantization(
     back: segments::Quantization<'_>,
     expected: &Quantization<impl Iterator<Item = Step> + Clone>,

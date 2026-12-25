@@ -64,7 +64,6 @@ mod tests {
         let error = try_vec::<u8>(usize::MAX, "MPSGraph allocation test")
             .expect_err("impossible capacity must fail before allocation");
 
-        // The cap refuses it before the allocator is asked.
         assert!(matches!(
             error,
             Error::Metal(j2k_metal::Error::BatchInfrastructure(

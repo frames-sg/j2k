@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit Metal accepts and rejects encode options as the CPU does, and
-//! rejects what no native encoder route accepts before any Metal dispatch.
-//!
-//! Set `J2K_REQUIRE_METAL_RUNTIME=1` to fail instead of skipping when no
-//! Metal device is available.
+//! Set `J2K_REQUIRE_METAL_RUNTIME=1` to fail instead of skipping when no Metal
+//! device is available.
 
 #![cfg(target_os = "macos")]
 
@@ -90,8 +87,6 @@ fn assert_metal_rejects_like_cpu(jpeg: &[u8], options: &JpegToHtj2kOptions, cont
     assert_eq!(attempts, 0, "{context}: Metal ran before the rejection");
 }
 
-/// Report input (a) on Metal: the JPEG's own sampling, requested explicitly,
-/// used to make the Metal code-block route fail.
 #[test]
 fn explicit_metal_accepts_requested_sampling_equal_to_the_jpeg() {
     if !should_run_metal_runtime() {
@@ -111,8 +106,6 @@ fn explicit_metal_accepts_requested_sampling_equal_to_the_jpeg() {
     }
 }
 
-/// A sampling other than the JPEG's is rejected on Metal as on the CPU,
-/// before any Metal work.
 #[test]
 fn explicit_metal_rejects_differing_sampling_before_dispatch() {
     if !should_run_metal_runtime() {
@@ -123,8 +116,6 @@ fn explicit_metal_rejects_differing_sampling_before_dispatch() {
     assert_metal_rejects_like_cpu(JPEG_GRAYSCALE_8X8, &options, "differing sampling");
 }
 
-/// Report input (c) on Metal: a whole-image tile or one byte target used to
-/// fail in a Metal batch whose encode accelerator shares Tier-1 across tiles.
 #[test]
 fn explicit_metal_batch_encodes_a_whole_image_tile_and_a_byte_target() {
     if !should_run_metal_runtime() {
@@ -139,9 +130,6 @@ fn explicit_metal_batch_encodes_a_whole_image_tile_and_a_byte_target() {
     assert_metal_matches_cpu(JPEG_GRAYSCALE_8X8, &target, "byte target");
 }
 
-/// Finding 2 on Metal: 31 coded bitplanes, which the native encoder takes,
-/// used to be refused by the shared validator; options the encoder refuses
-/// used to run the Metal transform first.
 #[test]
 fn explicit_metal_takes_31_bitplanes_and_refuses_what_the_encoder_refuses() {
     if !should_run_metal_runtime() {

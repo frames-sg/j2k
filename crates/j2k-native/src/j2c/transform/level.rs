@@ -26,7 +26,6 @@ pub(crate) struct Area {
 }
 
 impl Area {
-    /// Width and height of the array.
     pub(crate) const fn size(self) -> (usize, usize) {
         (
             (self.u1.saturating_sub(self.u0)) as usize,
@@ -34,61 +33,47 @@ impl Area {
         )
     }
 
-    /// Width and height of the LL sub-band.
     pub(crate) const fn ll_size(self) -> (usize, usize) {
         (low_count(self.u0, self.u1), low_count(self.v0, self.v1))
     }
 
-    /// Width and height of the HL sub-band: high-pass across, low-pass down.
     pub(crate) const fn hl_size(self) -> (usize, usize) {
         (high_count(self.u0, self.u1), low_count(self.v0, self.v1))
     }
 
-    /// Width and height of the LH sub-band: low-pass across, high-pass down.
     pub(crate) const fn lh_size(self) -> (usize, usize) {
         (low_count(self.u0, self.u1), high_count(self.v0, self.v1))
     }
 
-    /// Width and height of the HH sub-band.
     pub(crate) const fn hh_size(self) -> (usize, usize) {
         (high_count(self.u0, self.u1), high_count(self.v0, self.v1))
     }
 }
 
-/// Even numbers from `start` up to `end`.
 const fn low_count(start: u32, end: u32) -> usize {
     (end.div_ceil(2)).saturating_sub(start.div_ceil(2)) as usize
 }
 
-/// Odd numbers from `start` up to `end`.
 const fn high_count(start: u32, end: u32) -> usize {
     (end / 2).saturating_sub(start / 2) as usize
 }
 
-/// The samples of a sub-band, row by row.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Band<'a, T> {
     /// Row `v` starts at `v * stride`. May be empty if the sub-band is.
     pub(crate) samples: &'a [T],
-    /// Distance between rows, at least the width of the sub-band.
     pub(crate) stride: usize,
 }
 
-/// The four sub-bands that a level is reconstructed from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bands<'a, T> {
-    /// Low-pass in both directions.
     pub(crate) ll: Band<'a, T>,
-    /// High-pass across, low-pass down.
     pub(crate) hl: Band<'a, T>,
-    /// Low-pass across, high-pass down.
     pub(crate) lh: Band<'a, T>,
-    /// High-pass in both directions.
     pub(crate) hh: Band<'a, T>,
 }
 
 impl<'a, T> Band<'a, T> {
-    /// Row `v`, or nothing if the sub-band is empty.
     #[inline(always)]
     fn row(&self, v: usize, width: usize) -> &'a [T] {
         if width == 0 {
@@ -99,7 +84,6 @@ impl<'a, T> Band<'a, T> {
     }
 }
 
-/// The interleaved array.
 struct Plane<'a, T> {
     samples: &'a mut [T],
     stride: usize,
@@ -113,7 +97,7 @@ impl<T> Plane<'_, T> {
         &mut self.samples[v * self.stride..][..self.width]
     }
 
-    /// Row `v` with its two neighbours. Outside the array they are mirrored (F.3.7).
+    /// Neighbours outside the array are mirrored (F.3.7).
     #[inline(always)]
     fn with_neighbours(&mut self, v: usize) -> (&mut [T], &[T], &[T]) {
         let (stride, width) = (self.stride, self.width);
@@ -137,7 +121,6 @@ impl<T> Plane<'_, T> {
         }
     }
 
-    /// `N` rows from `v` on.
     #[inline(always)]
     fn rows<const N: usize>(&mut self, v: usize) -> [&mut [T]; N] {
         let width = self.width;
@@ -149,15 +132,11 @@ impl<T> Plane<'_, T> {
     }
 }
 
-/// A filter, as the two-dimensional procedures use it.
 trait Wavelet<T: Sample>: Copy {
-    /// Number of lifting steps, two or four.
     const STEPS: usize;
-    /// Lifting step `step`, counted from 0, on row `v`.
     fn step(self, plane: &mut Plane<'_, T>, step: usize, v: usize);
     /// All steps: step 0 on row `v + STEPS - 1`, and so on up to the last one on row `v`.
     fn steps(self, plane: &mut Plane<'_, T>, v: usize);
-    /// [`Wavelet::steps`] at `v`, then at `v + 2`.
     fn steps_twice(self, plane: &mut Plane<'_, T>, v: usize);
     /// What the vertical filter does to an array of a single row (F.3.6, F.4.6).
     fn lone_row(self, first: Parity, row: &mut [T]);
@@ -166,8 +145,8 @@ trait Wavelet<T: Sample>: Copy {
 /// A filter that puts sub-bands together. The lengths of the rows always fit, because the
 /// sizes have been checked for the whole level.
 trait Inverse<T: Sample>: Wavelet<T> {
-    /// A row of the array from its low-pass and high-pass samples: horizontal filter,
-    /// then the vertical scaling for a row of the parity `row`, if there is one.
+    /// The horizontal filter, then the vertical scaling for a row of parity
+    /// `row`, if any.
     fn row(self, first: Parity, low: &[T], high: &[T], line: &mut [T], row: Option<Parity>);
 }
 
@@ -179,7 +158,6 @@ struct Inverse97<S> {
     high_gain: f32,
 }
 
-/// The parts of [`Wavelet`] that depend on the steps only.
 macro_rules! two_steps {
     ($x:expr, $y:expr) => {
         const STEPS: usize = 2;
@@ -286,12 +264,10 @@ impl<S: Simd> Inverse<f32> for Inverse97<S> {
     }
 }
 
-/// Runs the lifting steps down the array in one sweep.
-///
-/// `first` is the first row that step 0 changes. When row `t` has come in, step 0 can
-/// change row `t - 1`, then step 1 row `t - 2` and so on, so only a few rows are in use
-/// at a time. `bring(plane, v)` is called before row `v` is needed for the first time, in
-/// order.
+/// `first` is the first row that step 0 changes. Once row `t` is in, step 0
+/// can change row `t - 1`, step 1 row `t - 2` and so on, so only a few rows
+/// are in use at a time. `bring(plane, v)` is called in order, before row `v`
+/// is first needed.
 #[inline(always)]
 fn sweep<T: Sample, W: Wavelet<T>>(
     plane: &mut Plane<'_, T>,
@@ -303,7 +279,6 @@ fn sweep<T: Sample, W: Wavelet<T>>(
     let mut brought = 0;
     let mut t = first + 1;
     while t < height + W::STEPS {
-        // Away from the borders all steps are done together, and two rounds at once.
         let inside = t > W::STEPS && t < height;
         let twice = inside && t + 2 < height;
         let last = if twice { t + 2 } else { t };
@@ -326,7 +301,6 @@ fn sweep<T: Sample, W: Wavelet<T>>(
     }
 }
 
-/// Sizes of the sub-bands, checked against the buffers.
 struct Layout {
     width: usize,
     height: usize,
@@ -336,8 +310,8 @@ struct Layout {
     down: Parity,
 }
 
-/// Checks everything. `None` means that there is nothing to do. The buffers are given as
-/// length and stride: the array first, then LL, HL, LH and HH.
+/// Buffer lengths and strides follow in array, LL, HL, LH, HH order. An empty
+/// transform needs no layout.
 fn layout(area: Area, buffers: [(usize, usize); 5]) -> Result<Option<Layout>, Error> {
     if area.u1 < area.u0 || area.v1 < area.v0 {
         return Err(Error::InvalidArea);
@@ -390,8 +364,8 @@ impl Layout {
     }
 }
 
-/// One row of `2D_INTERLEAVE` and `HOR_SR`. The rows of the two parities take turns, so row
-/// `v` is number `v / 2` of its own.
+/// One row of `2D_INTERLEAVE` and `HOR_SR`. Row `v` is row `v / 2` within its
+/// own sub-bands.
 #[inline(always)]
 fn row_from_bands<T: Sample>(
     wavelet: impl Inverse<T>,
@@ -409,7 +383,6 @@ fn row_from_bands<T: Sample>(
     wavelet.row(layout.across, low, high, plane.row(v), layout.scaled(v));
 }
 
-/// The `2D_SR` procedure.
 #[inline(always)]
 fn reconstruct<T: Sample>(
     wavelet: impl Inverse<T>,

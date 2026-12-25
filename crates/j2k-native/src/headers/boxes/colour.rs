@@ -59,19 +59,12 @@ pub(crate) enum ColourMethod<'a> {
 /// `EnumCS`: Table I.10 of T.800 and those of T.801 Annex M.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EnumeratedColour {
-    /// 12.
     Cmyk,
-    /// 14, with the parameters of the space.
     CieLab(CieLab),
-    /// 16.
     Srgb,
-    /// 17.
     Greyscale,
-    /// 18.
     Sycc,
-    /// 20.
     ESrgb,
-    /// 21.
     RommRgb,
     /// A number that T.801 defines but that this codec does not support.
     Unsupported(u32),
@@ -110,8 +103,8 @@ impl EnumeratedColour {
     }
 }
 
-/// The parameters of the `CIELab` space (T.801 Annex M). A box can end after
-/// any of them; the ones that are not completely there are `None`.
+/// T.801 Annex M parameters. A box can end after any of them, and missing or
+/// cut-off ones are `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CieLab {
     /// `RL`: the range of L*.
@@ -151,9 +144,7 @@ impl CieLab {
 pub(crate) struct IccProfile<'a>(pub &'a [u8]);
 
 impl IccProfile<'_> {
-    /// The number of components of the colour space that the profile header
-    /// names in bytes 16 to 19. `None` if the profile is shorter or the colour
-    /// space is another one.
+    /// Read from the colour space signature in profile header bytes 16 to 19.
     #[must_use]
     pub(crate) fn component_count(&self) -> Option<u8> {
         let signature: &[u8; 4] = self.0.get(16..)?.first_chunk()?;

@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible coding returns every sample exactly, at every precision.
-//!
-//! The reversible colour transform and 5/3 wavelet run in `f32` only while
-//! every value they compute is a whole number `f32` holds, at most 2^24 in
-//! magnitude. The largest such values are the sums the lifting steps take of
-//! two neighbours: through any number of decomposition levels they stay
-//! below 16 times the largest input magnitude, and a chroma sample of
-//! `P`-bit input reaches 2^P - 1. So `f32` is exact through 20 bits, and
-//! deeper samples must be coded with integers
-//! ([`crate::j2c::MAX_F32_EXACT_REVERSIBLE_PRECISION`]). One bit deeper, the
-//! predict step's sums pass 2^24 from the third level and lose their low
-//! bit.
-//!
-//! These tests hold that limit in place from both sides, on the inputs that
-//! drive the sums highest, and check that every decode route returns the
-//! source samples at every precision on either side of it.
+//! For P-bit inputs, chroma can reach 2^P − 1 and lifting sums stay below 16 times
+//! that magnitude. All integers through 2^24 fit in `f32`, so 20 bits are safe. At
+//! 21 bits the predict step can lose the low bit from level three onward.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -33,8 +20,6 @@ const WIDTH: u32 = 96;
 const HEIGHT: u32 = 80;
 const LEVELS: u8 = 4;
 
-/// The neighbour sum a lifting step takes that a worst-case input drives
-/// highest.
 #[derive(Clone, Copy, Debug)]
 enum Sum {
     /// Of two samples, by the predict step: the first past 2^24, and the one
@@ -50,11 +35,8 @@ const SUMS: [Sum; 2] = [Sum::Predict, Sum::Update];
 /// highest at decomposition level `level`, each taken near the middle of a
 /// signal of `len` samples.
 struct WorstCaseSigns {
-    /// For the high-pass output.
     high: Vec<i64>,
-    /// For the sum the predict step takes of two samples.
     predict_sum: Vec<i64>,
-    /// For the sum the update step takes of two high-pass values.
     update_sum: Vec<i64>,
 }
 
@@ -139,9 +121,8 @@ impl WorstCaseSigns {
     }
 }
 
-/// A `width` x `height` grid of signs under which a 2-D 5/3 analysis takes
-/// its largest `sum` at `level`: the step of one direction over the
-/// high-pass output of the other. `transposed` swaps the two directions.
+/// Maximizes `sum` in one direction over the high-pass output of the other.
+/// `transposed` swaps the directions.
 fn worst_case_sign_grid(
     width: u32,
     height: u32,
@@ -170,8 +151,6 @@ fn jitter(index: usize) -> i64 {
     (mixed % 4).cast_signed()
 }
 
-/// One transform input plane at magnitude `amplitude` under the worst-case
-/// signs of `sum` at `level`.
 fn worst_case_plane(amplitude: i64, level: u8, sum: Sum, transposed: bool) -> Vec<i64> {
     worst_case_sign_grid(WIDTH, HEIGHT, level, sum, transposed)
         .iter()
@@ -180,8 +159,6 @@ fn worst_case_plane(amplitude: i64, level: u8, sum: Sum, transposed: bool) -> Ve
         .collect()
 }
 
-/// Whether the `f32` and the integer 5/3 analysis of `plane` write the same
-/// coefficients.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -246,7 +223,6 @@ fn float_wavelet_is_inexact_one_bit_past_its_precision_limit() {
     );
 }
 
-/// One encoded image and the samples it must decode to.
 struct Source {
     depth: u8,
     signed: bool,
@@ -333,7 +309,6 @@ impl Source {
         )
     }
 
-    /// The samples packed bytes hold, read as the decoder writes them.
     fn unpack(&self, bytes: &[u8]) -> Vec<i64> {
         let width = self.bytes_per_sample();
         let shift = 64 - u32::from(self.depth);
@@ -352,7 +327,6 @@ impl Source {
             .collect()
     }
 
-    /// The source samples of `roi`, interleaved.
     fn region(&self, (x, y, width, height): (u32, u32, u32, u32)) -> Vec<i64> {
         let components = usize::from(self.components);
         (y..y + height)
@@ -366,7 +340,6 @@ impl Source {
     }
 }
 
-/// Collects the rectangles a row sink receives into interleaved samples.
 struct RegionSink {
     width: usize,
     components: usize,
@@ -401,7 +374,6 @@ impl ComponentRowSink for RegionSink {
 const REGIONS: [(u32, u32, u32, u32); 3] =
     [(0, 0, WIDTH, HEIGHT), (17, 9, 40, 33), (64, 48, 32, 32)];
 
-/// Every decode route of `codestream` returns the samples of `source`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "planes of at most 24 bits hold whole numbers"

@@ -608,8 +608,7 @@ fn auto_decode_tile_batch(bytes: &[u8], batch_size: usize) {
     device_decode_tile_batch(bytes, batch_size, BackendRequest::Auto);
 }
 
-/// Decode context, scratch, and Metal session kept across iterations, as a
-/// long-running tile server would, unlike `device_decode_tile_batch`.
+/// Models a long-running tile server.
 #[derive(Default)]
 struct RetainedTileBatchState {
     ctx: JpegDecoderContext,

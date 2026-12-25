@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained main-header allocation accounting.
-
 use super::super::{
     ComponentParameters, MainHeader, PpmHeaderStretch, ProgressionChange, SizComponent, StepSize,
 };

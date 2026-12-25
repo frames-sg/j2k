@@ -45,10 +45,9 @@ fn check_precision(decoder: &mut J2kDecoder<'_>, fmt: PixelFormat) -> Result<(),
     check_cpu_sample_layout(decoder.bytes, fmt)
 }
 
-/// The CPU decoder's rejection of `input` decoded into `fmt`, if it rejects
-/// it for its component precisions: the CPU writes 16-bit output from the
-/// native interleaved samples, which need one precision for every component.
-/// The decode itself reports an input that doesn't parse.
+/// The CPU writes 16-bit output from native interleaved samples, which need
+/// one precision for every component. Parse errors are left for the decode to
+/// report.
 #[cfg(feature = "cuda-runtime")]
 fn check_cpu_sample_layout(input: &[u8], fmt: PixelFormat) -> Result<(), Error> {
     if fmt.bytes_per_sample() != 2 {
@@ -61,7 +60,6 @@ fn check_cpu_sample_layout(input: &[u8], fmt: PixelFormat) -> Result<(), Error> 
     })
 }
 
-/// A native decode error as the CPU decoder reports an unsupported one.
 #[cfg(feature = "cuda-runtime")]
 fn cpu_native_error(error: j2k_native::DecodeError) -> Error {
     match error.classify() {
@@ -215,9 +213,8 @@ fn decode_color_cuda_resident_batch_surfaces_bounded(
     Ok((surfaces, aggregate))
 }
 
-/// `region`, a planned output rectangle, unless it holds no samples: a
-/// region between two samples of a grid every component shares returns the
-/// CPU decode's unsupported error, before any CUDA work.
+/// A region can fall between samples of a grid every component shares. The
+/// error matches the CPU decode's.
 #[cfg(feature = "cuda-runtime")]
 fn region_with_samples(region: Rect) -> Result<Rect, Error> {
     if region.w == 0 || region.h == 0 {

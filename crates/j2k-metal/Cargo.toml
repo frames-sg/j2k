@@ -58,8 +58,7 @@ unreachable_pub = "warn"
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "warn"
-# Public API annotation/documentation policy is tracked separately from the
-# implementation-quality lint gate to avoid fingerprint-only release churn.
+# Check API annotations separately to avoid changing release fingerprints.
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 

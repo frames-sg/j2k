@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The J2K Metal libraries compile under safe math without implicit FMA
-//! contraction (see `PRELUDE`). A probe kernel appended to each library
-//! source fails here if any shader file stops that policy from reaching the
-//! end of its library.
+//! A probe kernel appended to each library source detects shader files that
+//! override the `PRELUDE` math policy.
 
 use crate::metal_types::prelude::*;
 use j2k_metal_support::{dispatch_single_thread, MetalPipelineLoader};

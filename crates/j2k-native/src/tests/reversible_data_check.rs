@@ -1,20 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible streams whose headers allow transform values `f32` can't hold
-//! decode to the integer transforms' samples on every whole-window route
-//! (`reversible_streamed_check` takes the row-streamed ones).
-//!
-//! The QCD exponents below are raised past what any encoder writes for
-//! 16-bit samples, so the decoded coefficients are scaled up and the 5/3 and
-//! colour transforms reach values past 2^24. One exponent giving up to 31
-//! bitplanes puts the coefficients themselves past 2^24, and the component
-//! decodes with integers from Tier-1 on. Exponents raised by six keep the coefficients
-//! below 2^24, and their decoded data shows the `f32` transforms inexact,
-//! so those components switch to the integer transforms after Tier-1. A QCC
-//! raising one component's exponents only switches that component, in the
-//! middle of the image. Every case matches the samples of the integer
-//! decode, which the test forces for every component; run under each SIMD
-//! level, they match each other.
+//! Raising QCD exponents can leave coefficients exact in `f32` while pushing
+//! lifting sums past 2^24. A 31-bitplane band needs integers from Tier-1
+//! onward. A QCC override isolates the switch to one component.
 
 use alloc::vec::Vec;
 
@@ -35,8 +23,6 @@ use crate::{
 pub(super) const WIDTH: u32 = 96;
 pub(super) const HEIGHT: u32 = 80;
 
-/// A 16-bit source, coded losslessly over four levels: noise where `noisy`
-/// holds, mid-grey elsewhere.
 pub(super) fn codestream(
     (width, height): (u32, u32),
     components: u16,
@@ -78,8 +64,6 @@ pub(super) fn codestream(
     .expect("encode source")
 }
 
-/// The tile-components whose IDWT and the tiles whose RCT switched to
-/// integers in a native decode of `bytes`.
 fn integer_switches(bytes: &[u8]) -> (usize, usize) {
     integer_switches_with(bytes, CpuDecodeParallelism::Serial)
 }
@@ -99,9 +83,6 @@ fn integer_switches_with(bytes: &[u8], parallelism: CpuDecodeParallelism) -> (us
     })
 }
 
-/// The full and region native decodes, the 8-bit decode and the full
-/// component planes of `bytes`, serially and on the pool, on the
-/// whole-window IDWT.
 struct Decodes {
     native: Vec<u8>,
     /// The 8-bit decode, whose RGB pack may take the colour transform.
@@ -119,8 +100,7 @@ fn decodes(bytes: &[u8]) -> Decodes {
         for roi in [(0, 0, image.width(), image.height()), (17, 9, 40, 33)] {
             let mut context = DecoderContext::default();
             context.set_cpu_decode_parallelism(parallelism);
-            // On the whole-window IDWT; `reversible_streamed_check` takes the
-            // row-streamed routes.
+            // `reversible_streamed_check` covers the row-streamed routes.
             context.set_line_region_idwt(false);
             regions.push(
                 image
@@ -147,8 +127,6 @@ fn decodes(bytes: &[u8]) -> Decodes {
     }
 }
 
-/// The decodes of `bytes` with every reversible component on the integer
-/// path.
 fn integer_decodes(bytes: &[u8], label: &str) -> Decodes {
     FORCE_EXACT_INTEGER_DECODE.with(|force| force.set(true));
     let image = Image::new(bytes, &DecodeSettings::default()).expect("parse");
@@ -240,8 +218,6 @@ fn assert_wide_samples_decode_like_the_integer_transforms(
 
 #[test]
 fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
-    // Each decode runs with the `i32` lanes off and on; the switches
-    // are the data check's, which the lanes skip where they run.
     for lanes in [false, true] {
         with_integer_lanes(
             lanes,
@@ -250,8 +226,6 @@ fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
     }
 }
 
-/// [`reversible_streams_past_the_f32_range_decode_like_the_integer_transforms`]
-/// with the lanes on or off.
 fn streams_past_the_f32_range_decode_like_the_integer_transforms() {
     let everywhere = |_, _| true;
     for high_throughput in [false, true] {
@@ -266,8 +240,8 @@ fn streams_past_the_f32_range_decode_like_the_integer_transforms() {
                 everywhere,
             );
             let label = alloc::format!("{coder} x{components}");
-            // HT takes 31 bitplanes, as in the fuzzed stream whose exponent
-            // of 31 with one guard bit first showed the error.
+            // The HT case targets 31 coded bitplanes regardless of the
+            // guard-bit count.
             let guard_bits = qcd_guard_bits(&source);
             let exponent = if high_throughput { 32 - guard_bits } else { 27 };
             assert_matches_integer_decode(
@@ -298,7 +272,6 @@ fn streams_past_the_f32_range_decode_like_the_integer_transforms() {
                 assert_wide_samples_decode_like_the_integer_transforms(&raised, (3, 1), &label);
             }
         }
-        // One component switches to integers, the others stay on `f32`.
         for mct in [false, true] {
             let source = codestream((WIDTH, HEIGHT), 3, mct, high_throughput, None, everywhere);
             let raised = with_component_exponents(
@@ -313,9 +286,7 @@ fn streams_past_the_f32_range_decode_like_the_integer_transforms() {
                 assert_wide_samples_decode_like_the_integer_transforms(&raised, (1, 1), &label);
             }
         }
-        // Only the tile that holds noise switches; the flat ones stay on
-        // `f32`. The image is large enough for its tiles to decode on
-        // workers under `Auto`.
+        // Large enough for tiles to decode on workers under `Auto`.
         for (components, mct) in [(1, false), (3, true)] {
             let source = codestream(
                 (256, 128),
@@ -443,8 +414,6 @@ pub(super) fn crafted_codestream(
 
 #[test]
 fn crafted_coefficients_past_the_f32_range_take_the_integer_transforms() {
-    // Each decode runs with the `i32` lanes off and on; the switches
-    // are the data check's, which the lanes skip where they run.
     for lanes in [false, true] {
         with_integer_lanes(lanes, || {
             for high_throughput in [false, true] {

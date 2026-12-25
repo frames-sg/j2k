@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Narrow production-source audit facade over coverage's cfg/Syn analysis.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 

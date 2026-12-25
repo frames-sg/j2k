@@ -1,24 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact arithmetic for the row-streamed IDWT of reversible components whose
-//! header bounds don't show the `f32` transforms exact (see
-//! `decode::reversible_exact`).
+//! A 5/3 lifting step is exact in `f32` while integer intermediates stay within
+//! ±2^24. Use header bounds where possible. Otherwise check
+//! `reversible_range::sample_bound` before each row. If the bound fails,
+//! convert the still-exact ring in place and switch this level and all finer
+//! levels to integers.
 //!
-//! The `f32` 5/3 lifting is exact while every value it computes is an
-//! integer of magnitude at most 2^24. Before each row of a checked level
-//! runs, the largest magnitudes the level has read so far bound everything
-//! it has computed, as `reversible_range::sample_bound` bounds a level from
-//! its bands. When that bound no longer holds, the level and every finer
-//! one switch to integers for the rest of the tile: the rows in their rings
-//! are exact integers below 2^24, so they convert in place, and no row is
-//! reconstructed again. The coarse levels the header bounds alone prove
-//! exact read nothing.
-//!
-//! An integer level keeps its rows as `i32` in the memory of its `f32` ring.
-//! The coefficients a streamed component reads hold at most 24 bits (wider
-//! ones take the whole-window integer path), and a level's samples are at
-//! most its LL input plus its three bands' bounds plus 6, so 32 levels of
-//! them stay below 2^31; the lifting sums run in `i64`.
+//! Streamed coefficients have at most 24 bits. The LL input, three band bounds
+//! and a margin of six per level keep samples below 2^31 through 32 levels.
+//! Reuse the `f32` ring for `i32` samples and lift in `i64`. Wider coefficients
+//! require whole windows.
 
 use super::super::reversible_range::{sample_bound, F32_EXACT_INTEGER_LIMIT};
 use super::levels::mirrored_neighbors;
@@ -28,17 +19,13 @@ use crate::math::floor_div_i64;
 use crate::tiles::Rect;
 use crate::Result;
 
-/// The bound on the samples of a level whose rows have read at most
-/// `[ll, hl, lh, hh]` in magnitude, or `None` when a value of its `f32`
-/// lifting may pass 2^24.
+/// `None` when a value of the level's `f32` lifting may pass 2^24.
 pub(super) fn level_bound([ll, hl, lh, hh]: [u64; 4]) -> Option<u64> {
     sample_bound(ll, 1, |_| Ok(Some([hl, lh, hh])))
         .ok()
         .flatten()
 }
 
-/// Whether a sample of magnitude `largest` is beyond what `f32` holds
-/// exactly.
 pub(crate) const fn past_f32(largest: u64) -> bool {
     largest > F32_EXACT_INTEGER_LIMIT
 }
@@ -58,7 +45,6 @@ pub(crate) fn largest_magnitude(values: &[f32]) -> u64 {
     largest
 }
 
-/// The largest magnitude of `values`.
 pub(crate) fn largest_integer_magnitude(values: &[i32]) -> u64 {
     values
         .iter()
@@ -67,8 +53,6 @@ pub(crate) fn largest_integer_magnitude(values: &[i32]) -> u64 {
         .unwrap_or(0)
 }
 
-/// The largest magnitude of the `len` samples of row `band_y` of `source`
-/// from band column `band_x0`, which read zero outside its rectangle.
 pub(super) fn source_row_magnitude(
     source: CoefficientSource<'_>,
     band_x0: u32,
@@ -94,9 +78,8 @@ pub(super) fn source_row_magnitude(
         .map_or(0, largest_magnitude)
 }
 
-/// Turn a level's ring of `f32` samples, integers of at most 2^24, into the
-/// same samples as `i32`, in place. Slots no row uses yet hold anything; they
-/// convert to something, and are written before they are read.
+/// Samples must be integers of at most 2^24. Slots no row uses yet may hold
+/// anything because they are written before they are read.
 pub(super) fn convert_ring(ring: &mut [f32]) {
     for sample in bytemuck::cast_slice_mut::<f32, i32>(ring) {
         #[expect(
@@ -109,7 +92,6 @@ pub(super) fn convert_ring(ring: &mut [f32]) {
     }
 }
 
-/// The `i32` samples an integer level keeps in its ring row `row`.
 pub(super) use crate::math::stored_i32_bits as integers;
 
 /// `integers`, rounded once to `f32` into `out`: exact up to 2^24, where an
@@ -180,8 +162,7 @@ pub(super) fn feed_row(
     Ok(())
 }
 
-/// The 1D FILTER 5-3R procedure (F.3.8.1) on one integer row starting at
-/// absolute column `x0`.
+/// The 1D FILTER 5-3R procedure (F.3.8.1) from absolute column `x0`.
 fn filter_row(row: &mut [i32], x0: usize) -> Result<()> {
     let width = row.len();
     if width == 1 {
@@ -200,8 +181,6 @@ fn filter_row(row: &mut [i32], x0: usize) -> Result<()> {
     })
 }
 
-/// One horizontal lifting step on the samples of `row` from index `first`
-/// on, every other one, from their mirrored neighbours.
 fn lift_row_step(row: &mut [i32], first: usize, step: impl Fn(i64, i64, i64) -> i64) -> Result<()> {
     let width = row.len();
     for index in (first..width).step_by(2) {
@@ -215,11 +194,9 @@ fn lift_row_step(row: &mut [i32], first: usize, step: impl Fn(i64, i64, i64) -> 
     Ok(())
 }
 
-/// The vertical 5/3 lifting steps of arrival `arrival` of an integer level
-/// of `height` rows from absolute row `y0`, `width` samples wide, whose rows
-/// live in `ring` as `i32`, row `n` in slot `n % (ring.len() / width)`: step
-/// `k` (1-based) on row `arrival - k` when that row has the step's parity,
-/// as the `f32` arrivals run them.
+/// Row `n` lives in slot `n % (ring.len() / width)` as `i32`. Step `k`
+/// (1-based) runs on row `arrival - k` when that row has the step's parity, as
+/// in the `f32` arrivals.
 pub(super) fn lift_arrival(
     ring: &mut [f32],
     width: usize,
@@ -261,8 +238,7 @@ pub(super) fn lift_arrival(
     Ok(())
 }
 
-/// `value` as the `i32` an integer level stores, which the bound in the
-/// module docs shows it fits.
+/// The bound in the module docs shows `value` fits.
 fn narrow(value: i64) -> Result<i32> {
     i32::try_from(value).map_err(|_| {
         DecodingError::UnsupportedFeature("streamed integer IDWT samples past 31 bits").into()

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The output a tiled image's groups are copied into, one group at a time.
-
 use std::cell::Cell;
 
 use objc2_metal::MTLDevice as _;
@@ -20,13 +18,11 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Overrides the most bytes one output band may hold on this thread.
 #[cfg(test)]
 pub(crate) fn set_output_band_bytes_for_test(bytes: Option<usize>) {
     BAND_BYTES_FOR_TEST.with(|cell| cell.set(bytes));
 }
 
-/// Most bytes one output buffer may hold: what one Metal allocation may.
 fn band_byte_cap(device: &Device) -> usize {
     #[cfg(test)]
     if let Some(bytes) = BAND_BYTES_FOR_TEST.with(std::cell::Cell::get) {
@@ -37,8 +33,6 @@ fn band_byte_cap(device: &Device) -> usize {
         .min(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES)
 }
 
-/// Most bytes a whole output may hold: what Metal recommends the device's
-/// working set stays within.
 fn output_byte_cap(device: &Device) -> usize {
     usize::try_from(device.recommendedMaxWorkingSetSize()).unwrap_or(usize::MAX)
 }
@@ -50,7 +44,6 @@ fn too_large(requested: usize, cap: usize) -> Error {
     )
 }
 
-/// Where the groups' rows go.
 enum Rows<'d> {
     /// Codec-owned bands of `band_rows` rows (the last may hold fewer), one
     /// buffer each; one band unless the output is larger than one
@@ -59,13 +52,10 @@ enum Rows<'d> {
         buffers: Vec<Buffer>,
         band_rows: u32,
     },
-    /// The caller's destination, whose layout fits the output.
     Destination(&'d MetalImageDestination),
 }
 
-/// The output of `dimensions` in `fmt` that a tiled decode copies its
-/// groups' surfaces into. RGBA8 output takes RGB8 surfaces and makes them
-/// opaque.
+/// RGBA8 output takes RGB8 surfaces and makes them opaque.
 pub(super) struct TiledOutput<'d> {
     dimensions: (u32, u32),
     fmt: PixelFormat,
@@ -164,8 +154,6 @@ impl<'d> TiledOutput<'d> {
         Ok(false)
     }
 
-    /// Copies a completed group `surface` to its place `rect` in the output,
-    /// in a pass per band its rows reach.
     pub(super) fn write_group(
         &self,
         session: Option<&MetalBackendSession>,
@@ -232,8 +220,6 @@ impl<'d> TiledOutput<'d> {
         Ok(())
     }
 
-    /// The codec-owned output as a surface once every group is written, or
-    /// `None` for the caller's destination.
     pub(super) fn finish(self) -> Result<Option<Surface>, Error> {
         let Rows::Bands {
             mut buffers,

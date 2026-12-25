@@ -400,9 +400,8 @@ fn component_row_triplet_uses_neighbor_stripes_and_clamps_to_real_rows() {
 
 #[test]
 fn final_420_stripe_replicates_last_real_chroma_row_instead_of_padding() {
-    // (color space, downscale, image height). Each height leaves the final
-    // stripe with an even number of output rows, so its last row blends the
-    // last real chroma row with the row below it.
+    // An even final stripe height exercises the bottom edge. Full-size 4:2:0
+    // must replicate the last real chroma row instead of reading padding.
     let cases = [
         (ColorSpace::YCbCr, DownscaleFactor::Full, 18u32),
         (ColorSpace::YCbCr, DownscaleFactor::Full, 28),
@@ -411,7 +410,6 @@ fn final_420_stripe_replicates_last_real_chroma_row_instead_of_padding() {
         (ColorSpace::Rgb, DownscaleFactor::Full, 20),
     ];
     for (color_space, downscale, height) in cases {
-        // Interleaved-RGB emitter, then the generic component-writer emitter.
         for rgb_emitter in [true, false] {
             let emit = |padding| {
                 emit_final_420_stripe(color_space, downscale, height, padding, rgb_emitter)
@@ -429,9 +427,8 @@ fn final_420_stripe_replicates_last_real_chroma_row_instead_of_padding() {
     }
 }
 
-/// Emits the final stripe of a two-stripe 4:2:0 image. Chroma rows below the
-/// image's last real chroma row hold `padding`, or replicate that last real
-/// row when `padding` is `None`.
+/// Chroma rows below the last real one hold `padding`, or repeat the last real
+/// row when it is `None`.
 fn emit_final_420_stripe(
     color_space: ColorSpace,
     downscale: DownscaleFactor,
@@ -443,8 +440,8 @@ fn emit_final_420_stripe(
     let (scaled_width, scaled_height) = scaled_dimensions((13, height), downscale);
     let width = scaled_width as usize;
     let sampling = SamplingFactors::from_validated_components(&[(2, 2), (1, 1), (1, 1)]);
-    // Below full size the chroma is decoded at luma resolution (libjpeg-turbo
-    // enlarges its IDCT), so its planes match the luma plane.
+    // Below full size, libjpeg-turbo enlarges the chroma IDCT so its planes
+    // match the luma plane.
     let scaled = ScaledSampling::new(sampling, downscale, (13, height));
     let chroma = scaled.component(1);
     let chroma_block = chroma.idct_size as usize;

@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The few vector operations that the transformations need.
-//!
-//! The filters are written once, against the traits here. With the `simd` feature a
-//! vector is one of the native vectors of `fearless_simd`; without it, it is a small
-//! array.
-
-/// A vector of consecutive samples.
 pub(crate) trait Lanes: Copy {
     type Token: Copy;
     type Sample: Copy + Default;
-    /// Number of samples. A power of two, at least 4 for `f32` and 2 for `i64`.
+    /// A power of two, at least 4 for `f32` and 2 for `i64`.
     const LEN: usize;
 
     fn load(token: Self::Token, from: &[Self::Sample]) -> Self;
@@ -18,10 +11,8 @@ pub(crate) trait Lanes: Copy {
     fn store(self, to: &mut [Self::Sample]);
     fn add(self, other: Self) -> Self;
     fn sub(self, other: Self) -> Self;
-    /// The last sample first.
     fn reversed(self) -> Self;
-    /// What [`Lanes::successors`] of this vector needs from it. The purpose is to do a part
-    /// of that work only once for every vector.
+    /// The part of [`Lanes::successors`] that can be computed once per vector.
     fn ahead(self) -> Self;
     /// What [`Lanes::predecessors`] of the next vector needs from this one.
     fn behind(self) -> Self;
@@ -31,13 +22,10 @@ pub(crate) trait Lanes: Copy {
     /// Every sample's predecessor, where `behind` is `x.behind()` of the vector `x` before
     /// this one.
     fn predecessors(self, behind: Self) -> Self;
-    /// Alternates samples of `self` and `other`, starting with `self`.
     fn alternate(self, other: Self) -> (Self, Self);
-    /// Undoes [`Lanes::alternate`].
     fn separate(self, other: Self) -> (Self, Self);
 }
 
-/// The rounding of the reversible transformations.
 pub(crate) trait Reversible: Lanes {
     /// `floor(self / 2)`, in Equations (F-6) and (F-9).
     fn half(self) -> Self;
@@ -55,7 +43,6 @@ pub(crate) trait Reversible: Lanes {
     fn half_of_integer(self) -> Self;
 }
 
-/// What the irreversible transformations need on top.
 pub(crate) trait Real: Reversible<Sample = f32> {
     fn mul(self, other: Self) -> Self;
     /// `self * factor + addend` with one rounding.
@@ -64,8 +51,6 @@ pub(crate) trait Real: Reversible<Sample = f32> {
 
 #[cfg(feature = "simd")]
 mod native {
-    //! Vectors of the native length.
-
     use super::{Lanes, Real, Reversible};
     use fearless_simd::{Select, Simd, SimdBase, SimdFloat, SimdMask};
 
@@ -83,10 +68,9 @@ mod native {
     macro_rules! lanes {
         ($name:ident, $vector:ident, $sample:ty) => {
             impl<S: Simd> $name<S> {
-                /// Vectors of 256 bits are made of two halves. Shifting across them takes
-                /// two or three shuffles, a rotation takes one. A shift is therefore done
-                /// as a rotation and a blend with the vector before or after, which has
-                /// been rotated already.
+                /// Shifting across the halves of a 256-bit vector takes two or
+                /// three shuffles and a rotation takes one, so shift by
+                /// rotating and blending with the already rotated neighbour.
                 const ROTATE: bool = size_of::<$sample>() * Self::LEN == 32;
             }
 
@@ -240,7 +224,6 @@ mod plain {
     use crate::math::Simd;
     use core::array::from_fn;
 
-    /// These lengths suit the smallest vectors.
     const REALS: usize = 4;
     const INTEGERS: usize = 4;
 

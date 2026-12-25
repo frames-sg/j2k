@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded packet-boundary reuse behind the existing Image decode calls.
-
 use alloc::sync::Arc;
 use core::mem::size_of;
 use std::sync::Mutex;
@@ -69,8 +67,7 @@ impl PacketDirectoryCache {
         &self,
         build: impl FnOnce(usize) -> Option<PacketDirectory>,
     ) -> Option<Arc<PacketDirectory>> {
-        // Only preparation is serialized. Requests borrow immutable offsets
-        // after releasing this guard and decode concurrently as before.
+        // Immutable offsets let requests decode concurrently after preparation.
         let mut state = self
             .state
             .lock()
@@ -159,11 +156,8 @@ mod tests {
         CpuDecodeParallelism, DecodeSettings, DecoderContext, Image, DEFAULT_MAX_DECODE_BYTES,
     };
 
-    /// An owned native component decode beside the packet cache: one with
-    /// room for its working memory and the cache keeps the cache, and one
-    /// whose working memory fits only without it evicts the cache and
-    /// retries. (Its planes are output, which the decode budget does not
-    /// charge, so the cache competes with the working memory only.)
+    /// The decode budget does not charge output planes, so the cache competes
+    /// only with working memory.
     #[test]
     fn packet_directory_output_allocation_retries_successfully() {
         let bytes =
@@ -206,7 +200,6 @@ mod tests {
         }
         let cache = image.retained_allocation_bytes().unwrap() - metadata;
         assert!(cache > 0);
-        // Room for the working memory beside the cache.
         assert_eq!(
             decode(&image, fits - cache).expect("the cache can stay"),
             expected

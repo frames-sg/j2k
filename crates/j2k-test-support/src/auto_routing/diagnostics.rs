@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inputs for the routing benchmarks' diagnostic groups, which are not
-//! written to the routing evidence.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,7 +11,6 @@ const SOC: [u8; 2] = [0xff, 0x4f];
 const SOT: [u8; 2] = [0xff, 0x90];
 const COM: [u8; 2] = [0xff, 0x64];
 const JP2_SIGNATURE: [u8; 12] = [0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a];
-/// Largest sibling file the distinct-batch diagnostics read.
 const MAX_SIBLING_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Return `input` with a COM marker segment holding `tag` added to its

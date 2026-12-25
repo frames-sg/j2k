@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Malformed and truncated frames, invalid layouts and mismatched buffers.
-
 use crate::fixtures::{cases, frame, frame_with_header};
 use j2k_core::{BufferError, CodecError};
 use j2k_tilecodec::{
@@ -49,9 +47,6 @@ fn assert_truncated(result: Result<impl std::fmt::Debug, TileCodecError>, contex
 #[test]
 #[cfg_attr(miri, ignore = "decodes every prefix of every fixture")]
 fn every_truncated_prefix_is_an_error_unless_it_drops_only_padding() {
-    // A prefix that cuts only padding or no-op codes from the last segment
-    // still decodes exactly; any other cut is a truncated-input error, in
-    // both modes.
     let mut padding_only_cuts = 0;
     for case in cases() {
         let layout = case.layout(INTERLEAVED);
@@ -99,7 +94,6 @@ fn header_segment_count_must_be_1_to_15_and_match_the_layout() {
         assert_malformed(lenient(&input, one), &format!("count {count} lenient"));
     }
 
-    // Two well-formed segments for a layout that needs one, and the reverse.
     let two_segments = frame(&[&[1, 7, 7], &[1, 8, 8]]);
     assert_malformed(strict(&two_segments, one), "two segments, one expected");
     let one_segment = frame(&[&[1, 7, 7, 1, 8, 8]]);
@@ -145,7 +139,6 @@ fn offsets_at_or_past_the_end_of_the_frame_are_truncation() {
         assert_truncated(strict(&input, two), &context);
         assert_truncated(lenient(&input, two), &context);
     }
-    // A header with no segment data at all.
     let mut words = [0_u32; 16];
     words[..2].copy_from_slice(&[1, 64]);
     assert_truncated(
@@ -195,7 +188,6 @@ fn runs_past_the_end_of_the_rows_fail_strict_and_are_reported_when_lenient() {
         assert!(!report.has_nonzero_unused_offsets(), "{context}");
     }
 
-    // The mask names the segments that needed it.
     let two = layout(1, 2, 1, 16);
     let input = frame(&[&[1, 1, 2], &[253, 9]]);
     let (out, report) = lenient(&input, two).expect("lenient");
@@ -240,14 +232,11 @@ fn segments_that_end_early_are_errors_in_both_modes() {
     let short_first = frame(&[&[2, 1, 2, 3], &[3, 1, 2, 3, 4]]);
     assert_malformed(strict(&short_first, two), "short first segment");
     assert_malformed(lenient(&short_first, two), "short first segment, lenient");
-    // The last segment ends early: the frame is truncated.
     let short_last = frame(&[&[3, 1, 2, 3, 4], &[2, 1, 2, 3]]);
     assert_truncated(strict(&short_last, two), "short last segment");
     assert_truncated(lenient(&short_last, two), "short last segment, lenient");
-    // A literal run cut short before the rows are full.
     let cut_literal = frame(&[&[3, 1, 2, 3, 4], &[3, 1, 2]]);
     assert_truncated(lenient(&cut_literal, two), "cut literal");
-    // A replicate header with no byte to repeat.
     let cut_replicate = frame(&[&[3, 1, 2, 3, 4], &[1, 1, 2, 255]]);
     assert_truncated(lenient(&cut_replicate, two), "cut replicate");
 }

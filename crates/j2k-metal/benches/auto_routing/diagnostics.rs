@@ -27,7 +27,6 @@ const BACKENDS: [(&str, BackendRequest); 2] = [
     ("hybrid", BackendRequest::Metal),
 ];
 
-/// Runs every diagnostic group for one decode workload on `session`.
 pub(crate) fn bench_decode_diagnostics(
     criterion: &mut Criterion,
     workload: &AutoRoutingWorkload,
@@ -131,10 +130,8 @@ fn cold_variant(input: &[u8]) -> Result<Vec<u8>, String> {
     auto_routing_cold_variant(input, COLD_VARIANT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Full decodes whose prepared plan is never cached yet: every iteration
-/// decodes a variant no earlier call has seen, built outside the timed
-/// routine, so the session's plan cache misses, builds, inserts and, once
-/// full, evicts.
+/// Every timed decode misses the session's plan cache and, once the cache is
+/// full, also evicts an entry.
 fn bench_cold_full(
     criterion: &mut Criterion,
     case: &DecodeCase<'_>,
@@ -167,8 +164,6 @@ fn bench_cold_full(
     Ok(())
 }
 
-/// `BATCH_SIZE` distinct inputs: the manifest case followed by sibling
-/// files in its directory that decode like it.
 struct DistinctBatch {
     id: String,
     fmt: PixelFormat,
@@ -176,10 +171,8 @@ struct DistinctBatch {
 }
 
 impl DistinctBatch {
-    /// Siblings are not pinned by the manifest, so this takes only those
-    /// with the case's coding system, container, dimensions, components,
-    /// bit depth and colour space that decode alone on the CPU and on Metal
-    /// to the same pixels, and says why it skipped the others.
+    /// Siblings are not pinned by the manifest, so each must match the case's
+    /// format and decode alone to the same pixels on the CPU and on Metal.
     fn from_siblings(
         workload: &AutoRoutingWorkload,
         case: &DecodeCase<'_>,
@@ -245,8 +238,6 @@ fn sibling_matches_case(
     check_parity("hybrid Metal decode", &cpu, &hybrid)
 }
 
-/// Times the distinct inputs through one session-backed `MetalTileBatch`,
-/// first with their plans cached and then, for Metal, as new codestreams.
 fn bench_distinct_batch(
     criterion: &mut Criterion,
     batch: &DistinctBatch,
@@ -270,8 +261,7 @@ fn bench_distinct_batch(
     }
     group.finish();
 
-    // The same batch with every codestream new to the session, as for tiles
-    // decoded once: each iteration plans all of them.
+    // Every codestream is new to the session, as for tiles decoded once.
     let cold_inputs = || -> Vec<Arc<[u8]>> {
         batch
             .inputs

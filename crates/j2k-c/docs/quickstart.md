@@ -1,9 +1,8 @@
 # J2K for C and C++
 
-This package holds a CPU JPEG 2000 and HTJ2K decoder and encoder, its C and
-C++17 headers, and CMake and pkg-config files. It is licensed under either
-`LICENSE-MIT` or `LICENSE-APACHE` at your option. `NOTICES.md` records where
-the source comes from, and `licenses/` holds the third-party licenses.
+The package contains a CPU JPEG 2000 and HTJ2K codec, C and C++17 headers,
+and CMake and pkg-config files. Choose either `LICENSE-MIT` or
+`LICENSE-APACHE`; `NOTICES.md` and `licenses/` cover bundled dependencies.
 
 ## Download a prebuilt package
 
@@ -190,16 +189,12 @@ auto codestream = j2k::encode(samples, length, options, params);
 
 ## Deploy
 
-The package can be moved anywhere. On Linux and macOS, CMake gives the
-examples a build-time runtime search path; your installer has to ship the
-versioned shared library (`libj2k.so.1` or `libj2k.1.dylib`; the unversioned
-name is only a link-time symlink) and set a runtime search path for it. On
-Windows, install `j2k.dll` next to your executable. It needs the Microsoft
-Visual C++ runtime (`vcruntime140.dll`), which the Visual C++ Redistributable
-installs. Ship the package's license files and third-party notices with your
-application.
+The package is relocatable. On Linux and macOS, ship the versioned shared
+library (`libj2k.so.1` or `libj2k.1.dylib`) and set its runtime search path;
+the unversioned name is a link-time symlink. On Windows, install `j2k.dll`
+next to the executable. It needs `vcruntime140.dll` from the Microsoft Visual
+C++ Redistributable. Ship the package's licenses and third-party notices.
 
-Read the [API reference](api.md) and the
-[supported configurations](supported.md) before you handle medical images:
-they say exactly which samples come back and what is rejected. Changes are
-listed in the [release notes](https://github.com/frames-sg/j2k/releases).
+The [API reference](api.md) and [supported configurations](supported.md)
+define sample layouts and rejections. Changes are listed in the
+[release notes](https://github.com/frames-sg/j2k/releases).

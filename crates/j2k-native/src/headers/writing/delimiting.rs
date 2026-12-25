@@ -6,7 +6,6 @@
 use super::{Contents, Fields, Segment, WriteError};
 use crate::headers::segments::Sot;
 
-/// A marker that stands alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Delimiter {
     /// SOC, start of codestream (Table A.4).

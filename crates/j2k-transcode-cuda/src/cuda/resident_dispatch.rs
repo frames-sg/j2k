@@ -181,8 +181,6 @@ pub(crate) fn dispatch_htj2k97_compact_preencoded_i16_batch(
     )
 }
 
-/// Quantizer parameters with the canonical binary32 reciprocal steps every
-/// 9/7 transcode backend uses.
 pub(super) fn htj2k97_quantize_params(
     options: Htj2k97CodeBlockOptions,
 ) -> Result<CudaHtj2k97QuantizeParams, CudaTranscodeError> {

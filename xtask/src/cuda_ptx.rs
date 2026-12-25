@@ -14,7 +14,6 @@ use serde_json::Value;
 
 use crate::process::{cargo, retry_executable_busy};
 
-/// Crates whose build scripts compile CUDA-Oxide kernel projects.
 const PTX_CRATES: &[&str] = &[
     "j2k-cuda-runtime",
     "j2k-cuda-j2k-engine",
@@ -28,15 +27,11 @@ const SOURCES_EXTENSION: &str = "sources";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    /// Build every module from source and compare PTX and digests.
     Check,
-    /// Build every module from source and replace the committed files.
     Write,
-    /// Compare only the source digests; no CUDA-Oxide build is needed.
     SourcesOnly,
 }
 
-/// Files of one crate's `ptx/` directory, by file name.
 type ModuleFiles = BTreeMap<String, Vec<u8>>;
 
 pub(crate) fn cuda_ptx(args: impl Iterator<Item = String>) -> Result<(), String> {
@@ -119,7 +114,6 @@ fn cargo_metadata() -> Result<Value, String> {
     serde_json::from_slice(&output.stdout).map_err(|err| format!("parse cargo metadata: {err}"))
 }
 
-/// Every `cuda-oxide*` feature of the PTX crates, as `crate/feature`.
 fn cuda_oxide_features(metadata: &Value) -> Result<Vec<String>, String> {
     let packages = metadata["packages"]
         .as_array()
@@ -144,7 +138,6 @@ fn cuda_oxide_features(metadata: &Value) -> Result<Vec<String>, String> {
     Ok(features)
 }
 
-/// Runs the PTX crates' build scripts and returns each crate's `OUT_DIR`.
 fn build_modules(mode: Mode, features: &[String]) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut command = Command::new(cargo());
     command
@@ -191,7 +184,6 @@ fn build_modules(mode: Mode, features: &[String]) -> Result<BTreeMap<String, Pat
     Ok(out_dirs)
 }
 
-/// Maps each PTX crate to the `OUT_DIR` from cargo's JSON messages.
 fn build_script_out_dirs(messages: &str) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut out_dirs = BTreeMap::new();
     for line in messages.lines().filter(|line| line.starts_with('{')) {
@@ -232,8 +224,7 @@ fn package_name(package_id: &str) -> Result<String, String> {
         .ok_or_else(|| format!("unexpected package id `{package_id}`"))
 }
 
-/// Reads the modules a build script wrote: the PTX without the NUL the build
-/// script appends, and the source digests.
+/// Strips the NUL the build script appends to PTX.
 fn built_files(out_dir: &Path, mode: Mode) -> Result<ModuleFiles, String> {
     let mut files = ModuleFiles::new();
     for (name, extension) in list_files(out_dir)? {
@@ -297,7 +288,6 @@ fn list_files(directory: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(files)
 }
 
-/// Names of files that differ, are missing, or are left over.
 fn stale_files(committed: &ModuleFiles, built: &ModuleFiles) -> Vec<String> {
     let mut stale = Vec::new();
     for (name, bytes) in built {

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive and split sequential post-SOS marker walk and compact
-//! scan-script capture.
-
 mod application;
 mod pending;
 mod script;
@@ -34,10 +31,8 @@ use crate::parse::tables::{
     parse_dht, parse_dqt, HuffmanTables, ProgressiveTableState, QuantTables,
 };
 
-/// Which scan grammar the collected scans follow.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ScanCollectionMode {
-    /// Progressive spectral selection and successive approximation.
     Progressive,
     /// A sequential or lossless frame whose components are split across
     /// scans, each component coded exactly once.
@@ -52,18 +47,16 @@ pub(super) struct ProgressiveScanCollection<'a> {
     pub(super) first_entropy_offset: usize,
     pub(super) huffman_tables: &'a mut HuffmanTables,
     pub(super) quant_tables: &'a mut QuantTables,
-    /// The restart interval in force for the first scan. A DRI between
-    /// scans sets the interval of the scans after it only.
+    /// In force for the first scan. A later DRI affects only the scans after
+    /// it.
     pub(super) restart_interval: Option<u16>,
     pub(super) sof: &'a ParsedSof,
     pub(super) warnings: &'a mut Vec<Warning>,
     pub(super) allocation_budget: &'a mut ParsedMetadataBudget,
 }
 
-/// Checks a frame's first scan as the walk between scans checks each later
-/// scan: a progressive scan's place in the coefficient script (T.81
-/// G.1.1.1.2), a split scan's components. It allocates nothing, so the
-/// inspection walk, which stops after the first scan header, runs it too.
+/// Allocates nothing, so the inspection walk can run it too. Progressive scans
+/// are checked against the coefficient script (T.81 G.1.1.1.2).
 pub(super) fn check_first_scan(
     mode: ScanCollectionMode,
     sof: &ParsedSof,
@@ -73,8 +66,6 @@ pub(super) fn check_first_scan(
     record_first_scan(mode, sof, scan, marker_offset).map(|_| ())
 }
 
-/// The scan-script state after a frame's first scan, which
-/// [`check_first_scan`] describes.
 fn record_first_scan<'a>(
     mode: ScanCollectionMode,
     sof: &'a ParsedSof,
@@ -109,8 +100,6 @@ struct ProgressiveCollector<'a> {
     allocation_budget: &'a mut ParsedMetadataBudget,
     scans: Vec<ParsedProgressiveScan>,
     pending: Option<PendingProgressiveScan>,
-    /// Where the next marker lies: straight after a scan's data, or after
-    /// another segment.
     place: MarkerPlace,
     position: usize,
     script: ProgressiveScriptState<'a>,
@@ -155,8 +144,6 @@ impl<'a> ProgressiveCollector<'a> {
         })
     }
 
-    /// Validates the scans ending at `marker_offset`: every component has its
-    /// initial DC scan (progressive) or is coded once (split frame).
     fn finish_terminal(&self, marker_offset: usize) -> Result<(), JpegError> {
         match self.mode {
             ScanCollectionMode::Progressive => self.script.finish_terminal(marker_offset),
@@ -196,13 +183,9 @@ impl<'a> ProgressiveCollector<'a> {
         self.allocation_budget.try_push(self.warnings, warning)
     }
 
-    /// The offset and code of the next marker that isn't a restart marker,
-    /// or `None` at the end of the input.
-    ///
-    /// An input that ends inside a marker's fill bytes is truncated, except
-    /// in a lossless frame: the end of its last scan is judged from where
-    /// the scan's data ends, as a single scan's is, and there the fill bytes
-    /// of a marker that never came mean the input has no EOI.
+    /// Returns `None` at the end of the input. Input that ends inside fill
+    /// bytes is truncated, except in a lossless frame, where the last scan is
+    /// judged from where its data ends and the input counts as having no EOI.
     fn next_marker(&self) -> Result<Option<(usize, u8)>, JpegError> {
         match next_marker_after_entropy(self.bytes, self.position) {
             Err(JpegError::Truncated { .. }) if self.sof.sof_kind == SofKind::Lossless => Ok(None),
@@ -351,8 +334,6 @@ impl<'a> ProgressiveCollector<'a> {
     }
 }
 
-/// Marks the frame components `scan` codes; a component already coded by an
-/// earlier scan of a split frame is a duplicate.
 fn record_split_coverage(
     sof: &ParsedSof,
     scan: &ParsedScan,

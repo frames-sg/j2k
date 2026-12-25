@@ -14,14 +14,10 @@ use super::{Cursor, OrderError, Packet, Progression, Volume, Walk};
 use crate::tiles::tile::Tile;
 use core::iter::FusedIterator;
 
-/// One progression order change with the names of Table A.32. Layers always
-/// start with 0.
-///
-/// Where the marker segment has `CEpoc` = 0, meaning 256, the caller puts in
-/// 256 or any larger number.
+/// Table A.32. Layers always start with 0. For `CEpoc` = 0, meaning 256, the
+/// caller puts in 256 or any larger number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProgressionChange {
-    /// The order, `Ppoc`.
     pub(crate) progression: Progression,
     /// First resolution level, `RSpoc`.
     pub(crate) resolution_start: u8,
@@ -49,13 +45,9 @@ impl ProgressionChange {
     }
 }
 
-/// The lengths of the slices that [`ChangedOrder`] needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct ChangeMemory {
-    /// Number of [`Cursor`]s.
     pub(crate) cursors: usize,
-    /// Number of bytes that record the layers sent: one for each component and
-    /// resolution level of the tile.
     pub(crate) sent: usize,
     /// At most how many steps the changes take that give no packet, because it
     /// was sent before or there is none.
@@ -84,20 +76,13 @@ impl ChangeMemory {
     }
 }
 
-/// The packets of a tile with progression order changes: those of each change
-/// in turn, without the packets that have come before. The sequence ends after
-/// the last change, also if that leaves out packets of the tile.
-///
-/// The time to pass over what has been sent before is not bounded by the number
-/// of packets: LRCP and RLCP look at each pair of a component and a resolution
-/// level in the bounds of a change once for each layer, the other orders once.
-/// So there can be up to (changes) * (layers) * (components) * (resolution
-/// levels) steps, and a caller with untrusted data should limit
-/// [`ChangeMemory::empty_steps`].
+/// A progression change emits only unsent packets. Stop at the final change
+/// even if some packets remain unsent. LRCP and RLCP can revisit every
+/// component and resolution for each layer, so packet counts alone cannot bound
+/// work. Limit [`ChangeMemory::empty_steps`] for untrusted input.
 #[derive(Debug)]
 pub(crate) struct ChangedOrder<'t, 'm> {
     tile: Tile<'t>,
-    /// The changes behind the present one.
     changes: &'t [ProgressionChange],
     present: Option<(Limits, Walk)>,
     cursors: &'m mut [Cursor],
@@ -140,16 +125,13 @@ impl<'t, 'm> ChangedOrder<'t, 'm> {
         self.present.map_or(0, |(_, walk)| walk.layers_left())
     }
 
-    /// Passes over the next `count` layers of the precinct of the last packet,
-    /// as [`PacketOrder::skip_layers`](super::PacketOrder::skip_layers). They
-    /// count as sent.
+    /// Skipped layers still count as sent.
     pub(crate) fn skip_layers(&mut self, count: u8) -> u8 {
         self.present
             .as_mut()
             .map_or(0, |(_, walk)| walk.skip_layers(count))
     }
 
-    /// Starts with the next change. `None` after the last one.
     fn open_next(&mut self) -> Option<(Limits, Walk)> {
         let (change, rest) = self.changes.split_first()?;
         self.changes = rest;
@@ -158,7 +140,6 @@ impl<'t, 'm> ChangedOrder<'t, 'm> {
         Some((limits, Walk::new(change.progression, limits)))
     }
 
-    /// Records that all layers within `limits` have been sent.
     fn close(&mut self, limits: Limits) {
         for (component, r) in limits.pairs() {
             let place = place(component, r, self.tile.resolutions());
@@ -190,7 +171,6 @@ impl Iterator for ChangedOrder<'_, '_> {
 
 impl FusedIterator for ChangedOrder<'_, '_> {}
 
-/// How many layers have been sent for each component and resolution level.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sent<'a> {
     layers: &'a [u8],
@@ -217,8 +197,6 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// The place of a pair in the record: all resolution levels of component 0
-/// first, `resolutions` of them for each component.
 fn place(component: u16, resolution: u8, resolutions: u8) -> usize {
     usize::from(component) * usize::from(resolutions) + usize::from(resolution)
 }

@@ -6,7 +6,6 @@ pub(super) use super::error::{
     CUDA_PACKETIZATION_TAG_TREE_ALLOCATION,
 };
 
-/// Move-only flattened packetization plan owning payload and metadata buffers.
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::encode) struct CudaHtj2kPacketizationPlan {
     pub(in crate::encode) payload: Vec<u8>,

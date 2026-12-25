@@ -14,7 +14,6 @@ use j2k_transcode::Dwt97TwoDimensional;
 use j2k_transcode_cuda::CudaDctToWaveletStageAccelerator;
 use j2k_transcode_test_support::canonical_dwt97_from_blocks;
 
-/// Deterministic small f64 DCT coefficients.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the synthetic coefficient is reduced modulo 23 before exact f64 conversion"

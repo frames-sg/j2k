@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Regression coverage for structural decode bugs and allocation guardrails.
-
 use j2k_jpeg::{Decoder, Downscale, JpegError, PixelFormat, RowSink};
 use j2k_test_support::{minimal_grayscale_jpeg_with_dimensions, restart_coded_grayscale_jpeg};
 
@@ -106,7 +104,6 @@ fn maximum_frame_dimensions_preserve_the_output_memory_cap() {
     assert_eq!(tile.as_bytes(), bytes);
     let info = Decoder::inspect(&bytes).expect("maximum JPEG header");
     assert_eq!(info.dimensions, (65_535, 65_535));
-    // Each padded axis reaches 65,536 pixels.
     assert_eq!(
         (info.mcu_geometry.columns, info.mcu_geometry.rows),
         (8192, 8192)
@@ -140,7 +137,6 @@ fn jpeg_frame_dimensions_use_the_full_16_bit_range() {
         (65_536, 8),
         (8, 65_536),
     ] {
-        // Neutral gray round-trips exactly at both precisions.
         let gray8 = vec![128_u8; (width * height) as usize];
         let gray12 = vec![2048_u16; (width * height) as usize];
         let check = |name: &str, format, result: Result<EncodedJpeg, JpegEncodeError>| {
@@ -457,7 +453,6 @@ fn push_bits(bits: &mut Vec<bool>, value: u32, width: u8) {
     }
 }
 
-/// A split (multi-scan) sequential frame must code each component once.
 #[test]
 fn decoder_new_rejects_a_component_coded_in_two_split_scans() {
     let case = j2k_test_support::scaled_matrix_cases()
@@ -473,7 +468,6 @@ fn decoder_new_rejects_a_component_coded_in_two_split_scans() {
         .collect();
     assert!(sos.len() >= 2, "multi-scan case has several scans");
     let first_id = bytes[sos[0] + 5];
-    // Recode the second scan's first component as the first scan's.
     bytes[sos[1] + 5] = first_id;
 
     let err = Decoder::new(&bytes).expect_err("a component coded twice must be rejected");
@@ -483,8 +477,8 @@ fn decoder_new_rejects_a_component_coded_in_two_split_scans() {
     );
 }
 
-/// A 12-bit or lossless scan that names one component twice leaves another
-/// uncoded. libjpeg-turbo rejects it, as baseline scans already were.
+/// A scan that names one component twice leaves another uncoded. libjpeg-turbo
+/// rejects it.
 #[test]
 fn decoder_new_rejects_a_component_named_twice_in_12bit_and_lossless_scans() {
     let lossless = j2k_test_support::lossless_matrix_cases()
@@ -513,7 +507,6 @@ fn decoder_new_rejects_a_component_named_twice_in_12bit_and_lossless_scans() {
             .expect("fixture SOS");
         assert_eq!(bytes[sos + 4], 3, "{name}: one scan codes three components");
         let third_id = bytes[sos + 9];
-        // Name the third component in the second slot too.
         bytes[sos + 7] = third_id;
 
         let err = Decoder::new(&bytes).expect_err("a component named twice must be rejected");
@@ -531,8 +524,6 @@ fn decoder_new_rejects_a_component_named_twice_in_12bit_and_lossless_scans() {
     }
 }
 
-/// `bytes` with the first frame component's SOF sampling byte set to
-/// `sampling`, found by walking the marker segments.
 fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
     let mut out = bytes.to_vec();
     let mut at = 2;
@@ -547,11 +538,9 @@ fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
     }
 }
 
-/// A single-component frame codes one block per MCU, and its component
-/// spans the whole image, whatever sampling factors the SOF declares (T.81
-/// A.1.1 and A.2.2). libjpeg-turbo decodes every such variant to the same
-/// pixels, so CPU decode, its routes, and the device coefficient decode must
-/// too.
+/// A lone component codes one block per MCU and spans the whole image whatever
+/// sampling factors the SOF declares (T.81 A.1.1 and A.2.2). libjpeg-turbo
+/// decodes every variant to the same pixels.
 #[test]
 fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
     use j2k_jpeg::{
@@ -647,10 +636,8 @@ fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
     }
 }
 
-/// `parse_sof_info` reports the sampling factors a frame declares, while the
-/// decoder decodes a lone component as 1x1 on the 8x8 grid (T.81 A.2.2), so
-/// a grayscale frame decodes the same whatever factors it declares. Both
-/// come from one SOF parser; only the decoder applies the lone-component rule.
+/// `parse_sof_info` reports the declared sampling factors. Only the decoder
+/// applies the lone-component 1x1 rule (T.81 A.2.2).
 #[test]
 fn a_lone_component_reports_declared_sampling_and_decodes_on_the_8x8_grid() {
     use j2k_jpeg::{
@@ -722,14 +709,8 @@ fn a_lone_component_reports_declared_sampling_and_decodes_on_the_8x8_grid() {
     }
 }
 
-/// What follows a scan's last MCU is judged wherever it lies. Before, a
-/// bogus marker beyond the bit reader's prefetch went unseen: full decode
-/// reported a missing EOI and returned the image, while the same marker a
-/// byte later was an error (and libjpeg-turbo rejects it either way). Bytes
-/// before EOI are extraneous data, which strict decoding rejects; a reserved
-/// marker is an error under either policy. Regions that end above the last
-/// MCU row never read the end of the scan and still decode. The full table
-/// of tails is in `tests/scan_end.rs`.
+/// Marker validity must be independent of bit-reader prefetch. Regions ending
+/// above the final MCU row never read the scan tail. See `tests/scan_end.rs`.
 #[test]
 fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
     use j2k_jpeg::{DecodeRequest, Rect, Warning};
@@ -826,8 +807,6 @@ fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
     );
 }
 
-/// Offset of the first `marker` segment before the first scan, found by
-/// walking the header segments.
 fn header_segment_offset(bytes: &[u8], marker: u8) -> usize {
     let mut at = 2;
     loop {
@@ -844,10 +823,7 @@ fn header_segment_offset(bytes: &[u8], marker: u8) -> usize {
     }
 }
 
-/// T.81 B.2.3: a sequential DCT scan codes the whole spectrum with no
-/// successive approximation (Ss=0, Se=63, Ah=Al=0), at 8 and 12 bits alike.
-/// A one-scan 12-bit SOF1 frame used to skip the check and decode Se=0 as a
-/// full-spectrum scan, while the same scan at 8 bits was rejected.
+/// T.81 B.2.3 requires Ss=0, Se=63 and Ah=Al=0 for sequential DCT scans.
 #[test]
 fn sequential_scans_code_the_full_spectrum_at_every_precision() {
     let cases = [
@@ -885,8 +861,6 @@ fn sequential_scans_code_the_full_spectrum_at_every_precision() {
     }
 }
 
-/// A split sequential frame reports every scan, from `inspect` and from the
-/// parsed decoder alike.
 #[test]
 fn split_sequential_scan_count_is_consistent() {
     for case in j2k_test_support::scaled_matrix_cases()

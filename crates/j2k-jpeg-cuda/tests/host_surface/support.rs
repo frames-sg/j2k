@@ -48,8 +48,6 @@ pub(super) fn assert_cuda_surface(surface: &j2k_jpeg_cuda::Surface) {
     assert!(cuda.stats().kernel_dispatches() > 0);
 }
 
-/// Every CUDA decode route, the J2K-owned kernels included, produces the CPU
-/// decoder's bytes.
 pub(super) fn assert_surface_bytes_match_cpu(
     surface: &j2k_jpeg_cuda::Surface,
     actual: &[u8],

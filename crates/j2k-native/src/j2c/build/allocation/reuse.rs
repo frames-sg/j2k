@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reuse policy and transient-safe reservation for empty tile workspaces.
-
 use super::DecompositionAllocationPlan;
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::j2c::decode::TileRecords;

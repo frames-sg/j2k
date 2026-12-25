@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! RGN, PPM, CRG and the segments that are not looked into.
-
 use crate::headers::segments::{Crg, Ppm, Rgn, SegmentError, Sot, Uninterpreted};
 use std::prelude::rust_2021::*;
 use std::{format, vec};
@@ -78,7 +76,7 @@ fn component_registration() {
 
 #[test]
 fn component_registration_of_very_many_components() {
-    // 2 + 4 * 16383 is the largest length that 16 bits hold.
+    // 2 + 4 * 16383 is the largest valid `Lcrg` that fits 16 bits.
     let mut bytes = vec![0xFF, 0xFE];
     bytes.resize(70_000, 0);
     assert_eq!(Crg::parse(&bytes, 16_383).unwrap().used, 65_534);
@@ -90,7 +88,6 @@ fn component_registration_of_very_many_components() {
 
 #[test]
 fn segments_that_are_not_looked_into() {
-    // COM with a Latin text.
     let mut bytes = hex("0007 0001 616263");
     let error = SegmentError::Uninterpreted;
     let comment = whole(&mut bytes, error, Uninterpreted::parse);

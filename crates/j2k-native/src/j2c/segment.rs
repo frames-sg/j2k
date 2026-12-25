@@ -55,15 +55,12 @@ struct PacketWalk<'d> {
 pub(crate) const MAX_BITPLANE_COUNT: u8 = 63;
 type PacketResult<T = ()> = core::result::Result<T, &'static str>;
 
-/// Where packet-header parsing puts a code-block contribution's segments.
 pub(super) enum SegmentSink<'s, 'a> {
-    /// Record each segment, for a code-block the decode reads.
     Record {
         segments: &'s mut Vec<SegmentShareRecord<'a>>,
         structural_workspace_bytes: usize,
         packet_workspace_error: &'s mut Option<DecodeError>,
     },
-    /// Add up the segment lengths, for a code-block whose body is skipped.
     Skip(&'s mut usize),
 }
 
@@ -159,9 +156,8 @@ pub(crate) fn parse<'a>(
     parse_selected(tile, main_header, records, None).map(|_| ())
 }
 
-/// For each component of `tile`, how many of its resolution levels, counted
-/// from the lowest, have every packet present in a partial codestream. Reads
-/// packet headers only; no coefficients are allocated.
+/// Per component, the count of resolution levels from the lowest with every
+/// packet present. Reads packet headers only and allocates no coefficients.
 pub(crate) fn complete_resolution_levels(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -203,9 +199,9 @@ pub(crate) fn complete_resolution_levels(
     Ok(levels)
 }
 
-/// Parse a tile's packets. With a region decode's `selection`, packets of
-/// unused precincts are skipped or parsed only to reach later packets, and
-/// parsing stops once every required packet has been read.
+/// With a `selection`, packets of unused precincts are skipped or parsed only
+/// to reach later packets, and parsing stops once every required packet has
+/// been read.
 pub(crate) fn parse_selected<'a>(
     tile: &TileToDecode<'a>,
     main_header: &MainHeader<'_>,
@@ -320,10 +316,9 @@ fn parse_selected_inner<'a>(
     result.map(|()| remaining_required)
 }
 
-/// End a walk over a tile of a partial codestream. The packet it stopped in
-/// and every packet the progression had yet to reach are missing. A
-/// completeness scan records them; a decode fails if it needs one: one of
-/// the resolutions it keeps or, for a region, a packet its plan requires.
+/// The packet the walk stopped in and every packet the progression had yet to
+/// reach are missing. A completeness scan records them, and a decode fails if
+/// it needs one.
 fn finish_partial_walk(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -401,8 +396,6 @@ fn parse_tile_parts<'a>(
             .as_ref()
             .is_some_and(|relevance| relevance.remaining_packets == 0)
         {
-            // Every packet the ROI plan needs has been read; the rest of the
-            // tile can only hold code-blocks the region does not use.
             break;
         }
         let parsed = tile_part
@@ -429,8 +422,6 @@ fn parse_tile_parts<'a>(
         }
         if let Err(context) = parsed {
             if tile.last_part_truncated && Some(part_index) == last_part {
-                // A partial codestream ends inside this tile part: the packet
-                // that failed and every one after it are missing.
                 log_message!(warn: "partial codestream ends inside a packet: {context}");
                 break;
             }
@@ -506,16 +497,14 @@ impl<'s> PacketRelevance<'s> {
         Ok(true)
     }
 
-    /// Whether a packet must be parsed: always without a selection. A packet
-    /// for a precinct the tile lacks counts as required so the parser reports
-    /// it.
+    /// A packet for a precinct the tile lacks counts as required so the parser
+    /// reports it.
     fn requires(relevance: Option<&Self>, packet: &Packet) -> bool {
         relevance.is_none_or(|relevance| {
             relevance.selection.packet_use(packet) != Some(PrecinctUse::Unused)
         })
     }
 
-    /// Count one parsed packet. Returns whether it was the last required one.
     fn record_parsed(relevance: Option<&mut Self>, packet: &Packet) -> bool {
         relevance.is_some_and(|relevance| {
             if relevance.selection.packet_use(packet) == Some(PrecinctUse::Required) {
@@ -548,9 +537,8 @@ fn parse_inner<'a>(
     walk: &mut PacketWalk<'_>,
     strict: bool,
 ) -> PacketResult<bool> {
-    // The last precinct's place among its sub-bands' records, by (component,
-    // resolution, precinct): position-major progressions read all of a
-    // precinct's layers in a row, so it is looked up once for them.
+    // Position-major progressions read all of a precinct's layers in a row, so
+    // its offset is looked up once for them.
     let mut last_record: Option<((u16, u8, u64), usize)> = None;
     while !tile_part.header().all_read() {
         // The outer parser restores the typed cancellation error before any
@@ -655,10 +643,9 @@ fn parse_inner<'a>(
             continue;
         }
 
-        // Where the packet's precinct lies among each of its sub-bands'
-        // precinct records. A region decode keeps none for unused
-        // precincts. A packet for a precinct without a record gets an offset
-        // past them all, so it fails below as one for a missing precinct.
+        // A region decode keeps no record for unused precincts. The
+        // out-of-range offset makes such a packet fail below like one for a
+        // missing precinct.
         let key = (packet.component, packet.resolution, packet.precinct);
         let precinct_offset = match last_record {
             Some((last, offset)) if last == key => offset,
@@ -727,11 +714,9 @@ fn parse_inner<'a>(
             return Err("EPH marker is missing");
         }
 
-        // Now read the packet body.
         let body_reader = tile_part.body();
 
         if !zero_length && in_scratch {
-            // Every contribution was skipped: the body is just their bytes.
             body_reader
                 .pass_over(skips.bytes)
                 .ok_or("skipped packet body is shorter than its segment lengths")?;
@@ -742,8 +727,6 @@ fn parse_inner<'a>(
                 let precinct = &records.precincts[sub_band.precincts.clone()][precinct_offset];
 
                 for code_block_idx in precinct.code_blocks.clone() {
-                    // A code-block the decode doesn't read has no layers; its
-                    // contribution, if any, is skipped as one run.
                     if let Some(&(_, bytes)) =
                         skipped.next_if(|&&(block, _)| block == code_block_idx)
                     {
@@ -1008,12 +991,9 @@ fn resolve_segments(
     }
 }
 
-/// What a packet header says about a code-block's place in the packet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Inclusion {
-    /// The packet has nothing for the code-block.
     No,
-    /// The packet is the first with something for it.
     First,
     Again,
 }
@@ -1049,7 +1029,6 @@ fn read_inclusion(
     Ok(Inclusion::First)
 }
 
-/// A tag tree with the node list that its nodes lie in.
 struct PlacedTree<'a>(&'a mut TagTree, &'a mut [TagTreeNode]);
 
 impl header::TagTree for PlacedTree<'_> {
@@ -1173,7 +1152,6 @@ mod tests {
         }
     }
 
-    /// The segments a non-strict walk records for `codestream`'s tile.
     fn non_strict_segments(codestream: &[u8]) -> Vec<(u8, u8, u32)> {
         use crate::j2c::{build, tile};
 

@@ -55,15 +55,10 @@ thread_local! {
         RefCell::new(j2k_profile::ProfileSummary::default().emit_on_drop());
 }
 
-/// Run `work` on a worker of the current Rayon pool when the pool has more
-/// than one thread and no other call is in flight. Called from outside the
-/// pool, every parallel section of the work would wake the workers and put
-/// the calling thread to sleep until they finish; on a worker, the sections
-/// that follow find the workers awake. Beside other callers, the moved work's
-/// waiting worker would take their jobs and hold the moved work until they
-/// end, so concurrent callers keep their own threads as before. The calling
-/// thread's stage summary moves to the worker for the duration, so the rows
-/// the work records aggregate exactly as before.
+/// A pool worker keeps the other workers awake between parallel sections. With
+/// concurrent calls it could pick up unrelated jobs while waiting and stall its
+/// caller. Keep those calls on their own threads and carry the caller's stage
+/// summary across any handoff.
 #[cfg(feature = "parallel")]
 pub(crate) fn on_pool_worker<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     use core::sync::atomic::{AtomicUsize, Ordering};
@@ -132,8 +127,6 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn pooled_work_returns_its_value_and_its_summary_rows_to_the_caller() {
-        // Moved to a worker, or run in place on a pool thread or beside other
-        // tests' calls, the work's value and rows come back to its caller.
         let run = || {
             let value = on_pool_worker(|| {
                 PROFILE_SUMMARY

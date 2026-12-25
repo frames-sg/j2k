@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible typed high-bit plan construction helpers.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{

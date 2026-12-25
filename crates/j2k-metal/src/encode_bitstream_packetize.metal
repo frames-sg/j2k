@@ -836,12 +836,9 @@ inline bool j2k_packet_encode_classic_segment_lengths_resident(
     return writer.failed == 0u;
 }
 
-// Lays out a tag tree (T.800 B.10.2) over width x height leaves, at least 1 x 1, with the
-// levels one behind the other from the leaves up to the root. Sets the size and the number of
-// the first node of each level and how many levels there are. Returns the number of nodes.
-//
-// The arrays need one entry more than the longer side has to be halved, rounding up, to get
-// to 1.
+// Tag tree (T.800 B.10.2), at least 1 x 1, with the levels from the leaves up
+// to the root. The arrays need one entry more than the longer side has to be
+// halved, rounding up, to get to 1.
 inline uint j2k_tag_tree_layout(
     uint width,
     uint height,

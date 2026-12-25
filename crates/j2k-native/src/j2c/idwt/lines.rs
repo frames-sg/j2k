@@ -1,27 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-streamed region IDWT.
+//! Each level pulls LL rows from the level below into a ring. When parity
+//! matches, arrival `n` runs lifting step `k` on row `n - k` (steps start at
+//! one). This preserves whole-window neighbor state.
 //!
-//! [`super::roi`] reconstructs each level's window as a whole buffer. This
-//! computes the same windows with the same kernels, so the output is
-//! identical, but holds each level as a ring of rows. A level produces its
-//! window's rows top to bottom, pulling the LL rows it needs from the level
-//! below, and the caller receives the last level's rows one at a time.
-//!
-//! Vertical lifting is streamed with the schedule of the banded IDWT (see
-//! `banded::lift_arrivals`): when a level's row `n` arrives, step `k`
-//! (1-based) runs on row `n - k` if that row has the step's parity. Each
-//! step then reads its row's neighbours exactly as the previous step left
-//! them, so every read sees the value the whole-window filter would see, and
-//! a row is final as soon as the inputs its last step needs have arrived.
-//!
-//! A reversible component whose header bounds its transform within `i32`
-//! lifts every level in `i32` lanes (see [`super::integer`]), its rings
-//! holding `i32` bits, and hands its last level's rows over as `f32`
-//! values. Another reversible component whose header bounds don't show its
-//! `f32` transforms exact streams through the data check of
-//! [`super::lines_exact`], which bounds each level from the rows it reads
-//! and switches it to integers before it would pass the `f32` range.
+//! Header-bounded integer lanes reuse the ring's `f32` storage as `i32` bits.
+//! When headers cannot prove exact floating-point reconstruction,
+//! [`super::lines_exact`] checks the data before each row.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -45,15 +30,13 @@ use crate::error::{DecodingError, ValidationError};
 use crate::tiles::Rect;
 use crate::Result;
 
-/// Rows each level keeps: the rows an arrival's steps read, one per lifting
-/// step above the arrival, its own row and the row above the deepest step's
-/// (see `banded::lift_arrivals`).
+/// Keep the arriving row, one row per lifting step and the neighbor above the
+/// deepest step.
 pub(crate) const fn ring_rows(transform: Transformation) -> usize {
     vertical_step_count(transform) + 2
 }
 
-/// Samples the rings of one component's levels hold together, with the
-/// scratch their rows' horizontal synthesis shares.
+/// All levels' rings coexist, but share horizontal scratch.
 pub(crate) fn ring_samples(
     windows: impl IntoIterator<Item = Rect>,
     transform: Transformation,
@@ -72,33 +55,28 @@ pub(crate) fn ring_samples(
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Samples the ring of a level with this window holds.
 pub(crate) fn level_ring_samples(window: Rect, transform: Transformation) -> Result<usize> {
     (window.width() as usize)
         .checked_mul(ring_rows(transform))
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Scratch for the horizontal synthesis of a row of the widest level.
 pub(crate) fn synthesis_scratch_samples(widest: usize) -> Result<usize> {
     horizontal_scratch_elements(widest)
 }
 
-/// Samples a checked reconstruction of `windows` holds beside
-/// [`ring_samples`]: a row of the last level, which receives its integer
-/// rows rounded to `f32`.
+/// Checked reconstruction needs one extra row for the final integer-to-`f32`
+/// conversion.
 pub(crate) fn checked_row_samples(windows: &[Rect]) -> usize {
     windows.last().map_or(0, |window| window.width() as usize)
 }
 
-/// Requested bytes for the per-level descriptors one reconstruction owns.
 pub(crate) fn reconstruction_metadata_bytes(levels: usize) -> Result<usize> {
     levels
         .checked_mul(size_of::<LevelRows<'static>>())
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Where the streamed IDWT reads the rows of a component's stored sub-bands.
 pub(crate) trait SubBandRows {
     /// Make row `y` of `sub_band`, in absolute sub-band coordinates,
     /// readable through [`Self::samples`]. Each sub-band's rows are prepared
@@ -150,7 +128,6 @@ fn source(rows: &dyn SubBandRows, sub_band: usize) -> CoefficientSource<'_> {
     CoefficientSource::new(coefficients, rect, stride)
 }
 
-/// One level of the streamed reconstruction.
 struct LevelRows<'r> {
     window: Rect,
     /// The level's sub-bands, in the order of [`super::super::build::DecompositionLevelRecord`].
@@ -167,11 +144,10 @@ struct LevelRows<'r> {
     /// Whether the level lifts in `i32` lanes that the header proves exact
     /// (see [`super::integer`]); its ring holds `i32` samples too.
     lanes: bool,
-    /// The largest magnitudes a checked level's rows have read: the LL and
-    /// HL samples of its even rows, the LH and HH samples of its odd ones.
+    /// Largest LL, HL, LH and HH magnitudes a checked level has read.
     read: [u64; 4],
-    /// The bound `read` gives the samples of a checked level running in
-    /// `f32`.
+    /// Magnitude bound on a checked level's samples while it runs in `f32`,
+    /// from `read` or the header.
     bound: Option<u64>,
     /// The header bounds a checked level takes for its HL, LH and HH
     /// samples instead of reading them (see `HeaderLevels::bands`).
@@ -245,8 +221,7 @@ impl LevelRows<'_> {
         }
     }
 
-    /// The vertical steps of this level's next arrival, which must not have
-    /// to wait for a row: every row is fed, or the arrival's row is.
+    /// The arrival's row must be fed unless every row already is.
     fn lift_next_arrival(&mut self, transform: Transformation) -> Result<()> {
         let (width, arrival) = (self.width(), self.arrived);
         if self.integer && !self.lanes {
@@ -277,13 +252,9 @@ impl LevelRows<'_> {
     }
 }
 
-/// The data check of a reversible component's streamed reconstruction (see
-/// [`super::lines_exact`]).
 struct Exactness {
-    /// Whether the levels bound what they read and switch to integers.
     checked: bool,
-    /// The first level that does: the levels before it are proven by the
-    /// header.
+    /// The header proves the levels before this one.
     scan_from: usize,
     /// The coarsest level that runs in integers, with every finer one; the
     /// level count while none does.
@@ -294,8 +265,6 @@ struct Exactness {
     switches: (usize, usize),
 }
 
-/// What every level reads besides its own LL input, the scratch its rows'
-/// horizontal synthesis shares, and the data check they share.
 struct Inputs<'r> {
     rows: &'r mut dyn SubBandRows,
     ll_sub_band: usize,
@@ -340,20 +309,18 @@ pub(super) fn reconstruct_rows(
     result
 }
 
-/// A row of the last level that a reconstruction hands over.
 pub(crate) struct StreamedRow<'a> {
     /// Its absolute row.
     pub(crate) y: u32,
-    /// Its samples inside the copy rectangle, which the caller may
-    /// transform in place: rounded once to `f32` where they come from
-    /// integers past 2^24. A row handed over final from a level that lifts
-    /// in `i32` lanes holds their bits instead (see [`Self::bits`]).
+    /// Samples inside the copy rectangle. Integers beyond 2^24 round once to
+    /// `f32`. A final row lifted in `i32` lanes holds raw bits instead (see
+    /// [`Self::bits`]).
     pub(crate) samples: &'a mut [f32],
     /// The same samples as integers, once the last level of a checked
     /// reconstruction runs in integers.
     pub(crate) integers: Option<&'a [i32]>,
-    /// Whether `samples` holds `i32` bits, which a later step still reads:
-    /// [`Self::copy_values_into`] writes them out as values.
+    /// `samples` holds `i32` bits without the level shift.
+    /// [`Self::copy_values_into`] converts them.
     pub(crate) bits: bool,
     /// Whether `samples` already holds the level shift of
     /// [`LineReconstruction::set_level_shift`].
@@ -361,8 +328,6 @@ pub(crate) struct StreamedRow<'a> {
 }
 
 impl StreamedRow<'_> {
-    /// Write the row's samples to `out`, of the same length, as `f32`
-    /// values plus `addend`.
     pub(crate) fn copy_values_into(&self, out: &mut [f32], addend: f32) {
         if self.bits {
             integer::copy_values_from_bits(self.samples, out, addend);
@@ -383,19 +348,15 @@ impl StreamedRow<'_> {
 /// are never computed.
 pub(crate) struct LineReconstruction<'r> {
     levels: Vec<LevelRows<'r>>,
-    /// Scratch for the horizontal synthesis of one row at a time.
     scratch: &'r mut [f32],
     /// A checked reconstruction's row for the last level's integer rows,
     /// rounded to `f32`; empty otherwise.
     out_row: &'r mut [f32],
     ll_sub_band: usize,
     transform: Transformation,
-    /// The rows of the last level still to return.
     rows: core::ops::Range<u32>,
     columns: core::ops::Range<usize>,
     exact: Exactness,
-    /// How a last level that lifts in `i32` lanes hands over the rows
-    /// [`Self::next_row_unread`] takes.
     lane_rows: LaneRows,
 }
 
@@ -405,13 +366,10 @@ pub(crate) struct LineReconstruction<'r> {
 enum LaneRows {
     /// As `f32` values in place, with this level shift.
     Values(Option<f32>),
-    /// As their `i32` bits.
     Bits,
 }
 
 impl<'r> LineReconstruction<'r> {
-    /// Actual allocator-reported bytes retained by this reconstruction's
-    /// per-level descriptors.
     pub(crate) fn metadata_bytes(&self) -> Result<usize> {
         self.levels
             .capacity()
@@ -570,7 +528,6 @@ impl<'r> LineReconstruction<'r> {
         }
     }
 
-    /// Whether the last level lifts in `i32` lanes.
     pub(crate) fn last_level_lanes(&self) -> bool {
         self.levels.last().is_some_and(|last| last.lanes)
     }
@@ -597,7 +554,6 @@ impl<'r> LineReconstruction<'r> {
             .map(|row| (row.y, &*row.samples)))
     }
 
-    /// [`Self::next_row_unread`] without the row's integers.
     #[cfg(test)]
     pub(crate) fn next_row_mut(
         &mut self,
@@ -606,8 +562,6 @@ impl<'r> LineReconstruction<'r> {
         Ok(self.next_row_unread(rows)?.map(|row| (row.y, row.samples)))
     }
 
-    /// [`Self::next_row`], with the row's integers when the last level runs
-    /// in integers.
     pub(crate) fn next_row_final(
         &mut self,
         rows: &mut dyn SubBandRows,
@@ -632,10 +586,8 @@ impl<'r> LineReconstruction<'r> {
         self.next_row_in_place(rows, ready, true)
     }
 
-    /// The next row of the last level, handed over once it is `ready`.
-    /// Only a row `unread` says no step reads again takes its values in
-    /// place where its level lifts in `i32` lanes; another is handed over
-    /// as bits.
+    /// Rows from `i32` lanes become values in place only when `unread` says no
+    /// step reads them again. Others are handed over as bits.
     fn next_row_in_place(
         &mut self,
         rows: &mut dyn SubBandRows,
@@ -706,8 +658,8 @@ impl<'r> LineReconstruction<'r> {
             .map_or(Ok(()), |y| self.advance(rows, y, Ready::Final).map(drop))
     }
 
-    /// A bound on the magnitude of every row the last level of a checked
-    /// reconstruction has handed over, while it runs in `f32`, or `None`.
+    /// Magnitude bound on every row a checked last level has handed over while
+    /// it runs in `f32`.
     pub(crate) fn output_bound(&self) -> Option<u64> {
         self.levels
             .last()
@@ -740,7 +692,6 @@ impl<'r> LineReconstruction<'r> {
         Ok(row)
     }
 
-    /// The samples reconstructed so far, over every level.
     pub(crate) fn output_samples(&self) -> usize {
         self.levels.iter().fold(0usize, |total, level| {
             total.saturating_add(level.fed.saturating_mul(level.width()))
@@ -751,7 +702,6 @@ impl<'r> LineReconstruction<'r> {
 /// How far a level's row must be along before it is handed over.
 #[derive(Clone, Copy)]
 enum Ready {
-    /// Its last vertical step has run (see [`LevelRows::done`]).
     Final,
     /// No vertical step reads it any more (see [`LevelRows::unread`]).
     Unread,
@@ -768,8 +718,7 @@ fn finish_row(
     advance_until(levels, level, row, inputs, Ready::Final)
 }
 
-/// Advance `levels[level]` until `row` of its window is `ready`. Rows must
-/// be requested in increasing order.
+/// Rows must be requested in increasing order.
 fn advance_until(
     levels: &mut [LevelRows<'_>],
     level: usize,
@@ -789,8 +738,7 @@ fn advance_until(
         let height = current.height();
         if current.fed < height {
             // Refilling a slot drops the row `ring_rows` above the new one,
-            // which the previous arrival's deepest step read last: the ring
-            // holds a row per step and two more.
+            // which the previous arrival's deepest step read last.
             if current.arrived != current.fed {
                 return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
@@ -804,13 +752,11 @@ fn advance_until(
         levels[level].lift_next_arrival(inputs.transform)?;
     }
     if levels[level].fed > row + ring_rows {
-        // The requested row has already left the ring.
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
 
-/// Interleave, filter horizontally and scale the next row of `levels[level]`.
 #[expect(
     clippy::too_many_lines,
     reason = "one row's band reads, interleave, horizontal filter and scaling stay together for its whole-row and windowed paths"
@@ -824,8 +770,6 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
     let band_y = y / 2;
     let sub_bands = current.sub_bands;
 
-    // Even rows read the LL band and the first high band, odd rows the other
-    // two, each at row `band_y`.
     if y.is_multiple_of(2) {
         if lower.is_empty() {
             inputs.rows.prepare_row(inputs.ll_sub_band, band_y)?;
@@ -836,8 +780,7 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
         inputs.rows.prepare_row(sub_bands[2], band_y)?;
     }
 
-    // The LL band is the stored sub-band for the first level, otherwise the
-    // level below, whose window may not reach this row.
+    // The window of the level below may not reach this row.
     let ll = match lower.len().checked_sub(1) {
         None => LowSource::Float(source(inputs.rows, inputs.ll_sub_band)),
         Some(below) => {
@@ -868,7 +811,6 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
         }
     };
     let band = |index: usize| source(inputs.rows, index);
-    // The low band holds the even columns, the high band the odd ones.
     let (low, high) = if y.is_multiple_of(2) {
         (ll, band(sub_bands[0]))
     } else {
@@ -895,8 +837,8 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let low_len = (window.x.end().div_ceil(2) - window.x.start().div_ceil(2)) as usize;
-    // Rows of one sample keep their own scaling, and narrow rows and band
-    // rows their rectangles don't hold whole take the windowed path below.
+    // One-row levels have their own scaling. Narrow rows and band rows their
+    // rectangles don't hold whole also take the windowed path below.
     let band_rows = (height > 1 && width >= MIN_SIMD_ROW_WIDTH)
         .then(|| {
             Some((
@@ -1090,7 +1032,6 @@ fn check_row(
                     grew |= largest > *read;
                     *read = (*read).max(largest);
                 }
-                // The bound changes only with what the level has read.
                 if grew {
                     current.bound = lines_exact::level_bound(current.read);
                 }
@@ -1113,9 +1054,7 @@ fn check_row(
 
 /// Zero samples for band rows that lie wholly outside their stored
 /// rectangles, as sub-bands without code-blocks in a row do: as wide as the
-/// band rows of a 32768-wide level. A wider zero row takes the scalar path,
-/// which made the empty 9000-wide band rows of an 18000-wide image's chroma
-/// 1.6 times slower to reconstruct than its luma.
+/// band rows of a 32768-wide level. Wider zero rows take the scalar path.
 static ZERO_ROW: [f32; 16384] = [0.0; 16384];
 
 /// The `len` samples of row `band_y` of `source` from band column `band_x0`,
@@ -1211,9 +1150,8 @@ mod tests {
         (update, read.max(update))
     }
 
-    /// After every arrival, a level's final rows are the rows whose last
-    /// update has run, and its unread rows those no step will read again,
-    /// each counted from the first row while every row so far qualifies.
+    /// Final rows need no more updates. Unread rows will never be read again.
+    /// Count only the contiguous prefix of each.
     #[test]
     fn final_and_unread_rows_follow_the_arrivals() {
         for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
@@ -1251,8 +1189,6 @@ mod tests {
                             prefix(|row| row.1),
                             "unread {label}"
                         );
-                        // Every row this arrival makes unread is still in
-                        // the ring, which holds the last `ring_rows` fed.
                         assert!(
                             handed_over + ring_rows(transform) >= level.fed,
                             "ring {label}"
@@ -1264,9 +1200,6 @@ mod tests {
         }
     }
 
-    /// A level hands each row over after exactly the rows the earliest
-    /// schedule needs: after `fed` rows, or once every row has arrived and
-    /// the arrivals past the last one ran, its final rows are those.
     #[test]
     fn rows_are_final_after_the_rows_their_steps_need() {
         for transform in [Transformation::Reversible53, Transformation::Irreversible97] {

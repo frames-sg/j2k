@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA encodes of high-precision unsigned samples whose container padding
-//! bits are set must produce the CPU encoder's bytes: both ignore the bits
-//! above the declared precision.
-
 #[cfg(feature = "cuda-runtime")]
 use super::{
     encode_j2k_lossy_with_accelerator, BackendKind, CudaEncodeStageAccelerator,

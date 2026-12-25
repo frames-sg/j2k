@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Runs [`crate::headers::boxes`] on a [`BitCursor`], which knows where in the
-//! file it is and whether the operation was cancelled.
-
 use crate::error::{DecodeError, FormatError, Result};
 use crate::headers::boxes::{BoxError, BoxPart, BoxReader};
 use crate::reader::BitCursor;
 
 pub(crate) use crate::headers::boxes::{BoxType, Jp2Box};
 
-/// Read the box at `reader`. Its offsets count from the start of the data of
-/// `reader`. On an error `reader` stays at the start of the box.
+/// Offsets in the result are relative to the data of `reader`. On an error
+/// `reader` does not move.
 pub(crate) fn read_checked<'a>(reader: &mut BitCursor<'a>) -> Result<Jp2Box<'a>> {
     let start = reader.byte_position();
     let read = BoxReader::new(reader.remaining_bytes().unwrap_or_default())
@@ -35,7 +32,6 @@ pub(crate) fn read_partial_codestream<'a>(
         .transpose()
 }
 
-/// Move `reader` behind `read`, which was found at `start`.
 fn pass<'a>(reader: &mut BitCursor<'a>, start: usize, read: Jp2Box<'a>) -> Result<Jp2Box<'a>> {
     reader.pass_over(read.end).ok_or(FormatError::InvalidBox)?;
     Ok(Jp2Box {

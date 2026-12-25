@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A streamed decode hands its rows to the sink as it finishes them, so a
-//! decode that fails partway leaves some rows written. Which rows that is
-//! depends on the route: rows one at a time on serial bands and with one
-//! pool reader, whole batches with a reader per component. Whatever the
-//! route, every row the sink receives must be the row a clean decode
-//! produces, received once and in order from the top, with nothing after a
-//! row that is missing; the error must be the one the failure raises; and a
-//! decode that runs out of budget must fail before its first row, so that
-//! the retries that rerun it (without the retained scratch, or without the
-//! image's packet directory) still can.
+//! A failed stream can deliver a prefix of the clean rows. The prefix length
+//! depends on batching, but rows must arrive once and in order. Budget failures
+//! must precede the first row so retrying cannot duplicate output.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -21,15 +14,11 @@ use crate::{
     EncodeOptions, Image,
 };
 
-/// What an RGB8 destination holds where nothing was written.
 const UNWRITTEN: u8 = 0xa5;
 
-/// The rows a sink received, as sample bits per component, with the number
-/// of times each pixel arrived; or, with a destination, the RGB8 bytes the
-/// decoder packed into it. Each time the decoder asks for the destination,
-/// the rows written since the last time are counted, moved out and the
-/// destination blanked again, so a row written twice counts twice even with
-/// the same bytes.
+/// Each time the decoder asks for the destination, the rows written since the
+/// last request are counted, moved out and blanked, so a row written twice
+/// counts twice even with the same bytes.
 struct Published {
     width: usize,
     height: usize,
@@ -52,10 +41,8 @@ impl Published {
         }
     }
 
-    /// Count and move out the destination's pixels written since the last
-    /// call: of every row whose first or last pixel was written (the
-    /// decoder writes whole rows of a tile this wide), or with `all`, of
-    /// every row.
+    /// The decoder writes whole rows of a tile this wide, so the first or last
+    /// pixel shows whether a row was written.
     fn collect(&mut self, all: bool) {
         let Some(rgb) = self.rgb.as_mut() else {
             return;
@@ -76,8 +63,6 @@ impl Published {
         }
     }
 
-    /// The rows from the top that hold the clean decode's samples, checking
-    /// that every other row holds nothing and that no pixel arrived twice.
     fn rows(&self, clean: &Self, label: &str) -> usize {
         let mut published = 0;
         for y in 0..self.height {
@@ -90,8 +75,6 @@ impl Published {
         published
     }
 
-    /// Whether row `y` arrived, checking that all of it arrived at most once
-    /// and that, if it arrived, it holds the clean row's samples or bytes.
     fn row_written(&self, clean: &Self, y: usize, label: &str) -> bool {
         let row = y * self.width..(y + 1) * self.width;
         let arrivals = &self.arrivals[row.clone()];
@@ -142,8 +125,6 @@ impl ComponentRowSink for Published {
     }
 }
 
-/// A fixture with many bands per component: 8-row code-blocks over three
-/// levels of three noisy components.
 fn fixture(reversible: bool, use_ht_block_coding: bool, rpcl: bool) -> Vec<u8> {
     encode(
         &noisy_pixels(3),
@@ -195,8 +176,6 @@ struct Outcome {
     fallbacks: usize,
 }
 
-/// Stream the whole image along `route`, into a destination or as rows, on
-/// a context `configure` sets up, from `baseline` bytes.
 fn stream<'a>(
     image: &Image<'a>,
     route: Route,
@@ -207,10 +186,8 @@ fn stream<'a>(
     stream_region(image, route, FULL, destination, baseline, configure)
 }
 
-/// The whole image, as a region.
 const FULL: (u32, u32, u32, u32) = (0, 0, WIDTH, HEIGHT);
 
-/// Stream `region` of the image along `route`, as [`stream`] does.
 fn stream_region<'a>(
     image: &Image<'a>,
     route: Route,
@@ -278,12 +255,10 @@ fn is_band_failure(result: &crate::Result<()>) -> bool {
     )
 }
 
-/// A band decode that fails partway through a streamed decode leaves only
-/// clean rows, once and from the top, and the failure's error: none before
-/// the first band, rows one at a time on serial bands and with one pool
-/// reader, whole batches with a reader per component. On serial bands a
-/// later failure leaves no fewer rows; on the pool, which band fails is the
-/// one a worker happens to take at that count.
+/// Serial bands and a single pool reader hand over rows one at a time, a
+/// reader per component whole batches. On the pool, worker timing decides
+/// which band fails, so only serial bands guarantee that a later failure
+/// leaves no fewer rows.
 #[test]
 fn a_failing_band_leaves_only_clean_rows_from_the_top() {
     for (reversible, ht) in [(false, false), (true, false), (false, true)] {
@@ -441,14 +416,9 @@ fn fitting_baseline(
     fits
 }
 
-/// A streamed decode charges everything it holds before its first row, so
-/// whatever budget it starts from, a capacity failure comes before any row
-/// reaches the sink: the retained-scratch and packet-directory retries,
-/// which rerun only a decode that has handed nothing over, stay open on
-/// every route. A decode that succeeds through either retry still does,
-/// with every row once. Besides the whole image, a region that clips the
-/// code-blocks of its last rows, which decode only after its first rows
-/// went out.
+/// Retained-scratch and packet-directory retries are safe only before the
+/// first row reaches the sink. A clipped region delays decoding its last
+/// blocks until after publication, so the initial budget must cover them too.
 #[test]
 fn capacity_failures_come_before_the_first_row() {
     for ht in [false, true] {
@@ -482,8 +452,7 @@ fn capacity_failures_leave_the_sink_untouched(
     let clean = stream_region(&fresh, route, region, destination, 0, |_| {});
     clean.result.expect("clean decode");
     let fits = fitting_baseline(&fresh, route, region, destination);
-    // Past the largest budget that fits, one that leaves out the optional
-    // row index can fit again: each decodes every row once or fails first.
+    // A larger baseline can fit again by leaving out the optional row index.
     let mut failures = 0;
     for over in [
         1,

@@ -350,10 +350,6 @@ mod tests {
         assert!(!error.is_not_implemented());
     }
 
-    /// A native plan builder refuses a stream whose header doesn't prove the
-    /// `f32` reversible transforms exact; every Metal route maps that refusal
-    /// to the capability rejection, which no route takes as a reason to try
-    /// another. Runs without a device.
     #[test]
     fn native_plan_refusal_of_inexact_transforms_is_a_capability_rejection() {
         let bytes = j2k_test_support::lifting_mismatch_codestream(true, 32, 1);

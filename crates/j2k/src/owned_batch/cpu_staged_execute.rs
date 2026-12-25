@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cross-image staged CPU entropy and tile execution.
-
 use super::cpu_execute::CpuTypedDecodeJob;
 use super::cpu_fast::CpuGroupFastWorkspace;
 use super::cpu_prepared::{
@@ -115,9 +113,8 @@ pub(super) fn run_staged_typed_group<T: Copy + Send>(
     let route = flattened
         .route()
         .ok_or(BatchInfrastructureError::MissingResult { index: 0 })?;
-    // Every image of a window keeps its own whole-image scratch until the
-    // window is materialized. Keep the summed planned executions within the
-    // same cap the generic scheduler uses; windows run one after another.
+    // Every image keeps its whole-image scratch until its window is
+    // materialized, so the window's summed plans must fit the scheduler's cap.
     let window_budget = group
         .working_memory_limit
         .map_or(batch_execution_cap_bytes(), |limit| {
@@ -494,13 +491,10 @@ mod tests {
     #[test]
     fn staged_windows_fit_their_summed_plans_in_the_cap() {
         const MIB: usize = 1024 * 1024;
-        // The smallest cap (four worst-case decodes) holds six images
-        // planned at 330 MiB.
         assert_eq!(
             staged_window_len([330 * MIB; 8], 4 * 512 * MIB),
             (6, 6 * 330 * MIB)
         );
-        // A larger cap keeps full windows.
         assert_eq!(
             staged_window_len([330 * MIB; 8], 32 * 512 * MIB),
             (CPU_ENTROPY_IMAGES_PER_WINDOW, 8 * 330 * MIB)
@@ -509,7 +503,6 @@ mod tests {
             staged_window_len([3 * MIB; 64], 4 * 512 * MIB),
             (CPU_ENTROPY_IMAGES_PER_WINDOW, 8 * 3 * MIB)
         );
-        // A window always makes progress, and its claim stays in budget.
         assert_eq!(staged_window_len([600 * MIB], 512 * MIB), (1, 512 * MIB));
         assert_eq!(staged_window_len([], 512 * MIB), (0, 0));
     }

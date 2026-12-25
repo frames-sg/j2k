@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Building one prepared plan of a rectangle of whole tiles.
-
 use std::sync::Arc;
 
 use j2k_native::{
@@ -18,23 +16,20 @@ use crate::engine::{PreparedDirectColorPlan, PreparedDirectGrayscalePlan};
 use crate::error::native_decode_error;
 use crate::Error;
 
-/// What a plan covers, and where its HTJ2K payload ranges point.
 #[derive(Clone, Copy)]
 pub(super) enum TiledPlanScope<'s> {
     /// The whole image, planned while a pool worker copies the codestream.
     Image,
-    /// A rectangle of whole tiles, whose payloads point into `input`, a
-    /// copy of the codestream shared by every rectangle's plan.
+    /// `input` is a codestream copy shared by every rectangle's plan.
     Tiles {
         rect: TileRect,
         input: Option<&'s Arc<[u8]>>,
     },
 }
 
-/// The planner's result, or `None` for an error that means the image can't
-/// take the multi-tile route rather than that the codestream is invalid. A
-/// stream whose `f32` reversible transforms its header doesn't prove exact
-/// takes no Metal route, so its refusal is returned.
+/// `None` means the image cannot take the multi-tile route. A stream whose
+/// header does not prove its `f32` reversible transforms exact takes no Metal
+/// route, so that refusal is returned as an error.
 fn planned<T>(plan: j2k_native::Result<T>) -> Result<Option<T>, Error> {
     match plan {
         Ok(plan) => Ok(Some(plan)),
@@ -49,8 +44,7 @@ fn planned<T>(plan: j2k_native::Result<T>) -> Result<Option<T>, Error> {
     }
 }
 
-/// The referenced plan of the scope's tiles, with the codestream copy its
-/// HTJ2K payload ranges point into.
+/// HTJ2K payload ranges point into the accompanying codestream copy.
 enum TiledReferencedPlan {
     Classic(J2kReferencedClassicPlan),
     Htj2k(J2kReferencedHtj2kPlan, Arc<[u8]>),
@@ -105,8 +99,6 @@ fn same_component(first: &NativeGrayscalePlan, tile: &NativeGrayscalePlan) -> bo
         && tile.signed == first.signed
 }
 
-/// Whether every tile is grayscale with the first tile's output geometry and
-/// precision, as one plan of all tiles needs.
 fn tiles_share_gray_geometry(tiles: &[J2kReferencedTilePlan]) -> bool {
     let mut geometries = tiles.iter().map(J2kReferencedTilePlan::grayscale_geometry);
     let Some(Some(first)) = geometries.next() else {
@@ -115,9 +107,7 @@ fn tiles_share_gray_geometry(tiles: &[J2kReferencedTilePlan]) -> bool {
     geometries.all(|tile| tile.is_some_and(|tile| same_component(first, tile)))
 }
 
-/// Whether every tile is RGB with the first tile's output geometry,
-/// precisions and colour transform, as one plan of all tiles needs. A
-/// codestream may change its coding style from tile to tile.
+/// A codestream may change its coding style from tile to tile.
 fn tiles_share_color_geometry(tiles: &[J2kReferencedTilePlan]) -> bool {
     let mut geometries = tiles.iter().map(J2kReferencedTilePlan::color_geometry);
     let Some(Some(first)) = geometries.next() else {
@@ -139,12 +129,8 @@ fn tiles_share_color_geometry(tiles: &[J2kReferencedTilePlan]) -> bool {
     })
 }
 
-/// A pass over a prepared plan.
 type PlanPass<P> = fn(&mut P) -> Result<(), Error>;
 
-/// The prepared plan, pruned to its stores when `prune` is set, with its
-/// tiles' Tier-1 steps merged, or `None` when its preparation rejected the
-/// image before any GPU work.
 fn merged<P>(
     prepared: Result<P, Error>,
     prune: Option<PlanPass<P>>,
@@ -163,9 +149,6 @@ fn merged<P>(
     }
 }
 
-/// Builds and prepares one grayscale plan of the scope's tiles, or `None`
-/// when the image can't take this route. A plan whose rectangle doesn't
-/// cover whole tiles is pruned to what its stores read when `prune` is set.
 pub(super) fn build_prepared_tiled_gray_plan<'a>(
     image: &mut PlanSource<'_, 'a>,
     bytes: &'a [u8],
@@ -196,9 +179,6 @@ pub(super) fn build_prepared_tiled_gray_plan<'a>(
     merged(prepared, prune, crate::engine::merge_tile_tier1_steps)
 }
 
-/// Builds and prepares one RGB plan of the scope's tiles, or `None` when the
-/// image can't take this route. Pruned as
-/// [`build_prepared_tiled_gray_plan`] is.
 pub(super) fn build_prepared_tiled_color_plan<'a>(
     image: &mut PlanSource<'_, 'a>,
     bytes: &'a [u8],

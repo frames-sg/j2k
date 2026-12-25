@@ -32,9 +32,6 @@ fn contains(outer: J2kRect, inner: J2kRect) -> bool {
     outer.x0 <= inner.x0 && inner.x1 <= outer.x1 && outer.y0 <= inner.y0 && inner.y1 <= outer.y1
 }
 
-/// Every windowed band lies inside its whole-level band, every job inside
-/// its windowed band, and every store copies the same samples from inside
-/// its windowed input.
 fn assert_windows_nest(whole: &J2kDirectGrayscalePlan, windowed: &J2kDirectGrayscalePlan) {
     assert_eq!(whole.steps.len(), windowed.steps.len());
     for (whole, windowed) in whole.steps.iter().zip(&windowed.steps) {
@@ -99,7 +96,6 @@ fn assert_windows_nest(whole: &J2kDirectGrayscalePlan, windowed: &J2kDirectGrays
     }
 }
 
-/// Check nesting and return the whole-level and windowed coefficient areas.
 fn checked_areas(
     whole: &[J2kReferencedTilePlan],
     windowed: &[J2kReferencedTilePlan],

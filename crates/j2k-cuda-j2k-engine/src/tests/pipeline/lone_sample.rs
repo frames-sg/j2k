@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible 5/3 inverse DWT on windows one sample wide or tall
-//! (frames-sg/j2k#333). A lone sample at an odd coordinate is high-pass, and
-//! the inverse transform divides it by two with floor division, as the CPU
-//! does. Each kernel route is compared with the integer reference in
-//! `j2k-test-support`.
+//! The only sample at an odd origin is high-pass. Reversible 5/3 synthesis must
+//! halve it with floor division.
 
 use super::super::cuda_runtime_gate;
 use crate::j2k_decode::{

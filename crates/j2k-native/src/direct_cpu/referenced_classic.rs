@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parse-free CPU execution for referenced classic JPEG 2000 plans.
-
 use crate::error::{DecodingError, Result};
 use crate::{
     try_reserve_decode_elements, J2kCodeBlockDecodeWorkspace, J2kOwnedSubBandPlan,
@@ -17,12 +15,11 @@ use super::{
     SubBandJobOutputRange,
 };
 
-/// Execute retained per-tile Gray/RGB/RGBA classic JPEG 2000 geometry
-/// without reparsing packet headers.
-///
-/// Ordered compressed fragments are validated against `encoded_input` and
-/// concatenated per code block in one retained scratch buffer. Reconstructed
-/// component owners remain in `scratch` and are borrowed by the returned view.
+/// Execute retained per-tile Gray/RGB/RGBA classic JPEG 2000 geometry without
+/// reparsing packet headers. Validate compressed ranges against
+/// `encoded_input`. Contiguous payloads can be borrowed directly. Each worker
+/// joins fragmented payloads in its own scratch buffer. The returned view
+/// borrows reconstructed components from `scratch`.
 #[doc(hidden)]
 pub fn execute_referenced_classic_plan<'scratch>(
     plan: &J2kReferencedClassicPlan,
@@ -162,8 +159,6 @@ fn decode_classic_sub_band_jobs(
     Ok(())
 }
 
-/// One row task's classic state: its code-block workspace and the buffer it
-/// joins fragmented payloads into.
 #[cfg(feature = "parallel")]
 struct ClassicRowTask<'a> {
     workspace: &'a mut J2kCodeBlockDecodeWorkspace,
@@ -186,13 +181,9 @@ pub(in crate::direct_cpu) fn parallel_classic_decode_transient_bytes(
     >(entry_capacity, row_capacity, workspace_capacity)
 }
 
-/// Decode a classic sub-band's rows of code blocks in parallel, each writing
-/// its own rows of `output`. Each row task joins fragmented (multi-layer)
-/// payloads in its own buffer: the main task in `compressed_payload`, every
-/// extra one in its task workspace. Returns `false` without consuming
-/// payloads when the blocks do not tile the sub-band in rows; the serial path
-/// then decodes the sub-band. Every block decodes exactly as on the serial
-/// path, so the samples are identical.
+/// Each worker needs separate scratch to join fragmented payloads. If blocks
+/// do not tile the sub-band in rows, leave the payloads untouched for serial
+/// decoding.
 #[cfg(feature = "parallel")]
 fn decode_classic_sub_band_rows_parallel(
     plan: &J2kOwnedSubBandPlan,
@@ -275,8 +266,6 @@ pub(super) struct ClassicFragments<'plan> {
 }
 
 impl<'plan> ClassicFragments<'plan> {
-    /// The payload bytes: the input slice itself for one fragment, else the
-    /// fragments joined in `combined`.
     fn join<'scratch>(
         self,
         encoded_input: &'plan [u8],
@@ -335,7 +324,6 @@ impl<'plan> ClassicPayloadCursor<'plan> {
         self.next_fragments()?.join(self.encoded_input, combined)
     }
 
-    /// The next payload's input fragments.
     fn next_fragments(&mut self) -> Result<ClassicFragments<'plan>> {
         let payload = self
             .payloads

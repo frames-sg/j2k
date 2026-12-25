@@ -19,7 +19,6 @@ use crate::lossless::scan::append_scan_end_warnings;
 #[cfg(test)]
 mod tests;
 
-/// One component plane of a plane-rendered frame, in samples.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct LosslessPlane {
     pub(super) offset: usize,
@@ -38,8 +37,6 @@ pub(super) struct LosslessPlaneLayout {
     pub(super) total_bytes: usize,
 }
 
-/// Plane layout of a three-component frame whose factors divide the maximum
-/// factors, or `None` for any other frame.
 pub(super) fn lossless_plane_layout(
     info: &Info,
     cap: usize,
@@ -87,15 +84,12 @@ pub(super) fn lossless_plane_layout(
     }))
 }
 
-/// Whether lossless color renders through planes instead of streaming one
-/// interleaved 4:4:4 scan row by row.
 pub(super) fn lossless_color_uses_planes(info: &Info, plan: &PreparedLosslessPlan) -> bool {
     !plan.split_scans.is_empty()
         || lossless_color_sampling(info) == Some(LosslessColorSampling::Sampled)
         || (info.color_space == ColorSpace::YCbCr && !matches!(plan.bit_depth, 8 | 16))
 }
 
-/// YCbCr to RGB at `precision`, with the 8- and 16-bit converters there.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "8-bit lossless samples fit u8"
@@ -111,8 +105,6 @@ fn lossless_ycbcr_to_rgb(y: u16, cb: u16, cr: u16, precision: u8) -> (u16, u16, 
     }
 }
 
-/// Fill output row `y` (`width` interleaved RGB pixels of `P`) from the
-/// planes: every component's sample covering each pixel, color converted.
 pub(super) fn fill_lossless_plane_row<P: LosslessSample>(
     row: &mut [u8],
     y: usize,
@@ -142,8 +134,6 @@ pub(super) fn fill_lossless_plane_row<P: LosslessSample>(
 }
 
 impl Decoder<'_> {
-    /// Reconstruct every scan of a color frame into frame-order planes,
-    /// shifted by each scan's point transform.
     fn decode_lossless_planes<P: LosslessSample>(
         &self,
         plan: &PreparedLosslessPlan,
@@ -212,7 +202,6 @@ impl Decoder<'_> {
         Ok((plan, layout))
     }
 
-    /// Plane-rendered color into `out`.
     pub(super) fn decode_lossless_color_planes_into<P: LosslessSample>(
         &self,
         out: &mut [u8],
@@ -238,8 +227,6 @@ impl Decoder<'_> {
         )
     }
 
-    /// Plane-rendered color streamed through `sink`, assembling each row in
-    /// `row`.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "row indices are bounded by validated u32 image dimensions"

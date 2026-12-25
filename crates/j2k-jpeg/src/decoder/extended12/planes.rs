@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Extended-precision sequential decode and progressive plane rendering.
-
 use crate::entropy::sequential::{McuPosition, RestartState};
 use alloc::vec::Vec;
 

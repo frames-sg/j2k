@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible parallel code-block output assembly.
-
 use super::pending::{PendingClassicBlock, PendingHtBlock};
 use super::{
     charge_actual_workspace, BlockPlacement, ClassicJobParameters, DecodeAllocationBudget,
@@ -39,9 +37,7 @@ impl PreparedTaskPlan {
     }
 }
 
-/// A code-block that a thread decoded, not yet copied to its sub-band.
 pub(crate) struct DecodedBlockToPlace<'a> {
-    /// The samples of the block that its sub-band stores.
     pub(crate) destination: BlockPlacement,
     pub(crate) size: Dimensions,
     pub(crate) coefficients: &'a mut [f32],
@@ -734,10 +730,8 @@ fn prepare_coefficient_slab(
         return Ok(());
     }
 
-    // Previous sub-band coefficients have already been scattered, so an
-    // undersized retained owner is optional scratch and can be released
-    // before allocating its replacement. This keeps the live ledger exact
-    // and avoids rejecting a fresh slab that fits without the old capacity.
+    // The old coefficients are already scattered, so release them before
+    // allocating. Holding both could reject a slab that fits alone.
     release_coefficient_slab(
         coefficients,
         structural_workspace_bytes,

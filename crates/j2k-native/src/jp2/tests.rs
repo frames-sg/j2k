@@ -57,9 +57,7 @@ fn no_colr_jph_preserves_application_defined_cdef_component_order() {
     assert_eq!(decoded.planes()[0].data(), &[7]);
 }
 
-/// A codestream whose CAP declares Part 15 is HTJ2K whatever its code-block
-/// styles, so it belongs in a JPH file and not a JP2 file; a Part 1
-/// codestream the other way round.
+/// CAP alone can require JPH even when every code-block uses Part 1 coding.
 #[test]
 fn a_cap_that_declares_part_15_makes_the_codestream_htj2k() {
     const GREY: [u8; 7] = [1, 0, 0, 0, 0, 0, 17];
@@ -182,9 +180,7 @@ fn non_strict_mid_palette_error_keeps_the_previous_complete_owner() {
 
 #[test]
 fn palette_columns_deeper_than_38_bits_are_rejected() {
-    // T.800 I.5.3.4 defines palette column depths of 1 to 38 bits, the same
-    // range as `ihdr` and `bpcc`. Deeper columns used to reach the 8-bit
-    // packer, whose `1 << depth` overflows from 64 bits up.
+    // T.800 I.5.3.4 limits palette columns to 1 to 38 bits.
     for descriptor in [38_u8, 63, 71, 127, 0x80 | 63] {
         let mut main_header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
         push_child(
@@ -315,8 +311,6 @@ fn wrapper_without_colr(brand: [u8; 4], cdef: Option<&[u8]>, codestream: &[u8]) 
     wrapper(brand, None, cdef, codestream)
 }
 
-/// A file of `brand` around a one-pixel, one-component 8-bit `codestream`,
-/// with the given `colr` and `cdef` payloads.
 fn wrapper(brand: [u8; 4], colr: Option<&[u8]>, cdef: Option<&[u8]>, codestream: &[u8]) -> Vec<u8> {
     let mut output = Vec::new();
     push_child(&mut output, *b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]);
@@ -348,7 +342,6 @@ fn palette_payload(value: u8) -> Vec<u8> {
     vec![0, 1, 1, 7, value]
 }
 
-/// One palette row with one column whose depth descriptor is `descriptor`.
 fn palette_payload_with_depth(descriptor: u8) -> Vec<u8> {
     let entry_bytes = (usize::from(descriptor & 0x7F) + 1).div_ceil(8);
     let mut payload = vec![0, 1, 1, descriptor];

@@ -82,7 +82,6 @@ jobs:
         with:
           toolchain: "1.96"
       - run: cargo +1.96 check -p j2k-types -p j2k-codec-math --no-default-features
-      # 1.97 is the workspace's minimum supported Rust.
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
         with:
           toolchain: "1.97"

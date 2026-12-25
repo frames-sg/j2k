@@ -52,8 +52,7 @@ const HT_VLC_THREADS_PER_GROUP: usize = 32;
 /// SIMD groups the VLC kernel aims to keep in flight. Each block's MEL/VLC
 /// walk is one long serial chain: packing many blocks into a SIMD group adds
 /// divergence, while spreading them over many groups makes the walk
-/// issue-bound. On a 16-core M4 Pro, 40-150 groups measured best for 64 to
-/// 3,072 blocks.
+/// issue-bound.
 #[cfg(target_os = "macos")]
 const HT_VLC_TARGET_SIMD_GROUPS: usize = 96;
 

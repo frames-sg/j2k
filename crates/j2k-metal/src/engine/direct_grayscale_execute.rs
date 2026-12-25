@@ -120,7 +120,6 @@ pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1(
     execute_prepared_direct_grayscale_plan_with_tier1_share(plan, fmt, true)
 }
 
-/// [`execute_prepared_direct_grayscale_plan_sharing_tier1`] on `device`.
 #[cfg(target_os = "macos")]
 pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1_with_device(
     plan: &PreparedDirectGrayscalePlan,
@@ -132,9 +131,6 @@ pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1_with_device(
     })
 }
 
-/// The plan's first classic group decoded by the GPU and the CPU pool
-/// together, or `None` when the plan doesn't start with one or the split
-/// doesn't apply.
 #[cfg(target_os = "macos")]
 fn share_first_gray_classic_group(
     runtime: &MetalRuntime,
@@ -220,7 +216,6 @@ fn execute_prepared_direct_grayscale_plan_with_tier1_share(
     })
 }
 
-/// Records the device bytes a direct command buffer holds when committed.
 #[cfg(test)]
 fn record_held_bytes_for_test(
     retained_buffers: &[Buffer],

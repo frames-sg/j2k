@@ -35,7 +35,6 @@ impl PreparedCodecPlan {
         }
     }
 
-    /// Capacity the retained offset plan holds; none without a plan.
     pub(super) fn retained_allocation_bytes(
         &self,
     ) -> Result<usize, j2k_types::DecodePlanAllocationError> {
@@ -47,20 +46,19 @@ impl PreparedCodecPlan {
     }
 }
 
-/// CPU execution derived under the receiving session's working-memory bound.
-/// Device decoders ignore it: the retained codec plan is unchanged.
+/// CPU route chosen under the receiving session's working-memory bound. Device
+/// decoders ignore it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CpuExecution {
-    /// Execute the retained offset plan; `bytes` is its planned peak.
+    /// `bytes` is the planned peak. Malformed or serial-only plans use one
+    /// worst-case claim.
     OffsetPlan { bytes: usize },
     /// Reparse and decode whole component planes; no offset plan exists.
     ComponentPlanes,
-    /// The planned offset-plan execution exceeds the per-decode memory
-    /// bound and the output has no streamed route, so the CPU decoder rejects
-    /// the image before any decode work.
+    /// No streamed route is available, so the CPU decoder rejects the image
+    /// before decoding.
     ExceedsDecodeBound,
-    /// A native Gray/RGB image whose offset plan exceeds the per-decode bound
-    /// streams rows from the full-output region decode, whose working memory
+    /// Streams rows from the full-output region decode, whose working memory
     /// does not grow with the image.
     StreamedRows,
     /// A Gray8/RGB8 image whose offset plan fits the bound (`bytes` is its
@@ -74,16 +72,12 @@ pub(super) enum CpuExecution {
 
 impl CpuExecution {
     #[cfg(test)]
-    /// Conservative bytes for staged-window sizing: the planned peak of an
-    /// offset plan, or one worst-case native decode.
+    /// Conservative bytes for staged-window sizing.
     pub(super) const fn claim_bytes(self) -> usize {
         match self {
             Self::OffsetPlan { bytes } => bytes,
-            // The streamed route has no planned peak yet; size it as one
-            // worst-case native decode (measured: 95 MiB for a 5661 x 8287
-            // RGB8 scan at default threads).
-            // An optional plan fits the bound, so its peak is within this
-            // amount too.
+            // Streaming has no planned peak. Any optional plan already fits
+            // the same per-decode bound.
             Self::ComponentPlanes | Self::StreamedRows | Self::StreamedRowsOrPlan { .. } => {
                 crate::batch::allocation::GENERIC_WORKER_CLAIM_BYTES
             }
@@ -92,8 +86,7 @@ impl CpuExecution {
     }
 
     #[cfg(test)]
-    /// The planned peak of the offset plan this image may decode, if any:
-    /// what the staged route, which decodes plans only, budgets for it.
+    /// Budget for the staged route, which decodes plans only.
     pub(super) const fn plan_bytes(self) -> Option<usize> {
         match self {
             Self::OffsetPlan { bytes } | Self::StreamedRowsOrPlan { bytes } => Some(bytes),
@@ -101,8 +94,6 @@ impl CpuExecution {
         }
     }
 
-    /// Whether the CPU decoder may stream this image's rows; a group holding
-    /// such an image never takes the staged route.
     pub(super) const fn streams(self) -> bool {
         matches!(self, Self::StreamedRows | Self::StreamedRowsOrPlan { .. })
     }
@@ -231,13 +222,11 @@ pub struct PreparedBatchGroup {
     pub(super) source_indices: Vec<usize>,
 }
 
-/// Borrowed images and source indices of one homogeneous prepared group.
 #[derive(Clone, Copy)]
 pub(super) struct PreparedBatchGroupRef<'a> {
     pub(super) info: &'a BatchGroupInfo,
     pub(super) images: &'a [super::CpuPreparedImage],
     pub(super) source_indices: &'a [usize],
-    /// The decoding session's [`BatchDecodeOptions::max_working_memory_bytes`].
     #[cfg(test)]
     pub(super) working_memory_limit: Option<core::num::NonZeroUsize>,
 }

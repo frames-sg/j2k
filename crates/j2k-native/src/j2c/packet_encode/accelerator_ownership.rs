@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Capacity accounting at packetization accelerator ownership boundaries.
-
 use super::WrittenTilePackets;
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_add_capacity as add_capacity};
 use crate::{EncodeResult, J2kPacketizationResolution, J2kPacketizationSubband};

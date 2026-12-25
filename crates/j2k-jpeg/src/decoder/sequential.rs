@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sequential and progressive writer-based decode paths.
-
 use alloc::vec::Vec;
 
 use crate::adapter::JpegFastPacketFamily;
@@ -192,8 +190,6 @@ impl Decoder<'_> {
         (layout.source_x0, layout.source_width)
     }
 
-    /// Own progressive setup and admission for the generic and RGB writers.
-    /// Baseline strategy and eligibility stay explicit in the caller.
     #[inline]
     fn decode_scan_with_writer<W: OutputWriter>(
         &self,

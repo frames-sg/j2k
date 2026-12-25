@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Test-only comparisons of GPU scheduling with the same inputs and exact output.
-
 #![cfg(test)]
 
 use crate::{Codec, Decoder, MetalBackendSession, MetalBatchTextureOutput, MetalTextureTile};
@@ -19,8 +17,6 @@ pub(super) fn component_planes() -> Option<bool> {
     SETTINGS.get().1
 }
 
-/// Runs `run` with full-frame texture batches forced onto the component-plane
-/// route (`true`) or the direct texture kernels (`false`).
 pub(super) fn with_component_planes<T>(planes: bool, run: impl FnOnce() -> T) -> T {
     struct Restore((Option<u64>, Option<bool>));
     impl Drop for Restore {

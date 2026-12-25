@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `Rgba8Writer` — 4-byte-per-pixel RGBA output. Alpha is a constant captured
-//! at construction time and written verbatim into every pixel's A channel.
-
 use crate::backend::Backend;
 use crate::error::JpegError;
 use crate::output::{InterleavedRgbWriter, OutputWriter};

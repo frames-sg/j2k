@@ -67,17 +67,14 @@ pub(crate) struct PreparedDirectColorPlan {
 pub(super) const UNIT_COLOR_SAMPLING: [(u8, u8); 3] = [(1, 1); 3];
 
 impl PreparedDirectColorPlan {
-    /// Sampling factors of component `index`.
     pub(super) fn component_sampling(&self, index: usize) -> (u8, u8) {
         self.color_sampling.get(index).copied().unwrap_or((1, 1))
     }
 
-    /// Dimensions component `index` decodes at before any replication.
     pub(super) fn component_dimensions(&self, index: usize) -> (u32, u32) {
         sampled_dimensions(self.dimensions, self.component_sampling(index))
     }
 
-    /// Whether any component decodes on a smaller grid than the image.
     pub(super) fn has_sampled_components(&self) -> bool {
         (0..self.component_plans.len())
             .any(|index| self.component_dimensions(index) != self.dimensions)
@@ -86,8 +83,6 @@ impl PreparedDirectColorPlan {
 
 #[cfg(test)]
 impl PreparedDirectColorPlan {
-    /// Output dimensions and the coefficients each component's Tier-1 groups
-    /// store.
     pub(crate) fn geometry_for_test(&self) -> ((u32, u32), Vec<usize>) {
         let coefficients = self
             .component_plans
@@ -109,7 +104,6 @@ impl PreparedDirectColorPlan {
         (self.dimensions, coefficients)
     }
 
-    /// Tier-1 jobs and owned coded bytes across all components.
     pub(crate) fn jobs_for_test(&self) -> (usize, usize) {
         let mut jobs = 0;
         let mut coded = 0;
@@ -217,18 +211,14 @@ pub(super) struct PreparedClassicSubBandGroup {
     pub(super) members: Vec<PreparedBandGroupMember>,
 }
 
-/// Device copies of a classic sub-band's or group's `coded_data`, `jobs` and
-/// `segments`.
 pub(super) struct ClassicTier1Buffers {
     pub(super) coded: Buffer,
     pub(super) jobs: Buffer,
     pub(super) segments: Buffer,
 }
 
-/// The Tier-1 input buffers of a classic sub-band or group, built from its
-/// host vectors the first time a dispatch binds them. The batch RGB routes
-/// upload their own concatenated copies, so plans decoded only through them
-/// never build these.
+/// Built on first bind. Batch RGB routes upload their own concatenated copies,
+/// so plans decoded only through them never build these.
 pub(super) struct ClassicTier1Inputs {
     pub(super) mode: DirectTier1Mode,
     pub(super) buffers: OnceLock<ClassicTier1Buffers>,
@@ -254,14 +244,12 @@ pub(super) struct PreparedHtSubBand {
 pub(super) struct PreparedHtExecutionOwner;
 
 impl PreparedClassicSubBand {
-    /// The stored coefficients' window in sub-band coordinates.
     pub(super) fn window(&self) -> J2kRequiredBandRegion {
         stored_window(self.origin, self.width, self.height)
     }
 }
 
 impl PreparedHtSubBand {
-    /// The stored coefficients' window in sub-band coordinates.
     pub(super) fn window(&self) -> J2kRequiredBandRegion {
         stored_window(self.origin, self.width, self.height)
     }
@@ -356,7 +344,6 @@ pub(super) struct PreparedHtSubBandGroup {
     pub(super) payload_source: PreparedHtPayloadSource,
     pub(super) jobs: Vec<J2kHtCleanupBatchJob>,
     pub(super) members: Vec<PreparedBandGroupMember>,
-    /// Arena rectangles no job writes, which decoding zeroes first.
     pub(super) zero_rects: Vec<J2kZeroRect>,
     pub(super) execution_owner: Arc<PreparedHtExecutionOwner>,
 }

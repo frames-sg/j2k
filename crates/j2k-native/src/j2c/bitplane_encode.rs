@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Encoding of classic (Part 1) code-blocks for the codec: the checks and
-//! memory plan of a block, and the segment list and distortions that rate
-//! control works with. The coding passes themselves are in [`super::block`].
-
 use alloc::vec::Vec;
 
 use super::block::{Block, BlockEncoder, Encoded, Error, Orientation, Style};
@@ -28,40 +24,32 @@ pub(crate) use self::tokens::{
     pack_classic_selective_bypass_tier1_tokens, ClassicTier1TokenSegment,
 };
 
-/// An encoded code-block.
 #[derive(Debug)]
 pub(crate) struct EncodedBlock {
-    /// The compressed bitstream data.
     pub(crate) bytes: Vec<u8>,
-    /// Number of coding passes actually generated.
     pub(crate) pass_count: u8,
-    /// Bit-planes above the highest one that has a 1.
     pub(crate) zero_bit_planes: u8,
     pub(crate) ht_lengths: HtSegmentLengths,
-    /// Significance-propagation prefix length within the HT refinement segment.
+    /// Prefix of the HT refinement segment.
     pub(crate) sig_prop_length: u32,
-    /// Magnitude-refinement suffix length within the HT refinement segment.
+    /// Suffix of the HT refinement segment.
     pub(crate) mag_ref_length: u32,
     /// Per-pass squared-error reductions used by HT post-compression rate control.
     pub(crate) error_reductions: [f64; 3],
 }
 
-/// One codeword segment of [`EncodedPart1Block`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EncodedPart1Segment {
-    /// Of its first byte in the block's bytes.
     pub(crate) byte_offset: u32,
     pub(crate) byte_count: u32,
     pub(crate) first_pass: u8,
-    /// The pass after its last one.
+    /// Exclusive.
     pub(crate) end_pass: u8,
-    /// By how much it lowers the squared error.
+    /// In squared error.
     pub(crate) error_reduction: f64,
-    /// False for raw bits (selective arithmetic coding bypass).
     pub(crate) arithmetic_coded: bool,
 }
 
-/// An encoded Part 1 code-block with its codeword segments.
 #[derive(Debug)]
 pub(crate) struct EncodedPart1Block {
     pub(crate) bytes: Vec<u8>,
@@ -70,7 +58,6 @@ pub(crate) struct EncodedPart1Block {
     pub(crate) zero_bit_planes: u8,
 }
 
-/// What a worker keeps from block to block.
 #[derive(Default)]
 pub(crate) struct ClassicEncodeWorkspace {
     encoder: BlockEncoder,
@@ -87,8 +74,6 @@ fn block_style(style: CodeBlockStyle) -> Style {
     }
 }
 
-/// Encode every coding pass of a block that has at most `total_bitplanes`
-/// magnitude bit-planes.
 fn encode<'w, T: SignedCoefficient>(
     coefficients: CoefficientBlockView<'_, T>,
     sub_band_kind: SubBandKind,
@@ -176,8 +161,6 @@ pub(crate) fn try_encode_code_block_view<T: SignedCoefficient>(
     })
 }
 
-/// [`try_encode_code_block_view`] for `width * height` coefficients without
-/// gaps, for a worker that codes many blocks with one `workspace`.
 pub(crate) fn try_encode_code_block_in_workspace<T: SignedCoefficient>(
     coefficients: &[T],
     width: u32,
@@ -191,7 +174,6 @@ pub(crate) fn try_encode_code_block_in_workspace<T: SignedCoefficient>(
     try_encode_code_block_view(coefficients, sub_band_kind, total_bitplanes, workspace)
 }
 
-/// [`try_encode_code_block_in_workspace`] for a single block.
 pub(crate) fn try_encode_code_block<T: SignedCoefficient>(
     coefficients: &[T],
     width: u32,
@@ -209,8 +191,6 @@ pub(crate) fn try_encode_code_block<T: SignedCoefficient>(
     )
 }
 
-/// Encode one block in any `style`, with the list of its codeword segments
-/// and how much each one reduces the distortion.
 pub(crate) fn try_encode_code_block_segments<T: SignedCoefficient>(
     coefficients: &[T],
     width: u32,
@@ -221,8 +201,6 @@ pub(crate) fn try_encode_code_block_segments<T: SignedCoefficient>(
 ) -> EncodeResult<EncodedPart1Block> {
     let coefficients =
         CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
-    // The segment of a block that is never terminated early has always been
-    // weighted by the sub-band's bit-planes, others by the block's own.
     let weigh_by_sub_band = style.one_codeword_segment();
     let style = block_style(style);
     let mut workspace = ClassicEncodeWorkspace::default();

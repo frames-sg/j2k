@@ -56,8 +56,6 @@ pub(crate) fn reset_zero_initialized_samples() {
     ZERO_INITIALIZED_SAMPLES.set(0);
 }
 
-/// IDWT level and band-scratch samples zero-initialized on this thread since
-/// the last reset.
 #[cfg(test)]
 pub(crate) fn zero_initialized_samples() -> usize {
     ZERO_INITIALIZED_SAMPLES.get()

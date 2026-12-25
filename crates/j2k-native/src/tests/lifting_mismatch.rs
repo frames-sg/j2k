@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `j2k_test_support`'s lifting mismatch construction encoded by this
-//! crate. The support crate builds it without this crate, so that this
-//! crate's tests keep the features they are built with.
+//! The support crate builds the image without depending on this crate, so that
+//! this crate's tests keep the features they are built with.
 
 use j2k_test_support::lifting_mismatch_image;
 

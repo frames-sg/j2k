@@ -6,23 +6,20 @@
 [![Documentation](https://docs.rs/j2k-cuda/badge.svg)](https://docs.rs/j2k-cuda)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Decode JPEG 2000 and HTJ2K on an NVIDIA GPU, and encode lossless HTJ2K there.
-Decoding covers classic JPEG 2000 and HTJ2K with reversible 5/3 or
-irreversible 9/7 transforms, as whole images, regions, reduced resolutions,
-or batches, into CUDA device memory. CUDA does not decode components deeper
-than 16 bits, and encoding from CUDA buffers writes HTJ2K only.
+Decode JPEG 2000 or HTJ2K into NVIDIA device memory. Both 5/3 and 9/7
+support full images, regions, reductions, and batches up to 16 bits per
+component. Encoding from CUDA buffers requires lossless HTJ2K.
 
-You choose the backend per call with `BackendRequest`. `Auto` uses CUDA only
-for the image types and sizes where it was measured to be faster than the CPU
-and to give identical output, and runs everything else on the CPU. `Cuda`
-always uses CUDA and returns an error for an image it can't handle; a CUDA
-error is never retried on the CPU.
+`BackendRequest::Auto` uses CUDA for measured workloads with faster,
+identical output. Explicit `Cuda` requests return errors on unsupported
+input. Execution errors never trigger a CPU retry.
 
-CUDA needs Linux, an NVIDIA driver, and the `cuda-runtime` feature. The
-kernels ship as prebuilt PTX for compute capability 8.0 and newer, so building
-needs no CUDA toolkit. `J2K_CUDA_OXIDE_ARCH` or `J2K_CUDA_OXIDE_REBUILD`
-builds them from source with CUDA-Oxide (`cargo oxide`) instead. The API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+CUDA requires Linux, an NVIDIA driver, and `cuda-runtime`. The prebuilt PTX
+targets compute capability 8.0 or newer and needs no CUDA toolkit. To
+rebuild with cuda-oxide (`cargo oxide`), set `J2K_CUDA_OXIDE_ARCH` or
+`J2K_CUDA_OXIDE_REBUILD`.
+
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
 ## Usage
 

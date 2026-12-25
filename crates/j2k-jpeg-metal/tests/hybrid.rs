@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hybrid Metal decode against CPU decode and libjpeg-turbo.
-//!
-//! JPEG classes outside the fast-packet kernels (grayscale, progressive,
-//! 12-bit, CMYK/YCCK, APP14 RGB, 4:4:0/4:1:1/4:1:0/1x4 sampling, narrow
-//! subsampled images) decode through CPU entropy decode followed by Metal
-//! IDCT, upsampling, color conversion, and packing. Explicit Metal requests
-//! must accept exactly what CPU decode accepts and return identical bytes in
-//! Metal-resident storage.
+//! Outside the fast kernels, CPU entropy decoding feeds Metal reconstruction.
+//! Results must remain on the device and match CPU bytes.
 #![cfg(target_os = "macos")]
 
 use j2k_core::{BackendRequest, Downscale, PixelFormat, Rect, SurfaceResidency};
@@ -329,8 +323,6 @@ fn explicit_metal_matches_cpu_for_grayscale_rgb_cmyk_ycck_and_12bit_fixtures() {
     assert_no_failures(&failures);
 }
 
-/// `bytes` with the first frame component's SOF sampling byte set to
-/// `sampling`.
 fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
     let mut out = bytes.to_vec();
     let mut at = 2;
@@ -524,7 +516,6 @@ fn explicit_metal_matches_cpu_across_the_lossless_matrix() {
     let mut compared = 0_usize;
     for case in j2k_test_support::lossless_matrix_cases() {
         if j2k_jpeg::Decoder::new(case.jpeg).is_err() {
-            // CPU decode cannot plan the stream; Metal must not either.
             assert!(Decoder::new(case.jpeg).is_err(), "{}", case.name);
             continue;
         }
@@ -668,7 +659,6 @@ fn malformed_lossless_streams_fail_like_cpu_decode() {
             }
         }
     }
-    // Every truncated stream fails; corruption fails most of the rest.
     assert!(errors > 30, "only {errors} malformed streams failed");
 }
 
@@ -704,10 +694,6 @@ fn lossless_scan_naming_a_component_twice_is_rejected_like_cpu_decode() {
     );
 }
 
-/// A batch of unrelated JPEGs (fast-packet tiles, grayscale, progressive,
-/// CMYK, 12-bit, lossless) decodes entirely on Metal under explicit Metal
-/// requests: fast tiles through the packet kernels and everything else
-/// through hybrid decode, in submission order.
 #[test]
 fn heterogeneous_explicit_metal_batch_decodes_every_item_on_metal() {
     use j2k_test_support as fx;
@@ -764,8 +750,6 @@ fn heterogeneous_explicit_metal_batch_decodes_every_item_on_metal() {
     }
 }
 
-/// The malformed-input harness's JPEG seeds that the cases below come from:
-/// the checked-in fixtures and the generated baseline images.
 fn harness_seeds() -> Vec<j2k_test_support::malformed::JpegSeed> {
     use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
     use j2k_test_support::malformed::{jpeg_fixture_seed_bytes, JpegSeed};
@@ -800,7 +784,6 @@ fn harness_seeds() -> Vec<j2k_test_support::malformed::JpegSeed> {
     seeds
 }
 
-/// The bytes of each malformed-input harness case in `ids`.
 fn harness_cases(ids: &[&str]) -> Vec<(String, Vec<u8>)> {
     let seeds = harness_seeds();
     ids.iter()
@@ -812,9 +795,7 @@ fn harness_cases(ids: &[&str]) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// The middle half of each axis, the region the harness decodes, plus
-/// regions along the top and bottom rows, at full and half scale, in every
-/// 8-bit format.
+/// The first region is the one the malformed-input harness decodes.
 fn damaged_region_requests((w, h): (u32, u32)) -> Vec<DecodeRequest> {
     let regions = [
         j2k_jpeg::Rect {
@@ -981,8 +962,6 @@ fn explicit_metal_decodes_damaged_fast_packet_jpegs_as_cpu_decode_does() {
     assert!(decoded > 200, "only {decoded} damaged requests decoded");
 }
 
-/// Region edges on and beside MCU boundaries for every layout and coding:
-/// windowed entropy decode must reproduce CPU region decode exactly.
 #[test]
 fn hybrid_region_edge_sweep_matches_cpu_region_decode() {
     if !should_run_metal_runtime() {
@@ -1028,8 +1007,6 @@ fn hybrid_region_edge_sweep_matches_cpu_region_decode() {
     assert!(compared > 500, "compared {compared}");
 }
 
-/// Regions of a large image whose MCUs the windowed decode skips, entering
-/// the scan at restart markers when the stream has them.
 #[test]
 fn hybrid_windowed_regions_of_large_images_match_cpu() {
     use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
@@ -1098,8 +1075,6 @@ fn hybrid_windowed_regions_of_large_images_match_cpu() {
     assert_no_failures(&failures);
 }
 
-/// DCMTK-written DICOM codestreams decode on Metal exactly as DCMTK and CPU
-/// decode them.
 #[test]
 fn explicit_metal_matches_dcmtk_for_dicom_codestreams() {
     if !should_run_metal_runtime() {

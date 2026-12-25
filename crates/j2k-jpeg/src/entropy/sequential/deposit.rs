@@ -151,8 +151,7 @@ pub(super) struct PlaneBlockTarget<'a> {
     pub(super) y: u32,
 }
 
-/// The three coded components of a fast-route scan in output order (Y, Cb,
-/// Cr, or R, G, B for identity RGB), with tables resolved for the hot loops.
+/// Components in output order, either Y, Cb, Cr or identity R, G, B.
 #[derive(Clone, Copy)]
 pub(super) struct FastTile420Components<'a, const N: usize> {
     pub(super) y: ResolvedPreparedComponentPlan<'a, N>,
@@ -176,9 +175,6 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
         })
     }
 
-    /// The components' tables in the form
-    /// [`decode_mcu`](crate::entropy::block::decode_mcu) takes, when it
-    /// serves them.
     pub(super) fn mcu_tables(self) -> Option<[BlockTables<'a, N>; 3]> {
         let tables = |component: ResolvedPreparedComponentPlan<'a, N>| {
             BlockTables::for_component(component.dc_table, component.ac_table, component.quant)
@@ -216,8 +212,8 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
     /// Entropy-skip one MCU of `LUMA_BLOCKS` luma blocks and one block of each
     /// chroma component, for the seek to a route's first decoded MCU. The row
     /// kernels skip MCUs outside their column window with direct
-    /// [`skip_block`] calls instead: this helper, inlined there, spills their
-    /// register-resident DC predictors and reader (+1–3 % decode time).
+    /// [`skip_block`] calls instead, preserving their register-resident DC
+    /// predictors and reader.
     #[expect(
         clippy::inline_always,
         reason = "ROI seek hot path keeps the MCU's Huffman skips inside the caller loop"
@@ -239,9 +235,6 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
     }
 }
 
-/// What a fast row kernel (4:2:0, or 4:4:4 and 4:2:2) decodes against: the
-/// entropy reader, the Y, Cb and Cr (or R, G and B) DC predictors, the
-/// coefficient block it decodes into, and the scan's restart bookkeeping.
 pub(super) struct FastRowState<'a, 'b> {
     pub(super) br: &'a mut BitReader<'b>,
     pub(super) dc: &'a mut [i32; 3],
@@ -261,8 +254,6 @@ pub(super) struct LocalEntropy<'b> {
 }
 
 impl<'b> LocalEntropy<'b> {
-    /// Row state that decodes against these locals and `outer`'s other
-    /// fields, for the 4:2:0 kernel.
     #[expect(
         clippy::inline_always,
         reason = "must inline so the borrowed locals never escape the row frame"

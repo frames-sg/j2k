@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free packet-length and separated-header marker serialization.
-
 use alloc::vec::Vec;
 
 use super::{markers, TilePartData};
@@ -67,8 +65,6 @@ pub(super) fn ppm_marker_bytes(tiles: &[TilePartData<'_>]) -> EncodeResult<usize
     Ok(total)
 }
 
-/// Bytes the PPT segments of a tile-part take. Refuses packet headers that no
-/// series of PPT segments can hold.
 pub(crate) fn ppt_marker_bytes(packet_headers: &[Vec<u8>]) -> EncodeResult<usize> {
     let mut total = 0usize;
     let mut segments = 0usize;
@@ -99,9 +95,7 @@ pub(super) fn write_plt_markers(out: &mut Vec<u8>, packet_lengths: &[u32]) -> En
     Ok(())
 }
 
-/// Write the PLM segments of the main header: for each tile-part in
-/// codestream order, the one-byte count `Nplm` of the bytes its packet
-/// lengths take, then those lengths (T.800 A.7.2).
+/// Per tile-part, `Nplm` then its packet lengths (T.800 A.7.2).
 pub(super) fn write_plm_markers(out: &mut Vec<u8>, tiles: &[TilePartData<'_>]) -> EncodeResult<()> {
     plm_marker_bytes(tiles)?;
     let mut start = 0usize;
@@ -169,10 +163,8 @@ pub(super) fn write_ppt_markers(out: &mut Vec<u8>, packet_headers: &[Vec<u8>]) -
     Ok(())
 }
 
-/// The packet headers from `start` that fit one PPT segment. Every segment
-/// ends with a completed packet header (T.800 A.7.5), so a header is never
-/// split across two. Returns the index after the last header taken and the
-/// segment's payload bytes, or `None` once every header is placed.
+/// Every segment ends on a completed packet header (T.800 A.7.5). Returns the
+/// end index and payload bytes.
 fn next_ppt_segment(
     packet_headers: &[Vec<u8>],
     start: usize,
@@ -194,10 +186,8 @@ fn next_ppt_segment(
     Ok((payload != 0).then_some((end, payload)))
 }
 
-/// The packet lengths from `start` that fit one PLT segment. A segment ends
-/// on a completed packet length (T.800 A.7.3), so a length is never split
-/// across two. Returns the index after the last length taken and the
-/// segment's payload bytes, or `None` once every length is placed.
+/// Every segment ends on a completed packet length (T.800 A.7.3). Returns the
+/// end index and payload bytes.
 fn next_plt_segment(packet_lengths: &[u32], start: usize) -> Option<(usize, usize)> {
     if start >= packet_lengths.len() {
         return None;
@@ -215,9 +205,8 @@ fn next_plt_segment(packet_lengths: &[u32], start: usize) -> Option<(usize, usiz
     Some((end, payload))
 }
 
-/// The tile-parts from `start` whose `Nplm` byte and packet lengths fit one
-/// PLM segment whole. Returns the index after the last tile-part taken and
-/// the segment's payload bytes, or `None` once every tile-part is placed.
+/// Never splits a tile-part across segments. Returns the end index and payload
+/// bytes.
 fn next_plm_segment(
     tiles: &[TilePartData<'_>],
     start: usize,

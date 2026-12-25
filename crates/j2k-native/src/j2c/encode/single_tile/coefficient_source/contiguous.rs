@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Borrowed views over contiguous native and precomputed DWT owners.
-
 use super::{DwtBandView, DwtComponentSource, DwtLevelView};
 use crate::j2c::encode::{
     NativeEncodePipelineResult, PrecomputedHtj2k53Component, PrecomputedHtj2k97Component,

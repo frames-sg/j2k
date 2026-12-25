@@ -6,20 +6,21 @@
 [![Documentation](https://docs.rs/j2k-transcode-cuda/badge.svg)](https://docs.rs/j2k-transcode-cuda)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Run the transform stages of
-[`j2k-transcode`](https://crates.io/crates/j2k-transcode)'s JPEG-to-HTJ2K
-conversion on an NVIDIA GPU: the DCT-to-wavelet transforms, quantization, and
-HTJ2K code-block preparation. `CudaDctToWaveletStageAccelerator` plugs into
-the `j2k-transcode` API, which still assembles the codestream, and the output
-is byte-identical to the CPU and Metal backends. `for_auto()` sends only large
-jobs and batches to CUDA and runs the rest on the CPU; `new_explicit()`
-returns an error for anything CUDA can't run.
+Use `CudaDctToWaveletStageAccelerator` with
+[`j2k-transcode`](https://crates.io/crates/j2k-transcode) to transform JPEG
+DCT coefficients, quantize, and prepare HTJ2K code blocks on NVIDIA GPUs.
+The CPU assembles the codestream. Default precision matches CPU and Metal
+byte for byte.
 
-CUDA needs Linux, an NVIDIA driver, and the `cuda-runtime` feature. The
-kernels ship as prebuilt PTX for compute capability 8.0 and newer, so building
-needs no CUDA toolkit. `J2K_CUDA_OXIDE_ARCH` or `J2K_CUDA_OXIDE_REBUILD`
-builds them from source with CUDA-Oxide (`cargo oxide`) instead. The API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+`for_auto()` selects CUDA for large jobs and batches. `new_explicit()`
+rejects requests that CUDA cannot run.
+
+CUDA requires Linux, an NVIDIA driver, and `cuda-runtime`. The prebuilt PTX
+targets compute capability 8.0 or newer and needs no CUDA toolkit. To
+rebuild with cuda-oxide (`cargo oxide`), set `J2K_CUDA_OXIDE_ARCH` or
+`J2K_CUDA_OXIDE_REBUILD`.
+
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
 ## Usage
 

@@ -149,9 +149,7 @@ pub(super) fn decode_bands<'a>(
     result
 }
 
-/// Add the bands of each active resolution's sub-bands of `component_index`,
-/// in the order the whole-window path decodes them, and return how many
-/// levels the component reconstructs.
+/// Adds bands in whole-window decode order and returns the active level count.
 fn push_component_bands(
     records: &TileRecords<'_>,
     main_header: &MainHeader<'_>,
@@ -191,8 +189,8 @@ fn push_component_bands(
     Ok(active_levels)
 }
 
-/// Build the row index of `bands` and charge it to the structural
-/// workspace, returning it with its bytes, which the caller releases.
+/// The caller must release the row index's charge against the structural
+/// workspace.
 fn index_bands(
     records: &mut TileRecords<'_>,
     workspace: &TileWorkspace,
@@ -226,12 +224,10 @@ fn index_bands(
     Ok((precinct_rows, index_bytes))
 }
 
-/// The bands of one sub-band.
 struct SubBandBands {
     sub_band: usize,
     component: usize,
     resolution: u8,
-    /// The sub-band's stored rectangle.
     stored: Rect,
     /// The stored rows of the band its coefficients hold.
     slot: Rect,
@@ -239,12 +235,10 @@ struct SubBandBands {
     last_band: Option<u32>,
 }
 
-/// The [`band_lookup`] entry of a sub-band id without bands.
 const NO_BAND: usize = usize::MAX;
 
-/// For every sub-band id up to the largest in `bands`, the index of its
-/// first entry there, or [`NO_BAND`]: the IDWT looks its sub-bands up
-/// several times a row.
+/// Maps each sub-band id to its first entry in `bands`, or [`NO_BAND`],
+/// because the IDWT looks sub-bands up several times a row.
 fn band_lookup(bands: &[SubBandBands]) -> Result<Vec<usize>> {
     let len = bands
         .iter()
@@ -312,15 +306,12 @@ fn collect_precinct_rows(
     Ok(rows)
 }
 
-/// Decodes the bands of a component's sub-bands as the streamed IDWT asks
-/// for their rows.
 struct BandedRows<'r, 'a> {
     header: &'r MainHeader<'r>,
     component_infos: &'r [ComponentParameters],
     tile_workspace: &'r mut TileWorkspace,
     storage: &'r mut TileRecords<'a>,
     bands: Vec<SubBandBands>,
-    /// [`band_lookup`] of `bands`.
     band_of: Vec<usize>,
     precinct_rows: Option<Vec<Vec<PrecinctRow>>>,
     profile_enabled: bool,
@@ -393,8 +384,6 @@ impl BandedRows<'_, '_> {
         None
     }
 
-    /// Decode the code-blocks that start at `rows.start` into the
-    /// sub-band's coefficients, which then hold the band's stored rows.
     fn decode_band(&mut self, index: usize, rows: Range<u32>) -> Result<()> {
         #[cfg(test)]
         if let Some(left) = self.tile_workspace.fail_band_after {
@@ -489,8 +478,8 @@ impl BandedRows<'_, '_> {
         result
     }
 
-    /// Decode every band the IDWT left, so that each code-block the
-    /// whole-window path decodes is decoded here too.
+    /// Bands the IDWT never reads still decode, to match the whole-window
+    /// path.
     fn decode_remaining_bands(&mut self) -> Result<()> {
         for index in 0..self.bands.len() {
             while let Some(rows) = self.next_band(index) {
@@ -501,14 +490,9 @@ impl BandedRows<'_, '_> {
     }
 }
 
-/// Whether a band decode zeroes only the columns Tier-1 leaves unwritten
-/// instead of the whole band first. Not on `aarch64`: on an Apple M5 Max,
-/// skipping the fill made 16-bit mammograms decode 2% slower, while 512 x 512
-/// CT slices decoded 1.5% faster. On x86-64 it made both faster.
 const ZERO_UNWRITTEN_COLUMNS_ONLY: bool = !cfg!(target_arch = "aarch64");
 
-/// What a test's poisoned band holds before Tier-1: far outside any
-/// coefficient of its 8-bit fixtures, so a sample left in the band shows.
+/// Outside the range of all 8-bit fixtures so an unwritten coefficient is visible.
 #[cfg(test)]
 const POISON: f32 = 1.0e6;
 

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Original JPEG 2000 code-block packet contributions.
-
 use super::{
     decode_num_coding_passes, read_inclusion, read_segment_length, Inclusion, PacketResult,
     PacketSkips, SegmentSink, MAX_BITPLANE_COUNT,
@@ -161,7 +159,6 @@ pub(super) fn parse_contribution_lengths(
     };
 
     if !style.terminate_each_pass() && !style.bypass() {
-        // Every pass of the contribution goes to the layer's one segment.
         if added_coding_passes != 0 {
             push_segment(code_block.contributing_layers, added_coding_passes)?;
         }

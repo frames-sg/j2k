@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoder and CPU-fallback operations over one shared JPEG input owner.
-
 use alloc::vec::Vec;
 
 use crate::adapter::fast_packet::cache::shared_allocation::checked_live_bytes;

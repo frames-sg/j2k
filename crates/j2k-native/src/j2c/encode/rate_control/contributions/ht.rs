@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K segment metadata and fallible per-layer payload construction.
-
 use super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{

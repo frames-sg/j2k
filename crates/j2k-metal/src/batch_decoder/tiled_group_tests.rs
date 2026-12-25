@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch groups of multi-tile images.
-
 use std::sync::Arc;
 
 use j2k::{BatchDecodeOptions, BatchLayout, CpuBatchDecoder, CpuBatchSamples, EncodedImage};
@@ -18,8 +16,7 @@ fn options() -> BatchDecodeOptions {
     options
 }
 
-/// A 200 x 136 image in 64 x 64 tiles (4 x 3 of them, the last column and
-/// row narrow), textured by `seed` so images of one geometry differ.
+/// With 64 × 64 tiles, the rightmost column and bottom row are partial.
 fn encoded(components: u16, ht: bool, seed: u32, tile_size: Option<(u32, u32)>) -> Arc<[u8]> {
     let (width, height) = (200_u32, 136_u32);
     let pixels: Vec<u8> = (0..width * height * u32::from(components))
@@ -53,7 +50,6 @@ fn cpu_images(inputs: &[EncodedImage]) -> Vec<Vec<u8>> {
     cpu_images_in(inputs, BatchLayout::Nhwc)
 }
 
-/// The CPU's images of `inputs` in `layout`, by input index.
 pub(super) fn cpu_images_in(inputs: &[EncodedImage], layout: BatchLayout) -> Vec<Vec<u8>> {
     let mut options = options();
     options.layout = layout;
@@ -74,7 +70,6 @@ pub(super) fn cpu_images_in(inputs: &[EncodedImage], layout: BatchLayout) -> Vec
     images
 }
 
-/// The images of a Metal batch decode, and its Tier-1 dispatch groups.
 fn metal_images(inputs: &[EncodedImage]) -> (Vec<Vec<u8>>, usize) {
     let mut decoder =
         MetalBatchDecoder::system_default_with_options(options()).expect("Metal decoder");
@@ -100,9 +95,7 @@ fn metal_images(inputs: &[EncodedImage]) -> (Vec<Vec<u8>>, usize) {
 
 /// The tiles of each image in a batch group share Tier-1 dispatches, and
 /// so do the images, whose stacked execution keeps later tiles' decoded
-/// bands at each tile's store. Each tile took its own dispatch per
-/// component, so a 2048 x 2048 RGB8 image in 256 x 256 tiles took 360 ms;
-/// merging the tiles without keeping their bands failed the group.
+/// bands at each tile's store.
 #[test]
 fn tiled_images_in_a_batch_group_merge_their_tier1_dispatches() {
     if !j2k_test_support::metal_runtime_gate(module_path!())

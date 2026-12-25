@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared geometry, restart seek, and rolling-stripe scan orchestration.
-
 use super::super::dct::sequential_mcu_grid;
 use super::super::emit::StripeEmit;
 use super::super::layout::{
@@ -25,12 +23,10 @@ use alloc::vec::Vec;
 
 #[cfg(test)]
 std::thread_local! {
-    /// Set while [`with_generic_rows_only`] runs on this thread.
     static GENERIC_ROWS_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Run `decode` with every scan on this thread decoded by the generic row
-/// kernel, the reference the dedicated row kernels are tested against.
+/// Affects only scans decoded on this thread.
 #[cfg(test)]
 pub(super) fn with_generic_rows_only<R>(decode: impl FnOnce() -> R) -> R {
     struct Reset;
@@ -44,7 +40,6 @@ pub(super) fn with_generic_rows_only<R>(decode: impl FnOnce() -> R) -> R {
     decode()
 }
 
-/// Whether [`with_generic_rows_only`] is running on this thread.
 #[cfg(test)]
 pub(super) fn generic_rows_only() -> bool {
     GENERIC_ROWS_ONLY.get()
@@ -53,8 +48,7 @@ pub(super) fn generic_rows_only() -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum ScanOutputMode {
     ComponentRows,
-    /// The geometry of `ComponentRows`, for an emitter that reads only the
-    /// first component's plane.
+    /// Uses the geometry of `ComponentRows`.
     LumaRows,
     InterleavedRgb,
 }
@@ -64,7 +58,6 @@ pub(super) struct ScanSetup {
     pub(super) scaled: ScaledSampling,
     block_size: u32,
     mcu_height_px: u32,
-    /// The scan's MCU grid and the columns of `region`.
     columns: McuColumns,
     region: StripeRegionLayout,
     expanded_rect: Rect,
@@ -73,11 +66,7 @@ pub(super) struct ScanSetup {
     first_decode_mcu_row: u32,
     decode_mcu_row_end: u32,
     last_output_mcu_row: u32,
-    /// The dedicated row kernel of a reduced-size decode, when the scan has
-    /// one; other scans decode with the generic kernel.
     scaled_kernel: Option<ScaledRowKernel>,
-    /// The row kernel that decodes luma and skips chroma, for
-    /// [`ScanOutputMode::LumaRows`] when the scan has one.
     luma_kernel: Option<LumaRowKernel>,
 }
 
@@ -143,7 +132,6 @@ impl ScanSetup {
         }
     }
 
-    /// Whether the decode fills only the first component's stripe plane.
     pub(super) const fn decodes_luma_only(self) -> bool {
         self.luma_kernel.is_some()
     }
@@ -162,7 +150,6 @@ impl ScanSetup {
         )
     }
 
-    /// The MCU rows the decode reads.
     pub(super) const fn decode_rows(self) -> core::ops::Range<u32> {
         self.first_decode_mcu_row..self.decode_mcu_row_end
     }

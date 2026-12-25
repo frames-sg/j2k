@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The CPU search against independent per-candidate encodes.
-
 use alloc::{format, string::String};
 
 use j2k_native::DEFAULT_MAX_DECODE_BYTES;
@@ -138,7 +136,6 @@ fn refused_quality_decode_releases_the_transform() {
         let mut candidates = CpuCandidates::new(samples, &options, None, true);
         let codestream = candidates.encode_candidate(1.0).expect("first candidate");
         assert!(candidates.encoder.is_some(), "{mode:?}");
-        // A retained charge as large as the decode cap refuses the decode.
         let psnr = candidates
             .measure(samples, &codestream, DEFAULT_MAX_DECODE_BYTES)
             .expect("plain decode fallback");

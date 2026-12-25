@@ -50,7 +50,7 @@ impl SubmittedMetalBurnBatch {
     }
 }
 
-/// Uninhabited pending Metal upload returned only for cross-platform API compatibility.
+/// Placeholder for the pending Metal upload type on platforms without Metal.
 #[cfg(not(target_os = "macos"))]
 #[derive(Debug)]
 pub struct SubmittedMetalBurnBatch {

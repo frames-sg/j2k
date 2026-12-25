@@ -24,15 +24,9 @@ use crate::{
 
 const SOP_BYTES: usize = 6;
 
-/// Tiles with fewer code blocks than this form their packets on one thread.
-/// A pool section costs about 100 us of wake-ups and joins on ten M4 threads,
-/// against about 50 ns per code block for tag trees and again for headers; at
-/// 6,144 blocks the states and the headers each take about 80 us less.
 #[cfg(feature = "parallel")]
 const MIN_POOL_CODE_BLOCKS: usize = 4096;
 
-/// Tile data shorter than this is copied on one thread: 2.2 MB took 137 us
-/// there and 145-161 us on ten M4 threads, 12.2 MB 740 us and about 550 us.
 #[cfg(feature = "parallel")]
 const MIN_POOL_COPY_BYTES: usize = 4 << 20;
 
@@ -503,10 +497,8 @@ where
     })
 }
 
-/// The headers of packets that each own their state, as every packet of a
-/// single-layer codestream does, formed on the pool in descriptor order;
-/// `None` when a state is shared, as layers of one precinct are, or an index
-/// is out of range, which the serial pass reports.
+/// Returns `None` when descriptors share a state, as layers of one precinct
+/// do, or when an index is out of range, which the serial pass reports.
 #[cfg(feature = "parallel")]
 fn form_headers_on_pool<'a, R, D>(
     packets: &[R],
@@ -574,10 +566,9 @@ where
     R: PacketContentsAccess,
     D: PacketIdentityAccess,
 {
-    // On the pool, subband bodies are deferred and copied in parallel once all
-    // of their offsets are known. When fresh OS pages come zeroed, allocate via
-    // calloc (`try_zeroed_bytes`) so thread 0 does not fault and memset the
-    // whole tile buffer before workers overwrite it.
+    // When fresh OS pages come zeroed, calloc (`try_zeroed_bytes`) keeps
+    // thread 0 from faulting and clearing the whole tile buffer before workers
+    // overwrite it.
     #[cfg(feature = "parallel")]
     let mut deferred = if pool && plan.tile_len >= MIN_POOL_COPY_BYTES {
         let count = packets.iter().map(|packet| packet.sub_bands().len()).sum();
@@ -736,8 +727,6 @@ where
     Ok(data)
 }
 
-/// Zero-fill `packet`'s subband bodies in `data` and record their ranges for
-/// [`copy_bodies_on_pool`].
 fn defer_packet_body<'p, R: PacketContentsAccess>(
     data: &mut BudgetedVec<'_, u8>,
     packet: &'p R,
@@ -754,8 +743,6 @@ fn defer_packet_body<'p, R: PacketContentsAccess>(
     Ok(())
 }
 
-/// Copy each deferred subband's code blocks into its range of `data`, a
-/// subband per task.
 #[cfg(feature = "parallel")]
 fn copy_bodies_on_pool<S: PacketSubBandAccess>(
     data: &mut [u8],
@@ -794,7 +781,6 @@ fn copy_bodies_on_pool<S: PacketSubBandAccess>(
     Ok(())
 }
 
-/// The code blocks of `subband` that contribute to its packet body.
 fn subband_body<S: PacketSubBandAccess>(subband: &S) -> impl Iterator<Item = &S::CodeBlock> {
     subband
         .code_blocks()

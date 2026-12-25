@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Filesystem helpers for benchmark corpora.
-
 use std::path::{Path, PathBuf};
 
 /// Expands an environment variable containing platform-separated paths.

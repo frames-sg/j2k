@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only parsed JPEG header owners.
-
 use alloc::vec::Vec;
 
 use crate::allocation::checked_add_allocation_bytes;
@@ -13,10 +11,9 @@ use crate::parse::scan::ParsedScan;
 use crate::parse::sof::FrameComponentValues;
 use crate::parse::tables::{HuffmanTables, ProgressiveTableState, QuantTables};
 
-/// How far a header walk goes and what it keeps. Both run the same code
-/// through the first scan header, so where both succeed they derive the
-/// same header fields of `Info`; only `Decode` reads on, and it can reject
-/// a stream for what follows the first scan header.
+/// Both walks share the code through the first scan header, so they derive the
+/// same `Info` header fields where both succeed. Only `Decode` can reject a
+/// stream for what follows that header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HeaderWalk {
     /// Keep the tables, warnings, and scans decoding needs, and walk every
@@ -104,10 +101,8 @@ impl ParsedHeader {
     }
 }
 
-/// Input color space as libjpeg-turbo's `default_decompress_parms` chooses
-/// it: a JFIF marker means YCbCr; otherwise the Adobe transform decides;
-/// otherwise three components are RGB when their IDs spell "RGB" or the
-/// frame is lossless (libjpeg-turbo's lossless guess), else YCbCr.
+/// Follows libjpeg-turbo's `default_decompress_parms`, including its guess
+/// that an unmarked lossless frame is RGB.
 pub(super) fn color_space_for_frame(
     component_ids: &[u8],
     lossless: bool,

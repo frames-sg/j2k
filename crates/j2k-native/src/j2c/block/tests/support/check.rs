@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Runs the crate and the reference on the same data and compares everything
-//! they return.
-
 use std::fmt::Debug;
 
 use crate::j2c::block::{Block, BlockDecoder, Coded, Error, Mode, Orientation, Sample, Segment};
@@ -19,13 +16,11 @@ pub(crate) const ORIENTATIONS: [Orientation; 4] = [
 /// Bytes and pass count of each segment.
 pub(crate) type Segments = Vec<(Vec<u8>, u32)>;
 
-/// Number of passes for a block with `bitplanes` bit-planes.
 pub(crate) fn all_passes(bitplanes: u32) -> u32 {
     (3 * bitplanes).saturating_sub(2)
 }
 
-/// What strict mode has to report: the first thing that is wrong. A pass is
-/// either raw or has a symbol, so the two never have the same number.
+/// A pass is either raw or has a symbol, so the two never share a pass number.
 fn expected_error(model: &reference::Model) -> Option<Error> {
     let stuffing = model.bad_stuffing.first().map(|&pass| {
         let pass = pass as u8;
@@ -42,7 +37,6 @@ fn expected_error(model: &reference::Model) -> Option<Error> {
     first.map(|error| error.1)
 }
 
-/// Decodes with the crate in both modes and with the reference.
 pub(crate) fn compare<T: Sample + PartialEq + Debug>(
     decoder: &mut BlockDecoder,
     block: &Block,
@@ -75,7 +69,6 @@ pub(crate) fn compare<T: Sample + PartialEq + Debug>(
         segments: segments.iter().copied(),
     };
 
-    // A few unused samples after each row must stay untouched.
     let stride = block.width + 3;
     let marker = T::new(true, 0x5A5A);
     for mode in [Mode::Lenient, Mode::Strict] {
@@ -131,8 +124,6 @@ pub(crate) fn compare<T: Sample + PartialEq + Debug>(
     }
 }
 
-/// Cuts `data` into segments for `passes` passes as the style demands, with the
-/// given lengths.
 pub(crate) fn cut_segments(
     block: &Block,
     passes: u32,

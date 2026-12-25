@@ -17,7 +17,6 @@ const HEIGHT: u32 = 20;
 const SRGB: u32 = 16;
 const GREYSCALE: u32 = 17;
 
-/// Interleaved 8-bit samples for `components` components.
 fn pixels(components: u16) -> Vec<u8> {
     (0..WIDTH * HEIGHT * u32::from(components))
         .map(|i| u8::try_from((i * 37 + i / 7) % 256).expect("byte"))
@@ -49,8 +48,6 @@ fn jp2_box(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A JP2 with an enumerated `colr` box and no `cdef` box, whatever the
-/// codestream's component count.
 fn jp2_without_cdef(components: u16, enumerated: u32) -> Vec<u8> {
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&HEIGHT.to_be_bytes());
@@ -69,7 +66,6 @@ fn jp2_without_cdef(components: u16, enumerated: u32) -> Vec<u8> {
     out
 }
 
-/// The first `kept` of every `components` interleaved samples.
 fn leading_channels(samples: &[u8], components: usize, kept: usize) -> Vec<u8> {
     samples
         .chunks_exact(components)
@@ -123,7 +119,6 @@ fn srgb_with_an_extra_component_decodes_as_rgb() {
         region_into(&mut decoder, PixelFormat::Rgb8, FULL).expect("Rgb8 region"),
         rgb
     );
-    // The extra component is not alpha: RGBA output is opaque.
     assert_eq!(
         whole_into(&mut decoder, PixelFormat::Rgba8),
         with_opaque_alpha(&rgb)

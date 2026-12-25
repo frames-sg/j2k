@@ -9,7 +9,6 @@ use crate::headers::segments::IndexSize;
 /// A component of an image. `Csiz` decides how many bytes the index takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ComponentIndex {
-    /// The component, below `component_count`.
     pub(crate) index: u16,
     /// `Csiz`: the number of components of the image.
     pub(crate) component_count: u16,

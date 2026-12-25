@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The HT `SigProp` and `MagRef` passes (7.4 and 7.5).
-//!
-//! The scan goes down the four lines of a stripe, one column after the other. Sets of
-//! samples are therefore kept as four bits for each column of a stripe, bit 0 for the top
-//! line. Everything that is known before a stripe starts is worked out for all of its
-//! columns with simple loops over bytes. What is left is one table lookup for each column.
-//!
-//! What happens with samples outside of the block and with bits after the ends of the segment
-//! is up to the decoder: the standard says nothing about it.
+//! HT `SigProp` and `MagRef` (7.4 and 7.5) scan four rows per column. Store
+//! one nibble per column with the top row in bit 0. Precomputing stripe-wide
+//! state leaves one lookup per column. The standard leaves out-of-block
+//! samples and reads past the segment unspecified.
 
 use crate::j2c::ht::lanes::Lanes;
 use crate::j2c::ht::memory::{Bits, Small};
@@ -64,7 +59,6 @@ static SPREAD: [u8; 256] = {
     out
 };
 
-/// The number of samples in a set.
 static COUNT: [u8; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
 
 /// At least 57 bits from `at` on.
@@ -284,7 +278,6 @@ fn neighbours(
     space: &mut Columns,
     coded: &mut Columns,
 ) {
-    // Above and below each sample, then to the left and right as well.
     let vertical = &mut space[1..=columns];
     for (((v, here), above), below) in vertical
         .iter_mut()
@@ -303,7 +296,6 @@ fn neighbours(
     }
 }
 
-/// What an encoder needs to know about a stripe.
 #[derive(Clone)]
 pub(crate) struct Planes {
     /// Samples that are significant after the cleanup pass.
@@ -320,8 +312,7 @@ impl Planes {
         }
     }
 
-    /// Adds line `y` of the stripe, given magnitudes and signs. `plane` is that of the cleanup
-    /// pass.
+    /// `plane` is that of the cleanup pass.
     #[inline(always)]
     pub(crate) fn add(
         &mut self,

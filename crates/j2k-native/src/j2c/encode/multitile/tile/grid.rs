@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked grid and per-tile geometry for standard multi-tile encode.
-
 use super::super::super::{NativeEncodePipelineError, NativeEncodePipelineResult};
 use super::super::MultiTileEncodeRequest;
 

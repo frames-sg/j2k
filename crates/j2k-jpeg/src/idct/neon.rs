@@ -55,7 +55,6 @@ fearless_simd::kernel! {
 }
 
 fearless_simd::kernel! {
-    /// [`idct_islow`] for blocks whose natural-order rows 4..7 are zero.
     pub(crate) fn idct_islow_bottom_half_zero(
         neon: Neon,
         input: &[i16; 64],
@@ -66,7 +65,6 @@ fearless_simd::kernel! {
 }
 
 fearless_simd::kernel! {
-    /// [`idct_islow`] for blocks whose natural-order columns 4..7 are zero.
     pub(crate) fn idct_islow_right_half_zero(
         neon: Neon,
         input: &[i16; 64],
@@ -89,8 +87,6 @@ fearless_simd::kernel! {
 }
 
 fearless_simd::kernel! {
-    /// [`idct_islow`] for blocks with coefficients only in the natural-order
-    /// top-left 2x2 corner.
     pub(crate) fn idct_islow_top_left_2x2(
         neon: Neon,
         input: &[i16; 64],
@@ -100,7 +96,6 @@ fearless_simd::kernel! {
     }
 }
 
-/// A NEON IDCT entry point.
 #[cfg(test)]
 pub(crate) type Kernel = fn(fearless_simd::Neon, &[i16; 64], &mut [u8; 64]);
 
@@ -115,7 +110,6 @@ pub(crate) const SHAPES: [(&str, usize, usize, Kernel); 4] = [
     ("top_left_2x2", 2, 2, idct_islow_top_left_2x2),
 ];
 
-/// `ISLOW_GAINS[output][input]` as the `i16` lane the by-lane multiplies use.
 const fn gain(output: usize, input: usize) -> i16 {
     let value = ISLOW_GAINS[output][input];
     assert!(value >= i16::MIN as i32 && value <= i16::MAX as i32);
@@ -141,8 +135,6 @@ const EVEN_GAINS: [i16; 8] = [
     0,
 ];
 
-/// Odd-part gains of `(p1, p3, p5, p7)`: outputs 0 and 1 in the first
-/// vector, 2 and 3 in the second, four lanes each.
 const ODD_GAINS: [[i16; 8]; 2] = [
     [
         gain(0, 1),
@@ -172,7 +164,6 @@ const PASS2_FINAL_SHIFT: i32 = PASS2_SHIFT - 16;
 
 const _: () = assert!(PASS2_FINAL_SHIFT == 2);
 
-/// The gain vectors, loaded once per block.
 #[derive(Clone, Copy)]
 struct Gains {
     even: int16x8_t,
@@ -198,7 +189,6 @@ fn idct_islow_shape<const ROWS: usize, const COLS: usize>(
     }
 }
 
-/// Load natural-order rows `0..ROWS`; the rest are zero.
 #[inline]
 #[target_feature(enable = "neon")]
 fn load_rows<const ROWS: usize>(input: &[i16; 64]) -> [int16x8_t; 8] {
@@ -241,10 +231,8 @@ fn idct_islow_i16<const ROWS: usize, const COLS: usize>(
     rows: &[int16x8_t; 8],
     output: &mut [u8; 64],
 ) {
-    // Measured: with the tables visible, LLVM splats every gain into its own
-    // register (a `mov` and a `dup` each, per block, plus callee-saved
-    // spills) instead of multiplying by lane. Hiding the address keeps the
-    // three loads and the by-lane forms.
+    // Hide the table addresses so LLVM keeps three loads and by-lane
+    // multiplies instead of splatting every gain into its own register.
     let (even, odd) = core::hint::black_box((&EVEN_GAINS, &ODD_GAINS));
     let gains = Gains {
         even: neon_memory::load_i16x8(even),
@@ -282,8 +270,6 @@ fn idct_islow_i16<const ROWS: usize, const COLS: usize>(
         vmlal_laneq_s16::<0>(bias, bottom[0], gains.even),
         &gains,
     );
-    // Output column j (lanes rows 0..7), `>> 16` with the level shift and
-    // rounding already added.
     let sums: [ColumnSums; 4] = [
         (even_top[0], odd_top[0], even_bottom[0], odd_bottom[0]),
         (even_top[1], odd_top[1], even_bottom[1], odd_bottom[1]),
@@ -303,10 +289,8 @@ fn idct_islow_i16<const ROWS: usize, const COLS: usize>(
     store_block(output, out);
 }
 
-/// `(even_top, odd_top, even_bottom, odd_bottom)` of one output column.
 type ColumnSums = (int32x4_t, int32x4_t, int32x4_t, int32x4_t);
 
-/// Output column `j` for `j < 4`: `(even + odd) >> 16`, rows 0..7.
 #[inline]
 #[target_feature(enable = "neon")]
 fn add_high((even_top, odd_top, even_bottom, odd_bottom): ColumnSums) -> int16x8_t {
@@ -316,7 +300,6 @@ fn add_high((even_top, odd_top, even_bottom, odd_bottom): ColumnSums) -> int16x8
     )
 }
 
-/// Output column `7 - j`: `(even - odd) >> 16`, rows 0..7.
 #[inline]
 #[target_feature(enable = "neon")]
 fn sub_high((even_top, odd_top, even_bottom, odd_bottom): ColumnSums) -> int16x8_t {
@@ -371,7 +354,6 @@ fn pass1_half<const ROWS: usize>(p: [int16x4_t; 8], gains: &Gains) -> [int16x8_t
     ]
 }
 
-/// Round, shift and narrow two first-pass rows into one register.
 #[inline]
 #[target_feature(enable = "neon")]
 fn pack_pass1(low: int32x4_t, high: int32x4_t) -> int16x8_t {
@@ -470,7 +452,6 @@ fn transpose_4x4_pairs([b0, b1, b2, b3]: [int16x8_t; 4]) -> [int16x8_t; 4] {
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_block(output: &mut [u8; 64], columns: [int16x8_t; 8]) {
-    // `pairs[j]` = [column j | column j + 4], rows 0..7 in each half.
     let pairs: [uint8x16_t; 4] = [
         pack_columns(columns[0], columns[4]),
         pack_columns(columns[1], columns[5]),
@@ -629,8 +610,7 @@ fn transpose_pass1(
     )
 }
 
-/// Pass 2 (row IDCT) on transposed input, then transpose back to row-major
-/// and add the level shift `bias`. Returns `rows[r] = (cols 0..3, cols 4..7)`.
+/// Adds the level shift `bias` and returns `rows[r] = (cols 0..3, cols 4..7)`.
 #[inline]
 #[target_feature(enable = "neon")]
 fn pass2_row_major<const SHIFT: i32>(
@@ -689,18 +669,17 @@ fn store_rows_u8(output: &mut [u8; 64], rows: [(int32x4_t, int32x4_t); 8]) {
     }
 }
 
-/// Largest `sum(|coefficient|)` for which every 12-bit ISLOW intermediate fits
-/// in `i32`. Pass 1 cannot overflow for any `i16` input (its largest L1 gain
-/// is 61,214, and 61,214 * 32,768 < 2^31). A pass-2 intermediate is a linear
-/// form of the 64 coefficients whose largest single-coefficient gain is
-/// 58,244, plus at most 30,607 of pass-1 rounding and the 2^16 descale
-/// rounding, so `58,244 * sum + 96,143 < 2^31` holds up to a sum of 36,869.
-/// The margin below that absorbs `vqabsq_s16` reporting 32,767 for -32,768.
+/// Conservative bound on `sum(|coefficient|)` for which every 12-bit ISLOW
+/// intermediate fits in `i32`. Pass 1 cannot overflow for any `i16` input (its
+/// largest L1 gain is 61,214, and 61,214 * 32,768 < 2^31). A pass-2
+/// intermediate is a linear form of the 64 coefficients whose largest
+/// single-coefficient gain is 58,244, plus at most 30,607 of pass-1 rounding
+/// and the 2^16 descale rounding, so `58,244 * sum + 96,143 < 2^31` holds up
+/// to a sum of 36,868. The margin below that absorbs `vqabsq_s16` reporting
+/// 32,767 for -32,768.
 const IDCT12_I32_SAFE_ABS_SUM: i32 = 36_800;
 
 const _: () = {
-    // The pass-1 claim above, against the shared gain table: the largest L1
-    // gain is 61,214 and no rounded pass-1 sum of `i16` inputs leaves `i32`.
     let (_, max_l1) = islow_gain_bounds();
     assert!(max_l1 == 61_214);
     assert!(match max_l1.checked_mul(1 << 15) {
@@ -774,15 +753,11 @@ fn store_row(dst: &mut [u8; 8], lo: int32x4_t, hi: int32x4_t) {
     neon_memory::store_u8x8(dst, vqmovun_s16(packed_i16));
 }
 
-/// One 1D IDCT pass over 4 lanes of i32. Eight inputs carrying the 4 column
-/// values (pass 1) or 4 row values (pass 2) — output order matches the
-/// scalar descale positions.
 #[target_feature(enable = "neon")]
 fn idct_1d_x4<const SHIFT: i32>(
     [p0, p1, p2, p3, p4, p5, p6, p7]: [int32x4_t; 8],
     rounding: int32x4_t,
 ) -> [int32x4_t; 8] {
-    // Even half.
     let z1 = vmulq_n_s32(vaddq_s32(p2, p6), idct::FIX_0_541196100);
     let tmp2 = vaddq_s32(z1, vmulq_n_s32(p6, -idct::FIX_1_847759065));
     let tmp3 = vaddq_s32(z1, vmulq_n_s32(p2, idct::FIX_0_765366865));
@@ -900,7 +875,6 @@ fn widen(row: int16x8_t) -> (int32x4_t, int32x4_t) {
     (vmovl_s16(vget_low_s16(row)), vmovl_s16(vget_high_s16(row)))
 }
 
-/// 4×4 i32 transpose. Input rows a,b,c,d; output the 4 columns.
 #[inline]
 #[target_feature(enable = "neon")]
 fn transpose_4x4_i32(a: int32x4_t, b: int32x4_t, c: int32x4_t, d: int32x4_t) -> [int32x4_t; 4] {

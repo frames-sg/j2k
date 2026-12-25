@@ -267,8 +267,8 @@ const _: () = {
     assert!(size_of::<J2kRepeatedIdwtSingleDecompositionParams>() == 27 * size_of::<u32>());
 };
 
-/// One lifting step of the original per-step 9/7 kernels, now used only by
-/// the full-grid reference oracle in the lifting parity tests.
+/// The full-grid reference in the parity tests uses separate 9/7 lifting
+/// steps.
 #[cfg(all(test, target_os = "macos"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -454,7 +454,6 @@ pub(crate) struct J2kRepeatedStoreParams {
     pub(crate) output_y: u32,
     pub(crate) addend: f32,
     pub(crate) batch_count: u32,
-    /// See [`J2kStoreParams::round_centered`].
     pub(crate) round_centered: u32,
 }
 
@@ -624,8 +623,7 @@ pub(crate) struct J2kBandCells {
     pub(crate) reserved: u32,
 }
 
-/// A stacked grayscale group's final store applied by its last wavelet level;
-/// mirrors `J2kStackedGrayStoreParams` in `idwt_store.metal`.
+/// Applied by the group's last wavelet level.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

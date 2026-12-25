@@ -29,19 +29,15 @@ use crate::{try_resize_decode_elements, Result};
 /// `i16`.
 pub(super) const INPUT_LIMIT: i16 = 2047;
 
-/// The largest level shift magnitude the narrow pack adds.
 pub(super) const ADDEND_LIMIT: u16 = 4096;
 
 /// Rows each component's ring holds: a row pair's vertical steps read the
 /// row above it, and the pair is packed before the next one arrives.
 const RING_ROWS: usize = 4;
 
-/// Reconstruct `levels`, the three components' last level, apply the
-/// inverse RCT and the level shifts `addends`, and pack the rows as RGB8
-/// into `output`, exactly as the `f32` path does. Returns `false`, with
-/// `output` left to be written again, when a coefficient exceeds
-/// [`INPUT_LIMIT`] or the level is not one this path takes: an odd origin,
-/// a single row or column, or a level shift past [`ADDEND_LIMIT`].
+/// Returns `false` when a coefficient exceeds [`INPUT_LIMIT`], the origin is
+/// odd, either dimension is one or a shift exceeds [`ADDEND_LIMIT`]. The
+/// caller must then rewrite all of `output`.
 pub(super) fn pack_narrow(
     levels: &[Level2d<'_>; 3],
     addends: [i16; 3],
@@ -50,7 +46,6 @@ pub(super) fn pack_narrow(
     pack_narrow_at_level(levels, addends, output, Level::new())
 }
 
-/// [`pack_narrow`] at SIMD level `simd_level`.
 fn pack_narrow_at_level(
     levels: &[Level2d<'_>; 3],
     addends: [i16; 3],
@@ -83,7 +78,6 @@ fn pack_narrow_at_level(
     )))
 }
 
-/// The smallest and largest coefficient read.
 struct Extremes {
     min: i16,
     max: i16,
@@ -137,7 +131,6 @@ fn pack_narrow_at<S: Simd>(
         }
     }
     if height % 2 == 1 {
-        // The last row is even: its lower neighbor mirrors the row above.
         let even = height - 1;
         for ring in &mut rings {
             lift::<true>(ring, width, height, even);
@@ -153,10 +146,8 @@ fn pack_narrow_at<S: Simd>(
     -INPUT_LIMIT <= extremes.min && extremes.max <= INPUT_LIMIT
 }
 
-/// Synthesize level row `row` horizontally into `out` (T.800 F.3.8, even
-/// origin), through `low` and `high`, which take the row's low- and
-/// high-pass halves with a ghost sample on either side. Returns `false` when
-/// the level's band rows are shorter than its width says.
+/// T.800 F.3.8 for an even origin. Returns `false` when the band rows are too
+/// short for the level width.
 #[expect(
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
@@ -221,7 +212,6 @@ fn synthesize_row(
     true
 }
 
-/// Convert band samples to `i16`, saturating, and widen `extremes` to them.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::inline_always,
@@ -282,8 +272,7 @@ fn lift<const UPDATE: bool>(ring: &mut [i16], width: usize, height: usize, row: 
     }
 }
 
-/// The inverse RCT of level row `row` of the three `rings` (T.800 G.2),
-/// with the level shifts `addends`, packed as RGB8 into its row of `output`.
+/// Inverse RCT (T.800 G.2), level shift and RGB8 pack.
 #[expect(
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"
@@ -311,7 +300,6 @@ fn pack_row(
     }
 }
 
-/// The RGB8 pack's saturating cast of a whole-number sample.
 #[expect(
     clippy::cast_sign_loss,
     clippy::inline_always,

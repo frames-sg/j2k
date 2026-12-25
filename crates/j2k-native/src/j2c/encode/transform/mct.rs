@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Accelerator handoff for reversible and irreversible color transforms.
-
 use super::super::{J2kEncodeStageAccelerator, J2kForwardIctJob, J2kForwardRctJob, Vec};
 
 pub(in crate::j2c::encode) fn try_encode_forward_rct(

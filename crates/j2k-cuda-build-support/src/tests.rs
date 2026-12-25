@@ -188,8 +188,6 @@ fn write_file(path: &Path, contents: &str) {
     fs::write(path, contents).expect("write fixture file");
 }
 
-/// Writes a kernel project template and packaged-style shared crates under
-/// `root`, the way a crates.io build sees them.
 fn write_packaged_sources(root: &Path) -> (std::path::PathBuf, SharedCrates) {
     let registry = root.join("registry");
     let source_dir = registry.join("j2k-cuda-example-0.10.0/src/cuda_oxide_example");
@@ -310,7 +308,6 @@ fn restaging_removes_files_left_by_an_earlier_build_but_keeps_its_target_dir() {
     let dir = TestDir::new("restaging");
     let (source_dir, shared_crates) = write_packaged_sources(&dir.0);
     let project_dir = dir.0.join("out/cuda_oxide_example");
-    // An earlier build script wrote a dependency patch with absolute paths.
     write_file(
         &project_dir.join(".cargo/config.toml"),
         "[patch.crates-io]\n",
@@ -441,8 +438,6 @@ impl NonLinuxBuild {
             .expect("read OUT_DIR digest")
     }
 
-    /// Ships `ptx` as the crate's prebuilt PTX, recorded against the sources
-    /// as staged now.
     fn ship_prebuilt(&self, ptx: &[u8]) {
         self.compile("sm_80", false, false).expect("stage once");
         let directory = self.manifest_dir.join("ptx");

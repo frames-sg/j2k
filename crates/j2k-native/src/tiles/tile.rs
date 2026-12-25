@@ -1,27 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A tile with all its components, as the packet orders need it.
-
 use crate::tiles::component::Component;
 use crate::tiles::rect::Rect;
 
 /// The largest number of components, Csiz (Table A.9).
 pub(crate) const MAX_COMPONENTS: u16 = 16_384;
 
-/// Why a tile cannot have packets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TileError {
-    /// The rectangle has no points.
     EmptyArea,
-    /// There are no components.
     NoComponents,
-    /// There are more than [`MAX_COMPONENTS`].
     TooManyComponents,
-    /// The number of layers is 0.
     NoLayers,
 }
 
-/// A tile: its rectangle on the reference grid, its components and its layers.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Tile<'a> {
     area: Rect,
@@ -73,13 +65,11 @@ impl<'a> Tile<'a> {
         self.area
     }
 
-    /// The number of components, Csiz.
     #[must_use]
     pub(crate) const fn component_count(&self) -> u16 {
         self.component_count
     }
 
-    /// The number of layers, L.
     #[must_use]
     pub(crate) const fn layers(&self) -> u8 {
         self.layers
@@ -107,8 +97,6 @@ impl<'a> Tile<'a> {
             .sum()
     }
 
-    /// The number of precincts of one component and resolution level, 0 if the
-    /// component does not have that level.
     pub(crate) fn precincts_of(&self, component: u16, resolution: u8) -> u64 {
         self.component(component)
             .and_then(|component| component.resolution(self.area, resolution))

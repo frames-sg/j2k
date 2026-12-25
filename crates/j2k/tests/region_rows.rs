@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A serial 8-bit region decode writes rows into the caller's buffer as they
-//! are finished, where a parallel one fills component planes first. Both must
-//! write the same bytes, leave stride padding alone, and fail the same way.
-
 use std::sync::{Mutex, Once};
 
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kError, J2kScratchPool};
@@ -32,7 +28,6 @@ fn codestream(components: u16, options: &EncodeOptions) -> Vec<u8> {
     encode(&pixels, WIDTH, HEIGHT, components, 8, false, options).expect("encode fixture")
 }
 
-/// The region into a padded buffer, or the error, decoded at `levels`.
 fn decode(
     bytes: &[u8],
     parallelism: CpuDecodeParallelism,
@@ -172,7 +167,6 @@ fn serial_region_rows_match_parallel_planes() {
     assert!(decoded > 50, "{decoded} decodes succeeded");
 }
 
-/// The image decoded into a tight buffer, and its row length.
 fn decode_full(
     bytes: &[u8],
     parallelism: CpuDecodeParallelism,
@@ -189,9 +183,8 @@ fn decode_full(
     (out, stride)
 }
 
-/// A region of a tile whose coarse resolutions are empty (a one-sample tile
-/// row or column at an odd position, with two levels) decodes the full
-/// image's pixels, on the streamed rows and on the planes, at both bit depths.
+/// At an odd origin a one-sample tile row or column can have empty coarse
+/// resolutions.
 #[test]
 fn region_of_tile_with_empty_coarse_levels_matches_full_decode() {
     let gray: &[u8] = include_bytes!(
@@ -242,7 +235,6 @@ fn region_of_tile_with_empty_coarse_levels_matches_full_decode() {
             }
         }
     }
-    // The reversible image decodes losslessly.
     let expected: Vec<u8> = (0..6_u32)
         .flat_map(|y| (0..8_u32).map(move |x| ((13 * x + 29 * y + 7) % 251) as u8))
         .collect();
@@ -252,11 +244,8 @@ fn region_of_tile_with_empty_coarse_levels_matches_full_decode() {
     );
 }
 
-/// The names of the threads on which the native decoder reported decoding
-/// a region's tiles on workers.
 static TILE_WORKER_THREADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Records the native decoder's reports of region tiles decoded on workers.
 struct TileWorkerLog;
 
 impl log::Log for TileWorkerLog {
@@ -279,7 +268,6 @@ impl log::Log for TileWorkerLog {
     fn flush(&self) {}
 }
 
-/// Start recording which threads decoded region tiles on workers.
 fn watch_tile_workers() {
     static LOGGER: TileWorkerLog = TileWorkerLog;
     static INSTALL: Once = Once::new();
@@ -289,7 +277,6 @@ fn watch_tile_workers() {
     });
 }
 
-/// Reports of region tiles decoded on workers from threads named `prefix`.
 fn tile_worker_reports(prefix: &str) -> usize {
     TILE_WORKER_THREADS
         .lock()
@@ -299,8 +286,6 @@ fn tile_worker_reports(prefix: &str) -> usize {
         .count()
 }
 
-/// The region `roi` covers at `levels`, in tightly packed `fmt`, decoded
-/// with `parallelism` on `pool`, and its covered rectangle.
 fn decode_tight(
     bytes: &[u8],
     pool: Option<&rayon::ThreadPool>,
@@ -338,7 +323,6 @@ fn decode_tight(
     }
 }
 
-/// The whole image at `levels` in tightly packed `fmt`, decoded serially.
 fn decode_scaled_tight(bytes: &[u8], fmt: PixelFormat, levels: u8) -> (Vec<u8>, usize) {
     let scale = match levels {
         0 => j2k_core::Downscale::None,
@@ -359,11 +343,7 @@ fn decode_scaled_tight(bytes: &[u8], fmt: PixelFormat, levels: u8) -> (Vec<u8>, 
     (out, stride)
 }
 
-/// A tightly packed RGB8 region that meets several tiles decodes them at
-/// once under `Auto`, packing each tile's rows straight into the caller's
-/// rows; other outputs keep the serial tile loop. Every pool size, the
-/// serial decode and a crop of the full decode must agree, at every
-/// reduction, for windows over several tiles and for the whole image.
+/// Only tightly packed RGB8 regions can use parallel tile writes under `Auto`.
 #[test]
 fn tight_regions_over_several_tiles_match_the_full_decode() {
     watch_tile_workers();
@@ -395,7 +375,6 @@ fn tight_regions_over_several_tiles_match_the_full_decode() {
             ..base
         },
     );
-    // Named apart from every other test's threads.
     let pool_name = |threads: usize| format!("tight-regions-{threads}-");
     let pools: Vec<rayon::ThreadPool> = [2, 4, 8, 16]
         .into_iter()
@@ -414,7 +393,6 @@ fn tight_regions_over_several_tiles_match_the_full_decode() {
         ("gray HT 9/7", &gray, &[PixelFormat::Gray8][..]),
     ];
     let regions = [
-        // Two by two tiles, three by three tiles, and the whole image.
         Rect {
             x: 40,
             y: 32,

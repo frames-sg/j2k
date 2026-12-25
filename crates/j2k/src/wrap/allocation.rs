@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible aggregate allocation for a single-pass JP2/JPH writer.
-
 use alloc::vec::Vec;
 
 use crate::allocation::checked_retained_bytes;

@@ -1252,8 +1252,7 @@ fn lossless_rgb_restart_jpeg(
     bytes
 }
 
-/// JFIF APP0 marking lossless color fixtures as YCbCr: without a JFIF or
-/// Adobe marker libjpeg-turbo reads lossless color as RGB.
+/// Without a JFIF or Adobe marker, libjpeg-turbo reads lossless color as RGB.
 const LOSSLESS_YCBCR_JFIF_APP0: [u8; 18] = [
     0xff, 0xe0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0x01,
     0x00, 0x00,
@@ -1592,7 +1591,6 @@ fn lossless_color_8bit_422_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 8]);
@@ -1682,7 +1680,6 @@ fn lossless_color_8bit_420_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 8]);
@@ -1763,7 +1760,6 @@ fn lossless_color_16bit_422_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 16]);
@@ -1853,7 +1849,6 @@ fn lossless_color_16bit_420_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 16]);
@@ -2400,7 +2395,6 @@ struct Lossless420Mcu {
     mcu_x: usize,
     mcu_y: usize,
     restart_first_mcu: bool,
-    /// First MCU row of the current restart interval, if restarts are on.
     restart_first_mcu_row: Option<usize>,
 }
 
@@ -2477,9 +2471,8 @@ fn encode_lossless_component_sample_8bit(
     );
 }
 
-/// Where a sample sits in its restart interval. T.81 H.1.2.1 predicts the
-/// interval's first sample from 2^(P-1) and the rest of its first component
-/// row from Ra alone, exactly like the first row of the scan.
+/// T.81 H.1.2.1 predicts a restart interval's first sample from 2^(P-1) and
+/// the rest of its first component row from Ra alone.
 #[derive(Clone, Copy)]
 struct RestartPosition {
     first_sample: bool,

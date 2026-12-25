@@ -55,7 +55,6 @@ pub const J2K_OPEN_LENIENT: u32 = 1;
 /// Open flag: the input may be only the start of a codestream, such as the
 /// bytes a progressive viewer has fetched so far.
 pub const J2K_OPEN_PARTIAL: u32 = 2;
-/// Every open flag this ABI revision defines.
 pub(crate) const J2K_OPEN_FLAGS: u32 = J2K_OPEN_LENIENT | J2K_OPEN_PARTIAL;
 /// Output warning: a lenient JP2/JPH metadata recovery was applied.
 pub const J2K_WARNING_LENIENT_RECOVERY: u32 = 1;
@@ -66,7 +65,6 @@ pub const J2K_ENCODE_HTJ2K: u32 = 1;
 pub const J2K_ENCODE_SIGNED: u32 = 2;
 /// Encode flag: wrap the codestream in a JP2 file, or JPH with HTJ2K.
 pub const J2K_ENCODE_FILE: u32 = 4;
-/// Every encode flag this ABI revision defines.
 pub(crate) const J2K_ENCODE_FLAGS: u32 = J2K_ENCODE_HTJ2K | J2K_ENCODE_SIGNED | J2K_ENCODE_FILE;
 
 /// Encode mode: reversible 5/3 coding that reproduces the samples exactly.
@@ -75,7 +73,6 @@ pub const J2K_MODE_LOSSLESS: u32 = 0;
 pub const J2K_MODE_LOSSY: u32 = 1;
 /// Parameter flag: code three lossless components without the reversible colour transform.
 pub const J2K_PARAMS_NO_COLOR_TRANSFORM: u32 = 1;
-/// Every parameter flag this ABI revision defines.
 pub(crate) const J2K_PARAMS_FLAGS: u32 = J2K_PARAMS_NO_COLOR_TRANSFORM;
 /// Decomposition levels: the codec's default for the image geometry.
 pub const J2K_LEVELS_AUTO: u32 = u32::MAX;
@@ -111,7 +108,6 @@ pub const J2K_MARKER_PLM: u32 = 16;
 pub const J2K_MARKER_PPM: u32 = 32;
 /// Marker segment: PPT packed packet headers in each tile-part header.
 pub const J2K_MARKER_PPT: u32 = 64;
-/// Every marker segment bit this ABI revision defines.
 pub(crate) const J2K_MARKERS: u32 = 127;
 
 /// Colour specification: none; a raw codestream carries no COLR box.
@@ -160,7 +156,6 @@ pub const J2K_JPEGLS_INTERLEAVE_SAMPLE: u32 = 2;
 /// encoders write past the end of a segment's rows, and nonzero unused
 /// header offsets, and report them.
 pub const J2K_RLE_LENIENT: u32 = 1;
-/// Every DICOM RLE layout flag this ABI revision defines.
 pub(crate) const J2K_RLE_FLAGS: u32 = J2K_RLE_LENIENT;
 
 /// Prefix of every extensible options or result structure.
@@ -515,7 +510,7 @@ impl Default for J2kCRegionPlan {
     }
 }
 
-/// Geometry and coding of interleaved samples to encode losslessly.
+/// Geometry and coding options for interleaved samples.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct J2kCEncodeOptions {

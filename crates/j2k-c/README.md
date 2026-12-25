@@ -4,34 +4,26 @@
 
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-`j2k-c` is a C ABI over the `j2k` codec, a header-only C++17 wrapper, and a
-script that packages both as a relocatable shared library with CMake and
-pkg-config files, plus a static archive. Applications that consume the
-package need no Rust toolchain.
+`j2k-c` provides a C ABI over the `j2k` codec, a header-only C++17 wrapper,
+and relocatable shared and static packages for CMake and pkg-config. Packaged
+applications need no Rust toolchain.
 
-It inspects headers, components and the reference grid; keeps one decoder
-across codestreams and reports their compressed transfer syntax; decodes full
-images, regions and reduced resolutions into buffers you own, in the image's
-native `uint8`, `uint16` or `int16` samples, through the batch route or the
-core whole-image route; streams full images row by row through a callback;
-converts regions to 8-bit sRGB; and encodes interleaved samples losslessly or
-lossy to a rate, size or PSNR target, as a raw codestream, JP2 or JPH. It also
-decodes and encodes JPEG-LS codestreams and DICOM RLE Lossless frames. Builds
-with the `metal` feature add a strict full-image Metal GPU decode route with
-no CPU fallback. Slide-container readers are not part of this API.
+The API inspects and decodes JPEG 2000 and HTJ2K, streams rows, converts
+regions to 8-bit sRGB, and encodes raw codestreams, JP2 and JPH. It also
+decodes and encodes JPEG-LS and DICOM RLE Lossless frames. See
+[Supported configurations](docs/supported.md) for sample layouts, limits and
+rejections. The `metal` feature adds full-image Metal decode without CPU
+fallback. Slide-container readers are outside this API.
 
 The crate isn't published to crates.io. It ships as the native packages that
 `scripts/package.py` builds, attached to each GitHub release.
 
 ## Download a prebuilt package
 
-Each [GitHub release](https://github.com/frames-sg/j2k/releases) has a
-package for Linux x86-64 and arm64 (glibc 2.28 or newer), macOS 11 or newer
-on Apple silicon, and Windows x86-64 (MSVC), each with a `.sha256` file. The
-[quickstart](docs/quickstart.md#download-a-prebuilt-package) says which
-archive to pick, how to check it, and how to use it from CMake or pkg-config,
-including the runtime search path on Linux and macOS and where `j2k.dll` goes
-on Windows.
+Each [GitHub release](https://github.com/frames-sg/j2k/releases) has packages
+for Linux, macOS and Windows with SHA-256 files. The
+[quickstart](docs/quickstart.md#download-a-prebuilt-package) lists supported
+platforms and shows CMake, pkg-config and runtime deployment.
 
 ## Build from source
 
@@ -55,9 +47,8 @@ cross-compile, and refuses to overwrite an existing output directory or
 archive. `--archive tar.gz` or `--archive zip` also writes an archive of the
 package and its `.sha256` file; `--name` sets the archive's name.
 
-Applications call `find_package(J2K CONFIG REQUIRED)` and link `J2K::j2k`, or
-`J2K::j2k_static` for the static archive. C code includes `j2k.h`; C++17 code
-can use `j2k::decoder` from `j2k.hpp`.
+See [Link your application](docs/quickstart.md#link-your-application) for
+CMake and pkg-config examples.
 
 ## Metal decode
 
@@ -68,16 +59,11 @@ the `metal` feature to enable strict full-image GPU decoding:
 cargo build -p j2k-c --release --features metal
 ```
 
-`j2k_decoder_metal_init` creates one persistent Metal session per decoder and
-returns `J2K_UNSUPPORTED` when Metal is unavailable. Every
-`j2k_decoder_metal_decode_into` call reuses that session, decodes the full
-image at full resolution without CPU fallback, and leaves the destination
-untouched on failure. C++ callers use `decoder::metal_init` and
-`decoder::metal_decode_into`.
-
-Both entry points are exported in every build; without the `metal` feature
-they return `J2K_UNSUPPORTED`. On non-macOS hosts the feature builds, but
-initialization returns `J2K_UNSUPPORTED`.
+Initialize once per decoder with `j2k_decoder_metal_init`. Subsequent calls
+to `j2k_decoder_metal_decode_into` reuse the session and leave the destination
+untouched on failure. Both symbols exist in every build. Initialization
+returns `J2K_UNSUPPORTED` without Metal. See the [Metal API](docs/api.md#metal-decode)
+for C++ calls and error handling.
 
 - [Quickstart](docs/quickstart.md), which is also the package's `README.md`
 - [API reference](docs/api.md)

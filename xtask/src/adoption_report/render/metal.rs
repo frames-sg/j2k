@@ -1,5 +1,3 @@
-//! Metal-specific adoption benchmark summaries.
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;

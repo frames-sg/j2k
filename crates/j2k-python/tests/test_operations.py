@@ -89,7 +89,6 @@ def assert_exact_device_capabilities(test, device):
         test,
         decoder.decode_prepared(prepared, control=bounded),
         cpu.decode_prepared(prepared, control=bounded))
-    # A device's own legacy preparation decodes under a control as operations.
     gray = encoded("gray_u8_53")
     assert_device_batch_matches_cpu(
         test,
@@ -209,7 +208,6 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(tuple(chw_plan["strides"]), chw_rgb.strides)
         with self.assertRaises(ValueError):
             decoder.decode_srgb8(data, control=j2k.DecodeControl(max_output_bytes=1))
-        # Raw sRGB calls parse and decode their input under the control.
         bounded = j2k.DecodeControl(max_working_memory_bytes=8 << 20)
         np.testing.assert_array_equal(decoder.decode_srgb8(data, control=bounded).to_numpy(), full)
         np.testing.assert_array_equal(
@@ -251,7 +249,6 @@ class OperationTests(unittest.TestCase):
         self.assertEqual([index for index, _ in bounded.errors], [0])
 
     def test_deep_jpeg_requests_do_not_silently_use_native_j2k(self):
-        # A valid deep J2K request can coexist with a rejected JPEG request.
         data = deep_image()
         jpeg = (ROOT / "crates/j2k-test-support/fixtures/conformance/baseline_420_16x16.jpg").read_bytes()
         batch = j2k.Decoder().decode_batch([j2k.ImageRequest(jpeg, reduction=4), j2k.ImageRequest(data, reduction=4)])

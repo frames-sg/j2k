@@ -188,7 +188,6 @@ pub(crate) fn htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes(
     Ok(kernel_jobs)
 }
 
-/// How a batch of HTJ2K code blocks is decoded on the device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Htj2kMultiDecodeRoute {
     /// One thread per code block decodes cleanup and any refinement passes.
@@ -198,7 +197,6 @@ pub(crate) enum Htj2kMultiDecodeRoute {
 }
 
 impl Htj2kMultiDecodeRoute {
-    /// Kernel or stage name reported with a failing code block's status.
     pub(crate) const fn status_kernel_name(self) -> &'static str {
         match self {
             Self::Full => "j2k_htj2k_decode_codeblocks_multi",

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The public encoder.
-
 mod scan;
 
 use crate::bitio::BitWriter;
@@ -247,14 +245,12 @@ pub fn encode_jpegls(
     Ok(EncodedJpegLs { data })
 }
 
-/// Validated encode parameters.
 struct EncodePlan {
     width: u16,
     height: u16,
     components: u8,
     interleave: InterleaveMode,
     params: CodingParameters,
-    /// Parameters for an LSE segment, when they differ from the defaults.
     explicit_preset: Option<PresetCodingParameters>,
     reserve_bytes: usize,
 }
@@ -372,7 +368,6 @@ fn check_sample_range(
     }
 }
 
-/// Decode `data` and compare it with the input.
 fn verify_round_trip(
     data: &[u8],
     samples: &JpegLsSamples<'_>,

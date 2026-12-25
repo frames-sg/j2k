@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Entropy and IDCT row kernels for the fast 4:2:0 sequential route.
-
 use super::super::deposit::{
     assert_stripe_deposit_capacity, idct_deposit_fast_tile_block, FastRowState,
     FastTile420Components, FastTile420Window, PlaneBlockTarget,
@@ -16,7 +14,6 @@ use crate::entropy::block::{
 };
 use crate::error::JpegError;
 
-/// Decode one MCU row into `stripe`, below its halo row.
 pub(in crate::entropy::sequential) fn decode_mcu_row_fast_tile_420<const N: usize>(
     components: FastTile420Components<'_, N>,
     backend: Backend,
@@ -303,10 +300,6 @@ fn decode_mcu_row_fast_tile_420_local<
     Ok(())
 }
 
-/// The row decoded an MCU at a time, when the tables allow it and the scan
-/// holds at least [`MCU_DECODE_MIN_BYTES_PER_MCU`] for each MCU it codes, or
-/// [`PARTIAL_ROW_MIN_BYTES_PER_MCU`] for a row that skips some of its MCU
-/// columns; `None` when the block-by-block kernel should decode it.
 #[inline(never)]
 fn decode_mcu_row_fast_tile_420_dense<const N: usize>(
     components: FastTile420Components<'_, N>,
@@ -352,7 +345,6 @@ const MCU_DECODE_MIN_BYTES_PER_MCU: u64 = 30;
 /// block. Skipping gains the most from the loop the blocks of an MCU share.
 const PARTIAL_ROW_MIN_BYTES_PER_MCU: u64 = 18;
 
-/// Blocks in a 4:2:0 MCU and how many of them are luma.
 const MCU_BLOCKS: usize = 6;
 const LUMA_BLOCKS: usize = 4;
 
@@ -428,8 +420,6 @@ fn decode_mcu_row_fast_tile_420_by_mcu<
         let c_x = local_mx * 8;
         let emit_right = !CLIP_PADDING || window.right_luma || mx + 1 < columns.mcus_per_row;
         let emit_bottom = !CLIP_PADDING || window.bottom_luma;
-        // The blocks in coding order, each with its plane, its position and
-        // whether it is inside the image.
         let mut deposit = |index: usize, plane: usize, x, y, emit: bool| {
             if index < decoded_blocks {
                 profiler.record_activity(activities[index]);

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct HTJ2K region-plan construction and capability filtering.
-
 use j2k_core::{CompressedTransferSyntax, Downscale, Rect};
 use j2k_native::{
     inspect_j2k_codestream_header, DecodeError as NativeDecodeError,

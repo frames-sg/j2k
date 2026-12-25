@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pixel-preserving HTJ2K fallback routes and temporary owner accounting.
-
 use super::{
     component_grid, map_native_decode_error, output, recode_report, J2kToHtj2kMode,
     J2kToHtj2kOptions, ReencodedHtj2k,

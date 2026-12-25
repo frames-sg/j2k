@@ -6,23 +6,22 @@
 [![Documentation](https://docs.rs/j2k-jpeg-cuda/badge.svg)](https://docs.rs/j2k-jpeg-cuda)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Decode baseline JPEG into CUDA device memory, and encode baseline and lossless
-JPEG from CUDA buffers, with J2K's own kernels. CUDA decodes full images of
-single-scan 8-bit YCbCr JPEG at 4:2:0, 4:2:2, or 4:4:4 to `Rgb8`. Baseline
-encode takes `Gray8` or `Rgb8` buffers, one image or a batch. Lossless encode
-takes `Gray8`, `Gray16`, `Rgb8`, or `Rgb16` and writes the same bytes as
-`j2k_jpeg::encode_jpeg_lossless`. Encoded JPEGs are returned in host memory.
+Decode full single-scan baseline or extended 8-bit YCbCr images to
+`Rgb8` on CUDA. Sampling can be 4:2:0, 4:2:2, or 4:4:4.
+`BackendRequest::Auto` uses [`j2k-jpeg`](https://crates.io/crates/j2k-jpeg)
+on CPU. Explicit `Cuda` rejects unsupported requests, including regions and
+reduced output.
 
-`BackendRequest::Auto` always decodes on the CPU with
-[`j2k-jpeg`](https://crates.io/crates/j2k-jpeg). `Cuda` returns an error for
-any JPEG or request outside the scope above, including regions and scaled
-output; it never falls back to the CPU.
+Encode baseline JPEG from `Gray8` or `Rgb8` buffers individually or in
+batches. Lossless encoding also accepts `Gray16` and `Rgb16` and matches
+`j2k_jpeg::encode_jpeg_lossless` byte for byte. Both return host bytes.
 
-CUDA needs Linux, an NVIDIA driver, and the `cuda-runtime` feature. The
-kernels ship as prebuilt PTX for compute capability 8.0 and newer, so building
-needs no CUDA toolkit. `J2K_CUDA_OXIDE_ARCH` or `J2K_CUDA_OXIDE_REBUILD`
-builds them from source with CUDA-Oxide (`cargo oxide`) instead. The API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+CUDA requires Linux, an NVIDIA driver, and `cuda-runtime`. The prebuilt PTX
+targets compute capability 8.0 or newer and needs no CUDA toolkit. To
+rebuild with cuda-oxide (`cargo oxide`), set `J2K_CUDA_OXIDE_ARCH` or
+`J2K_CUDA_OXIDE_REBUILD`.
+
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
 ## Usage
 

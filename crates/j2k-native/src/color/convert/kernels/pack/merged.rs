@@ -11,7 +11,6 @@
 use crate::color::convert::kernels::bytes::BELOW_HALF;
 use fearless_simd::{f32x8, i32x8, prelude::*, u32x8, u8x16, u8x32, Simd};
 
-/// The bytes of `x`, then those of `y`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pair<S: Simd>(x: f32x8<S>, y: f32x8<S>) -> u8x16<S> {
     let ((x0, x1), (y0, y1)) = (levels(x).split(), levels(y).split());
@@ -52,7 +51,6 @@ pub(crate) fn four<S: Simd>([r, g, b, a]: [f32x8<S>; 4], out: &mut [u8; 32]) {
     pixels.bitcast::<u8x32<S>>().store_slice(out);
 }
 
-/// The results as numbers from 0 to 255.
 #[inline(always)]
 fn levels<S: Simd>(x: f32x8<S>) -> u32x8<S> {
     // `max_precise` would need fewer words, but it checks whether the zero is NaN. No NaN is

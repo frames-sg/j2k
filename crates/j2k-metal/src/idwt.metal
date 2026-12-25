@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Shared register layout for one level, used by both dispatch ABIs.
 #define J2K_IDWT_GEOMETRY_FIELDS \
     uint x0; \
     uint y0; \
@@ -734,7 +733,6 @@ constant uint J2K_IDWT53_2D_ROWS = 8u;
 // A loaded row spans the tile and both halos: 32 low-pass and 32 high-pass
 // samples, one of each per lane.
 constant uint J2K_IDWT53_2D_STRIDE = J2K_IDWT53_2D_TILE_W + 2u * J2K_IDWT53_HALO;
-// Rows of the haloed tile each SIMD group loads: the halo makes it 64 rows.
 constant uint J2K_IDWT53_2D_LOAD_ROWS =
     (J2K_IDWT53_2D_TILE_H + 2u * J2K_IDWT53_HALO) / J2K_IDWT53_2D_ROWS;
 
@@ -784,14 +782,6 @@ struct J2kSparseBands {
     }
 };
 
-// One 5/3 synthesis level in a single pass: each threadgroup loads its output
-// tile plus a two-sample halo from the four sub-bands, lifts the rows, then
-// the tile's columns, and writes the tile once. Every sample sees the same
-// operations on the same values as the interleave/horizontal and vertical
-// kernels, so the output is identical. Each 32-lane SIMD group keeps a row's
-// low/high pairs in registers for the horizontal lifts; the vertical lifts
-// use the shared tile. Needs width and height of at least 2.
-// Writes one synthesized sample of a level to its float plane.
 struct J2kIdwtPlaneWriter {
     device float *out;
     uint width;
@@ -801,8 +791,6 @@ struct J2kIdwtPlaneWriter {
     }
 };
 
-// Output-tile bounds of a fused 2D level; `valid` is false for a threadgroup
-// past the plane.
 struct J2kIdwtTile {
     bool valid;
     uint tx0;
@@ -813,8 +801,9 @@ struct J2kIdwtTile {
     uint ly0;
 };
 
-// `idwt53_fused_2d_core` up to its final writes: the tile then holds the
-// synthesized samples.
+// Fused 5/3 synthesis needs both dimensions at least two. A two-sample halo
+// preserves the neighbors used by the separate passes. Horizontal lifts use
+// register pairs within a 32-lane group, vertical lifts use the shared tile.
 template<typename Params, typename Bands = J2kDenseBands>
 inline J2kIdwtTile idwt53_fused_2d_tile(
     device const float *ll,
@@ -852,9 +841,7 @@ inline J2kIdwtTile idwt53_fused_2d_tile(
     const uint xl = low_x + 2u * local.x;
     const uint xh = high_x + 2u * local.x;
     const bool low_first = low_x < high_x;
-    // Every row's band samples are loaded before any row is lifted, so the
-    // loads overlap instead of each row waiting for its own. The 9/7 tile
-    // measured slower this way.
+    // Load every row's band samples before lifting so the loads overlap.
     float lows[J2K_IDWT53_2D_LOAD_ROWS];
     float highs[J2K_IDWT53_2D_LOAD_ROWS];
     for (uint k = 0u; k < J2K_IDWT53_2D_LOAD_ROWS; ++k) {
@@ -1369,12 +1356,8 @@ constant uint J2K_IDWT97_2D_TILE_W = 56u;
 constant uint J2K_IDWT97_2D_TILE_H = 56u;
 constant uint J2K_IDWT97_2D_STRIDE = J2K_IDWT97_2D_TILE_W + 2u * J2K_IDWT97_HALO + 1u;
 
-// One 9/7 synthesis level in a single pass, as `j2k_idwt_reversible53_fused_2d`
-// does for 5/3: load the tile and a four-sample halo with the horizontal scale,
-// run the four horizontal lifting steps, scale the tile's columns vertically,
-// run the four vertical steps, and write the tile. Each sample sees the same
-// operations in the same order as the fused horizontal and vertical kernels.
-// Needs width and height of at least 2.
+// Each sample sees the same operations in the same order as the fused
+// horizontal and vertical kernels. Needs width and height of at least 2.
 template<typename Params, typename Bands = J2kDenseBands>
 inline J2kIdwtTile idwt97_fused_2d_tile(
     device const float *ll,
@@ -1600,7 +1583,6 @@ kernel void j2k_idwt_irreversible97_vertical_fused(
     const bool lift = column_active && height > 1u;
     device float *plane = out + ulong(group.z) * width * height;
 
-    // Vertical scale, exactly as the original full-plane vertical scale pass.
     const float KAPPA = CODEC_MATH_DWT97_KAPPA;
     const float high_pass = as_type<float>(steps.high_pass_bits);
     const uint first_even_y = (params.y0 + params.output_y) & 1u;

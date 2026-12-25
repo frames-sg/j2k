@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate J2K batch allocation constants and fallible vector helpers.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -27,10 +25,8 @@ const HOST_MEMORY_SHARE_DIVISOR: u64 = 2;
 /// This is a facade policy allowance rather than a codec memory requirement.
 pub(crate) const J2K_BATCH_METADATA_ALLOWANCE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Authoritative worst-case claim for one generic native decoder worker.
 pub(crate) const GENERIC_WORKER_CLAIM_BYTES: usize = j2k_native::DEFAULT_MAX_DECODE_BYTES;
 
-/// Largest claim count whose execution cap plus metadata still fits `usize`.
 const MAX_SCALED_GENERIC_BATCH_WORKERS: usize =
     (usize::MAX - J2K_BATCH_METADATA_ALLOWANCE_BYTES) / GENERIC_WORKER_CLAIM_BYTES;
 
@@ -78,7 +74,6 @@ pub(crate) fn batch_execution_cap_bytes() -> usize {
     generic_batch_worker_limit().saturating_mul(GENERIC_WORKER_CLAIM_BYTES)
 }
 
-/// Aggregate host cap: the execution cap plus bounded batch metadata.
 pub(super) fn batch_host_cap_bytes() -> usize {
     batch_execution_cap_bytes().saturating_add(J2K_BATCH_METADATA_ALLOWANCE_BYTES)
 }
@@ -241,7 +236,6 @@ mod tests {
 
     #[test]
     fn generic_worker_limit_scales_with_host_memory() {
-        // Half of the memory, in 512 MiB worst-case claims.
         assert_eq!(generic_worker_limit_for_memory(Some(48 * GIB)), 48);
         assert_eq!(generic_worker_limit_for_memory(Some(16 * GIB)), 16);
         assert_eq!(generic_worker_limit_for_memory(Some(8 * GIB)), 8);

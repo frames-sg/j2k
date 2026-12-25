@@ -10,14 +10,13 @@ use crate::j2c::encode::allocation::{
 };
 use crate::{EncodeError, EncodeResult};
 
-/// Fallible bit sink used by checked packet-header encoders.
 pub(crate) trait FallibleBitSink {
     fn try_put_bit(&mut self, bit: u32) -> EncodeResult<()>;
     fn try_put_bits(&mut self, value: u32, count: u8) -> EncodeResult<()>;
 }
 
-/// The byte under construction: bits go in most significant first, and the
-/// byte after a 0xFF byte starts with a stuffed zero (T.800 B.10.1).
+/// Bits go in most significant first. The byte after 0xFF starts with a
+/// stuffed zero (T.800 B.10.1).
 #[derive(Debug, Clone, Copy, Default)]
 struct PartialByte {
     bits: u8,
@@ -26,14 +25,11 @@ struct PartialByte {
 }
 
 impl PartialByte {
-    /// Bits that still fit.
     #[inline]
     const fn room(self) -> u32 {
         8 - self.filled
     }
 
-    /// Add the `count` low bits of `bits`, at most [`Self::room`]. Returns the
-    /// byte if that completes it.
     #[inline]
     #[expect(
         clippy::cast_possible_truncation,
@@ -54,8 +50,8 @@ impl PartialByte {
         Some(byte)
     }
 
-    /// The last byte, filled up with zeros. After a 0xFF byte that is a zero
-    /// byte, because a header must not end in 0xFF.
+    /// After a 0xFF byte this returns a zero byte, because a header must not
+    /// end in 0xFF.
     fn finish(&mut self) -> Option<u8> {
         if self.filled == 0 {
             return None;
@@ -94,7 +90,6 @@ impl StuffedBitWriter {
         Ok(writer)
     }
 
-    /// Add the lowest bit of `bit`.
     #[inline]
     pub(crate) fn push_bit(&mut self, bit: u32) {
         if self.allocation_error.is_some() {
@@ -105,7 +100,6 @@ impl StuffedBitWriter {
         }
     }
 
-    /// Add the lowest `count` bits of `value`, the highest of them first.
     #[cfg(test)]
     #[inline]
     pub(crate) fn push_bits(&mut self, value: u32, count: u8) {
@@ -114,7 +108,6 @@ impl StuffedBitWriter {
         }
     }
 
-    /// Start a new byte if one is begun, and add `value`, high byte first.
     #[cfg(test)]
     pub(crate) fn push_u16(&mut self, value: u16) {
         self.fill_last_byte();
@@ -131,7 +124,6 @@ impl StuffedBitWriter {
         self.bits = PartialByte::default();
     }
 
-    /// Fill the byte that is begun with zeros.
     pub(crate) fn fill_last_byte(&mut self) {
         if self.allocation_error.is_some() {
             return;
@@ -141,7 +133,6 @@ impl StuffedBitWriter {
         }
     }
 
-    /// Fill the last byte with zeros and return all bytes.
     #[cfg(test)]
     pub(crate) fn finish(self) -> Vec<u8> {
         self.finish_checked().expect("legacy bit-writer output")

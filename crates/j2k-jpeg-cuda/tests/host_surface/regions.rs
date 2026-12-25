@@ -50,7 +50,6 @@ fn auto_scaled_surface_has_scaled_dimensions_and_matches_host_decode() {
         .decode_scaled_to_device(PixelFormat::Rgb8, scale, BackendRequest::Auto)
         .expect("surface");
     assert_eq!(surface.backend_kind(), j2k_core::BackendKind::Cpu);
-    // The 16x16 fixture at 1/4 is 4x4, not the source size.
     assert_eq!(surface.dimensions(), (4, 4));
 
     let (host, _) = j2k_jpeg::Decoder::new(BASELINE_420)

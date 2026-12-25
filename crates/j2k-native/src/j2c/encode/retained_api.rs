@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Internal adapter seams for codec-owned allocations retained during encode.
-
 use super::{
     encode_with_accelerator_and_component_sample_info_for_session, EncodeOptions,
     J2kEncodeStageAccelerator, NativeEncodeRetainedInput, NativeEncodeSession, Vec,

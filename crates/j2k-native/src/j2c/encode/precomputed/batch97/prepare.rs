@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible batch preparation, flattening, shared Tier-1, and regrouping.
-
 use super::super::allocation::add_capacity;
 use super::super::orchestrator::Prepared97PacketPlan;
 use super::super::{

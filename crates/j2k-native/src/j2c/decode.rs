@@ -1,6 +1,3 @@
-//! From the tiles of a codestream to the samples of each component: the order
-//! of the stages, and what they hand on.
-
 use alloc::vec::Vec;
 
 use super::build::{
@@ -191,9 +188,9 @@ pub(crate) fn prepare_region_tiles<'a>(
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<ParsedTiles<'a>> {
-    // The parsed graph remains live for the complete region session. Start it
-    // from a fresh lifetime-free workspace so its baseline is exact and later
-    // stripe allocations can account the retained graph explicitly.
+    // The parsed graph stays live for the whole region session. Releasing
+    // reusable capacity first keeps its budget baseline exact for later
+    // stripes.
     ctx.release_reusable_allocations();
     let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
     let tiles = tile::parse(&mut reader, main_header, retained_image_bytes)?;
@@ -407,8 +404,7 @@ fn decode_parsed_tiles<'a>(
         .ok_or(ValidationError::ImageTooLarge)?;
     let (tile_ctx, storage) = (&mut ctx.tile_decode_context, &mut ctx.storage);
 
-    // Under Auto, the tiles may decode at once on worker contexts. On any
-    // failure the loop below decodes every tile again, in order.
+    // On any worker failure the loop below decodes every tile again, in order.
     #[cfg(feature = "parallel")]
     let decoded_by_workers = cpu_decode_parallelism == CpuDecodeParallelism::Auto
         && ht_decoder.is_none()
@@ -482,17 +478,15 @@ fn decode_parsed_tiles<'a>(
         emit_decode_profile_row(tile_ctx, &profile_timings, total_start);
     }
 
-    // The returned image only borrows channel data. Parsed tile and packet
-    // graphs borrow the codestream and must be released. Tier-1, IDWT and
-    // decomposition owners are lifetime-free and remain available to the
-    // next image.
+    // Parsed tile and packet graphs borrow the codestream and must be
+    // released. Lifetime-free Tier-1, IDWT and decomposition capacity stays
+    // for the next image.
     ctx.release_storage_after_decode(true);
 
     Ok(())
 }
 
-/// The planes hold integers or floats for the whole image, as the first tile
-/// needs, so every tile must need the same.
+/// Planes use one sample type for the whole image.
 fn ensure_tiles_share_sample_type(tiles: &[TileToDecode<'_>]) -> Result<()> {
     let exact_integer_decode = tile_requires_exact_integer_decode(&tiles[0]);
     if tiles
@@ -528,10 +522,8 @@ fn ensure_every_sample_streamed(
     Ok(())
 }
 
-/// The inverse MCT of the decoded tiles. One transform of the whole planes
-/// serves when every tile has the first tile's MCT and wavelets. Tile-part
-/// COD and COC can set them per tile, and then each tile with an MCT
-/// transforms its own samples.
+/// Tile-part COD and COC can set the MCT and wavelets per tile. One
+/// whole-plane transform serves only when every tile matches the first.
 fn apply_inverse_mct(
     workspace: &mut TileWorkspace,
     main_header: &MainHeader<'_>,
@@ -570,15 +562,10 @@ fn mct_matches_first_tile(tiles: &[TileToDecode<'_>]) -> bool {
     })
 }
 
-/// The padded size each component plane reserves so that a region decode can
-/// write its last IDWT level straight into the plane: the region expanded by
-/// the IDWT margin on every side, within the image. `None` when it cannot or
-/// would not save memory. A hook may store IDWT output itself, exact-integer
-/// and subsampled decodes take other paths, and when several tiles meet the
-/// region no one tile owns the plane. Every plane holds its padding for the
-/// whole decode while the padding replaces one component's window at a time,
-/// so it pays off only when all planes' padding together is smaller than one
-/// padded window.
+/// All component planes retain their padding throughout decoding. Reusing it
+/// saves memory only when the combined padding costs less than one expanded
+/// IDWT window. If several tiles intersect the region, none owns the whole
+/// plane.
 fn last_idwt_level_padding(
     main_header: &MainHeader<'_>,
     tiles: &ParsedTiles<'_>,
@@ -623,9 +610,7 @@ fn last_idwt_level_padding(
     (planes.checked_mul(padding)? < window).then_some((width, height))
 }
 
-/// Whether a decode is a region decode without a code-block decoder hook,
-/// whose components need neither exact-integer samples nor subsampling: the
-/// decodes whose region IDWT may write into `component_planes` itself.
+/// The decodes whose region IDWT may write into `component_planes` itself.
 fn region_decode_without_hook_or_special_samples(
     tiles: &ParsedTiles<'_>,
     output_region: Option<WantedOutput>,
@@ -642,16 +627,9 @@ fn region_decode_without_hook_or_special_samples(
         })
 }
 
-/// Record in `ctx` whether a region decode runs the row-streamed IDWT and,
-/// if it `wants_rows`, whether it streams them (see [`streams_rows`]). A
-/// decode that streams gives up the context's retained capacity first (see
-/// `release_retained_before_streaming`), and the decode goes on with the
-/// returned structural bytes, baseline and parallelism.
-///
-/// Rows that stream only from serial bands, under `Auto` because the pool's
-/// bands can't take a tile, stream serially when the region's planes would
-/// pass the decode budget even in a fresh context: the planes decode would
-/// be refused, so this costs no decode that succeeds today its parallelism.
+/// Release retained capacity before streaming. Under `Auto`, prefer serial
+/// bands over parallel planes only when the planes exceed even a fresh
+/// context's budget.
 fn choose_region_idwt(
     main_header: &MainHeader<'_>,
     tiles: &ParsedTiles<'_>,
@@ -732,10 +710,8 @@ pub(crate) fn region_rows_plan(
     Ok(context.tile_decode_context.stream_rows)
 }
 
-/// Whether the output region's component planes would pass the decode
-/// budget beside `structural_workspace_bytes` without the context's
-/// retained capacity, as `reset` charges them; planes too large to count
-/// pass it too.
+/// True when the planes exceed the decode budget even without the context's
+/// retained capacity, or are too large to count.
 fn planes_pass_budget(
     main_header: &MainHeader<'_>,
     workspace: &TileWorkspace,
@@ -757,16 +733,10 @@ fn planes_pass_budget(
     })
 }
 
-/// Whether a region decode on the row-streamed IDWT can hand its samples to
-/// a row sink instead of component planes: every tile decodes its Tier-1 in
-/// bands, serially (see [`tile_bands`]) or on the pool (see [`pool_bands`]),
-/// so all components can advance together; the image and tiles have no
-/// offsets and there are one to four components (see
-/// [`image_streams_rows`]); and each tile with an inverse MCT has three
-/// components or more, the first three with one wavelet, as
-/// `apply_inverse_mct_per_tile` requires.
-/// `ensure_every_sample_streamed` checks afterwards that the rows covered
-/// the region.
+/// A row sink needs all components to advance together, so every tile requires
+/// banded Tier-1. Inverse MCT requires at least three components with a common
+/// wavelet across the first three. `ensure_every_sample_streamed` verifies
+/// coverage.
 fn streams_rows(
     main_header: &MainHeader<'_>,
     tiles: &ParsedTiles<'_>,
@@ -784,9 +754,8 @@ fn streams_rows(
                 && infos
                     .iter()
                     .all(|component| !component.needs_integer_decoding())
-                // Each tile's rows take its own MCT, as the planes do. A tile
-                // whose MCT the planes reject decodes into them instead, so
-                // the decode reports their error.
+                // A tile with an MCT the planes path rejects decodes there
+                // instead, so that path reports the error.
                 && (!tile.multiple_component_transformation
                     || (components >= 3
                         && infos[1..3].iter().all(|component| {
@@ -795,10 +764,7 @@ fn streams_rows(
         })
 }
 
-/// The conditions of [`streams_rows`] that the main header settles: the
-/// image and its tiles have no offsets, and there are one to four
-/// components. The plans that choose a streamed route before decoding
-/// check them here too (see `Image::region_decode_streams_rows`).
+/// The conditions of [`streams_rows`] that the main header settles.
 pub(crate) fn image_streams_rows(main_header: &MainHeader<'_>) -> bool {
     let size = &main_header.grid;
     size.image_offset.x == 0
@@ -808,7 +774,6 @@ pub(crate) fn image_streams_rows(main_header: &MainHeader<'_>) -> bool {
         && (1..=4).contains(&main_header.components.len())
 }
 
-/// The part of the output that the caller wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WantedOutput {
     pub(crate) upper_left: Position,
@@ -847,7 +812,6 @@ pub(crate) struct DecodeDebugCounters {
     /// Levels of streamed reconstructions that lifted in `i32` lanes.
     #[cfg(test)]
     pub(crate) lane_line_levels: usize,
-    /// Sub-band coefficients held in storage, summed over decoded tiles.
     pub(crate) stored_coefficients: usize,
     /// Of those, the coefficients zeroed beside packet parsing.
     #[cfg(test)]
@@ -860,16 +824,12 @@ pub(crate) struct DecodeDebugCounters {
     /// decoded tiles. Region decodes give layers only to code-blocks they read.
     pub(crate) built_code_blocks: usize,
     pub(crate) built_layer_records: usize,
-    /// Precinct records built, summed over decoded tiles. Region decodes
-    /// build none for precincts they never parse.
+    /// Region decodes build none for precincts they never parse.
     pub(crate) built_precincts: usize,
-    /// Progression positions region precinct selection walked, summed over
-    /// decoded tiles.
+    /// Progression positions scanned during precinct selection across tiles.
     pub(crate) selection_scanned_packets: usize,
-    /// Empty decomposition capacity discarded before region selection.
+    /// Capacity released before precinct selection.
     pub(crate) selection_released_storage_bytes: usize,
-    /// Components whose bands decoded on the worker pool ahead of the
-    /// streamed IDWT, summed over decoded tiles.
     pub(crate) pool_band_components: usize,
     /// Components that gave up the pool for whole windows because a band
     /// was left running with no worker to finish it.
@@ -893,15 +853,13 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) integer_line_levels_mid_image: usize,
     #[cfg(test)]
     pub(crate) integer_rct_rows: usize,
-    /// The bytes the decode's budget starts from after `reset`, retained
-    /// capacity included.
+    /// Budget baseline after `reset`, including retained capacity.
     pub(crate) decode_baseline_bytes: usize,
     /// The largest decode workspace sampled at stage boundaries, by owner.
     pub(crate) workspace_peak: WorkspacePeak,
     pub(crate) ht_phase_stats: ht_block_decode::HtBlockDecodeStats,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) ht_parallel_tasks: usize,
-    /// Whether the last native component pack was allowed onto the pool.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) native_pack_on_pool: bool,
     #[cfg(all(test, feature = "parallel"))]
@@ -926,12 +884,9 @@ pub(crate) struct DecodeDebugCounters {
     /// beside its IDWT rings.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) line_batch_samples: usize,
-    /// Bytes of the pool band plans recorded in the workspace peak, summed
-    /// over components and tiles.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) pool_band_plan_bytes: usize,
-    /// Bytes that budget charged for its threads' scratch, and the bytes
-    /// that scratch held once the bands decoded, summed over tiles.
+    /// Bytes, summed over tiles.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) thread_scratch_charged: usize,
     #[cfg(all(test, feature = "parallel"))]
@@ -947,21 +902,14 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) scratches_live_in_reruns: usize,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) parallel_coefficients: ParallelCoefficientStats,
-    /// The workers a region decode's tiles decoded on, when they decoded at
-    /// once (see `tile_workers::decode_region_tiles`).
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) region_tile_workers: usize,
-    /// Region decodes whose tiles started on workers and decoded again on
-    /// the serial loop after a worker failed.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) region_worker_fallbacks: usize,
 }
 
 #[cfg(test)]
 impl DecodeDebugCounters {
-    /// Count a streamed reconstruction's levels that switched to integers,
-    /// those that switched after reconstructing rows in `f32`, and those
-    /// that lifted in `i32` lanes.
     pub(crate) fn add_integer_line_switches(
         &mut self,
         (levels, mid_image, lanes): (usize, usize, usize),
@@ -1031,12 +979,9 @@ fn decode_tile<'a>(
     records.defer_coefficient_zeroing =
         defers_coefficient_zeroing(cpu_decode_parallelism, workspace);
 
-    // A tile goes through all stages here, one after the other.
-
-    // Set up the sub-bands with their precincts and code-blocks.
     let stage_start = profile::profile_now(profile_enabled);
-    // Region decode builds its ROI plan first so that precincts the decode
-    // will never parse get no code-blocks or tag trees.
+    // Selecting precincts first avoids building code-blocks and tag trees for
+    // ones never parsed.
     let selection = match workspace.wanted_output {
         Some(output_region) => build::select_region_precincts(
             tile,
@@ -1054,8 +999,8 @@ fn decode_tile<'a>(
             retained_decode_baseline,
         )?,
     };
-    // The selection stays live through packet parsing, so its bytes are part
-    // of the baseline every later phase budgets against until it is dropped.
+    // Stays live through packet parsing, so the budget carries it until it is
+    // dropped.
     let selection_bytes = selection
         .as_ref()
         .map_or(0, build::PrecinctSelection::owned_bytes);
@@ -1074,16 +1019,14 @@ fn decode_tile<'a>(
         workspace.wanted_output.is_some(),
         build::BuildWorkspace::DecodePixels {
             skipped_resolution_levels: main_header.omitted_resolutions,
-            // A code-block decoder hook may rely on every component's
-            // coefficients being live together, so it keeps the tile layout,
-            // as do streamed rows, which decode the components together.
+            // A hook may rely on every component's coefficients being live
+            // together, and streamed rows decode components together.
             coefficient_layout: if ht_decoder.is_some() || workspace.stream_rows {
                 build::CoefficientLayout::Tile
             } else {
                 build::CoefficientLayout::Component
             },
         },
-        // Only a region decode builds just the selected precincts.
         workspace.wanted_output.and(selection.as_ref()),
     )?;
     if workspace.wanted_output.is_some() {
@@ -1099,7 +1042,6 @@ fn decode_tile<'a>(
     count_built_storage(workspace, records);
     record_workspace(workspace, records, selection_bytes)?;
     profile_timings.build_us += profile::elapsed_us(stage_start);
-    // Read the packets, which say where the data of each code-block are.
     let stage_start = profile::profile_now(profile_enabled);
     let packet_stats = zero_coefficients_while(records, |records| {
         segment::parse_selected(tile, main_header, records, selection.as_ref())
@@ -1132,9 +1074,6 @@ fn decode_tile<'a>(
     Ok(())
 }
 
-/// Count what `build` stored: the coefficients, zeroed or reserved for
-/// zeroing beside packet parsing, and the code-blocks, layer records and
-/// precincts.
 fn count_built_storage(workspace: &mut TileWorkspace, records: &TileRecords<'_>) {
     let counters = &mut workspace.debug_counters;
     counters.stored_coefficients += records.coefficients_f32.len() + records.unzeroed_coefficients;
@@ -1147,10 +1086,8 @@ fn count_built_storage(workspace: &mut TileWorkspace, records: &TileRecords<'_>)
     counters.built_precincts += records.precincts.len();
 }
 
-/// Whether `build` may leave the coefficients unzeroed for packet parsing,
-/// which never reads them, so that another pool thread zeroes them while this
-/// one parses: an `Auto` full-image decode running on a pool of two or more
-/// threads. Region decodes size their coefficients after `build`.
+/// Packet parsing never reads the coefficients, so another pool thread can
+/// zero them meanwhile. Region decodes size theirs after `build`.
 fn defers_coefficient_zeroing(
     cpu_decode_parallelism: CpuDecodeParallelism,
     workspace: &TileWorkspace,
@@ -1164,9 +1101,8 @@ fn defers_coefficient_zeroing(
         && workspace.wanted_output.is_none()
 }
 
-/// Run `parse`, which never reads the coefficients, while another pool
-/// thread zeroes those `build` only reserved. `build` reserved them, so the
-/// zeroing does not allocate; it ends before this returns, also on error.
+/// `build` already reserved the coefficients, so zeroing does not allocate. It
+/// ends before this returns, also on error.
 fn zero_coefficients_while<'a, R: Send>(
     records: &mut TileRecords<'a>,
     parse: impl FnOnce(&mut TileRecords<'a>) -> Result<R> + Send,
@@ -1187,8 +1123,6 @@ fn zero_coefficients_while<'a, R: Send>(
     parsed
 }
 
-/// After `build`, choose how a region decode's IDWT and Tier-1 run and size
-/// its coefficient storage to match.
 fn prepare_region_storage(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -1243,8 +1177,7 @@ fn prepare_region_storage(
     Ok(())
 }
 
-/// Whether a tile clips its stored windows to the ones the IDWT reads: a hook
-/// writes whole code-blocks instead.
+/// Hooks write whole code-blocks, so their windows stay unclipped.
 fn clips_to_idwt_windows(workspace: &TileWorkspace, hooked: bool) -> bool {
     #[cfg(test)]
     return !hooked && !workspace.store_whole_code_blocks;
@@ -1277,8 +1210,6 @@ fn tile_bands(
     bands
 }
 
-/// Whether `tile` decodes its bands on the worker pool ahead of this
-/// decode's row-streamed IDWT (see [`parallel_bands::applies`]).
 fn pool_bands(
     main_header: &MainHeader<'_>,
     tile: &TileToDecode<'_>,
@@ -1295,25 +1226,16 @@ fn pool_bands(
     }
 }
 
-/// Where a decoded tile's samples go.
 enum TileOutput<'o, 'p> {
-    /// The decode's component planes.
     Planes,
-    /// A tile worker's own rows of the planes.
     #[cfg(feature = "parallel")]
     Rows(&'o mut TileRows<'p>),
-    /// A row sink, as the streamed IDWT finishes them; see [`streams_rows`].
     Sink(&'o mut (dyn ComponentRowSink + 'p)),
-    /// A tile worker's own lines of the RGB8 region a row sink offers, as
-    /// the streamed IDWT finishes them (see
-    /// [`tile_workers::decode_region_tiles`]).
     #[cfg(feature = "parallel")]
     Lines(&'o mut banded_tier1::TileLines<'p>),
 }
 
 impl<'o, 'p> TileOutput<'o, 'p> {
-    /// Where a streamed tile's rows go, or `self` when its samples go to
-    /// planes.
     fn into_row_target(self) -> core::result::Result<banded_tier1::RowTarget<'o, 'p>, Self> {
         match self {
             Self::Sink(sink) => Ok(banded_tier1::RowTarget::Sink(sink)),
@@ -1324,14 +1246,9 @@ impl<'o, 'p> TileOutput<'o, 'p> {
     }
 }
 
-/// Runs Tier-1, the IDWT and store for each component of a parsed tile.
-///
-/// With [`build::CoefficientLayout::Component`], every component decodes into
-/// the same coefficient buffer, so each finishes all three stages before the
-/// next is decoded. Otherwise Tier-1 decodes the whole tile first. With
-/// [`TileOutput::Rows`], a tile worker stores into its own rows of the
-/// planes, and with [`TileOutput::Sink`] or [`TileOutput::Lines`], the
-/// tile's rows go to the sink or to the tile's own lines of its region.
+/// With [`build::CoefficientLayout::Component`], components share one
+/// coefficient buffer. Finish Tier-1, IDWT and storage for each component
+/// before reusing it.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1408,8 +1325,6 @@ fn decode_components<'a>(
     let streamed_check = needs_check && records.line_region_idwt;
     let data_check = needs_check && !streamed_check && !workspace.stream_rows;
     let mut sample_bounds = reversible_exact::TileSampleBounds::default();
-    // A component is transformed and stored before the next one, which then
-    // uses the same buffers.
     workspace.fused_last_level = (matches!(output, TileOutput::Planes) && !data_check)
         .then(|| {
             fused_last_level(
@@ -1428,9 +1343,8 @@ fn decode_components<'a>(
     }
     // A tile-part COD or COC can give the tile its own coding style.
     for (idx, component_parameters) in tile.components.iter().enumerate() {
-        // `line_check` checks only the tiles that need the data check, so
-        // the streamed region IDWT takes it for every tile: it says too
-        // where the levels lift in `i32` lanes.
+        // Taken for every tile, since it also says where levels lift in `i32`
+        // lanes.
         records.line_check = if records.line_region_idwt {
             reversible_exact::line_check(tile, idx)
         } else {
@@ -1465,13 +1379,11 @@ fn decode_components<'a>(
                     profile_timings,
                 )?;
             }
-            // The inverse wavelet transform. A last level left to the pack ends at its
-            // LL band.
+            // When packing handles the last level, stop at its LL band.
             let stage_start = profile::profile_now(profile_enabled);
             let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
-            // A component whose header bounds its transform within `i32`
-            // lifts in lanes where this route allows them, which need no
-            // data check. The store turns their bits into values.
+            // Components proven to fit `i32` need no data check. The store
+            // turns their lane bits into values.
             let lanes = reversible_exact::integer_lanes(tile, component_parameters)
                 && idwt::lifts_in_lanes(
                     records,
@@ -1526,9 +1438,8 @@ fn decode_components<'a>(
         if let Some(samples) = workspace.checked_line_samples.take() {
             sample_bounds.record_streamed(samples, tile, main_header, workspace, records)?;
         }
-        // Copy the samples to their place in the plane. The component transform
-        // needs all components, so it waits until the planes are complete. That
-        // way there is only one transformed component at a time besides them.
+        // The inverse MCT needs all components, so it waits until the planes
+        // are complete.
         let stage_start = profile::profile_now(profile_enabled);
         let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
         if let Some(level) = workspace.fused_last_level {
@@ -1569,9 +1480,7 @@ fn decode_components<'a>(
     Ok(())
 }
 
-/// Decode component `component_index` of a tile that decodes in bands as the
-/// streamed IDWT reads them, on the pool or serially. Returns `false` when it
-/// takes the whole-window path instead.
+/// Returns `false` when the component takes the whole-window path instead.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -1586,7 +1495,6 @@ fn decode_component_bands<'a>(
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<bool> {
-    // Unless the route declines and the sub-bands hold whole windows again.
     #[cfg(feature = "parallel")]
     if records.parallel_bands {
         return parallel_bands::decode_component(
@@ -1616,7 +1524,6 @@ fn decode_component_bands<'a>(
     Ok(true)
 }
 
-/// Decode the code-blocks of `components` and sample the workspace after.
 #[expect(
     clippy::too_many_arguments,
     reason = "the Tier-1 stage shares decode_tile's state, adapter, and profiling explicitly"
@@ -1632,8 +1539,6 @@ fn decode_tier1_stage<'a>(
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<()> {
-    // Decode the code-blocks to coefficients, scaled if the wavelet transform
-    // is irreversible.
     let stage_start = profile::profile_now(profile_enabled);
     decode_component_tile_bit_planes_budgeted(
         tile,
@@ -1685,10 +1590,7 @@ fn tile_requires_exact_integer_decode(tile: &TileToDecode<'_>) -> bool {
         == super::reversible_range::ReversibleRoute::Integer
 }
 
-/// Whether this decoder takes `tile` with integers or with its check of the
-/// decoded coefficients, as `decode_tile` and `decode_components` decide:
-/// whether its header leaves the `f32` transforms unproven. Tests
-/// compare it with what decode plans take.
+/// Tests compare this with the route decode plans take.
 #[cfg(test)]
 pub(crate) fn decodes_without_header_proof(tile: &TileToDecode<'_>) -> bool {
     tile_requires_exact_integer_decode(tile) || reversible_exact::tile_needs_data_check(tile)

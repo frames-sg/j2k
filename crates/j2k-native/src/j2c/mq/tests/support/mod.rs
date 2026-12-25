@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared by the tests and the benchmark.
-
 pub(crate) mod designs;
 #[expect(
     clippy::cast_possible_truncation,
@@ -10,8 +8,6 @@ pub(crate) mod designs;
 )]
 pub(crate) mod reference;
 
-/// Small seeded generator (a 64-bit counter passed through a mixing function),
-/// so that every run sees the same data.
 pub(crate) struct Rng(u64);
 
 impl Rng {
@@ -27,7 +23,6 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Uniform in `0..bound`, up to a negligible bias.
     pub(crate) fn below(&mut self, bound: u32) -> u32 {
         (((self.next() >> 32) * u64::from(bound)) >> 32) as u32
     }

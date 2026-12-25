@@ -6,19 +6,16 @@
 [![Documentation](https://docs.rs/j2k-transcode/badge.svg)](https://docs.rs/j2k-transcode)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Convert JPEG to HTJ2K from the JPEG's DCT coefficients, without decoding to
-pixels first. `JpegToHtj2kOptions::lossless_53()`, the default, writes a
-reversible 5/3 codestream, and `lossy_97()` an irreversible 9/7 one. Inputs
-are 8-bit baseline and progressive JPEGs in grayscale, YCbCr, or RGB; other
-JPEGs return an error. The components keep the JPEG's color space and
-subsampling, and the output is a raw HTJ2K codestream.
+Convert 8-bit baseline or progressive JPEG to raw HTJ2K directly from
+DCT coefficients. Grayscale, YCbCr, and RGB inputs keep their color space
+and sampling. Other JPEG types return an error.
 
-This crate runs every stage on the CPU.
-[`j2k-transcode-cuda`](https://crates.io/crates/j2k-transcode-cuda) and
-[`j2k-transcode-metal`](https://crates.io/crates/j2k-transcode-metal) move the
-transform stages to a GPU, and with the default precision all three produce
-the same bytes. The API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+`JpegToHtj2kOptions::lossless_53()` is the reversible default. Use
+`lossy_97()` for irreversible coding. The default precision produces the
+same bytes on CPU, [CUDA](https://crates.io/crates/j2k-transcode-cuda), and
+[Metal](https://crates.io/crates/j2k-transcode-metal).
+
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
 ## Usage
 

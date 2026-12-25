@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Post-scan APP/COM marker warning classification.
-
 use super::super::markers::marker_payload;
 use crate::error::{JpegError, Warning};
 use crate::parse::adobe_app14::{parse_adobe_app14, AdobeTransform};

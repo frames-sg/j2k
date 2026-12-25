@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native-backend isolation for collected public API inventories.
-
 use super::PackageApiInventory;
 
 pub(super) fn validate(package: &str, inventory: &PackageApiInventory) -> Result<(), String> {

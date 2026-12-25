@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Validated CUDA JPEG decode resource upload and kernel launch.
 mod decode_workspace;
 mod profiling;
 use self::decode_workspace::{subsampled_workspace_plan, CudaJpegSubsampledWorkspacePlan};

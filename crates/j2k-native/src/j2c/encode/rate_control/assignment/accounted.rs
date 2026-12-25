@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Session-accounted candidate workspaces and segment assignments.
-
 use super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::options::encode_rule_error;
 use super::super::super::tier1_allocation::Tier1PhaseTracker;

@@ -405,7 +405,6 @@ def build_library(host, library, sysroot, target_dir):
     env["CARGO_TERM_COLOR"] = "never"
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
         user_rustflags() + [f"--remap-path-prefix={source}={virtual}" for source, virtual in remaps.items()])
-    # Keep only exported/dynamic symbols in the distributed library.
     stderr = run_and_capture_stderr("cargo", "rustc", "--locked", "--release", "-p", "j2k-c", "--lib",
                                     "--target", host, "--", "-C", "strip=symbols",
                                     "--print", "native-static-libs",

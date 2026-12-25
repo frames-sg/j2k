@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded consecutive-set generation for HT post-compression selection.
-
 use alloc::vec::Vec;
 
 use super::{
@@ -92,7 +90,6 @@ pub(crate) fn truncate_code_block_candidate(
             what: "HTJ2K selected candidate length",
         })?;
     candidate.bytes.truncate(data_length);
-    // Without a refinement segment there are no passes after the first.
     candidate.pass_count = if refinement_length == 0 {
         1
     } else {

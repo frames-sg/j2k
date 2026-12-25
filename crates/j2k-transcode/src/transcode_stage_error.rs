@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Source-preserving failures for optional transcode-stage accelerators.
-
 use core::fmt;
 use std::error::Error;
 

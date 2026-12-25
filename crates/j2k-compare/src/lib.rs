@@ -47,8 +47,6 @@ fn checked_external_output_len(
     Ok(len)
 }
 
-/// Checks a comparator shim's result: it succeeded and wrote exactly the
-/// bytes its output dimensions imply for `channels` and `bytes_per_sample`.
 /// On failure, `free` releases the shim's own allocation, if it made one.
 #[cfg(any(have_grok, have_openhtj2k, have_openjph))]
 fn checked_shim_output(
@@ -125,12 +123,12 @@ impl ExternalDecodeColor {
     }
 }
 
-/// Decode request shared by `OpenJPEG` and `Grok` wrappers.
+/// Decode request shared by the external codec wrappers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExternalDecodeRequest {
     /// Output color shape.
     pub color: ExternalDecodeColor,
-    /// Optional OpenJPEG/Grok resolution reduction factor.
+    /// Optional resolution reduction factor.
     pub reduce: Option<u32>,
     /// Optional source region.
     pub region: Option<Rect>,
@@ -383,7 +381,6 @@ mod external_output_len_tests {
             Ok(MAX_EXTERNAL_OUTPUT_BYTES)
         );
         assert!(checked_external_output_len("codec", side, side + 1, 1, 1).is_err());
-        // Two-byte samples count toward the cap.
         assert!(checked_external_output_len("codec", side, side, 1, 2).is_err());
         assert_eq!(checked_external_output_len("codec", 2, 3, 1, 2), Ok(12));
         assert_eq!(checked_external_output_len("codec", 2, 3, 3, 1), Ok(18));

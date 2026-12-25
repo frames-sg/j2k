@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Contiguous adaptation of borrowed packed-DWT bands for Tier-1 hooks.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{
@@ -170,8 +168,6 @@ pub(super) fn prepare_dwt_band_for_session(
     }
 }
 
-/// Copy a packed band's rows into `coefficients`, reserved for all of them;
-/// `parallel` lets large bands copy their rows on the Rayon pool.
 fn copy_band_rows(
     view: PackedSubbandView<'_, f32>,
     coefficients: &mut Vec<f32>,

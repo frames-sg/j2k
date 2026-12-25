@@ -59,12 +59,6 @@ fn compose_viewport_to_resizable_metal_buffer_with_external_live(
     )
 }
 
-/// Compose a viewport workload into a reusable caller-owned Metal texture.
-///
-/// This path supports sparse and non-contiguous workloads. It decodes component
-/// rows into reusable Metal plane buffers, resizes `output` to one RGBA8
-/// viewport slot, and packs the composed viewport directly into that
-/// caller-owned texture.
 pub(crate) fn compose_viewport_to_resizable_metal_textures_with_session(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -132,11 +126,8 @@ pub(crate) fn decode_viewport_to_resizable_metal_buffer_with_session(
     }
 }
 
-/// Decode any viewport workload into reusable caller-owned Metal textures.
-///
-/// Contiguous workloads use the direct resident region-scaled texture batch path
-/// when eligible. Sparse or unsupported direct shapes use resident component-row
-/// composition into the same caller-owned RGBA8 texture.
+/// Sparse or unsupported direct layouts use resident row composition into the
+/// same RGBA8 texture.
 pub(crate) fn decode_viewport_to_resizable_metal_textures_with_session(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -161,12 +152,8 @@ pub(crate) fn decode_viewport_to_resizable_metal_textures_with_session(
     }
 }
 
-/// Decode any viewport workload into a reusable caller-owned Metal buffer using
-/// an already parsed Metal decoder wrapper.
-///
-/// Contiguous workloads use the wrapper's cached fast-packet state for direct
-/// resident region-scaled decode. Sparse or unsupported direct shapes use
-/// resident component-row composition through the wrapper's CPU decoder.
+/// Contiguous workloads can reuse cached fast packets. Other shapes compose
+/// rows through the wrapper's CPU decoder.
 pub(crate) fn decode_viewport_to_resizable_metal_buffer_with_decoder_session(
     decoder: &crate::Decoder<'_>,
     pool: &mut ScratchPool,
@@ -193,12 +180,6 @@ pub(crate) fn decode_viewport_to_resizable_metal_buffer_with_decoder_session(
     }
 }
 
-/// Decode any viewport workload into reusable caller-owned Metal textures using
-/// an already parsed Metal decoder wrapper.
-///
-/// Contiguous workloads use the wrapper's cached fast-packet state for direct
-/// resident region-scaled decode. Sparse or unsupported direct shapes use
-/// resident component-row composition through the wrapper's CPU decoder.
 pub(crate) fn decode_viewport_to_resizable_metal_textures_with_decoder_session(
     decoder: &crate::Decoder<'_>,
     pool: &mut ScratchPool,

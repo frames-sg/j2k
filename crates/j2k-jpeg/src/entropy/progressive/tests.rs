@@ -136,7 +136,6 @@ fn xorshift(state: &mut u32) -> u32 {
     *state
 }
 
-/// Zigzag-order nonzero mask of a natural-order block's AC coefficients.
 fn nonzero_mask(block: &[i32; 64]) -> u64 {
     (1..64)
         .filter(|&k| block[usize::from(ZIGZAG[k])] != 0)
@@ -203,8 +202,6 @@ fn mask_driven_refinement_matches_the_coefficient_walk() {
     }
 }
 
-/// Records the rows a luma reader keeps: gray rows, and the first row of
-/// each color triple.
 #[derive(Default)]
 struct LumaRows {
     rows: Vec<(u32, Vec<u8>)>,
@@ -281,6 +278,5 @@ fn luma_rows_of_a_progressive_decode_are_the_y_rows_of_its_component_decode() {
             }
         }
     }
-    // The matrix holds progressive YCbCr images in several layouts.
     assert!(ycbcr_cases >= 8, "only {ycbcr_cases} YCbCr decodes");
 }

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct decode into caller-owned Metal group storage.
-
 use objc2::Message as _;
 
 #[cfg(target_os = "macos")]
@@ -202,8 +200,6 @@ impl MetalBatchDecoder {
     /// Each group behaves as if passed to [`Self::submit_prepared_group_into`],
     /// except that compatible classic RGB groups decode their Tier-1 code
     /// blocks in one shared dispatch before each group's transforms and store.
-    /// Submitting groups one call at a time instead runs their Tier-1
-    /// dispatches concurrently, which is slower on Apple GPUs.
     ///
     /// Results follow the input order. A failed group releases its
     /// destination and is reported with its source indices without affecting
@@ -505,7 +501,6 @@ fn reject_cancelled_external_groups(
     }
 }
 
-/// An external group whose destination is validated and plans resolved.
 #[cfg(target_os = "macos")]
 struct ExternalGroup<'g> {
     group: ResidentGroupView<'g>,
@@ -513,6 +508,5 @@ struct ExternalGroup<'g> {
     plans: GroupPlans,
     destination: MetalImageDestination,
     completion: MetalBatchGroupCompletion,
-    /// CPU workers for automatic Tier-1 when submitted with other groups.
     automatic_cpu_workers: Option<std::num::NonZeroUsize>,
 }

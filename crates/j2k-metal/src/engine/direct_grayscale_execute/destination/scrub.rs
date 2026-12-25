@@ -1,19 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Keeps a failed decode from leaving samples in a caller-owned destination.
-//!
-//! One command buffer runs Tier-1, the inverse transforms and the final
-//! store, and the host reads the Tier-1 statuses only after it has completed.
-//! A code block whose Tier-1 kernel fails leaves its coefficients as the
-//! pooled scratch held them, which is an earlier image's data once the pool
-//! has been used, and the store then writes samples derived from them.
-//!
-//! Two steps close that. The host zeroes the destination's pixels whenever
-//! work it committed against the destination ends in an error, so an `Err`
-//! never comes with samples. A consumer ordered behind the decode on the GPU
-//! reads the destination before the host has seen the statuses, so for those
-//! submissions the same command buffer ends with a pass that zeroes the
-//! pixels when any Tier-1 status is not OK.
+//! A failed Tier-1 kernel can leave an earlier image's coefficients in
+//! scratch. The store runs before the host sees status, so clear failed output
+//! after completion and, for GPU consumers, in the same command buffer before
+//! they can read it.
 
 use core::mem::size_of;
 
@@ -34,13 +24,10 @@ use crate::metal_types::{BufferRef, ComputeCommandEncoderRef, ComputePipelineSta
 
 const STATUS_WORD_BYTES: usize = size_of::<u32>();
 
-/// The pixel bytes of one destination and how to zero them.
-///
-/// Rows are zeroed for their pixel bytes only: padding between rows and
-/// between images stays untouched, as the stores leave it.
+/// Only pixel bytes belong to the decoder. Preserve padding between rows and
+/// images.
 pub(in crate::engine) struct FailedDecodeScrub {
     buffer: Buffer,
-    /// Byte offset of the group's first row in `buffer`.
     base_offset: usize,
     rows: J2kZeroImageRowsParams,
     cpu_visible: bool,
@@ -83,9 +70,8 @@ impl FailedDecodeScrub {
         })
     }
 
-    /// [`Self::encode_for_failed_statuses`] when `ordering` lets GPU work read
-    /// the destination before the host has validated the Tier-1 statuses.
-    /// A host-side wait needs no pass: [`Self::fail_closed`] covers it.
+    /// GPU consumers can read before host validation. Host-only consumers are
+    /// covered by [`Self::fail_closed`].
     pub(in crate::engine) fn encode_for_consumers(
         &self,
         runtime: &MetalRuntime,
@@ -100,12 +86,8 @@ impl FailedDecodeScrub {
         }
     }
 
-    /// Encodes, after the group's stores in `encoder`, a pass that zeroes the
-    /// destination's pixels when any of `status_checks` reports a failure.
-    ///
-    /// The statuses must be final by then: written by earlier dispatches of
-    /// this encoder, or by a command buffer committed earlier on its queue.
-    /// Nothing is encoded for a decode with no Tier-1 statuses.
+    /// Status writes must precede the scrub pass in this encoder or in an earlier
+    /// command buffer on the same queue.
     fn encode_for_failed_statuses(
         &self,
         runtime: &MetalRuntime,
@@ -127,7 +109,6 @@ impl FailedDecodeScrub {
         }
         let kernels = runtime.buffers()?;
         let failed = zeroed_shared_buffer(&runtime.device, size_of::<u32>())?;
-        // Everything fallible is done: the caller's encoder is only extended.
         for scan in &scans {
             encoder.setComputePipelineState(&kernels.flag_failed_statuses);
             encoder.set_buffer(0, Some(scan.statuses), 0);
@@ -145,12 +126,7 @@ impl FailedDecodeScrub {
         Ok(())
     }
 
-    /// `result`, after zeroing the destination's pixels when it is an error.
-    ///
-    /// Call this once the work committed against the destination has
-    /// completed. When the pixels cannot be cleared, which only a destination
-    /// without CPU-visible storage on a device refusing further work allows,
-    /// the returned error says so instead of only reporting the decode.
+    /// All work committed against the destination must have completed.
     pub(in crate::engine) fn fail_closed<T>(
         &self,
         runtime: &MetalRuntime,
@@ -173,8 +149,7 @@ impl FailedDecodeScrub {
         }
     }
 
-    /// Zeroes the destination's pixels now. The work committed against the
-    /// destination must have completed.
+    /// All work committed against the destination must have completed.
     pub(super) fn zero(&self, runtime: &MetalRuntime) -> Result<(), Error> {
         if self.cpu_visible {
             return self.zero_on_host();
@@ -199,7 +174,6 @@ impl FailedDecodeScrub {
             usize_of(self.rows.row_pitch)?,
         );
         let row_bytes = self.rows.row_bytes as usize;
-        // Rows without padding form one range per image.
         let (ranges_per_image, range_bytes, range_pitch) = if row_pitch == row_bytes {
             let image_bytes = row_bytes
                 .checked_mul(self.rows.rows as usize)
@@ -247,7 +221,6 @@ impl FailedDecodeScrub {
     }
 }
 
-/// One status buffer's records for `j2k_flag_failed_statuses`.
 struct StatusScan<'a> {
     statuses: &'a BufferRef,
     indices: Option<Buffer>,
@@ -255,7 +228,6 @@ struct StatusScan<'a> {
 }
 
 impl<'a> StatusScan<'a> {
-    /// The scan of `status_check`'s records, or `None` when it has none.
     fn new(
         runtime: &MetalRuntime,
         status_check: &'a DirectStatusCheck,
@@ -284,7 +256,6 @@ impl<'a> StatusScan<'a> {
                     (buffer, size_of::<J2kHtStatus>(), *len, None)
                 }
             };
-        // The kernel reads records the host would read; keep it in bounds.
         if record_count
             .checked_mul(record_bytes)
             .is_none_or(|bytes| bytes > statuses.length())

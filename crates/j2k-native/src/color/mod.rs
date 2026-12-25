@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 color metadata, conversion, packing, and decoded output values.
-
 mod allocation;
 #[cfg(test)]
 mod boundary_tests;
@@ -37,8 +35,6 @@ use crate::jp2::DecodedImage;
 use crate::math::{dispatch, Level};
 use crate::{ColorError, Result};
 
-/// Convert `sYCC` and `CIELab` components in place: `sYCC` to RGB, and `CIELab`
-/// to the sample scale of its ICC profile. Other colour spaces stay as they are.
 pub(crate) fn convert_color_space(image: &mut DecodedImage<'_, '_>, bit_depth: u8) -> Result<()> {
     let specification = image.boxes.primary_color_specification();
     match specification.map(|specification| &specification.colour_space) {
@@ -82,8 +78,6 @@ pub(crate) fn cielab_to_icc(
     )
 }
 
-/// Replace the samples of the first three components with what `conversion`
-/// makes of them, given their bit depths.
 fn convert_first_three(
     components: &mut [DecodedComponentPlane],
     failure: ColorError,

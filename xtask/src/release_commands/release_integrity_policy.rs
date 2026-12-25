@@ -75,8 +75,6 @@ pub(super) fn validate_changelog_state(
 
 const UNRELEASED_HEADING: &str = "## Unreleased";
 
-/// A level-2 heading naming a release, such as `## [0.7.0] - 2026-07-10`,
-/// `## 0.7.0`, or `## v0.7.0`.
 fn is_version_heading(line: &str) -> bool {
     line.strip_prefix("## ").is_some_and(|title| {
         title

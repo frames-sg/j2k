@@ -60,8 +60,6 @@ pub(super) fn encode_tile_packets<S: DwtComponentSource>(
             decompositions,
             accelerator,
         )?;
-    // Later phases no longer hold the sources the preparation dropped, nor
-    // the vector that owned them.
     let released_source_bytes = checked_add_bytes(
         released_source_bytes,
         source_owner_bytes,

@@ -2,20 +2,15 @@
 
 ## Install
 
-Add the main crate to your project:
+Use Rust 1.97 or later. The CPU crate has no feature flags or C dependencies.
 
 ```bash
 cargo add j2k
 ```
 
-J2K needs Rust 1.97 or later. The `j2k` crate has no feature flags and no
-C dependencies; GPU support comes from separate crates (see [Which crate do
-I need?](#which-crate-do-i-need)).
-
 ## Decode an image
 
-Read a JPEG 2000 file and decode it to 8-bit RGB (or gray or RGBA, depending
-on the image):
+`decode_srgb8` returns display-ready 8-bit gray, RGB, or RGBA pixels.
 
 ```rust
 use j2k::J2kDecoder;
@@ -31,14 +26,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`J2kDecoder::new` accepts JP2 and JPH files and raw `.j2k`, `.j2c`, and HTJ2K
-codestreams. `decode_srgb8` applies the file's palette and color profile and
-returns pixels ready to display. [Decoding](decoding.md) covers other output
-formats, regions, reduced resolutions, and batches.
+`J2kDecoder::new` accepts JP2, JPH, and raw JPEG 2000 or HTJ2K codestreams.
+See [Decoding](decoding.md) for color handling, regions, and batches.
 
 ## Encode an image
 
-Encode 8-bit RGB pixels as lossless HTJ2K:
+Given interleaved 8-bit RGB bytes in `rgb`, write a lossless HTJ2K codestream.
 
 ```rust
 use j2k::{encode_j2k_lossless, J2kBlockCodingMode, J2kLosslessEncodeOptions, J2kLosslessSamples};
@@ -50,20 +43,17 @@ let encoded = encode_j2k_lossless(samples, &options)?;
 std::fs::write("image.j2c", &encoded.codestream)?;
 ```
 
-`encoded.codestream` is a raw codestream; `wrap_j2k_codestream` puts it in a
-`.jph` file. The encoder decodes its own output and compares it with the
-input before returning, unless you turn that off. [Encoding](encoding.md)
-covers lossy encoding, quality targets, and containers.
+By default, the encoder decodes the result and compares it with the input.
+Use `wrap_j2k_codestream` for a JPH file. See [Encoding](encoding.md) for
+lossy encoding, quality targets, and containers.
 
 ## Which crate do I need?
-
-Most code only needs `j2k`. Add a GPU crate if you want GPU decoding.
 
 | You want to | Use |
 | --- | --- |
 | Read, write, or convert JPEG 2000 / HTJ2K | `j2k` |
-| Decode with an NVIDIA GPU | `j2k` + `j2k-cuda` |
-| Decode with an Apple GPU | `j2k` + `j2k-metal` |
+| Decode or encode on an NVIDIA GPU | `j2k` + `j2k-cuda` with `cuda-runtime` |
+| Decode or encode on an Apple GPU | `j2k` + `j2k-metal` |
 | Read or write regular JPEG | `j2k-jpeg` |
 | Read or write JPEG-LS, as in DICOM | `j2k-jpegls` |
 | Decode batches of JPEGs into dense RGB8 tensors | `j2k_jpeg::JpegBatchDecoder` |
@@ -75,29 +65,24 @@ Most code only needs `j2k`. Add a GPU crate if you want GPU decoding.
 | Extract selected wavelet coefficients in Rust | `j2k::J2kDecoder::decode_wavelets` |
 | Decompress Deflate, Zstd, LZW, or PackBits tiles (as in TIFF), or decode and encode DICOM RLE frames | `j2k-tilecodec` |
 | A command-line tool | `j2k-cli` |
-| Decode or encode from C or C++ | `j2k-c`, built from source |
+| Decode or encode from C or C++ | [`j2k-c`](bindings.md#c-and-c), prebuilt or from source |
 
-The other `j2k-*` crates are building blocks shared by the crates above; you
-don't need to depend on them directly. [API stability](stability.md) lists
-which crates are stable and which are experimental.
+[API stability](stability.md) lists each crate's compatibility guarantees.
 
 ## Supported platforms
 
-- `j2k` runs on the CPU on Linux, macOS, and Windows.
-- `j2k-jpeg` and the crates built on it support `x86_64` and `aarch64` only;
-  other targets fail at compile time.
-- `j2k-cuda` and the other CUDA crates need Linux, an NVIDIA driver, and by
-  default a GPU of compute capability 8.0 or newer. The CUDA kernels ship
-  prebuilt, so building needs no CUDA toolkit. See [GPU decoding and
-  encoding](gpu.md#cuda).
-- `j2k-metal` and the other Metal crates need macOS. They build elsewhere,
-  but Metal requests return an error.
-- The Python extension needs CPython 3.11 or later. The C package is built
-  for macOS and GNU/Linux. See [Python, C, and the command line](bindings.md).
+- The CPU codec runs on Linux, macOS, and Windows. `j2k-jpeg` and crates
+  that depend on it require `x86_64` or `aarch64`.
+- [CUDA](gpu.md#cuda) requires Linux, an NVIDIA driver, and compute
+  capability 8.0 or newer for the prebuilt kernels. No toolkit is required.
+- Metal requires macOS. On other platforms, the crates build and explicit
+  Metal requests return an error.
+- [Python](bindings.md#python) requires CPython 3.11 or later.
+  [C and C++ packages](bindings.md#c-and-c) support Linux, macOS, and Windows.
 
 ## Runnable examples
 
-The crates ship small examples that generate their own input:
+These examples generate their own input.
 
 ```bash
 cargo run -p j2k --example decode_generated
@@ -105,5 +90,4 @@ cargo run -p j2k-transcode --example jpeg_to_htj2k
 cargo run -p j2k-metal --example decode_route_report   # macOS
 ```
 
-The [API documentation](https://docs.rs/j2k) has the full reference for every
-type mentioned in this book.
+See the [Rust API reference](https://docs.rs/j2k).

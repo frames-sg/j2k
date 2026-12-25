@@ -31,7 +31,6 @@ pub(crate) enum Storage {
     Host(Arc<Vec<u8>>),
     #[cfg(target_os = "macos")]
     Metal(ResidentMetalImage),
-    /// The row bands of an image larger than one Metal allocation.
     #[cfg(target_os = "macos")]
     MetalBands(self::bands::MetalBands),
 }

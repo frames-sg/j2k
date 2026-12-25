@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A whole-tile CUDA encode queues each stage's kernels back to back and
-//! waits on the host once per engine stage and for the readbacks it needs,
-//! not after every kernel.
-
 #[cfg(feature = "cuda-runtime")]
 use super::{
     encode_j2k_lossy_with_accelerator, BackendKind, CudaEncodeStageAccelerator,

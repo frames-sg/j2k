@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible construction of every allocation retained by a standard tile plan.
-
 use crate::j2c::encode::{
     adjust_component_step_sizes_for_guard_delta, adjust_reversible_step_sizes_for_guard_delta,
     max_total_bitplanes_for_components, validate_precinct_exponents_for_options,

@@ -99,8 +99,7 @@ pub(crate) fn release_status(args: impl Iterator<Item = String>) -> Result<(), S
     Ok(())
 }
 
-/// The checked-in CUDA evidence waiver for this workspace version. Only the all-lane scope uses
-/// one; the verifier decides whether that version may be waived.
+/// The verifier decides whether this version may be waived.
 fn cuda_waiver(root: &Path, scope: &str) -> Result<Option<String>, String> {
     if scope != "all" {
         return Ok(None);

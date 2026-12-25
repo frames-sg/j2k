@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed error and warning taxonomy.
-
 use crate::info::{ColorSpace, Rect, SofKind};
 use j2k_core::CodecError;
 
@@ -638,14 +636,11 @@ pub enum JpegError {
         reason: BuilderConflictReason,
     },
 
-    /// Transient pre-1.0 gap: the SOF is parseable and may eventually be
-    /// supported by the decoder, but the current release does not implement
-    /// the requested shape yet. Distinct from `UnsupportedSof` because callers
-    /// routing to a fallback decoder on `is_unsupported()` should NOT reroute
-    /// streams that a newer version of j2k will decode natively.
+    /// The frame header is recognized, but the requested operation is
+    /// unavailable for this frame type. [`Self::is_unsupported`] returns false.
     #[error("decode not yet implemented for {sof:?}")]
     NotImplemented {
-        /// SOF kind awaiting implementation.
+        /// Frame type parsed from the SOF marker.
         sof: SofKind,
     },
 
@@ -720,10 +715,8 @@ impl JpegError {
         )
     }
 
-    /// True if the error is a transient "not yet implemented" gap — the stream
-    /// is valid and will decode on a future j2k release, so callers
-    /// should *not* reroute to a different decoder permanently. See
-    /// [`Self::is_unsupported`] for errors that are permanent routing decisions.
+    /// True for [`Self::NotImplemented`]. This says nothing about the validity
+    /// of the remaining stream. Use [`Self::is_unsupported`] for routing.
     #[must_use]
     pub fn is_not_implemented(&self) -> bool {
         matches!(self, Self::NotImplemented { .. })

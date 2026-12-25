@@ -341,7 +341,6 @@ impl JpegBatchDecoder {
     }
 }
 
-/// Write one interleaved RGB image as three planes.
 fn to_planar(interleaved: &[u8], planar: &mut [u8], pixels: usize) {
     let (red, rest) = planar.split_at_mut(pixels);
     let (green, blue) = rest.split_at_mut(pixels);

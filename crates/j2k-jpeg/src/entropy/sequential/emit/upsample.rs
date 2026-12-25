@@ -38,9 +38,8 @@ pub(super) struct Stripe420PairUpsample<'a, 'b> {
     pub(super) bot: &'b mut [u8],
 }
 
-/// Rows of a component plane that hold image samples when its stripe emits
-/// `stripe_rows` output rows. Only the image's final stripe is short; the rest
-/// of that stripe's plane is MCU padding.
+/// Only the image's final stripe is short. The rest of its plane is MCU
+/// padding.
 pub(in crate::entropy::sequential) fn valid_component_rows(
     stripe_rows: usize,
     v_ratio: usize,
@@ -48,12 +47,9 @@ pub(in crate::entropy::sequential) fn valid_component_rows(
     stripe_rows.div_ceil(v_ratio)
 }
 
-/// Returns the rows above, at, and below `local_row` for vertical upsampling.
-///
-/// `valid_rows` counts the rows of `curr` that hold image samples. Below the
-/// last of them the current row is replicated, as libjpeg-turbo does
-/// (`set_bottom_pointers` in `jdmainct.c`), so decoded MCU padding never
-/// reaches the output.
+/// Below the last of `valid_rows` the current row is replicated, as
+/// libjpeg-turbo does (`set_bottom_pointers` in `jdmainct.c`), so decoded MCU
+/// padding never reaches the output.
 pub(in crate::entropy::sequential) fn component_row_triplet<'a>(
     prev: Option<StripePlane<'a>>,
     curr: StripePlane<'a>,

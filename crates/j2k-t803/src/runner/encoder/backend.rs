@@ -75,7 +75,7 @@ pub(super) fn encode_cuda_case(
             // This lane tests the CUDA adapter IUT itself, so it offers every
             // case to the device stages. The public `Auto` policy of
             // `CudaLosslessEncoder` keeps a case on the CPU until its CUDA
-            // route is measured faster.
+            // route is listed by the routing policy.
             let samples = interleaved_lossless_samples(case, input)?;
             let options = lossless_options(case, EncodeBackendPreference::Auto);
             let encoded = encode_j2k_lossless_with_accelerator(
@@ -123,8 +123,8 @@ pub(super) fn encode_metal_case(
     if case.operation != EncoderOperation::Encode {
         return Err("Metal encoder adapter does not expose coefficient recoding".to_string());
     }
-    // This lane tests the Metal adapter IUT itself. The separately benchmarked
-    // public Auto policy may legitimately keep small matrix cases on the CPU.
+    // This lane tests the Metal adapter IUT itself. The public Auto policy may
+    // legitimately keep small matrix cases on the CPU.
     let mut accelerator = MetalEncodeStageAccelerator::for_host_output_benchmark();
     match case.mode {
         EncoderMode::Lossless => {

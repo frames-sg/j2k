@@ -19,36 +19,22 @@ use super::output::{resolve_u8_color_space, write_plane_rows_u16, write_plane_ro
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only count of the streamed bounded row decodes this thread
-    /// started.
     pub(crate) static STREAMED_ROW_DECODES: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
-    /// Test-only: the next streamed bounded row decode on this thread ends
-    /// with a decode error, in place of its region decode or after it.
     pub(crate) static INJECTED_FAILURE: core::cell::Cell<Option<InjectedFailure>> =
         const { core::cell::Cell::new(None) };
 }
 
-/// Where a test makes a streamed bounded row decode fail.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InjectedFailure {
-    /// The region decode fails before it hands over any row.
     BeforeRows,
-    /// The region decode fails after it handed over every row.
     AfterRows,
 }
 
-/// Whether a bounded row decode of `image`, whose main header codes
-/// `resolution_levels` resolutions, can run as one streamed region decode
-/// of the whole image: the main header codes at least one decomposition
-/// level, every tile spans the image's width, so its rows arrive whole and
-/// in order, and the region decode streams its rows as far as the main and
-/// tile headers say (see `Image::full_decode_planes_floor`, which parses
-/// the tiles and so comes last).
-///
-/// A planning error keeps the stripe-by-stripe decode, which meets the same
-/// error and reports it.
+/// Whole-image streaming needs full-width tiles so rows arrive complete and in
+/// order. Check tile headers last because planning parses them. On a planning
+/// error, use stripe decoding to report the original error.
 pub(crate) fn rows_stream_whole(image: &Image<'_>, resolution_levels: u8) -> bool {
     resolution_levels > 1
         && image.region_decode_streams_rows()
@@ -61,20 +47,16 @@ pub(crate) fn rows_stream_whole(image: &Image<'_>, resolution_levels: u8) -> boo
         && matches!(image.full_decode_planes_floor(0), Ok(Some(_)))
 }
 
-/// Why a streamed bounded row decode did not hand over every row.
 pub(crate) enum StreamedRowsError<E: core::error::Error + 'static> {
-    /// The decode failed before any row reached the caller, who can decode
-    /// the image a stripe at a time instead and meet that decode's rows and
-    /// errors, as for an image that cannot stream.
+    /// No row was delivered, so the caller can fall back to decoding a stripe
+    /// at a time.
     BeforeFirstRow,
-    /// The caller's sink failed, or the decode failed after rows reached it.
     Rows(DecodeRowsError<J2kError, E>),
 }
 
 /// Hands one packed row, at its image row, to the caller.
 pub(crate) type DeliverRow<'d, E> = dyn FnMut(u32, &[u8]) -> Result<(), E> + 'd;
 
-/// Writes rows `rows` of a rectangle's component planes to packed output.
 type PackRows = for<'p> fn(
     &ColorSpace,
     bool,
@@ -86,17 +68,10 @@ type PackRows = for<'p> fn(
     PixelFormat,
 ) -> Result<(), J2kError>;
 
-/// Decode the whole `image` in one streamed region decode, packing its rows
-/// in `fmt` into `stripe`, which holds whole rows of `row_bytes` bytes, and
-/// handing each full stripe, then the last, to `deliver` a row at a time.
-///
-/// `image` must stream its rows in order (see [`rows_stream_whole`]); a
-/// decode that falls back to component planes hands them over at the end,
-/// and they are packed a stripe at a time too. The first error stops the
-/// rows reaching `deliver`: a caller error is returned as such even though
-/// the decode runs to its end, and a decode error after rows reached the
-/// caller leaves the rows of every stripe before it delivered and the
-/// stripe it failed in held back.
+/// Rows must arrive in order (see [`rows_stream_whole`]). After the first
+/// delivery error, suppress later callbacks and return the caller's error even
+/// if decoding continues. On decode failure, keep previously delivered stripes
+/// and withhold the failed stripe.
 pub(crate) fn decode_image_rows_in_stripes<'a, E: core::error::Error + 'static>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -171,8 +146,6 @@ pub(crate) fn decode_image_rows_in_stripes<'a, E: core::error::Error + 'static>(
     Ok(())
 }
 
-/// Packs a streamed region decode's rows into a stripe buffer and hands
-/// each full stripe over. The first error stops every later row.
 struct StripeSink<'s, E: core::error::Error + 'static> {
     color_space: &'s ColorSpace,
     has_alpha: bool,
@@ -182,12 +155,9 @@ struct StripeSink<'s, E: core::error::Error + 'static> {
     stripe: &'s mut [u8],
     row_bytes: usize,
     stripe_rows: usize,
-    /// The image row the stripe's first row holds.
     first: u32,
-    /// The rows the stripe holds.
     held: usize,
     deliver: &'s mut DeliverRow<'s, E>,
-    /// Whether any row was handed to `deliver`.
     delivered: bool,
     error: Option<DecodeRowsError<J2kError, E>>,
 }
@@ -237,7 +207,6 @@ impl<E: core::error::Error + 'static> StripeSink<'_, E> {
         Ok(())
     }
 
-    /// Hand the rows the stripe holds over, a row at a time.
     fn flush(&mut self) -> Result<(), DecodeRowsError<J2kError, E>> {
         let mut y = self.first;
         for row in self.stripe.chunks_exact(self.row_bytes).take(self.held) {
@@ -252,7 +221,6 @@ impl<E: core::error::Error + 'static> StripeSink<'_, E> {
 }
 
 impl<E: core::error::Error + 'static> j2k_native::ComponentRowSink for StripeSink<'_, E> {
-    /// A failed sink stops the decode: its rows would go nowhere.
     fn stopped(&self) -> bool {
         self.error.is_some()
     }

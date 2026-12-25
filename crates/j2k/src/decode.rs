@@ -52,9 +52,9 @@ pub enum J2kDecodeWarning {
     LenientMetadataRecovery,
 }
 
-// A successful batch can produce at most one warning. Keep that owner
-// allocation-free until warning construction is made explicitly fallible and
-// the batch metadata planner is updated for non-zero warning storage.
+// Keep warnings zero-sized, so pushing them never allocates, until
+// construction is explicitly fallible and the batch metadata planner is
+// updated for non-zero warning storage.
 const _: [(); 0] = [(); core::mem::size_of::<J2kDecodeWarning>()];
 
 impl fmt::Display for J2kDecodeWarning {
@@ -83,10 +83,8 @@ pub(crate) fn decode_warnings_for_image(image: &Image<'_>) -> Vec<J2kDecodeWarni
     decode_warnings_for_recovery(image.used_lenient_metadata_recovery())
 }
 
-/// The whole of an image decoded once, from which its rows are written a
-/// stripe at a time as the planes route of `decode_into` writes them: the
-/// row decode of images deeper than 24 bits, whose exact samples no region
-/// decode streams. Decoding once keeps a stripe height from multiplying the
+/// No region decode streams the exact samples of images deeper than 24 bits.
+/// Decoding the whole image once keeps a stripe height from multiplying the
 /// decode work.
 pub(crate) enum WholeImageRows {
     U8(crate::backend::Bitmap),
@@ -94,7 +92,6 @@ pub(crate) enum WholeImageRows {
 }
 
 impl WholeImageRows {
-    /// Decode the whole of `image` for rows in `fmt`.
     pub(crate) fn decode<'a>(
         image: &Image<'a>,
         native_context: &mut j2k_native::DecoderContext<'a>,
@@ -116,8 +113,6 @@ impl WholeImageRows {
         }
     }
 
-    /// Write rows `rows` of `image`, decoded as `self`, to `out` from its
-    /// first row.
     pub(crate) fn write_rows(
         &self,
         image: &Image<'_>,
@@ -168,8 +163,6 @@ impl WholeImageRows {
     }
 }
 
-/// Decode the full `image` into `out` on `route`, which
-/// [`full_image_route`] chose for it.
 pub(crate) fn decode_full_image_into_with_native_context<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -360,11 +353,9 @@ pub(crate) fn region_decode_uses_rows(
     Ok(rows)
 }
 
-/// Decode `roi` of `image` into `out` through a row sink, which writes
-/// rows as they are finished instead of holding the region's component
-/// planes: always at 8 bits, and at 16 bits when the rows carry the native
-/// samples (see `rows_match_native_u16`), whose conversion the sink then
-/// matches. A decode that fails may have written some rows.
+/// Writes finished rows without holding the region's component planes. At 16
+/// bits the rows must carry the native samples (see `rows_match_native_u16`).
+/// A failed decode may have written some rows.
 pub(crate) fn decode_image_region_rows_into_with_native_context<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,

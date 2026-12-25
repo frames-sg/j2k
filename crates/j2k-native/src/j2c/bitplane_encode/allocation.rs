@@ -17,8 +17,6 @@ use super::super::block::BlockEncoder;
 use super::super::coefficient_view::validate_tier1_code_block_geometry;
 use super::EncodedPart1Segment;
 
-/// Maximum number of magnitude bitplanes representable by the classic scalar
-/// encoder's `u64` magnitude storage.
 const MAX_CLASSIC_BITPLANES: u8 = 64;
 
 /// Most bits one MQ symbol can renormalize: A stays below 0x10000 and every
@@ -31,9 +29,8 @@ const MIN_BITS_PER_BYTE: usize = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::struct_field_names, reason = "fields expose byte units")]
 pub(crate) struct ClassicWorkerAllocation {
-    /// Heap bytes retained by the encoded block after the worker returns.
+    /// Retained after the worker returns.
     pub(crate) output_bytes: usize,
-    /// Maximum additional heap bytes live while this worker is encoding.
     pub(crate) scratch_bytes: usize,
     pub(super) payload_bytes: usize,
 }
@@ -48,42 +45,27 @@ impl ClassicWorkerAllocation {
     }
 }
 
-/// Plan a schedule-independent upper bound for one classic Tier-1 block.
+/// Bound output independently of scheduling. Retain each block's output but
+/// charge [`BlockEncoder`] scratch only for active workers.
 ///
-/// The bound on the output depends only on the sequence of coded symbols that
-/// T.800 Annex D prescribes. The scratch is what [`BlockEncoder`] needs at
-/// most.
+/// T.800 Annex D permits two symbols per coefficient per bitplane outside run
+/// mode. A full four-row stripe column can need ten instead of eight in run
+/// mode (one run symbol, two position bits, one sign and three decision/sign
+/// pairs). Only disjoint full columns qualify. For `n` coefficients this adds
+/// at most `2 * width * floor(height / 4) <= floor(n / 2)` symbols. Allow four
+/// more per cleanup for SEGSYM. The first bitplane has only cleanup.
 ///
-/// Symbols per bitplane, n = w * h coefficients: every coefficient is coded in
-/// exactly one of the three passes, and outside run mode with at most two
-/// symbols, a significance or refinement decision and a sign, a baseline of
-/// 2n. Run mode applies only to a full four-row stripe column whose word is
-/// zero, never to a partial bottom stripe. Such a group codes at most ten
-/// symbols, the run symbol, two uniform position symbols, the first sign and
-/// a decision and sign for each of the three rows below, 2 above its baseline
-/// of 8; a fresh 1x4 block of ones at one bitplane codes all ten. Groups are
-/// disjoint and there are at most w * floor(h / 4) of them, so run mode adds at
-/// most 2 * w * floor(h / 4) <= floor(n / 2). SEGSYM adds four per cleanup
-/// pass. The first bitplane has only the cleanup pass, so the per-bitplane
-/// count holds for all Mb of them.
+/// For MQ, `A >= 0x8000` and `1 <= Qe <= 0x5601`, so even after exchange the
+/// subinterval is at least one. Renormalization takes at most 15 shifts per
+/// symbol. CT starts at 12 and resets to eight, or seven after 0xFF. Thus `S`
+/// shifts emit at most `floor(S / 7)` bytes before FLUSH. A carry changes only
+/// the previous byte. Dropping a final 0xFF cannot increase the bound.
 ///
-/// MQ bytes: between symbols 0x8000 <= A < 0x10000, and 1 <= Qe <= 0x5601, so
-/// A - Qe >= 0x29FF > 0 on every branch, the conditional exchange included,
-/// and the coded sub-interval is at least 1: one symbol renormalizes by at
-/// most 15 shifts. BYTEOUT runs when CT reaches 0; CT starts at 12 and is reset
-/// to 8, or 7 after a stuffed 0xFF, so a codeword of S shifts runs it at most
-/// k <= floor(S / 7) times while coding. FLUSH calls it exactly twice. Each
-/// call appends one byte, a carry only increments the byte before, and
-/// finishing can only drop a terminal 0xFF, so the bound also covers the
-/// bytes held before that drop. A raw bypass symbol is one bit; the raw writer
-/// emits a byte per 8 bits, or 7 after 0xFF, plus at most one flush byte.
-///
-/// Termination: every segment is at least one coding pass, so the two flush
-/// bytes of each MQ segment and the one of each raw segment fit within four
-/// bytes per coding pass plus the fixed allowance. No predictable or ERTERM
-/// termination path exists; its three BYTEOUT calls per T.800 D.4.2 would
-/// still fit within four bytes per pass, but this proof must be revisited if
-/// one is added.
+/// Raw bypass packs one bit per symbol, with seven usable bits after 0xFF.
+/// Every segment consumes at least one pass. Four bytes per pass cover both MQ
+/// flush bytes or one final raw byte. This encoder's block style disables
+/// predictable termination. Recheck the allowance before enabling T.800 D.4.2
+/// here.
 pub(crate) fn classic_worker_allocation(
     width: usize,
     height: usize,

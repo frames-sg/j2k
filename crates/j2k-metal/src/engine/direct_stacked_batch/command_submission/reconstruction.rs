@@ -36,8 +36,6 @@ use super::super::validation::{
 use super::SubmissionContext;
 
 impl SubmissionContext<'_, '_, '_> {
-    /// The four sub-band layouts every image's `idwt` at `step_idx` reads, and
-    /// the batched kernel parameters.
     fn stacked_idwt_inputs(
         &self,
         step_idx: usize,
@@ -88,11 +86,9 @@ impl SubmissionContext<'_, '_, '_> {
         Ok(([ll, hl, lh, hh], params))
     }
 
-    /// Encodes the last level `idwt` and the final `store` that reads it as
-    /// one batched kernel writing the requested grayscale output, so neither
-    /// the level's float plane nor the store's final plane is written. Applies
-    /// only when every image's store reads the whole level unmoved; returns
-    /// `false`, having encoded nothing, otherwise.
+    /// Fuses the last level with its store so neither the level's float plane
+    /// nor the store's final plane is written. `false` means nothing was
+    /// encoded.
     pub(super) fn submit_idwt_into_gray_output(
         &mut self,
         step_idx: usize,
@@ -294,9 +290,6 @@ impl SubmissionContext<'_, '_, '_> {
         #[cfg(test)]
         let use_single = use_single || crate::engine::test_counters::per_image_idwt_forced();
         let encode_started = self.profile_stages.then(Instant::now);
-        // Batches reconstruct every instance in one dispatch per level. With
-        // fused lifting this is about 11% faster in GPU time than per-image
-        // reconstruction at 16 x 1024x1024.
         if idwt.step.transform == J2kWaveletTransform::Irreversible97 && use_single {
             self.encode_distinct_irreversible97_idwt(step_idx, &output.buffer, &span)?;
         } else {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Stage telemetry for region-scaled hybrid plan construction.
-
 use crate::profile_env::{decode_profile_label, MetalDirectProfileRow, MetalProfileFormat};
 
 pub(super) fn emit_region_scaled_color_plan_build_timings(

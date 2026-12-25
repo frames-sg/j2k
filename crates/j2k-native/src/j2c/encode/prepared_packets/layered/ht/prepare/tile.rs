@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Whole-tile HT candidate generation and final-set selection.
-
 use super::{
     accelerated_candidates_for_block, try_accelerated_candidate_outputs, CandidateOwnerBytes,
 };

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Private host-allocation phases for CUDA-resident baseline JPEG encode.
-
 use super::{
     encode_validation::{
         jpeg_encode_table_validation_host_bytes, jpeg_encode_validation_host_bytes,
@@ -26,9 +24,8 @@ fn checked_host_phase_bytes(
     Ok(requested)
 }
 
-/// Check only simultaneously live Rust host owners. CUDA input, entropy,
-/// status, parameter, quantization, and Huffman device buffers are governed by
-/// the device allocator and are intentionally outside the 512 MiB host cap.
+/// Counts only simultaneously live Rust host owners. Device buffers are
+/// governed by the device allocator, outside the 512 MiB host cap.
 pub(super) fn checked_single_private_host_bytes(
     external_live_bytes: usize,
     entropy_capacity: usize,

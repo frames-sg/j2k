@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Route-parity pre-flight for an Auto-routing corpus. `benches/auto_routing`
-//! stops at the first decode whose Metal route differs from the CPU route;
-//! this check decodes every case and operation and reports every mismatch, so
-//! a corpus can be vetted before the long timing run.
-//!
-//! ```sh
-//! J2K_AUTO_ROUTING_MANIFEST=/path/manifest.json J2K_AUTO_ROUTING_ROOT=/path/corpus \
-//!   cargo test --profile gpu-quick -p j2k-metal --test auto_routing_parity -- \
-//!   --include-ignored --nocapture
-//! ```
+//! Report all route mismatches in the corpus. The timing harness stops at the
+//! first one.
 
 #![cfg(target_os = "macos")]
 

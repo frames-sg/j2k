@@ -10,7 +10,6 @@ use j2k_tilecodec::{DicomRleLayout, DicomRlePlanarConfiguration};
 const CASES_TSV: &str = include_str!("../fixtures/dicom_rle/cases.tsv");
 const DATA: &[u8] = include_bytes!("../fixtures/dicom_rle/data.bin");
 
-/// One RLE frame with its reference samples.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Case {
     pub(crate) name: &'static str,
@@ -25,7 +24,6 @@ pub(crate) struct Case {
     pub(crate) rle: &'static [u8],
     /// Native little-endian samples, color-by-pixel.
     reference: &'static [u8],
-    /// pydicom's encoding of the reference.
     pub(crate) pydicom_rle: &'static [u8],
 }
 
@@ -35,7 +33,6 @@ impl Case {
             .unwrap_or_else(|error| panic!("{}: layout: {error}", self.name))
     }
 
-    /// The reference samples arranged in `planar` layout.
     pub(crate) fn reference(&self, planar: DicomRlePlanarConfiguration) -> Vec<u8> {
         match planar {
             DicomRlePlanarConfiguration::Interleaved => Vec::from(self.reference),
@@ -69,8 +66,6 @@ fn slice(field: &str) -> &'static [u8] {
 /// reasonable: every synthetic and `rtdose_rle` frame.
 const MIRI_MAX_REFERENCE_LEN: usize = 2048;
 
-/// Every case in the committed matrix, in generation order. Under Miri, only
-/// the cases whose references are at most [`MIRI_MAX_REFERENCE_LEN`] bytes.
 pub(crate) fn cases() -> Vec<Case> {
     CASES_TSV
         .lines()
@@ -100,7 +95,6 @@ pub(crate) fn cases() -> Vec<Case> {
         .collect()
 }
 
-/// Test-only reading of an RLE header: the segment byte ranges of `frame`.
 pub(crate) fn segment_ranges(frame: &[u8]) -> Vec<std::ops::Range<usize>> {
     let word = |index: usize| {
         let bytes = frame[index * 4..index * 4 + 4]
@@ -121,8 +115,6 @@ pub(crate) fn segment_ranges(frame: &[u8]) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// An RLE frame with the given segments, offsets in order and unused
-/// offsets zero.
 pub(crate) fn frame(segments: &[&[u8]]) -> Vec<u8> {
     let mut words = [0_u32; 16];
     words[0] = u32::try_from(segments.len()).expect("segment count");
@@ -134,7 +126,6 @@ pub(crate) fn frame(segments: &[&[u8]]) -> Vec<u8> {
     frame_with_header(words, segments)
 }
 
-/// An RLE frame with an arbitrary header.
 pub(crate) fn frame_with_header(words: [u32; 16], segments: &[&[u8]]) -> Vec<u8> {
     words
         .iter()

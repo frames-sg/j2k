@@ -6,7 +6,7 @@ use crate::engine::runtime::MetalRuntime;
 use crate::metal_types::ComputePipelineState;
 use j2k_metal_support::MetalPipelineLoader;
 
-// Original full-grid lifting kernels, kept only as an independent test oracle.
+// Full-grid lifting kernels provide an independent test oracle.
 const REFERENCE_STEPS: &str = r"struct J2kIdwt97ReferenceStep {
     float coefficient;
     uint parity;
@@ -115,7 +115,6 @@ fn geometry_params(geometry: (u32, u32, u32, u32, u32, u32)) -> J2kIdwtSingleDec
     }
 }
 
-/// Runs the original one-pass-per-step lifting sequence on `buffer`.
 fn encode_reference_stages(
     encoder: &ComputeCommandEncoderRef,
     references: &References,
@@ -236,8 +235,7 @@ fn irreversible97_fused_lifting_matches_full_grid_reference_bits() {
                 .unwrap(),
             vertical: loader.pipeline("audit_idwt97_vertical_reference").unwrap(),
         };
-        // Small edge cases, then shapes spanning several row tiles (128) and
-        // column tiles (64), with partial final tiles and odd origins.
+        // Partial tiles and odd origins exercise the edge paths.
         for geometry in [
             (1, 1, 0, 0, 0, 0),
             (1, 1, 1, 1, 0, 0),

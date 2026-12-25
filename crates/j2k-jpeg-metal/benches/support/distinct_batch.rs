@@ -218,9 +218,8 @@ fn distinct_inputs(side: u16) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     (inputs, expected)
 }
 
-// Each sample measures two streams of completed resident batches. Worker creation
-// is excluded; concurrent timing includes the start barrier and worker joins.
-// This measures throughput, not individual batch latency or proof of GPU overlap.
+// Timing excludes worker creation and includes the start barrier and joins.
+// Results show throughput and do not prove GPU overlap.
 fn bench_two_streams(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     side: u16,
@@ -257,7 +256,6 @@ fn bench_two_streams(
                 black_box(surface);
             }
         };
-        // Exercise both destination owners concurrently before measuring, too.
         std::thread::scope(|scope| {
             let first = scope.spawn(|| decode(&outputs[0], true));
             let second = scope.spawn(|| decode(&outputs[1], true));

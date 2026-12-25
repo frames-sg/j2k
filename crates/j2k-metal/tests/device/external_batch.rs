@@ -118,9 +118,6 @@ fn repeated_and_partial_duplicate_ht_rgb_groups_preserve_external_batch_order() 
     }
 }
 
-/// Decodes `input_indices` of `sources` on the CPU and into an external Metal
-/// destination that starts 4 bytes into its buffer. Returns the Metal bytes
-/// and the CPU bytes.
 fn decode_external_rgb_group(
     sources: &[Arc<[u8]>; 3],
     input_indices: &[usize],

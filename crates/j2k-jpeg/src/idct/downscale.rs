@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reduced-size ISLOW IDCTs, bit-exact with libjpeg-turbo's `jidctred.c`. The
-//! maths is `j2k_codec_math::jpeg::idct`; these are the CPU entry points.
+//! Bit-exact with libjpeg-turbo's `jidctred.c`.
 
 use j2k_codec_math::jpeg::idct;
 
@@ -41,12 +40,10 @@ pub(crate) fn idct_islow_12bit_4x4(input: &[i16; 64], output: &mut [u16; 16]) {
     idct::islow_block_12bit_4x4(input, output);
 }
 
-/// Reduced 2x2 IDCT of a 12-bit block (`jpeg_idct_2x2`).
 pub(crate) fn idct_islow_12bit_2x2(input: &[i16; 64], output: &mut [u16; 4]) {
     idct::islow_block_12bit_2x2(input, output);
 }
 
-/// Reduced 1x1 IDCT of a 12-bit block (`jpeg_idct_1x1`).
 pub(crate) fn idct_islow_12bit_1x1(input: &[i16; 64]) -> u16 {
     idct_islow_12bit_dc_only_sample(input[0])
 }

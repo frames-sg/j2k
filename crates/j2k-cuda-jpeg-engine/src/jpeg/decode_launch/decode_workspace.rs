@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device-resident component workspace for cross-MCU chroma interpolation.
-
 use super::super::{CudaJpeg420Params, CudaJpegRgb8Sampling};
 use crate::{error::CudaError, kernels::CudaLaunchGeometry};
 

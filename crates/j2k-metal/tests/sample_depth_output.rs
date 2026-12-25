@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal device decodes return the CPU decoder's samples for every source
-//! depth, signedness, output format and request (issue #135).
-
 #![cfg(target_os = "macos")]
 
 use std::sync::Arc;
@@ -177,8 +174,8 @@ fn metal_device_decode_matches_cpu_for_every_sample_depth() {
                                  components={components} mct={mct} tiles={tile_size:?} {format:?}"
                             );
                             let mut surfaces = vec![(surface, 0)];
-                            // Tiled images retain single-image fallback coverage above;
-                            // the direct batch API requires single-tile geometry.
+                            // The direct batch API requires single-tile
+                            // geometry.
                             if tile_size.is_none() {
                                 surfaces.extend(batch_surfaces(
                                     &first,

@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Opt-in (`J2K_ENCODE_BENCH_V3`) comparison of the lossless and
-//! optimized-Huffman encoders against `TurboJPEG` 3.
-//!
-//! Inputs are the `J2K_ENCODE_BENCH_INPUTS` PGM/PPM files, else patterned
-//! images. Each input also yields a 12-bit grayscale case from its luma, with
-//! deterministic low bits, encoded at precision 12 and 16 as DICOM stores it.
+//! The same 12-bit luma fixture exercises both 12- and 16-bit DICOM storage.
 
 use std::hint::black_box;
 use std::sync::Arc;

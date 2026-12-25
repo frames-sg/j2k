@@ -1,8 +1,3 @@
-//! The encoder: component transform, wavelet transform, quantization, block
-//! coding and packets, in this order.
-//!
-//! The 5/3 wavelet makes it lossless, the 9/7 wavelet lossy.
-
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::ops::Range;
@@ -42,12 +37,9 @@ use crate::{
 };
 
 const HT_CPU_PARALLEL_FALLBACK_MIN_JOBS: usize = 4;
-/// Raw-pixel, component-plane, resident and precomputed encodes hold samples
-/// in `f32` planes.
 use super::MAX_F32_PLANE_PRECISION;
 
-/// Whether a reversible encode takes the integer path: its samples, or any
-/// component's own, are too deep for the `f32` transforms to be exact (see
+/// Deep samples exceed the exact range of the `f32` transforms (see
 /// [`j2k_types::MAX_F32_EXACT_REVERSIBLE_SAMPLE_BIT_DEPTH`]).
 fn reversible_encode_needs_integers(
     bit_depth: u8,
@@ -66,9 +58,8 @@ use j2k_types::{
     MAX_QUANTIZATION_EXPONENT as MAX_REVERSIBLE_NO_QUANT_EXPONENT,
     MAX_QUANTIZATION_GUARD_BITS as MAX_REVERSIBLE_NO_QUANT_GUARD_BITS,
 };
-// Classic packet headers can signal at most 164 coding passes, i.e.
-// 1 cleanup pass for the first bitplane plus 3 passes for each additional
-// bitplane: 1 + 3 * (55 - 1) = 163.
+// Classic packet headers can signal at most 164 coding passes. 55 bitplanes
+// use 1 + 3 * (55 - 1) = 163.
 const MAX_CLASSIC_ROI_CODED_BITPLANES: u8 = 55;
 use j2k_types::MAX_HTJ2K_CODED_BITPLANES as MAX_HT_ROI_CODED_BITPLANES;
 
@@ -247,28 +238,21 @@ pub fn encode(
     })
 }
 
-/// Encodes of fewer input bytes than this run on the calling thread: moving
-/// one to a pool worker and back costs more than its few parallel stages
-/// gain. On an M5 Max, a moved 128x128 RGB8 encode (48 KiB) took 5% longer
-/// and a moved 256x256 Gray8 HTJ2K encode (64 KiB) 14% less.
+/// Smaller encodes stay on the calling thread to avoid the pool handoff
+/// overhead.
 #[cfg(feature = "parallel")]
 const MIN_POOL_WORKER_INPUT_BYTES: usize = 1 << 16;
 
-/// Whether [`on_pool_worker_for`] may move a CPU encode of `input_bytes`
-/// sample bytes to a pool worker.
 #[cfg(feature = "parallel")]
 pub(crate) const fn pool_worker_sized(input_bytes: usize) -> bool {
     input_bytes >= MIN_POOL_WORKER_INPUT_BYTES
 }
 
-/// Without a pool, no encode moves.
 #[cfg(not(feature = "parallel"))]
 pub(crate) const fn pool_worker_sized(_input_bytes: usize) -> bool {
     false
 }
 
-/// Run a CPU encode of `input_bytes` sample bytes through
-/// [`profile::on_pool_worker`] when it is large enough to gain from it.
 #[cfg(feature = "parallel")]
 pub(crate) fn on_pool_worker_for<R: Send>(
     input_bytes: usize,
@@ -281,7 +265,6 @@ pub(crate) fn on_pool_worker_for<R: Send>(
     }
 }
 
-/// Without a pool, every encode runs on the calling thread.
 #[cfg(not(feature = "parallel"))]
 pub(crate) fn on_pool_worker_for<R>(_input_bytes: usize, work: impl FnOnce() -> R) -> R {
     profile::on_pool_worker(work)
@@ -765,9 +748,6 @@ pub fn encode_typed_component_planes_53(
     })
 }
 
-/// Encode precomputed reversible 5/3 wavelet coefficients into a classic
-/// JPEG 2000 Part 1 codestream.
-///
 fn block_coder_for(options: &EncodeOptions) -> BlockCoder {
     if options.use_ht_block_coding {
         BlockCoder::HighThroughput
@@ -905,7 +885,6 @@ struct PreparedResolutionPacket {
     subbands: Vec<PreparedEncodeSubband>,
 }
 
-/// An HT code-block that was encoded elsewhere, for example on a GPU.
 struct BorrowedHtBlock<'a> {
     bytes: &'a [u8],
     ht_lengths: HtSegmentLengths,

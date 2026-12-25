@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Header-planned decode routes, queryable before decoding.
-
 use super::{validate_region, J2kDecoder};
 use crate::{
     backend::{ColorSpace, Image},
@@ -82,8 +80,8 @@ pub struct J2kDecodePlan {
     /// How the decode is planned to run.
     pub route: J2kDecodeRoute,
     /// Why the rows cannot stream, when they cannot. `None` when they can,
-    /// including a [`J2kDecodeRoute::Planes`] decode chosen because the
-    /// planes fit the decode budget and run faster for this image.
+    /// including a [`J2kDecodeRoute::Planes`] decode chosen by routing policy
+    /// when the planes fit the decode budget.
     pub blocker: Option<J2kStreamingBlocker>,
 }
 
@@ -466,8 +464,6 @@ fn full_decode_blocker(
     None
 }
 
-/// The packed layout determines whether source association survives or an
-/// opaque/normalized straight alpha channel is produced.
 fn packed_output_alpha(
     image: &Image<'_>,
     format: PixelFormat,
@@ -627,7 +623,6 @@ fn native_planning_format(samples: &BatchGroupInfo) -> Option<PixelFormat> {
     })
 }
 
-/// The facade error of a native output classification failure.
 fn native_output_error(error: &BatchItemError) -> J2kError {
     match error {
         BatchItemError::Codec { source, .. } => J2kError::clone(source),

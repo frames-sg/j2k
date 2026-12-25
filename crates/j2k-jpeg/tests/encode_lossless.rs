@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lossless (SOF3) encode against libjpeg-turbo and DCMTK.
-
 use j2k_core::PixelFormat;
 use j2k_jpeg::{
     encode_jpeg_lossless, DecodeRequest, Decoder, JpegLosslessEncodeOptions, JpegLosslessSamples,

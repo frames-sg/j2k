@@ -18,8 +18,6 @@ pub enum CudaEncodeFallbackReason {
     DeviceRouteIncomplete,
 }
 
-/// Whether `Auto` offers a host-input lossless encode to CUDA: only for a
-/// shape whose CUDA route was measured faster than the CPU.
 fn auto_uses_cuda(samples: J2kLosslessSamples<'_>) -> bool {
     crate::generated::promotion::auto_host_output_encode_qualifies(
         samples.components,
@@ -28,13 +26,10 @@ fn auto_uses_cuda(samples: J2kLosslessSamples<'_>) -> bool {
     )
 }
 
-/// Opaque result from [`CudaLosslessEncoder`].
+/// Requested and actual backends for a [`CudaLosslessEncoder`] job.
 ///
-/// The requested backend is retained separately from the backend that actually
-/// satisfied the request. A CPU result is a fallback only when an
-/// [`EncodeBackendPreference::Auto`] request was offered to CUDA; when `Auto`
-/// keeps a shape on the CPU because no measured-faster CUDA route covers it,
-/// the CPU is the chosen route and no fallback is reported.
+/// A CPU result counts as a fallback only if [`EncodeBackendPreference::Auto`]
+/// first offered the job to CUDA.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CudaLosslessEncodeResult {
     requested_backend: EncodeBackendPreference,
@@ -78,8 +73,8 @@ impl CudaLosslessEncodeResult {
     /// Why an `Auto` request that was offered to CUDA completed on the CPU.
     ///
     /// `None` when CUDA completed the encode, when the request was not `Auto`,
-    /// and when `Auto` kept the encode on the CPU because no measured-faster
-    /// CUDA route covers its shape.
+    /// and when `Auto` kept the encode on the CPU because CUDA routing does not
+    /// cover its shape.
     #[must_use]
     pub const fn fallback_reason(&self) -> Option<CudaEncodeFallbackReason> {
         self.fallback_reason
@@ -109,12 +104,10 @@ impl CudaLosslessEncodeResult {
 /// [`Self::encode`] honors each job's [`EncodeBackendPreference`]:
 ///
 /// - `CpuOnly` does not initialize or submit CUDA work.
-/// - `Auto` uses CUDA only for a shape whose CUDA route was measured faster
-///   than the CPU, as listed in the routing evidence. No encode shape is
-///   listed today, so `Auto` encodes on the CPU and reports no fallback. For
-///   a listed shape it returns a CPU result, with a
-///   [`CudaEncodeFallbackReason`], when CUDA is unavailable or does not cover
-///   every required stage.
+/// - `Auto` selects the CPU for shapes outside the CUDA routing table.
+///   The bundled table lists no host-output encode shapes. For a listed
+///   shape, unavailable CUDA or an unsupported stage yields a CPU result
+///   with a [`CudaEncodeFallbackReason`].
 /// - `RequireDevice` returns an error unless CUDA satisfies every required stage.
 ///
 /// `Auto` does not retry on the CPU after a CUDA execution error. Such errors
@@ -195,8 +188,6 @@ impl CudaLosslessEncoder {
         self.encode_routed(samples, options, offer_device)
     }
 
-    /// Encode one job whose routing decision is already made: `offer_device`
-    /// says whether CUDA is offered the encode.
     pub(super) fn encode_routed(
         &mut self,
         samples: J2kLosslessSamples<'_>,

@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode plans run the reversible 5/3 and colour transforms in `f32` with
-//! no check of the decoded coefficients, so every plan builder refuses a
-//! stream whose header doesn't prove those transforms exact: one the image
-//! decoder decodes with integers, or checks after Tier-1. The refusal is an
-//! unsupported feature, not `DirectPlanUnsupported`, which the GPU adapters
-//! take as a reason to try another route, and comes before any refusal of
-//! the stream's tile or component layout. Ordinary lossless streams still
-//! plan.
+//! Plans skip coefficient checks, so headers must prove exact floating-point
+//! reconstruction. Reject unproven streams before checking layout. GPU adapters
+//! treat `DirectPlanUnsupported` as permission to retry another route.
 
 use j2k_test_support::{
     coarse_bands_raised, exponent_of_24_bits, qcd_coded_bitplanes, qcd_guard_bits,
@@ -20,15 +15,12 @@ use crate::{
     DecodingError, EncodeOptions, Image,
 };
 
-/// The plan builders' refusal of a stream whose `f32` transforms the header
-/// doesn't prove exact.
 const NOT_EXACT: &str =
     "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
 
 const SIZE: u32 = 64;
 const LEVELS: u8 = 5;
 
-/// A lossless `bits`-bit noise image of `components` components.
 fn lossless(
     bits: u8,
     components: u16,
@@ -63,7 +55,6 @@ fn lossless(
 
 const REGION: (u32, u32, u32, u32) = (5, 7, 33, 29);
 
-/// The public plan builders.
 #[derive(Clone, Copy, Debug)]
 enum Builder {
     DirectGray,
@@ -124,8 +115,6 @@ const ALL_BUILDERS: [Builder; 7] = [
     Builder::ReferencedClassicRegion,
 ];
 
-/// Every plan builder that takes a stream of `components` components with
-/// or without the colour transform, coded classic or HT.
 fn builders(components: u16, mct: bool, high_throughput: bool) -> Vec<Builder> {
     let mut builders = if components == 1 {
         vec![Builder::DirectGray, Builder::DirectGrayRegion]
@@ -254,11 +243,8 @@ fn plan_builders_refuse_streams_whose_f32_transforms_are_not_proven_exact() {
     assert!(refusals > 300, "{refusals} refusals");
 }
 
-/// A builder refuses a stream whose transforms the header doesn't prove
-/// exact as such even when it would refuse the stream for its layout: more
-/// than one tile for the single-tile builders, the wrong component count,
-/// the colour transform for the component grid. Tiles are 32x32 or the
-/// whole image.
+/// An unproven transform must be reported as such even when the builder would
+/// also refuse the stream's layout.
 #[test]
 fn plan_builders_refuse_inexact_transforms_before_the_stream_layout() {
     let mut failures = Vec::new();
@@ -300,8 +286,6 @@ fn plan_builders_refuse_inexact_transforms_before_the_stream_layout() {
     assert!(layout_refusals >= 30, "{layout_refusals} layout refusals");
 }
 
-/// The constructed stream whose `f32` inverse 5/3 transform differs from
-/// the integer one at one sample, every coefficient an integer `f32` holds.
 #[test]
 fn plan_builders_refuse_the_lifting_mismatch_construction() {
     for high_throughput in [false, true] {

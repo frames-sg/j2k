@@ -28,11 +28,9 @@ use crate::metal_types::{
 };
 use crate::Error;
 
-/// Difference categories 0..=16.
 const CATEGORIES: usize = 17;
 
-/// Encode `input` as planned by `plan`, which the caller validated against
-/// the buffer.
+/// The caller must have validated `plan` against `input`.
 pub(crate) fn encode_jpeg_lossless_with_session(
     session: &crate::MetalBackendSession,
     input: &BufferRef,
@@ -106,8 +104,6 @@ fn encode(
     )?)
 }
 
-/// Stage 1: tokens and the category histogram, or the CPU encoder's error
-/// for the first out-of-range sample.
 fn classify(
     runtime: &MetalRuntime,
     scratch: &mut MetalBatchScratch,
@@ -153,8 +149,8 @@ fn classify(
     Ok(category_counts)
 }
 
-/// Stages 3-5 in one submission; serial dispatches, so each stage reads the
-/// previous stage's output.
+/// Runs the packing dispatches serially in one submission so each reads the
+/// preceding output.
 fn pack(
     runtime: &MetalRuntime,
     stages: &PackBuffers,
@@ -215,7 +211,6 @@ fn pack(
     commit_and_wait_jpeg(&command_buffer)
 }
 
-/// Device buffers of the offset and pack stages.
 struct PackBuffers {
     chunk_bits: Buffer,
     chunk_offsets: Buffer,
@@ -288,7 +283,6 @@ fn dispatch(
     dispatch_1d_pipeline(encoder, pipeline, threads);
 }
 
-/// Read the first out-of-range sample's value for the CPU encoder's error.
 fn out_of_range_error(
     runtime: &MetalRuntime,
     input: &BufferRef,

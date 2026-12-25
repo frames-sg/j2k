@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A 16-bit full-image decode and a decode into owned native component
-//! planes whose `f32` planes would pass the decode budget run as a region
-//! decode of the whole image that streams its rows, as 8-bit decodes do, and
-//! 16-bit region decodes stream their rows always. A decoder whose planes
-//! budget is lowered takes the streamed route for small images, and must
-//! write the bytes the planes route writes for every precision and
-//! signedness, at every scale, stride and parallelism, and fail where it
-//! fails.
+//! A zero planes budget forces streaming on small fixtures.
 
 #[path = "support/full_image_streaming.rs"]
 mod streaming;
@@ -29,9 +22,6 @@ const RGB_FORMATS: &[PixelFormat] = &[
 const GRAY_FORMATS: &[PixelFormat] = &[PixelFormat::Gray16, PixelFormat::Rgb16, PixelFormat::Gray8];
 const RGBA_FORMATS: &[PixelFormat] = &[PixelFormat::Rgba16, PixelFormat::Rgb16, PixelFormat::Rgba8];
 
-/// Noise samples of `bit_depth` bits, one to three little-endian bytes
-/// each, which the encoder masks to the precision (and sign-extends when
-/// signed).
 fn noisy_samples(components: u16, bit_depth: u8) -> Vec<u8> {
     let bytes = usize::from(bit_depth).div_ceil(8);
     let mut state = 0x2545_f491_u32 ^ u32::from(bit_depth);
@@ -53,10 +43,6 @@ fn codestream(components: u16, bit_depth: u8, signed: bool, options: &EncodeOpti
     .expect("encode fixture")
 }
 
-/// Images of 4, 8, 12, 16, 20 and 24 bits, signed and unsigned, reversible
-/// and irreversible, tiled and untiled, classic and HT, with the output
-/// formats each is decoded to (8-bit ones included: they stream past the
-/// decode budget too).
 fn fixtures() -> Vec<(&'static str, Vec<u8>, &'static [PixelFormat])> {
     let levels = EncodeOptions {
         num_decomposition_levels: 4,
@@ -202,8 +188,6 @@ fn streamed_native_components_match_planes() {
     }
 }
 
-/// Native component region decodes stream their rows into the planes,
-/// which must hold the full image's planes cropped to the region.
 #[test]
 fn native_region_components_match_the_full_image() {
     for (label, bytes, _) in &fixtures() {
@@ -259,8 +243,6 @@ fn regions() -> [Rect; 4] {
     ]
 }
 
-/// The 16-bit region decodes stream their rows, which must be the rows of
-/// the full image the planes decode.
 #[test]
 fn sixteen_bit_regions_match_the_full_image() {
     let pool = &mut J2kScratchPool::new();
@@ -293,8 +275,7 @@ fn sixteen_bit_regions_match_the_full_image() {
     }
 }
 
-/// Samples of `bit_depth` bits, at least a quarter of them within 16 bits
-/// (signed: within `i16`).
+/// At least a quarter of the samples fit in 16 bits, as `i16` when signed.
 fn deep_samples(components: u16, bit_depth: u8, signed: bool) -> Vec<i64> {
     let span = 1_i64 << 18;
     let offset = if signed { span / 2 } else { 0 };
@@ -310,11 +291,9 @@ fn deep_samples(components: u16, bit_depth: u8, signed: bool) -> Vec<i64> {
         .collect()
 }
 
-/// A 16-bit output of an image deeper than 16 bits holds each sample's
-/// value clamped to the 16-bit range (two's complement when signed), as a
-/// scaled decode always wrote it, on the planes route, on the streamed
-/// route and in region decodes; an 8-bit output of an unsigned one holds
-/// the sample over the component's range, on either route.
+/// 16-bit output clamps deeper samples to the 16-bit range (two's complement
+/// when signed). 8-bit output of an unsigned image holds the sample over the
+/// component's range.
 #[test]
 fn deep_samples_decode_to_their_values_clamped_to_sixteen_bits() {
     let reversible = EncodeOptions {
@@ -417,9 +396,6 @@ fn deep_samples_decode_to_their_values_clamped_to_sixteen_bits() {
     }
 }
 
-/// Tiles whose coarse resolutions are empty while finer ones are not stream
-/// past a lowered budget for 16-bit and native component output too, with
-/// the planes route's bytes.
 #[test]
 fn tiles_with_empty_coarse_levels_stream_as_the_planes_decode() {
     let gray: &[u8] = include_bytes!(

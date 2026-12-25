@@ -55,7 +55,6 @@ fn prepare_direct_tier1_input_buffer<T: GpuAbi>(
     }
 }
 
-/// Bytes of the buffer `prepare_direct_tier1_input_buffer` creates for `data`.
 /// `CpuUpload` binds the runtime's shared placeholder, which no plan owns.
 pub(super) fn direct_tier1_input_buffer_bytes<T>(data: &[T], mode: DirectTier1Mode) -> usize {
     match mode {
@@ -72,8 +71,6 @@ impl ClassicTier1Inputs {
         }
     }
 
-    /// Returns the device copies of `coded_data`, `jobs` and `segments`,
-    /// building them on the first call.
     pub(super) fn get_or_create(
         &self,
         runtime: &MetalRuntime,

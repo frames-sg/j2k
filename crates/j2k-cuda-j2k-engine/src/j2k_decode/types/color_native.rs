@@ -2,12 +2,10 @@
 
 use crate::{driver::CuDevicePtr, memory::CudaDeviceBuffer};
 
-/// Exact-native RGB store geometry shared by the U8 and U16 batch kernels.
-///
-/// Unlike the legacy display-oriented RGB stores, these jobs clamp to the
-/// declared component precision without scaling samples to fill the storage
-/// type. `layout` is zero for NHWC and one for NCHW. `transform` is zero for
-/// no color transform, one for reversible RCT, and two for irreversible ICT.
+/// RGB store geometry for native-precision output. Samples are clamped to the
+/// declared component precision without scaling to fill the storage type. See
+/// [`Self::layout`] and [`Self::transform`] for the layout, transform and
+/// rounding rules.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc(hidden)]

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Backend-neutral resident buffer descriptors for transcode handoff.
-
 use core::fmt;
 use core::marker::PhantomData;
 

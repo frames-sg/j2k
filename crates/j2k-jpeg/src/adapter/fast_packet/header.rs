@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fixed-size packet metadata extracted from the already parsed JPEG header.
-
 use super::error::{FastPacketError, TableKind};
 use super::types::JpegHuffmanTable;
 use crate::error::JpegError;

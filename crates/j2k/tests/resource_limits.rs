@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decodes that exceed a resource limit fail with `J2kError::ResourceLimit`
-//! on every route, apart from invalid input and unsupported features.
-
 use std::sync::Arc;
 
 use j2k::{
@@ -12,9 +9,8 @@ use j2k::{
 };
 use j2k_native::{encode, EncodeOptions};
 
-/// A small gray codestream whose SIZ claims one `dimension`-square tile.
-/// Headers parse; a decode is rejected by its resource limits before it
-/// allocates for, or reads the packets of, the claimed tile.
+/// Headers parse, so resource limits can reject a decode before it allocates
+/// for or reads the claimed tile.
 fn large_siz_codestream(dimension: u32) -> Vec<u8> {
     let pixels = (0..=u8::MAX).collect::<Vec<_>>();
     let options = EncodeOptions {
@@ -33,7 +29,6 @@ fn large_siz_codestream(dimension: u32) -> Vec<u8> {
     codestream
 }
 
-/// The resource limit `error` reports, after checking it is no other class.
 fn resource_limit(error: &J2kError) -> (Option<usize>, Option<usize>) {
     let J2kError::ResourceLimit { requested, cap, .. } = error else {
         panic!("expected a resource limit, got {error:?}");
@@ -67,7 +62,6 @@ fn decoder_component_planes_over_the_cap_report_requested_and_cap_bytes() {
         .expect_err("a 65537x65537 tile exceeds the decode limits");
     resource_limit(&error);
 
-    // The planes route reports the bytes its planes need and the cap.
     let mut decoder = J2kDecoder::new(&codestream).expect("large SIZ parses");
     decoder.set_full_decode_planes_budget(usize::MAX);
     let error = decoder

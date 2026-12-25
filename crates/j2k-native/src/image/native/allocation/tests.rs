@@ -129,13 +129,8 @@ fn bit_vector_capacity_is_counted_in_storage_bytes() {
     ));
 }
 
-/// The packed planes of a native component decode are its output, like the
-/// rows route's planes: the decode budget holds the `f32` planes they are
-/// packed from, not the output beside them. An image that does not stream
-/// its rows (five components), given a budget with room for its working
-/// memory but not for its `f32` planes and output together, decodes to the
-/// bytes a decode with the whole budget gives; one with no room for the
-/// `f32` planes is still refused.
+/// Five components force the planes route. The budget must cover the working
+/// `f32` planes. Packed native planes count as output.
 #[test]
 fn native_component_planes_are_output_beside_the_decode_budget() {
     let (width, height, components) = (256_u32, 256_u32, 5_u16);

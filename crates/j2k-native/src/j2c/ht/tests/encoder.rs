@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The encoder against the literal one, and in round trips.
 use super::support::annex_f::{self, Sample};
 use super::support::blocks::{code, samples, KINDS};
 use super::support::{reference, rounds, Rng};
@@ -20,7 +19,6 @@ fn sign_magnitude(s: &[Sample]) -> Vec<u32> {
         .collect()
 }
 
-/// Lines `gap` further apart than the width, with other values between them.
 fn spread<T: Copy>(line: &[T], width: usize, gap: usize, other: T) -> Vec<T> {
     let mut out = vec![];
     for line in line.chunks(width) {
@@ -31,7 +29,6 @@ fn spread<T: Copy>(line: &[T], width: usize, gap: usize, other: T) -> Vec<T> {
     out
 }
 
-/// Encodes, compares every byte with the literal encoder, and decodes again.
 #[expect(
     clippy::too_many_lines,
     reason = "everything that has to hold for an encoded block"
@@ -66,7 +63,6 @@ fn check(
     let numbers = spread(&signed(s), w, gap, i32::MIN);
     let words = spread(&sign_magnitude(s), w, gap, u32::MAX);
 
-    // Statistics about quads: what a decoder finds in the segment.
     let mut quads = vec![];
     visit_quads(&parameters, &numbers, w + gap, |q| quads.push(q)).unwrap();
     let seen = reference::decode(&reference::Input {
@@ -342,7 +338,6 @@ fn wrong_parameters() {
     assert_eq!(visit_quads(&wrong, &s, 8, never), Err(Error::Bitplanes));
     assert_eq!(visit_quads(&good, &s[1..], 8, never), Err(Error::Buffer));
     assert_eq!(visit_quads(&good, &s, 7, never), Err(Error::Buffer));
-    // Magnitudes that do not fit, at every place.
     for i in 0..64 {
         for value in [256, -256, i32::MAX, i32::MIN] {
             let mut s = s.clone();

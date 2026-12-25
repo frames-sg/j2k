@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact logical counts and IDWT high-water planning for one tile.
-
 use super::super::{PrecinctSelection, PrecinctUse};
 use super::{BuildWorkspace, DecompositionAllocationPlan};
 use crate::error::{DecodingError, Result, ValidationError};
@@ -113,10 +111,9 @@ pub(super) fn build_allocation_plan(
     Ok((plan, idwt_workspace_elements))
 }
 
-/// Move scratch storage from the parse-only charge to the built counts.
-/// Each slot's maxima come only from precincts using that slot, whose
-/// code-blocks and nodes are already charged but never built. Their sums
-/// cover the scratch, so the total and the rejection points stay unchanged.
+/// Each slot's maxima come from precincts already charged as parse-only, so
+/// moving the scratch to the built counts leaves the total and the rejection
+/// points unchanged.
 fn include_scratch_precincts(plan: &mut DecompositionAllocationPlan) -> Result<()> {
     for (code_blocks, tree_nodes) in plan
         .scratch_code_blocks
@@ -192,8 +189,6 @@ fn include_sub_band_allocations(
             .ok_or(ValidationError::ImageTooLarge)?;
         let precinct_use = keep.and_then(|keep| keep.get(precinct_idx).copied());
         if precinct_use == Some(PrecinctUse::Unused) {
-            // No record and no tag-tree roots: move both, counted up front,
-            // to the charge.
             plan.precincts = plan
                 .precincts
                 .checked_sub(1)
@@ -306,7 +301,6 @@ fn include_code_blocks(
     DecompositionAllocationPlan::checked_add_count(&mut plan.layers, layer_count)
 }
 
-/// The number of code-blocks of a sub-band in all precincts together.
 pub(in crate::j2c) fn global_code_block_count(
     resolution_tile: &ResolutionLevelView,
     sub_band_rect: Rect,
@@ -351,8 +345,7 @@ fn required_code_block_count(
     let Some(window) = window.filter(|window| window.intersects(sub_band_rect)) else {
         return 0;
     };
-    // The cells that start at `start` and step by `size`, `count` of them, which
-    // meet the span from `low` to `high` the way `Rect::intersects` does.
+    // Counts the cells that meet `low..high` the way `Rect::intersects` does.
     let cells = |start: u32, size: u32, count: u32, low: u32, high: u32| {
         let first = (low.saturating_sub(start) / size).min(count);
         let end = high.saturating_sub(start).div_ceil(size).min(count);
@@ -376,16 +369,9 @@ fn required_code_block_count(
     columns * rows
 }
 
-/// The coefficients `build` stores for `component_tile`: those of its LL
-/// band and of the sub-bands of its first `active_decompositions`
-/// decompositions, every one when `None`. A decode that skips resolution
-/// levels never reads the sub-bands of the levels it skips, so they get no
-/// storage, and the component then stores the samples of its decoded
-/// resolution.
-///
-/// # Errors
-/// Returns `ImageTooLarge` when the count overflows, and `InvalidPrecinct`
-/// for a component tile without resolutions.
+/// Skipped resolutions need no coefficient storage. Count LL plus the active
+/// decompositions, or all levels for `None`. Overflow returns `ImageTooLarge`.
+/// A tile without resolutions returns `InvalidPrecinct`.
 fn stored_coefficient_count(
     component_tile: &TileComponentView<'_>,
     active_decompositions: Option<usize>,

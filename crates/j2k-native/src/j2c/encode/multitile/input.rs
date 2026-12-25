@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tile extraction and ROI clipping for multi-tile encode.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{checked_add_bytes, host_allocation_failed};

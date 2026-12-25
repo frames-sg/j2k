@@ -12,7 +12,6 @@ fn cut_off(part: BoxPart, offset: usize) -> BoxError {
     BoxError::CutOff { part, offset }
 }
 
-/// Reads one box and checks that the position moves only if that works.
 fn read(data: &[u8], position: usize) -> Result<Jp2Box<'_>, BoxError> {
     let mut reader = BoxReader::at(data, position);
     let result = reader.next_box();
@@ -21,7 +20,6 @@ fn read(data: &[u8], position: usize) -> Result<Jp2Box<'_>, BoxError> {
     result
 }
 
-/// The same for a codestream box that is cut off.
 fn read_cut_off(data: &[u8], position: usize) -> Option<Jp2Box<'_>> {
     let mut reader = BoxReader::at(data, position);
     let result = reader.next_cut_off_codestream();
@@ -58,7 +56,6 @@ fn a_file_of_boxes() {
             (BoxType(*b"xml "), 88, 90),
         ]
     );
-    // The boxes in a superbox.
     let mut inner = BoxReader::new(&header[8..]);
     assert_eq!(inner.next_box().unwrap().kind, BoxType::IMAGE_HEADER);
     assert!(inner.is_at_end());

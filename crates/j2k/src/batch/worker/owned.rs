@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned-batch lifecycle for reusable native worker state.
-
 use j2k_core::{BatchInfrastructureError, PixelFormat, ScratchPool};
 
 use super::BatchWorker;
@@ -19,9 +17,6 @@ impl BatchWorker {
         *self = Self::new(CpuDecodeParallelism::Serial, None);
     }
 
-    /// Prepare retained facade context and row scratch for one independent
-    /// owned batch job. Nested native parallelism stays disabled unless the
-    /// scheduler admitted fewer workers than the host has threads.
     pub(crate) fn prepare_owned_decode(&mut self) -> CpuDecodeParallelism {
         self.ctx
             .set_cpu_decode_parallelism(self.owned_inner_parallelism);
@@ -29,8 +24,6 @@ impl BatchWorker {
         self.ctx.cpu_decode_parallelism()
     }
 
-    /// Parallelism of this worker's next decodes, on every route: owned
-    /// batch images, offset plans and the free batch functions' tiles.
     pub(crate) fn set_owned_inner_parallelism(&mut self, parallelism: CpuDecodeParallelism) {
         let parallelism = if self.inner_parallel_allowed {
             parallelism
@@ -47,8 +40,6 @@ impl BatchWorker {
         self.tail_claim = tail;
     }
 
-    /// The leased pool this worker's parallel region decodes run on while it
-    /// runs on a spawned thread (see `BatchThreads::inner_pool`).
     pub(crate) fn set_inner_pool(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
         self.inner_pool = pool;
     }
@@ -182,7 +173,6 @@ impl BatchWorker {
         self.native_workspace.stats()
     }
 
-    /// Row-scratch capacity the worker's pool keeps between decodes.
     pub(crate) fn retained_row_scratch_bytes(&self) -> usize {
         self.pool.bytes_allocated()
     }
@@ -284,7 +274,6 @@ impl BatchWorker {
         self.prepared_plan_scratch.set_parallel_decode(parallel);
     }
 
-    /// Offset-plan executions with nested parallelism so far.
     #[cfg(test)]
     pub(crate) const fn parallel_plan_decode_calls(&self) -> u64 {
         self.parallel_plan_decode_calls

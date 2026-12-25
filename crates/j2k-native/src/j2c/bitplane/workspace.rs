@@ -16,21 +16,19 @@ use crate::math::{dispatch, Level};
 use crate::measures::Dimensions;
 use crate::{checked_decode_usize_product2, include_decode_elements, try_resize_decode_elements};
 
-/// The largest number of bit-planes a workspace is charged for.
 #[expect(clippy::cast_possible_truncation, reason = "63 fits")]
 const MAX_BITPLANES: u8 = BITPLANE_BIT_SIZE as u8;
 
-/// Coefficients in the largest code-block (T.800 Table A.18).
+/// T.800 Table A.18.
 const MAX_BLOCK_AREA: u32 = 4096;
 
-/// What the Part 1 block decoder is told about a code-block.
 #[derive(Clone, Copy)]
 pub(crate) struct Part1BlockToDecode {
     pub(crate) size: Dimensions,
-    /// Bit-planes without data at the top (T.800 B.10.5).
+    /// T.800 B.10.5.
     pub(crate) zero_bit_planes: u8,
     pub(crate) pass_count: u8,
-    /// Magnitude bit-planes of the sub-band, an ROI shift included.
+    /// Includes any ROI shift.
     pub(crate) magnitude_bit_planes: u8,
     pub(crate) sub_band_kind: SubBandKind,
     pub(crate) style: CodeBlockStyle,
@@ -51,14 +49,11 @@ impl Part1BlockToDecode {
     }
 }
 
-/// Rows in a stripe, which the decoder gives back together (T.800 D.1).
+/// T.800 D.1.
 const STRIPE_ROWS: usize = 4;
 
-/// Decodes classic code-blocks one after the other, and holds the last one.
-///
-/// The decoder keeps a block as bit-planes. They become coefficients a stripe
-/// at a time, when the caller asks for the rows, so there is no second copy of
-/// the block.
+/// Holds the last block as bit-planes and converts them to coefficients one
+/// stripe at a time, which avoids a second copy of the block.
 #[derive(Default)]
 pub(crate) struct ClassicBlockWorkspace {
     decoder: BlockDecoder,
@@ -69,21 +64,17 @@ pub(crate) struct ClassicBlockWorkspace {
     height: usize,
     /// Whether the last block had nothing to decode, so all of it is zero.
     blank: bool,
-    /// Bit-planes that the block has data for.
     bitplanes: u8,
 }
 
-/// Block sizes that a decoder is prepared with to cover every code-block of
-/// at most `width` by `height`. The two sides can come from different blocks,
-/// so together they can exceed the area that one block may have.
+/// The maximum width and height can come from different blocks, so their
+/// product can exceed the area that one block may have.
 fn sizes_to_prepare(width: u32, height: u32) -> [(usize, usize); 2] {
     let wide = (width, height.min(MAX_BLOCK_AREA / width.max(1)));
     let tall = (width.min(MAX_BLOCK_AREA / height.max(1)), height);
     [wide, tall].map(|(width, height)| (width as usize, height as usize))
 }
 
-/// The most memory a workspace needs for code-blocks of at most `width` by
-/// `height`, whatever the number of their bit-planes.
 pub(crate) fn classic_decode_workspace_bytes(width: u32, height: u32) -> Result<usize> {
     let mut bytes = 0;
     coefficient_count(width, height)?;
@@ -101,7 +92,6 @@ fn coefficient_count(width: u32, height: u32) -> Result<usize> {
     checked_decode_usize_product2(width as usize, height as usize)
 }
 
-/// Coefficients in the first stripe of a block, the largest one.
 fn stripe_len(width: usize, height: u32) -> Result<usize> {
     checked_decode_usize_product2(width, (height as usize).min(STRIPE_ROWS))
 }
@@ -118,7 +108,6 @@ impl ClassicBlockWorkspace {
         }
     }
 
-    /// Allocate all that code-blocks of at most `width` by `height` need.
     pub(crate) fn prepare(&mut self, width: u32, height: u32) -> Result<()> {
         self.discard();
         coefficient_count(width, height)?;
@@ -143,8 +132,7 @@ impl ClassicBlockWorkspace {
         Ok(bytes)
     }
 
-    /// Check `header` and take its dimensions. [`Self::decode`] has to follow
-    /// before there are rows.
+    /// [`Self::decode`] must follow before there are rows.
     pub(super) fn start(&mut self, header: &Part1BlockToDecode) -> Result<()> {
         let bitplanes = header
             .magnitude_bit_planes
@@ -160,7 +148,6 @@ impl ClassicBlockWorkspace {
         }
     }
 
-    /// Forget the last block, which leaves no rows.
     pub(super) fn discard(&mut self) {
         self.width = 0;
         self.height = 0;
@@ -234,8 +221,6 @@ impl ClassicBlockWorkspace {
         Ok(())
     }
 
-    /// Call `each` with the number and the coefficients of every row of the
-    /// last block that is in `rows`, from the top down.
     pub(crate) fn try_for_each_row(
         &mut self,
         rows: Range<usize>,
@@ -280,7 +265,6 @@ impl ClassicBlockWorkspace {
         Ok(())
     }
 
-    /// The last block, row by row.
     #[cfg(test)]
     pub(crate) fn coefficients_for_test(&mut self) -> Vec<Coefficient> {
         let mut block = Vec::new();
@@ -292,8 +276,6 @@ impl ClassicBlockWorkspace {
         block
     }
 
-    /// Midpoint reconstruction for the last block, of which
-    /// `pass_count` passes were decoded.
     pub(crate) fn midpoint_reconstructor(
         &self,
         number_of_coding_passes: u8,

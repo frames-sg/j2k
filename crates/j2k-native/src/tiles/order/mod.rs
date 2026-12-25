@@ -28,8 +28,7 @@ use by_position::PositionWalk;
 use changes::Sent;
 use core::iter::FusedIterator;
 
-/// The five progression orders (Table A.16). L is for layer, R for resolution
-/// level, C for component and P for the position of the precinct.
+/// Progression orders (Table A.16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Progression {
     /// B.12.1.1
@@ -47,17 +46,13 @@ pub(crate) enum Progression {
 /// The place of a packet: the four indices that B.12 loops over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Packet {
-    /// Layer, l.
     pub(crate) layer: u8,
-    /// Resolution level, r.
     pub(crate) resolution: u8,
-    /// Component, i.
     pub(crate) component: u16,
     /// Precinct in raster order, k.
     pub(crate) precinct: u64,
 }
 
-/// The packets of a tile, or of a part of it, in one progression order.
 #[derive(Debug)]
 pub(crate) struct PacketOrder<'t, 'm> {
     tile: Tile<'t>,
@@ -118,16 +113,13 @@ impl<'t, 'm> PacketOrder<'t, 'm> {
         })
     }
 
-    /// How many of the next packets are further layers of the precinct of the
-    /// last one. Always 0 for LRCP and RLCP, where layers of a precinct do not
-    /// follow each other.
+    /// Remaining consecutive layers of the last packet's precinct. Always 0
+    /// for LRCP and RLCP, whose layers are not consecutive.
     #[must_use]
     pub(crate) fn layers_left(&self) -> u8 {
         self.walk.layers_left()
     }
 
-    /// Passes over the next `count` layers of the precinct of the last packet,
-    /// or over all that are left if there are fewer. Returns how many.
     pub(crate) fn skip_layers(&mut self, count: u8) -> u8 {
         self.walk.skip_layers(count)
     }
@@ -143,8 +135,7 @@ impl Iterator for PacketOrder<'_, '_> {
 
 impl FusedIterator for PacketOrder<'_, '_> {}
 
-/// How far one progression has come. The memory it works on is passed to it
-/// each time, so that it can be used again for the next progression.
+/// Scratch is passed per call so the next progression can reuse it.
 #[derive(Clone, Copy, Debug)]
 enum Walk {
     Index(IndexWalk),

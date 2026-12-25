@@ -150,7 +150,6 @@ pub(super) fn prepare_color_cuda_resident_batch_with_cap<'a>(
                 payload: Vec::new(),
                 report: first.report.for_reuse(0),
             });
-            // An empty owned part adds no bytes to the combined upload.
             payloads.push(PreparedColorPayload::Owned);
         }
     }
@@ -370,9 +369,6 @@ mod tests {
         encode(&pixels, width, height, 3, 8, false, &options).expect("encode fixture")
     }
 
-    /// Single-tile inputs must take the range route and describe the same GPU
-    /// work as the owned route: identical geometry and steps, and identical
-    /// bytes per block. Inputs the owned route rejects must fail the same way.
     #[test]
     fn color_plans_match_owned_route_or_fail_like_it() {
         let ours = [

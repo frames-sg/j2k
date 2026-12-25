@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One active-tile budget for serial Tier-1 contexts and copied segment scratch.
-
 use super::subband::stored_placement;
 use super::{
     CodeBlockRecord, DecodeAllocationBudget, MainHeader, Result, SubBandRecord, TileRecords,

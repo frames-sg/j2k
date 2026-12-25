@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained metadata and phase-wide workspace planning for JPEG decode.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{
@@ -19,16 +17,11 @@ use super::{
 };
 
 impl Decoder<'_> {
-    /// Exact retained host bytes this decoder owns that remain live while the
-    /// CPU checkpoint cache grows. The cache itself is deliberately excluded so
-    /// replacement growth can count the old and new cache capacities exactly
-    /// once.
-    ///
-    /// The shared [`DecoderContext`](crate::DecoderContext) reserve,
-    /// `MAX_DECODER_CONTEXT_ALLOCATION_BYTES`, is not owned by any one decoder:
-    /// many decoders share one context. Each budget with a live context
-    /// charges that reserve once (decode workspace planning, checkpoint
-    /// growth, device planning), so summing decoders never multiplies it.
+    /// Checkpoint growth charges both old and replacement cache capacities
+    /// separately. Exclude the cache here to avoid double counting. Charge
+    /// `MAX_DECODER_CONTEXT_ALLOCATION_BYTES` once per live shared
+    /// [`DecoderContext`](crate::DecoderContext), regardless of the number of
+    /// decoders.
     pub(crate) fn retained_allocation_bytes_excluding_cpu_checkpoint_cache(
         &self,
     ) -> Result<usize, JpegError> {

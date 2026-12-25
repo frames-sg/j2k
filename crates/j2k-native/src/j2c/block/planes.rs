@@ -13,9 +13,7 @@ use crate::j2c::block::grid::{Grid, Shape, COLUMNS, ROWS};
 use crate::j2c::block::Error;
 
 mod sealed {
-    /// An unsigned number that holds a sample or a magnitude.
     pub(crate) trait Bits: Copy + Default + Into<u64> {
-        /// The number with `bits` added from bit `shift` up.
         #[must_use]
         fn with_bits(self, bits: u8, shift: u32) -> Self;
 
@@ -23,7 +21,6 @@ mod sealed {
         #[must_use]
         fn byte(self, index: u32) -> u8;
 
-        /// All bits that are set in either number.
         #[must_use]
         fn union(self, other: Self) -> Self;
     }
@@ -102,16 +99,14 @@ pub(crate) trait Coefficient: Signed + Copy + Default {}
 /// Storage for one coefficient: the sign in the top bit, 1 for negative, and the
 /// magnitude in the others. `u32` holds up to 31 magnitude bits, `u64` up to 63.
 pub(crate) trait Sample: Bits + Coefficient {
-    /// Magnitude bits that fit.
     const MAX_BITPLANES: u8;
 
-    /// Joins a sign and a magnitude. Magnitude bits that do not fit are lost.
+    /// Magnitude bits that do not fit are lost.
     #[must_use]
     #[cfg(test)]
     fn new(negative: bool, magnitude: u64) -> Self;
 }
 
-/// Bit-planes that are converted together.
 const GROUP: usize = 8;
 const LOW_NIBBLES: u64 = 0x0F0F_0F0F_0F0F_0F0F;
 
@@ -145,7 +140,6 @@ fn row_words(bytes: [u8; COLUMNS]) -> [u64; GROUP] {
         odd[at] = bytes[2 * at + 1];
     }
     let (even, odd) = (u64::from_le_bytes(even), u64::from_le_bytes(odd));
-    // Each nibble of these holds four planes of one column.
     let low = even & LOW_NIBBLES | (odd & LOW_NIBBLES) << 4;
     let high = even >> 4 & LOW_NIBBLES | odd & !LOW_NIBBLES;
     core::array::from_fn(|step| (if step < 4 { low } else { high }) >> (step % 4) & TOP_ROW)
@@ -203,8 +197,8 @@ pub(crate) fn assemble<T: Sample>(
     }
 }
 
-/// The reverse of [`assemble`]: fills `planes` with the `count` lowest
-/// bit-planes and `negative` with the signs. Zeros count as positive.
+/// The reverse of [`assemble`] for the `count` lowest bit-planes. Zeros count
+/// as positive.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn disassemble<T: Coefficient>(
     shape: Shape,

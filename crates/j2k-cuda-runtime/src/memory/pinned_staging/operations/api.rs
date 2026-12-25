@@ -45,7 +45,6 @@ impl CudaContext {
         self.upload_pinned(f32_slice_as_bytes(samples))
     }
 
-    /// Upload host `i32` samples through a temporary page-locked staging buffer.
     #[cfg(test)]
     pub(crate) fn upload_i32_pinned(&self, samples: &[i32]) -> Result<CudaDeviceBuffer, CudaError> {
         self.upload_pinned(i32_slice_as_bytes(samples))

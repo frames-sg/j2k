@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free validation and exact byte planning for JP2/JPH output.
-
 use super::{
     color::ColorSelection,
     metadata::{

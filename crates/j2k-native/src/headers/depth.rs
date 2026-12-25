@@ -10,7 +10,6 @@ use crate::headers::view::View;
 pub(crate) struct BitDepth {
     /// Bits per sample with the sign bit, 1 to 38.
     pub(crate) bits: u8,
-    /// Whether the samples are signed.
     pub(crate) signed: bool,
 }
 
@@ -18,8 +17,6 @@ impl BitDepth {
     /// The deepest samples that T.800 allows.
     pub(crate) const MAX_BITS: u8 = 38;
 
-    /// Decodes the byte: the low seven bits hold the depth less one, the top
-    /// bit is set for signed samples. `None` if the depth is above 38.
     #[must_use]
     pub(crate) const fn from_byte(byte: u8) -> Option<Self> {
         let bits = (byte & 0x7F) + 1;
@@ -38,7 +35,6 @@ impl BitDepth {
     }
 }
 
-/// A list of [`BitDepth`]s, one byte each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BitDepths<'a> {
     bytes: &'a [u8],

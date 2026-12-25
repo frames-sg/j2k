@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Vectors of eight lanes and scalar functions with exact rounding, for the inner loops of wavelet,
-//! colour and quantization code.
-//!
-//! With the feature `simd` the vectors are those of `fearless_simd`, and code inside a `dispatch!`
-//! uses the best instructions of the CPU. Without it they are arrays, written so that the compiler
-//! can vectorize them for the target it builds for. The results are the same.
+//! With `simd`, code inside a `dispatch!` uses the best instructions of the
+//! CPU. Without it, the compiler can vectorize the arrays for the build
+//! target. The results are the same.
 
 #[macro_use]
 mod vector;
@@ -65,7 +62,6 @@ pub(crate) use scalar::{max_f32, min_f32};
 #[cfg(test)]
 mod tests;
 
-/// `dispatch!` from another module, with code that is the same with and without `simd`.
 #[cfg(test)]
 mod dispatch_tests {
     use crate::math::lanes::{dispatch, f32x8, Level, Simd};

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The lossless `reversible_transform` option on every Metal encode route:
-//! the codestream's colour transform and guard bits follow the CPU encoder.
-
 use super::*;
 
 /// Odd sizes put partial code blocks at every level; both sides reach the
@@ -17,9 +14,7 @@ enum Route {
     SubmitPadded,
     /// `submit_lossless_batch` with copied input: the batched resident encode.
     SubmitCopyAndPad,
-    /// `encode_lossless_batch_with_report` with two padded tiles.
     EncodeBatchWithReport,
-    /// `submit_lossless_batch_to_metal`: resident codestreams in Metal buffers.
     SubmitToMetal,
 }
 
@@ -321,8 +316,6 @@ fn require_device_lossless_transform_matches_cpu_on_every_resident_route() {
     }
 }
 
-/// An Auto request for no colour transform yields an RGB codestream without
-/// one, whichever route serves it.
 #[test]
 fn auto_lossless_none53_rgb_codestream_has_no_colour_transform_on_every_route() {
     if !should_run_metal_runtime() {
@@ -362,7 +355,6 @@ fn auto_lossless_none53_rgb_codestream_has_no_colour_transform_on_every_route() 
             assert_decodes_to(&codestreams[0], &pixels, &label);
         }
 
-        // The stage accelerator's resident HT tile route.
         let pixels = noise_pixels(3, 0x9e37_79b9);
         for (name, mut accelerator) in [
             (
@@ -397,8 +389,6 @@ fn auto_lossless_none53_rgb_codestream_has_no_colour_transform_on_every_route() 
     }
 }
 
-/// The resident plan takes the colour transform and guard bits the CPU
-/// encoder derives from the options and component count.
 #[test]
 fn resident_plan_transform_matches_cpu_rule() {
     for components in [1u8, 3, 4] {

@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cross-backend byte equality for the irreversible 9/7 JPEG-to-HTJ2K
-//! transcode: explicit Metal must emit exactly the CPU codestream for every
-//! matrix input and option variant, single and batched. Binary64 precision
-//! is CPU-only: explicit Metal rejects it and Auto leaves it on the CPU.
-//!
-//! Set `J2K_REQUIRE_METAL_RUNTIME=1` to fail instead of skipping when no
-//! Metal device is available.
+//! Set `J2K_REQUIRE_METAL_RUNTIME=1` to fail instead of skipping when no Metal
+//! device is available.
 
 #[cfg(target_os = "macos")]
 use j2k_transcode::JpegToHtj2kOptions;

@@ -322,7 +322,6 @@ pub(crate) fn encode_forward_dwt97(
     }
     let bytes = size_of_val(samples);
     with_runtime(|runtime| {
-        // Pooled, so repeated stage calls reuse mapped memory.
         let mut pooled = Vec::new();
         let buffer_a = copied_recyclable_shared_slice_buffer(runtime, samples, &mut pooled)?;
         let buffer_b = take_recyclable_shared_buffer(runtime, bytes, &mut pooled)?;
@@ -399,7 +398,6 @@ pub(crate) fn encode_deinterleave_to_f32(
         })?;
 
     with_runtime(|runtime| {
-        // Pooled, so repeated stage calls reuse mapped memory.
         let mut pooled = Vec::new();
         let input_buffer = copied_recyclable_shared_slice_buffer(runtime, job.pixels, &mut pooled)?;
         let mut plane_budget = crate::batch_allocation::BatchMetadataBudget::new(

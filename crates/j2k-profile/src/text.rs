@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared validation and allocation-free decimal helpers for profile text.
-
 use alloc::string::String;
 use core::cmp::Ordering;
 

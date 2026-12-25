@@ -14,7 +14,6 @@ use crate::measures::SizeExponents;
 mod size;
 pub(crate) use size::{ImageAndTileGrid, SizComponent};
 
-/// The main header, with the choices made for this decode.
 #[derive(Debug)]
 pub(crate) struct MainHeader<'a> {
     /// Temporary owner shared by a single planning and execution operation.
@@ -23,33 +22,26 @@ pub(crate) struct MainHeader<'a> {
     pub(crate) coding_defaults: CodingDefaults,
     /// One for each component, with COC, QCC and RGN applied.
     pub(crate) components: Vec<ComponentParameters>,
-    /// From POC in the main header.
     pub(crate) progression_changes: Vec<ProgressionChange>,
     /// From PLM.
     pub(crate) packet_lengths: Vec<u32>,
-    /// From PPM.
     pub(crate) ppm_headers: Vec<PpmHeaderStretch<'a>>,
-    /// How many of the highest resolution levels the decode leaves out.
     pub(crate) omitted_resolutions: u8,
-    /// Whether the codestream is HTJ2K, as
-    /// [`super::MainHeaderSegments::is_htj2k`] decides from the main header.
     pub(crate) high_throughput: bool,
-    /// Whether damaged data are an error.
     pub(crate) damage_is_error: bool,
     /// Whether the codestream may be cut off after its main header; see
     /// [`crate::DecodeSettings::partial_codestream`].
     pub(crate) truncation_allowed: bool,
 }
 
-/// Why a series of marker segments read together, PLM or PPM, was rejected,
-/// and the offset of the `L` field of the segment the reading stopped in.
+/// `length_offset` locates the `L` field of the PLM or PPM segment where
+/// reading stopped.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SegmentFailure {
     pub(crate) length_offset: usize,
     pub(crate) error: DecodeError,
 }
 
-/// The payload of one PPM marker segment while the main header is read.
 #[derive(Debug)]
 pub(crate) struct PpmPayload<'a> {
     /// The offset of the segment's `Lppm` in the codestream.
@@ -59,26 +51,21 @@ pub(crate) struct PpmPayload<'a> {
     pub(crate) bytes: &'a [u8],
 }
 
-/// Packet headers for one stretch of a tile-part, taken out of PPM.
 #[derive(Debug, Clone)]
 pub(crate) struct PpmHeaderStretch<'a> {
     pub(crate) bytes: &'a [u8],
-    /// Whether the headers of the tile-part end with this stretch.
     pub(crate) ends_tile_part: bool,
 }
 
-/// One PLT or PLM marker segment.
 #[derive(Debug)]
 pub(crate) struct PacketLengthSegment {
-    /// `Zplt` or `Zplm`.
+    /// `Zplt`.
     pub(crate) index: u8,
     pub(crate) packet_lengths: Vec<u32>,
 }
 
-/// All that is known about one component, for the image or for one tile.
 #[derive(Debug)]
 pub(crate) struct ComponentParameters {
-    /// The component's entry in SIZ.
     pub(crate) siz: SizComponent,
     pub(crate) coding: ComponentCoding,
     pub(crate) quantization: ComponentQuantization,
@@ -86,15 +73,14 @@ pub(crate) struct ComponentParameters {
     pub(crate) roi_shift: u8,
 }
 
-/// The DC level shift of unsigned `precision`-bit samples (T.800 G.1.2),
-/// `2^(precision - 1)`. Precision reaches 38 bits, so it needs more than 32.
+/// DC level shift (T.800 G.1.2). Precision reaches 38 bits, so the shift needs
+/// more than 32.
 pub(crate) const fn unsigned_level_shift_for_precision(precision: u8) -> i64 {
     1_i64 << (precision - 1)
 }
 
 impl ComponentParameters {
-    /// Exponent and mantissa of the step size of a sub-band, which belongs to
-    /// `resolution` (T.800 E.1.1.1).
+    /// (exponent, mantissa) for a sub-band (T.800 E.1.1.1).
     pub(crate) fn step_size(
         &self,
         sub_band_kind: SubBandKind,
@@ -121,10 +107,8 @@ impl ComponentParameters {
         self.coding.parameters.transformation
     }
 
-    /// Whether this component's decoded samples can be fractional: those of
-    /// the 9/7 filter, and those of the 5/3 filter with scalar quantization,
-    /// whose step sizes dequantize its coefficients to fractions. Integer
-    /// output rounds them ties-to-even before the level shift.
+    /// Scalar quantization can introduce fractions even with 5/3. Integer output
+    /// rounds ties to even before the level shift.
     pub(crate) fn has_fractional_samples(&self) -> bool {
         self.transformation() == Transformation::Irreversible97
             || self.quantization.style != QuantizationStyle::None
@@ -151,9 +135,8 @@ impl ComponentParameters {
         self.level_shift_i64() as f32
     }
 
-    /// Whether this component decodes with integers: reversible coding of
-    /// samples too deep for the `f32` transforms to be exact, or of
-    /// sub-bands whose coefficients may not be integers `f32` holds.
+    /// Use integers when reversible samples or sub-band coefficients may not
+    /// be exact in `f32`.
     pub(crate) fn needs_integer_decoding(&self) -> bool {
         super::super::reversible_range::is_reversible(self)
             && (crate::j2c::reversible_coding_needs_integers(self.siz.depth.bits)
@@ -176,8 +159,7 @@ impl ComponentParameters {
 
 #[cfg(test)]
 std::thread_local! {
-    /// Set by tests that decode reversible components with integers, as a
-    /// reference for the `f32` route.
+    /// Integer reference for tests of the `f32` route.
     pub(crate) static FORCE_EXACT_INTEGER_DECODE: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
 }
@@ -210,7 +192,6 @@ impl From<crate::J2kWaveletTransform> for Transformation {
     }
 }
 
-/// Whether every one of `components` uses the reversible 5/3 wavelet.
 pub(crate) fn every_component_is_reversible<'c>(
     mut components: impl Iterator<Item = &'c WaveletAndBlockParameters>,
 ) -> bool {
@@ -232,11 +213,9 @@ pub(crate) struct CodingDefaults {
     pub(crate) progression_order: ProgressionOrder,
     pub(crate) layer_count: u8,
     pub(crate) multiple_component_transformation: bool,
-    // For the components without a COC segment.
     pub(crate) component_coding: ComponentCoding,
 }
 
-/// The coding style of one component, from COD or COC.
 #[derive(Debug)]
 pub(crate) struct ComponentCoding {
     /// `Scod` or `Scoc`.
@@ -244,7 +223,7 @@ pub(crate) struct ComponentCoding {
     pub(crate) parameters: WaveletAndBlockParameters,
 }
 
-/// The parameters that COD and COC share (`SPcod`, `SPcoc`).
+/// `SPcod` or `SPcoc`.
 #[derive(Debug)]
 pub(crate) struct WaveletAndBlockParameters {
     pub(crate) decomposition_levels: u8,

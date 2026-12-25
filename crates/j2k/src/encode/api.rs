@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Stable facade encode entry points.
-
 use j2k_core::BackendKind;
 
 use super::{

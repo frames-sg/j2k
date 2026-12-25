@@ -16,9 +16,7 @@ struct Case {
     signed: bool,
     options: EncodeOptions,
     roi: Vec<EncodeRoiRegion>,
-    /// Whether successful calls keep the transform.
     retains: bool,
-    /// Probed scales; `None` runs a rate-search-like sequence.
     scales: Option<Vec<f32>>,
 }
 
@@ -163,8 +161,6 @@ fn profiled(components: u8, levels: u8) -> Vec<Vec<f32>> {
         .collect()
 }
 
-/// Geometry, sample types, options, ROI, routes that must not retain, and
-/// errors before, between, and after retained candidates.
 #[expect(
     clippy::too_many_lines,
     reason = "one table of identity rows reads better than several helpers"
@@ -333,7 +329,6 @@ fn scale_encoder_matches_independent_encode_at_every_scale() {
         let pixels = case.pixels();
         let samples = pixels.len() / usize::from(case.bit_depth).div_ceil(8);
         let mut encoder = case.encoder(&pixels);
-        // A failure while retaining switches retention off for good.
         let mut retaining = case.retains;
         let mut successes = 0;
         for scale in case.scales() {
@@ -412,8 +407,6 @@ fn scale_encoder_budget_matches_reference() {
         }
         assert!(fine > coarse, "{}: fine scales need more memory", case.name);
 
-        // Forced fallbacks return the ordinary encode and drop the transform:
-        // the first candidate below its floor, then a fine later candidate.
         let mut encoder = capped(fine - 1);
         let actual = encoder.encode_at_scale(1.0);
         assert_same(&actual, &case.reference(&pixels, 1.0), case.name);

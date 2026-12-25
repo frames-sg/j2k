@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What reading a header costs in memory does not grow with how many
-//! segments it repeats. Main-header inspection holds the component table, a
-//! 32-byte entry for each PLM and PPM segment (at most 256 of each, so under
-//! 16 KiB of entries each) and little else; a tile-part header's COC and QCC
-//! segments take one slot per component however many there are.
-//! Allocations are counted by the process-wide allocator of
-//! `j2k_alloc_probe`; the tests here take one lock, so nothing else in this
-//! binary runs while one measures.
+//! Repeated markers must not grow memory unboundedly. PLM and PPM each have at
+//! most 256 entries of 32 bytes. Tile-part COC and QCC reuse one slot per
+//! component. Serialize measurements because the allocator counts the whole
+//! process.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -23,9 +19,8 @@ fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// SOC, SIZ for a 128x64 image in one tile with three 8-bit components, a
-/// two-level reversible COD and its QCD, then `extra`, then a tile part with
-/// no packets and EOC.
+/// One 128x64 tile with three 8-bit components, a two-level reversible COD and
+/// no packets.
 fn main_header(extra: &[Vec<u8>]) -> Vec<u8> {
     let mut siz = 0_u16.to_be_bytes().to_vec();
     for value in [128_u32, 64, 0, 0, 128, 64, 0, 0] {
@@ -123,7 +118,6 @@ fn inspection_memory_is_bounded_with_256_minimal_plm_segments() {
     );
 }
 
-/// The offset and length of the main-header segment with `marker`.
 fn main_header_segment(codestream: &[u8], marker: u8) -> &[u8] {
     let mut at = 2;
     while codestream[at + 1] != 0x90 {

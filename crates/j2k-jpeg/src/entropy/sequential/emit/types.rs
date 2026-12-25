@@ -65,8 +65,6 @@ pub(super) fn stripe_context<'a>(
     }))
 }
 
-/// Rejects a plan with fewer components than its color space's emitters read
-/// (three for YCbCr and RGB, four for CMYK and YCCK).
 pub(in crate::entropy::sequential) fn ensure_color_components(
     plan: &PreparedDecodePlan,
 ) -> Result<(), JpegError> {

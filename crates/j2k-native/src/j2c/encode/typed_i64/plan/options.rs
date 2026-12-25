@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Accounted high-bit encode-option ownership.
-
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::j2c::encode::multitile::{
     encode_options_retained_bytes, try_clone_options_with_component_sampling,

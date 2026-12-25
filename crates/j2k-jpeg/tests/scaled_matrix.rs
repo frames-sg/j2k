@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! DCT-scaled decodes against the libjpeg-turbo reference matrix.
-//!
-//! libjpeg-turbo gives each component its own reduced IDCT size (chroma is
-//! decoded larger so it needs less upsampling), replicates instead of
-//! smoothing at 1/8 and for 2:1 components at most two samples wide, and
-//! applies the reduced IDCT to progressive and 12-bit coefficients. `OpenSlide`
-//! scale-decodes NDPI/VMS levels with it, so j2k must match it bit for bit.
+//! `OpenSlide` relies on libjpeg-turbo's exact scaling for NDPI and VMS. Chroma
+//! can use a larger IDCT. At 1/8 scale or for 2:1 components at most two
+//! samples wide, the reference replicates samples.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -39,7 +35,6 @@ fn pixel_format(case: &ScaledMatrixCase) -> PixelFormat {
     }
 }
 
-/// Reference samples as native values (8-bit bytes or 12-bit values).
 fn reference_samples(case: &ScaledMatrixCase, denominator: u32) -> Vec<u16> {
     if case.precision > 8 {
         case.reference_u16(denominator)
@@ -65,8 +60,8 @@ fn output_samples(case: &ScaledMatrixCase, bytes: &[u8]) -> Vec<u16> {
     }
 }
 
-/// Decodes `request`, turning a panic into a reported failure so one bad case
-/// cannot hide the rest of the matrix.
+/// Reports a panic as a failure so one bad case cannot hide the rest of the
+/// matrix.
 fn decode(decoder: &Decoder<'_>, request: DecodeRequest) -> Result<Vec<u8>, String> {
     let outcome: Result<(Vec<u8>, DecodeOutcome), JpegError> =
         match catch_unwind(AssertUnwindSafe(|| decoder.decode_request(request))) {
@@ -190,8 +185,6 @@ fn scaled_rgba_decodes_match_libjpeg_turbo() {
     assert_no_failures(&failures);
 }
 
-/// Every 12-bit color layout, including those only the component-plane
-/// pipeline renders, is CPU-eligible and decodes to opaque `Rgba16`.
 #[test]
 fn twelve_bit_color_layouts_are_cpu_eligible_and_decode_rgba16() {
     let mut failures = Vec::new();
@@ -243,7 +236,6 @@ fn twelve_bit_color_layouts_are_cpu_eligible_and_decode_rgba16() {
     assert_no_failures(&failures);
 }
 
-/// Scaled regions are crops of the scaled image, wherever the region starts.
 #[test]
 fn scaled_region_decodes_match_libjpeg_turbo_crops() {
     let mut failures = Vec::new();
@@ -323,8 +315,7 @@ fn crop_helper_matches_interleaved_byte_crop() {
     assert_eq!(crop_samples(&widened, 5, 3, rect), expected);
 }
 
-/// The batch tile API (what `wsi-rs` calls for NDPI/VMS scaled levels) routes
-/// through the same scaled geometry as single decodes.
+/// `wsi-rs` calls the batch tile API for NDPI and VMS scaled levels.
 #[test]
 fn batch_scaled_tile_decodes_match_libjpeg_turbo() {
     let cases: Vec<ScaledMatrixCase> = scaled_matrix_cases()
@@ -347,7 +338,6 @@ fn batch_scaled_tile_decodes_match_libjpeg_turbo() {
                 scale: downscale(denominator),
             })
             .collect();
-        // Grayscale cases decode to RGB here: replicate their references.
         if let Err(err) =
             decode_tiles_scaled_into(&mut jobs, PixelFormat::Rgb8, TileBatchOptions::default())
         {
@@ -436,7 +426,6 @@ fn batch_scaled_region_tile_decodes_match_libjpeg_turbo_crops() {
     assert_no_failures(&failures);
 }
 
-/// 8-bit reference as interleaved RGB (grayscale expanded to R = G = B).
 fn rgb_reference(case: &ScaledMatrixCase, denominator: u32) -> Vec<u16> {
     let samples = reference_samples(case, denominator);
     if case.is_gray() {
@@ -517,8 +506,6 @@ fn scaled_region_edge_sweep_matches_libjpeg_turbo_crops() {
     assert_no_failures(&failures);
 }
 
-/// Grayscale images decoded to RGB or RGBA replicate the gray sample into
-/// every channel at every scale, for 8-bit and 12-bit precision.
 #[test]
 fn scaled_gray_to_color_decodes_match_libjpeg_turbo() {
     let mut failures = Vec::new();

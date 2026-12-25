@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One live allocation budget for retained JPEG parse metadata.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -64,9 +62,9 @@ impl ParsedMetadataBudget {
             .len()
             .checked_add(1)
             .ok_or_else(|| cap_error(self.cap))?;
-        // Metadata arrives a table or scan at a time. Grow geometrically when
-        // the old-plus-replacement peak fits; near the cap, retain the exact
-        // minimum request so spare capacity cannot turn this push into a failure.
+        // Grow geometrically when the old-plus-replacement peak fits. Near the
+        // cap, request the exact minimum so spare capacity cannot fail the
+        // push.
         let reserve_len = if new_len > values.capacity() {
             let preferred = values.capacity().saturating_mul(2).max(4).max(new_len);
             let preferred_fits = preferred

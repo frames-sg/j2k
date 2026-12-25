@@ -1,10 +1,8 @@
 # Encoding
 
-The encode functions in `j2k` take interleaved samples and return a raw
-codestream. Put it in a `.jp2` or `.jph` file with
-[`wrap_j2k_codestream`](#containers). Encoding runs on the CPU unless you pass
-a GPU accelerator; see [GPU decoding and encoding](gpu.md). To convert JPEG
-files, see [Transcoding](transcoding.md).
+Encode interleaved samples on the CPU or pass a [GPU accelerator](gpu.md).
+The result is a raw codestream. See [Containers](#containers) for JP2 and
+JPH files or [Transcoding](transcoding.md) for JPEG input.
 
 ## Lossless
 
@@ -19,45 +17,40 @@ let encoded = encode_j2k_lossless(samples, &options)?;
 std::fs::write("image.j2c", &encoded.codestream)?;
 ```
 
-`J2kLosslessSamples::new` takes the sample bytes, width, height, component
-count, bit depth, and signedness. Samples deeper than 8 bits take as many
-little-endian bytes as the bit depth needs (two for 9 to 16 bits). Images
-with three or four components get the reversible color transform on the
-first three, unless you choose
-`with_reversible_transform(ReversibleTransform::None53)`; lossy encode uses
-the irreversible one. Other component counts are coded independently.
+Pack samples deeper than 8 bits in little-endian order, using the minimum
+whole bytes per sample. For example, 9–16 bits take two bytes.
 
-For components that don't share one grid or one sample type, use
-`encode_j2k_lossless_components` (components with their own sampling) or
-`encode_j2k_lossless_typed_components` (components with different precision
-or signedness).
+For interleaved input with three or four components, the default reversible
+color transform applies to the first three. Disable it with
+`with_reversible_transform(ReversibleTransform::None53)`. Lossy encoding
+uses the irreversible color transform. Other component counts are coded
+independently.
+
+Use `encode_j2k_lossless_components` for separate sampling grids or
+`encode_j2k_lossless_typed_components` for mixed precision or signedness.
 
 ### Decomposition levels
 
-Check the number of wavelet levels if you plan to decode at reduced
-resolution, for example to serve thumbnails or deep-zoom tiles. Without
-`with_max_decomposition_levels`, the encoder uses one level for the LRCP and
-RLCP progressions (LRCP is the default), and for RPCL, PCRL, and CPRL enough
-levels to bring the smaller side to 64 or less.
+`j2k_lossless_decomposition_levels_for_options` reports the actual count.
+Lossless and lossy encodes share these defaults.
 
-Images whose smaller side is under 64 get no levels, even if you ask for
-some, and a request is capped by the smallest tile, counting partial edge
-tiles and component sampling. `j2k_lossless_decomposition_levels_for_options`
-tells you what an encode will use. Lossy encode follows the same rules.
+LRCP (the default) and RLCP use one level. RPCL, PCRL and CPRL reduce the
+shorter side to 64 samples or less. `with_max_decomposition_levels(Some(n))`
+requests `n` levels in any progression.
+
+The smallest tile limits the count, including partial edges and component
+sampling. Images with a side shorter than 64 samples get no decomposition.
 
 ## Classic or HTJ2K
 
-`J2kBlockCodingMode::Classic`, the default, writes JPEG 2000 Part 1 code
-blocks, which every JPEG 2000 decoder reads. `HighThroughput` writes HTJ2K
-(Part 15) code blocks, which are much faster to encode and decode but need a
-decoder with HTJ2K support. Everything else (tiles, progression orders,
-markers, containers) works the same with both. The two have different
-bit-depth limits; see [Format support](format-support.md).
+`J2kBlockCodingMode::Classic` (the default) writes Part 1 code blocks.
+`HighThroughput` requires a Part 15 decoder. Both support the same layout
+options. [Bit-depth limits](format-support.md) differ.
 
 ## Lossy
 
-Lossy encode uses the irreversible 9/7 wavelet. Give it a target, or leave the
-target out to use the default quantization:
+Lossy encoding uses the irreversible 9/7 wavelet. Omit the target to use
+default quantization.
 
 ```rust
 use j2k::{
@@ -76,36 +69,32 @@ println!(
 );
 ```
 
-The targets are:
+| Target | Meaning |
+| --- | --- |
+| `J2kRateTarget::Bytes(n)` | Total codestream bytes |
+| `J2kRateTarget::BitsPerPixel(r)` | Codestream bits per image pixel |
+| `J2kRateTarget::PsnrDb(db)` | Minimum decoded PSNR |
+| `with_qfactor(Some(q))` | HTJ2K visual quality from 1 to 100, matching OpenHTJ2K quantization |
 
-- `J2kRateTarget::Bytes(n)`: total codestream size.
-- `J2kRateTarget::BitsPerPixel(r)`: total codestream bits per image pixel.
-- `J2kRateTarget::PsnrDb(db)`: a minimum decoded PSNR.
-- `with_qfactor(Some(1..=100))`: a visual quality factor, HTJ2K only, that
-  writes the same quantization OpenHTJ2K writes for that setting.
-
-For progressive quality, pass cumulative targets as
-`with_quality_layers(vec![J2kQualityLayer::new(...), ...])`, up to 32
-layers. Byte and bits-per-pixel layer targets must not decrease.
+For progressive quality, pass up to 32 cumulative targets to
+`with_quality_layers(vec![J2kQualityLayer::new(...), ...])`. Byte and
+bits-per-pixel targets must never decrease across layers.
 
 ### How the target search works
 
-Every byte, bits-per-pixel, or PSNR target is a search over one quantization
-scale. Each probe is a full encode, though probes share the color transform
-and wavelet transform.
+The search varies one quantization scale. Each probe encodes the image
+but can reuse the color and wavelet transforms.
 
-- Byte and bits-per-pixel targets return the first result within 1% of the
-  target, or the finest admissible scale if that fits. After
-  `psnr_iteration_budget` bracketed probes (8 by default), the search returns
-  the candidate closest to the target within the size allowance.
-- A PSNR target is a minimum within `psnr_tolerance_db` (0.25 dB by default).
-  The search doubles the scale, then bisects, and checks the codestream it
-  returns. It does not try every scale, so if quality is not monotonic in
-  the scale for your image, it can miss a better one.
-- The Qfactor can't be combined with a rate target, quality layers, a region
-  of interest, or a quantization profile. It works for grayscale and
-  three-component RGB without subsampling, and rejects more than 16
-  decomposition levels.
+- **Size or bit rate.** The search stops within 1% of the target or at the
+  finest admissible scale if it fits. After `psnr_iteration_budget`
+  bracketed probes (8 by default), it returns the closest result within
+  the size allowance.
+- **PSNR.** The search doubles the scale, bisects, then checks the final
+  codestream against the minimum within `psnr_tolerance_db` (0.25 dB by
+  default). It can miss a better scale if quality varies nonmonotonically.
+- **Qfactor.** Use grayscale or unsubsampled RGB with at most 16 levels.
+  Qfactor excludes rate targets, quality layers, regions of interest, and
+  quantization profiles.
 
 ### Quantization profiles
 
@@ -114,23 +103,18 @@ component. Each component's row has `1 + 3 * levels` weights for the levels
 the encode actually uses: the final LL band, then HL, LH, and HH from the
 coarsest level to the finest.
 
-Weights multiply the nominal step before it is rounded to a step the
-codestream can store, and a weighted step that can't be stored is an error. A
-profile of all ones is the same as no profile; without a profile, steps can
-saturate instead. For example, with 30-bit input and two guard bits the
-nominal step 0.25 clips to the finest storable step, 0.5, so weights near one
-are rejected and a weight of two is accepted.
+The encoder multiplies before rounding. An unrepresentable weighted
+step is an error. With no profile or all weights equal to one, steps
+can saturate. For 30-bit input with two guard bits, the nominal step
+0.25 clips to 0.5. A weight of two fits, but weights near one can fail.
 
 ## Layout options
 
-Both option types take the same layout settings:
-
-- `with_tile_size(Some((w, h)))` writes a multi-tile codestream. Tiles don't
-  need to align with the wavelet, code-block, or precinct grids. For a
-  lossless image without region-of-interest shifts, a high-contrast tile
-  can require more bits than the main header declares. In that case the
-  encoder retries the image with one more guard bit for every tile, up to
-  seven. Images that fit on the first pass need no retry.
+- `with_tile_size(Some((w, h)))` sets tile dimensions for both modes.
+  Tiles need no alignment to wavelet, code-block, or precinct grids.
+  For lossless encoding without ROI shifts, a high-contrast tile may
+  exceed the declared precision. The encoder then retries with an extra
+  guard bit for all tiles, up to seven guard bits.
 - `with_progression` picks one of the five progression orders
   (`J2kProgressionOrder`).
 - `with_marker_segments` adds TLM, PLT, PLM, PPM, PPT, SOP, or EPH markers
@@ -147,15 +131,13 @@ all regions of one component must use the same shift.
 
 ## Checking the output
 
-By default (`J2kEncodeValidation::CpuRoundTrip`) the encoder decodes its own
-output before returning it. A lossless encode compares every sample with the
-input; a lossy encode checks the geometry and measures the PSNR it reports in
-`report.psnr_db`. A mismatch is an error.
+`J2kEncodeValidation::CpuRoundTrip` costs one full decode. This default
+checks every lossless sample against the input. For lossy output it checks
+geometry and fills `report.psnr_db`. A mismatch returns an error.
 
-The check costs one full decode. If you validate the output yourself, for
-example by decoding it on the GPU, turn it off with
-`with_validation(J2kEncodeValidation::External)`. Lossy reports then have no
-PSNR.
+If you validate output yourself, use
+`with_validation(J2kEncodeValidation::External)`. This skips the decode
+and leaves lossy PSNR unset.
 
 ## Containers
 
@@ -171,13 +153,12 @@ let jp2 = wrap_j2k_codestream(
 )?;
 ```
 
-HTJ2K goes in JPH files and classic JPEG 2000 in JP2 files; the other
-combinations are errors. The color specification defaults to
-`J2kFileColorSpec::Infer`, which picks an enumerated color space from the
-codestream. `with_color_specs` writes several COLR boxes, and
-`with_metadata` writes palette, component-mapping, and channel-definition
-boxes. To rewrap an existing file, build both from its metadata with
-`J2kFileColorSpec::from_file_metadata` and
+Use JP2 for classic JPEG 2000 and JPH for HTJ2K. Other pairings fail.
+`J2kFileColorSpec::Infer` selects an enumerated color space by default.
+
+Use `with_color_specs` for multiple COLR boxes and `with_metadata` for
+palettes, component mapping, and channel definitions. When rewrapping,
+copy these with `J2kFileColorSpec::from_file_metadata` and
 `J2kFileBoxMetadata::from_file_metadata`.
 
 ## Converting JPEG 2000 to HTJ2K

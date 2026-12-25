@@ -9,11 +9,10 @@ const QE_FIELD: u64 = 0xFFFF << 48;
 const RECIPROCAL_SHIFT: u32 = 16;
 const LOWER_SHIFT_SHIFT: u32 = 8;
 const SLOT_FIELD: u64 = 0x7F;
-/// Fraction bits of the reciprocal.
 const RECIPROCAL_BITS: u32 = 30;
 
-/// The context at slot `2 * index + MPS`. Slots past the last row of Table C.2
-/// repeat that row; they fill up the tables and are never used.
+/// Slots are `2 * index + MPS`. Padding slots past Table C.2 repeat its last
+/// row and are never used.
 const fn context_at(slot: usize) -> MqContext {
     let last = MQ_STATES.len() - 1;
     let index = if slot / 2 < last { slot / 2 } else { last };
@@ -58,11 +57,8 @@ static SUCCESSORS: [[MqContext; 2]; 128] = {
     successors
 };
 
-/// The adaptive state of one coding context: I(CX) and MPS(CX).
-///
-/// A context takes 8 bytes and carries what the coder needs to know about its
-/// state, which saves a table lookup per decision. Setting one to any state is a
-/// single copy, and filling an array is a plain memory fill.
+/// The adaptive state I(CX) and MPS(CX). Carrying the derived values in 8
+/// bytes saves a table lookup per decision.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct MqContext(u64);
@@ -96,7 +92,6 @@ impl MqContext {
         self.slot() as u8 >> 1
     }
 
-    /// The current more probable symbol, MPS(CX): 0 or 1.
     #[inline]
     #[must_use]
     pub(crate) const fn mps(self) -> u8 {
@@ -108,13 +103,11 @@ impl MqContext {
         (self.0 & SLOT_FIELD) as usize
     }
 
-    /// Qe, aligned with the top of a 64-bit register.
     #[inline(always)]
     pub(super) const fn qe_top(self) -> u64 {
         self.0 & QE_FIELD
     }
 
-    /// Qe as a number.
     #[inline(always)]
     pub(super) const fn qe(self) -> u32 {
         (self.0 >> 48) as u32
@@ -126,7 +119,6 @@ impl MqContext {
         (self.0 >> LOWER_SHIFT_SHIFT) as u32 & 15
     }
 
-    /// The contexts after a renormalizing MPS and after an LPS.
     #[inline(always)]
     pub(super) fn successors(self) -> [Self; 2] {
         SUCCESSORS[self.slot()]

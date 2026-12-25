@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Guarded `AArch64` NEON AAN forward DCT with exact fallback.
-
 use core::arch::aarch64::{
     float32x4_t, float64x2_t, uint16x8_t, uint32x4_t, uint8x16_t, uint8x16x4_t, vabsq_f32,
     vaddq_f32, vaddq_f64, vaddv_u8, vand_u8, vandq_u8, vceqq_u8, vcltq_f32, vcombine_f32,
@@ -499,8 +497,6 @@ fn fdct_quantize_repeated_axis_neon<const AXIS: u8>(
         rounded_groups[group] = vcvtaq_s32_f32(quantized);
     }
 
-    // Only eight coefficients survive a repeated axis. Narrow them once,
-    // then scatter the raw values to their fixed zigzag positions.
     let coefficients = vcombine_s16(vmovn_s32(rounded_groups[0]), vmovn_s32(rounded_groups[1]));
     let mut coefficient_lanes = [0i16; 8];
     // SAFETY: the fixed array contains eight writable i16 lanes, and this

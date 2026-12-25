@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Caller-owned Metal buffer batch validation, resizing, and submission.
-
 use super::request::{
     MetalBufferBatchTarget, Rgb8MetalBatchOp, Rgb8MetalBatchRequest, Rgb8MetalBatchSource,
 };

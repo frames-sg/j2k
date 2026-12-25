@@ -28,7 +28,6 @@ impl std::fmt::Debug for PendingPinnedUpload {
     }
 }
 
-/// Why a queued upload could not be retired cleanly.
 #[derive(Debug)]
 pub(crate) enum PendingUploadRetireError {
     /// CUDA may still be writing the destination, so it must not be reused or freed.

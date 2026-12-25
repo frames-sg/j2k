@@ -108,10 +108,6 @@ impl<'a> J2kDecoder<'a> {
             } => Some(AutoDecodeOperation::ScaledHalf),
             DeviceDecodeRequest::Scaled { .. } | DeviceDecodeRequest::RegionScaled { .. } => None,
         };
-        // Auto keeps components wider than CUDA decodes exactly on the CPU.
-        // It also keeps images with subsampled components on the CPU: no
-        // routing measurement covers them, and CUDA declines components that
-        // differ in sampling. An explicit CUDA request is unchanged.
         let use_cuda = backend == BackendRequest::Cuda
             || (backend == BackendRequest::Auto
                 && !self.differing_sampling

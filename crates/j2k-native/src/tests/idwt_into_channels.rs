@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A region decode that one tile covers writes the last IDWT level into the
-//! padding of each `component_planes` plane and compacts it there. That must
-//! match keeping the level in its own window and copying it in `store`, bit
-//! for bit, for component planes and for packed integer output.
+//! The last IDWT level can reuse plane padding. Compaction must preserve the bits
+//! that a separate window would produce.
 
 use alloc::vec::Vec;
 
@@ -59,8 +57,8 @@ fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), separate_last_level: boo
     // whole-window paths.
     context.set_line_region_idwt(false);
     context.tile_decode_context.separate_last_idwt_level = separate_last_level;
-    // Off the tile-wide route, whose worker workspaces would make Tier-1 the
-    // peak of these small images and hide the IDWT bytes compared here.
+    // Tile-wide worker buffers would make Tier-1 the peak and hide IDWT
+    // allocations.
     #[cfg(feature = "parallel")]
     {
         context.tile_decode_context.force_per_sub_band = true;
@@ -124,7 +122,6 @@ fn last_idwt_level_in_channel_data_matches_a_separate_window_bit_for_bit() {
                         (0, 0, width, height),
                         large,
                         (width / 3, height / 3, width / 12, height / 12),
-                        // Inside one tile of the tiled fixture.
                         (tile + 2, tile + 2, tile - 4, tile - 4),
                         (width - 1, height - 1, 1, 1),
                     ];

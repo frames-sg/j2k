@@ -709,7 +709,6 @@ impl Drop for CudaPooledDeviceBuffer {
     }
 }
 
-/// Completion fence for a default-stream fill submitted on a pooled checkout.
 #[derive(Debug)]
 struct PendingDefaultStreamFill {
     completion: CudaEvent,

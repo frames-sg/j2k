@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Point sampling and fancy chroma upsampling for extended-precision planes.
-
 use super::planes::Extended12Plane;
 
 pub(super) fn sample_extended12_plane_at(
@@ -25,9 +23,8 @@ pub(super) fn upsample_extended12_plane_h2v1_at(
     upsample_extended12_h2v1_at(extended12_plane_row(plane, y), source_x)
 }
 
-/// Fancy 4:2:2 sample of a DCT-coded 12-bit row, rounded as libjpeg-turbo's
-/// `h2v1_fancy_upsample`: +1 toward the left neighbour, +2 toward the right.
-/// Lossless decoding keeps `upsample_h2v1_u16_at`.
+/// Matches libjpeg-turbo's `h2v1_fancy_upsample` rounding for 12-bit DCT
+/// samples.
 pub(super) fn upsample_extended12_h2v1_at(row: &[u16], output_x: usize) -> u16 {
     debug_assert!(
         !row.is_empty(),
@@ -127,9 +124,7 @@ pub(in crate::decoder) fn upsample_h2v2_rows_at<S: UpsampleSample>(
 
     let sample = output_x / 2;
     let this = colsum(sample);
-    // Match IJG/libjpeg fancy h2v2 upsampling: left/even samples round with
-    // +8, right/odd samples with +7 before >> 4 to preserve bit-identical
-    // interpolation at mirrored sample positions.
+    // Even +8 and odd +7 rounding matches IJG/libjpeg fancy h2v2 upsampling.
     match output_x {
         0 => S::from_u32((this * 4 + 8) >> 4),
         _ if output_x == output_width - 1 => S::from_u32((this * 4 + 7) >> 4),

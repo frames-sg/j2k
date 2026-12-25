@@ -204,7 +204,6 @@ fn backend_for_kind(kind: super::BackendKind) -> super::Backend {
         .unwrap_or_else(|| panic!("requested backend {kind:?} is unavailable on this host"))
 }
 
-/// Every backend this host can run, scalar first.
 fn available_backends() -> impl Iterator<Item = super::Backend> {
     [
         super::BackendKind::Scalar,
@@ -217,7 +216,6 @@ fn available_backends() -> impl Iterator<Item = super::Backend> {
     .filter_map(super::Backend::for_test_kind)
 }
 
-/// The per-sample reference of a fancy 4:2:0 output row of `output_width`.
 fn h2v2_reference_row(rows: [&[u8]; 3], output_width: usize, output_is_bottom: bool) -> Vec<u8> {
     let [prev, curr, next] = rows;
     let near = if output_is_bottom { next } else { prev };
@@ -226,8 +224,6 @@ fn h2v2_reference_row(rows: [&[u8]; 3], output_width: usize, output_is_bottom: b
         .collect()
 }
 
-/// `backend`'s fancy 4:2:0 output row equals `expected` (see
-/// [`h2v2_reference_row`]) and writes nothing past its width.
 fn assert_h2v2_row_matches_reference(
     backend: super::Backend,
     rows: [&[u8]; 3],
@@ -1230,7 +1226,6 @@ fn fancy_h2v2_rows_match_the_per_sample_reference_on_every_backend() {
 /// pairs covers every way to form a column sum.
 #[test]
 fn fancy_h2v2_interior_matches_the_reference_for_every_column_sum_pair() {
-    // A (curr, near) sample pair with column sum 3 * curr + near == sum.
     let samples = |sum: u16| -> (u8, u8) {
         let curr = (sum / 3).min(255);
         let near = sum - 3 * curr;
@@ -1266,7 +1261,6 @@ fn fancy_h2v2_interior_matches_the_reference_for_every_column_sum_pair() {
     }
 }
 
-/// Random bytes from a fixed seed, so failures reproduce.
 fn seeded_rows(seed: u64) -> impl FnMut(usize) -> Vec<u8> {
     let mut state = seed;
     move |len| {
@@ -1280,14 +1274,10 @@ fn seeded_rows(seed: u64) -> impl FnMut(usize) -> Vec<u8> {
     }
 }
 
-/// The SIMD backends other than scalar this host can run.
 fn vector_backends() -> impl Iterator<Item = super::Backend> {
     available_backends().filter(|backend| backend.kind() != super::BackendKind::Scalar)
 }
 
-/// `backend`'s cropped 4:2:0 rows equal the scalar rows of the crop's
-/// columns the luma and chroma rows cover, and nothing past those columns is
-/// written.
 fn assert_rgb420_crop_matches_scalar(
     backend: super::Backend,
     fixture: Rgb420Fixture<'_>,
@@ -1374,11 +1364,8 @@ fn every_backend_420_crop_matches_scalar_for_every_small_geometry() {
     }
 }
 
-/// Random crops of random rows several chunks wide. With `overreach == 0`
-/// the chroma rows cover the luma rows and the crops stay inside them;
-/// otherwise the luma rows may run up to `overreach` columns past what the
-/// chroma rows cover and the crops up to `overreach` past the row's end,
-/// and only the covered columns may be written.
+/// Luma may run past the chroma coverage, and crops past the row's end, by up
+/// to `overreach` columns. Only covered columns may be written.
 fn assert_random_420_crops_match_scalar(
     backend: super::Backend,
     seed: u64,
@@ -1427,8 +1414,6 @@ fn every_backend_420_crop_matches_scalar_for_random_rows() {
     }
 }
 
-/// The AVX2 kernel cuts a crop to the columns both the luma and the chroma
-/// rows cover.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn avx2_420_crop_stops_where_the_rows_end() {

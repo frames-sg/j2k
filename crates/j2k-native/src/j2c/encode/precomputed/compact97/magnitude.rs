@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Magnitude-bound aggregation from validated compact code-block metadata.
-
 use super::{NativeEncodePipelineResult, PreencodedHtj2k97CompactImage};
 use crate::j2c::capabilities::required_magnitude_bound;
 use crate::j2c::encode::magnitude::{

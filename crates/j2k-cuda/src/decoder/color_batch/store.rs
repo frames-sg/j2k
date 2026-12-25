@@ -501,8 +501,6 @@ mod tests {
         .map(|centered| centered.round_ties_even() + shift)
     }
 
-    /// Stores whose geometry cannot fuse the MCT into the store, over planes
-    /// `width` samples wide and one row high.
     fn separate_route_steps(width: u32) -> [CudaHtj2kStoreStep; 3] {
         core::array::from_fn(|_| CudaHtj2kStoreStep {
             input_band_id: 0,
@@ -592,7 +590,6 @@ mod tests {
             let mut expected = Vec::new();
             for x in 0..luma.len() - 1 {
                 let [red, _, blue] = cpu_ict_rounded([luma[x], cb[x], cr[x]], shift);
-                // Component 1 reads one sample to the right.
                 let green = cpu_ict_rounded([luma[x + 1], cb[x + 1], cr[x + 1]], shift)[1];
                 for value in [red, green, blue] {
                     let sample = value.clamp(0.0, max) as u16;

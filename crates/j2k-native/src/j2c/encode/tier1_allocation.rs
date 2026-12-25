@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact ownership accounting and fallible reservation for Tier-1 handoff.
-
 use alloc::vec::Vec;
 
 use super::allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed};

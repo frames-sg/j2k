@@ -30,7 +30,6 @@ pub(crate) struct CudaDecoder {
     ordinal: usize,
 }
 
-/// One homogeneous group to decode into a fresh tensor.
 #[derive(Clone, Copy)]
 enum Group<'g> {
     Prepared(&'g PreparedBatchGroup),

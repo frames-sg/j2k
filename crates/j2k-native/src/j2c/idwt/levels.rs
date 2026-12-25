@@ -14,8 +14,7 @@ use crate::error::{DecodingError, Result};
 use crate::math::{dispatch, floor_div_i64, Level, Simd};
 use crate::tiles::Rect;
 
-/// The two neighbors of line position `index`, those outside the line
-/// mirrored into it (T.800 F.3.7). The line has at least two samples.
+/// Neighbors outside the line mirror into it (T.800 F.3.7).
 #[expect(
     clippy::inline_always,
     reason = "runs once per row or edge sample of the lifting loops"
@@ -39,8 +38,6 @@ pub(super) fn fits(result: core::result::Result<(), transform::Error>) {
     debug_assert!(result.is_ok(), "rows of one level have one length");
 }
 
-/// The four bands of a level in the order LL, HL, LH, HH, each packed to its
-/// own width.
 fn packed_bands<T>(area: Area, [ll, hl, lh, hh]: [&[T]; 4]) -> Bands<'_, T> {
     let (low, high) = (area.ll_size().0, area.hh_size().0);
     let band = |samples, stride| Band { samples, stride };
@@ -85,7 +82,6 @@ pub(super) fn synthesize(
     result.map_err(|_| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// [`synthesize`] with the 5/3 filter on `i64` samples.
 pub(super) fn synthesize_i64(rect: Rect, bands: [&[i64]; 4], target: &mut [i64]) -> Result<()> {
     let area = area(rect);
     let bands = packed_bands(area, bands);
@@ -96,8 +92,7 @@ pub(super) fn synthesize_i64(rect: Rect, bands: [&[i64]; 4], target: &mut [i64])
     .map_err(|_| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// Filter one row in place, whose `first` sample is at a column of that
-/// parity; those at even columns are low-pass.
+/// `first` is the column parity of `row[0]`. Even columns are low-pass.
 #[expect(
     clippy::inline_always,
     reason = "compiled into the caller's SIMD dispatch target"
@@ -118,15 +113,12 @@ pub(super) fn filter_row_at<S: Simd>(
     }
 }
 
-/// [`filter_row_at`] for callers outside a dispatch.
 pub(super) fn filter_row(row: &mut [f32], x0: u32, wavelet: Transformation, high_pass: f32) {
     dispatch!(Level::new(), simd => {
         filter_row_at(simd, row, Parity::of(x0), wavelet, high_pass);
     });
 }
 
-/// Filter the interleaved window `rect` in `samples` in place: its rows, then
-/// its columns.
 pub(super) fn filter_window(
     samples: &mut [f32],
     rect: Rect,
@@ -194,7 +186,6 @@ fn filter_columns<S: Simd>(
     }
 }
 
-/// [`filter_window`] with the 5/3 filter on `i64` samples.
 pub(super) fn filter_window_i64(samples: &mut [i64], rect: Rect) {
     let (width, height) = (rect.width() as usize, rect.height() as usize);
     if width == 0 || height == 0 {
@@ -227,16 +218,9 @@ pub(super) fn filter_window_i64(samples: &mut [i64], rect: Rect) {
     });
 }
 
-/// Equation (F-5) of the reversible 5-3 synthesis,
-/// `s - floor((left + right + 2) / 4)`, with the sum rounded in `f32` as the
-/// SIMD lanes and the GPU kernels round it.
-///
-/// The neighbors are integers unless the component uses scalar quantization
-/// with the 5-3 filter, which dequantizes them to fractions; the floor
-/// applies to the whole sum (T.800 F.3.8.1), so truncating each neighbor to
-/// an integer first would change the result. The callers run inside a SIMD
-/// dispatch, so the floor is an instruction wherever the CPU has one (see
-/// `crate::math`).
+/// Scalar quantization can give 5/3 fractional neighbors. T.800 F.3.8.1 floors
+/// the complete sum in F-5. Truncating each neighbor first changes the result.
+/// Preserve `f32` rounding across SIMD and GPU kernels.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the scalar 5-3 lifting loops"
@@ -246,8 +230,7 @@ pub(super) fn reversible_53_predict(s: f32, left: f32, right: f32) -> f32 {
     s - crate::math::floor_f32((left + right + 2.0) * 0.25)
 }
 
-/// Equation (F-6) of the reversible 5-3 synthesis,
-/// `s + floor((left + right) / 2)`, rounded as [`reversible_53_predict`] is.
+/// Equation (F-6), rounded as [`reversible_53_predict`] is.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the scalar 5-3 lifting loops"

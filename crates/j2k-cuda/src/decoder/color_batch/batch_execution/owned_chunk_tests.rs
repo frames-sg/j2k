@@ -73,7 +73,6 @@ fn device_allocations(decoder: &CudaBatchDecoder) -> u64 {
         .device_allocation_operations
 }
 
-/// Warm the session once more, then return the allocations made by one decode.
 fn warm_decode_allocations(
     decoder: &mut CudaBatchDecoder,
     prepared: &PreparedBatch,

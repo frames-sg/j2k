@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared retained-plan traversal and component assembly.
-
 use super::{
     prepare_classic_sub_band_groups, prepare_ht_sub_band_groups,
     prepare_referenced_classic_sub_band, prepare_referenced_ht_sub_band, Arc, BandRequiredRegion,
@@ -146,34 +144,19 @@ pub(super) fn append_referenced_htj2k_component_steps(
     Ok(())
 }
 
-/// Most Tier-1 coefficients that one merged group of consecutive tiles
-/// decodes; the next tile starts another group. A 4096x4096 component fits
-/// in one group.
+/// A 4096x4096 component fits in one merged group.
 #[cfg(target_os = "macos")]
 const MAX_MERGED_TILE_TIER1_COEFFICIENTS: usize = 1 << 24;
 
-/// Reorders a multi-tile component plan so that the Tier-1 sub-band steps of
-/// consecutive tiles come before those tiles' inverse transforms and stores,
-/// and regroups them.
-///
-/// A flattened multi-tile plan otherwise holds one sub-band group per tile.
-/// Its executors encode the groups into one serial compute encoder, where
-/// each dispatch lasts as long as its slowest code block and the next waits
-/// for it, so a 64-tile component runs 64 mostly idle Tier-1 dispatches in
-/// a row. Merged, the tiles' code blocks share one dispatch, as a single-tile
-/// image's do.
-///
-/// Every step keeps its band ids, and the inverse transforms and stores keep
-/// their order, so each still reads bands written before it. A plan with one
-/// tile, or whose band ids don't rise from one tile to the next as the
-/// native planner allocates them, is left as it is.
+/// Serial Metal dispatches wait for the slowest block in each tile. Merge
+/// consecutive tiles' Tier-1 work ahead of their inverse transforms and stores.
+/// This preserves dependencies only when band IDs increase across tiles. Keep
+/// the original plan otherwise.
 #[cfg(target_os = "macos")]
 pub(crate) fn merge_tile_tier1_steps(plan: &mut PreparedDirectGrayscalePlan) -> Result<(), Error> {
     merge_tile_tier1_steps_within(plan, MAX_MERGED_TILE_TIER1_COEFFICIENTS)
 }
 
-/// [`merge_tile_tier1_steps`] with groups of at most `max_coefficients`
-/// Tier-1 coefficients, except that a group always takes at least one tile.
 #[cfg(target_os = "macos")]
 fn merge_tile_tier1_steps_within(
     plan: &mut PreparedDirectGrayscalePlan,
@@ -201,7 +184,6 @@ fn merge_tile_tier1_steps_within(
     Ok(())
 }
 
-/// [`merge_tile_tier1_steps`] for each component of a color plan.
 #[cfg(target_os = "macos")]
 pub(crate) fn merge_color_tile_tier1_steps(
     plan: &mut super::PreparedDirectColorPlan,
@@ -229,7 +211,6 @@ fn tier1_coefficients(step: &PreparedDirectGrayscaleStep) -> usize {
     (width as usize).saturating_mul(height as usize)
 }
 
-/// The band ids `step` writes or reads.
 #[cfg(target_os = "macos")]
 fn step_band_ids(step: &PreparedDirectGrayscaleStep) -> [Option<j2k_native::J2kDirectBandId>; 5] {
     match step {
@@ -292,8 +273,6 @@ fn merged_tile_tier1_order(
     let mut chunk_start = 0;
     let mut tile = 0;
     while tile < tile_ends.len() {
-        // Gather tiles until the next would take the group past its limit;
-        // a chunk always holds at least one tile.
         let mut chunk_end = tile_ends[tile];
         let mut coefficients: usize = steps[chunk_start..chunk_end]
             .iter()

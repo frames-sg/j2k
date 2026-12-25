@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded CPU entropy orchestration and restart-chunk scheduling.
-
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
@@ -891,8 +889,6 @@ mod tests {
             let mut seed = 17u32;
             let planes: Vec<Cow<'static, [u8]>> = (0..component_count)
                 .map(|component| {
-                    // Precomputed chroma planes use MCU-padded component
-                    // dimensions for these fixtures.
                     let (plane_width, plane_height) = match (component > 0, subsampling) {
                         (true, JpegSubsampling::Ybr422) => (
                             width.div_ceil(16) as usize * 8,

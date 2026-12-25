@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device buffers and ordered launches of the lossless encode stages.
-
 use j2k_core::accelerator::GpuAbi;
 
 use super::{
@@ -76,8 +74,6 @@ impl JpegCudaEngine<'_> {
         )?)
     }
 
-    /// Stages 3-5: code lengths, offsets, and the packed stream, read back
-    /// with each interval's byte length.
     fn pack_lossless_stream(
         self,
         p: &CudaJpegLosslessEncodeParams,
@@ -96,7 +92,6 @@ impl JpegCudaEngine<'_> {
         let interval_bases = self.allocate(words(p.intervals)?)?;
         let interval_bytes = self.allocate(words(p.intervals)?)?;
         let packed = self.allocate(words(p.packed_words)?)?;
-        // Each launch completes before the next starts.
         self.launch(
             CudaKernel::JpegLosslessEncodeChunkBits,
             chunks,

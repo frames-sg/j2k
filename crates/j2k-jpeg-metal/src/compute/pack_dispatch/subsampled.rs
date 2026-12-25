@@ -371,7 +371,6 @@ pub(in crate::compute) fn encode_fast_subsampled_batch_item<P: FastSubsampledMet
     Ok(decoded.finish(surface))
 }
 
-/// Route one batch request to the family's encode item for its op.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn encode_fast_subsampled_op_batch_item<P: FastSubsampledMetal>(
     request: FastSubsampledOpBatchItemRequest<'_, P>,

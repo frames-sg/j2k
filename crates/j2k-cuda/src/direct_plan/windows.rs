@@ -78,8 +78,6 @@ pub(super) fn window_region_plan(
     Ok(())
 }
 
-/// Lays every HT and classic sub-band out over its window and records the
-/// window's absolute rectangle in `extents`.
 fn window_tier1_bands(
     owners: &mut CudaPlanOwners,
     required: &RequiredBandRegions,

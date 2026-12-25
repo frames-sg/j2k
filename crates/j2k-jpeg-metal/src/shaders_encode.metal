@@ -154,14 +154,9 @@ inline bool skip_receive_extend(
     return true;
 }
 
-// Every configure function sets `entropy_end`, the bound the thread passes as
-// `len` to each refill: one past the last entropy byte it may load. A restart
-// interval ends where the next one starts, so a short interval never borrows
-// the following interval's bytes: its Huffman lookahead is padded with one
-// bits and its extra bits report truncation, exactly as the CPU reader does on
-// reaching the restart marker. The bound never exceeds the payload length, and
-// the reader starts at or before it. Computing it once here keeps the refills
-// to a single comparison.
+// Bound refills by the next restart offset or payload end. At that boundary the
+// CPU pads Huffman lookahead with ones but rejects missing extra bits. Reading
+// ahead into the next interval can silently change coefficients.
 inline bool configure_restart_thread(
     uint gid,
     uint total_mcus,
@@ -866,7 +861,6 @@ inline void deposit_block(
     }
 }
 
-// Stores one output row with deposit_block's clipping and store widths.
 inline void deposit_block_row(
     device uchar *plane,
     uint stride,
@@ -888,8 +882,6 @@ inline void deposit_block_row(
     }
 }
 
-// idct_islow followed by deposit_block, with the block kept in registers and
-// each row stored as soon as it is computed.
 inline void idct_islow_deposit(
     thread const short coeffs[64],
     device uchar *plane,
@@ -930,7 +922,6 @@ inline void idct_islow_deposit(
     }
 }
 
-// idct_islow_dc_only followed by deposit_block.
 inline void deposit_dc_block(
     short dc_coeff,
     device uchar *plane,

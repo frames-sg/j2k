@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parse a Start-of-Frame segment payload into header-level facts.
-//!
-//! SOF marker codes we accept:
-//! - `FFC0` — SOF0 baseline sequential, 8-bit
-//! - `FFC1` — SOF1 extended sequential, 8 or 12 bit
-//! - `FFC2` — SOF2 progressive, 8 or 12 bit
-//! - `FFC3` — SOF3 lossless (Annex H predictor)
-//!
-//! Anything else maps to `JpegError::UnsupportedSof` with a typed reason.
+//! SOF0 is 8-bit baseline, SOF1 and SOF2 support 8 or 12 bits, and SOF3 uses
+//! lossless prediction (Annex H).
 
 use crate::error::{JpegError, UnsupportedReason};
 use crate::info::{SamplingFactors, SofKind};
@@ -123,28 +116,24 @@ pub(crate) fn parse_declared_sof(
         (0xC2, 8) => SofKind::Progressive8,
         (0xC2, 12) => SofKind::Progressive12,
         (0xC3, 2..=16) => SofKind::Lossless,
-        // Differential sequential, currently unsupported.
         (0xC5, _) => {
             return Err(JpegError::UnsupportedSof {
                 marker: marker_code,
                 reason: UnsupportedReason::DifferentialBaseline,
             });
         }
-        // Hierarchical/differential progressive/lossless, currently unsupported.
         (0xC6 | 0xC7, _) => {
             return Err(JpegError::UnsupportedSof {
                 marker: marker_code,
                 reason: UnsupportedReason::Hierarchical,
             });
         }
-        // Arithmetic
         (0xC9..=0xCB, _) => {
             return Err(JpegError::UnsupportedSof {
                 marker: marker_code,
                 reason: UnsupportedReason::ArithmeticCoding,
             });
         }
-        // Differential + arithmetic
         (0xCD..=0xCF, _) => {
             return Err(JpegError::UnsupportedSof {
                 marker: marker_code,
@@ -206,8 +195,6 @@ mod tests {
     use alloc::vec::Vec;
 
     fn sof0_420_payload() -> Vec<u8> {
-        // precision=8, height=16, width=16, Nf=3,
-        // [Y: id=1 H=2 V=2 Tq=0][Cb: id=2 H=1 V=1 Tq=1][Cr: id=3 H=1 V=1 Tq=1]
         vec![
             8,
             0,
@@ -253,7 +240,7 @@ mod tests {
     #[test]
     fn parses_sof3_lossless() {
         let mut payload = sof0_420_payload();
-        payload[0] = 16; // 16-bit lossless
+        payload[0] = 16;
         let p = parse_sof(0xC3, &payload, 0).unwrap();
         assert_eq!(p.sof_kind, SofKind::Lossless);
         assert_eq!(p.bit_depth, 16);

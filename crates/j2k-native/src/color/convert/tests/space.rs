@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The decision about the colour space against a second version, over all small inputs.
-
 use crate::color::convert::{
     decide, Decision, Definitions, Enumerated, Header, Palette, Space, SpaceError, Specification,
 };
 use std::prelude::rust_2021::*;
 
-/// The rules in the order and in the words of the description, with nothing shared.
 fn literal(h: &Header) -> Result<Decision, SpaceError> {
     let n = u64::from(h.components);
     let answer = |space, alpha, ignored: u64, recovered| {
@@ -22,7 +19,6 @@ fn literal(h: &Header) -> Result<Decision, SpaceError> {
         channels: count.min(65535).try_into().unwrap(),
     };
 
-    // 1.
     if let Some(palette) = h.palette {
         if !palette.resolve {
             return answer(Space::Gray, false, 0, false);
@@ -54,12 +50,10 @@ fn literal(h: &Header) -> Result<Decision, SpaceError> {
     };
     let a = u64::from(alpha);
 
-    // 2.
     if h.palette.is_some() || n == channels + a {
         return answer(space, alpha, 0, false);
     }
 
-    // 3.
     if h.lenient && !alpha && n == channels + 1 {
         return answer(space, true, 0, true);
     }

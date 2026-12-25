@@ -66,8 +66,6 @@ struct QuantizedBands {
     hh: Vec<i32>,
 }
 
-/// Nest quantized single-level bands into resolutions: resolution 0 holds
-/// `[LL]`, resolution 1 holds `[HL, LH, HH]`.
 fn codeblock_component_from_quantized(
     bands: &QuantizedBands,
     dwt: &Dwt97TwoDimensional<f64>,

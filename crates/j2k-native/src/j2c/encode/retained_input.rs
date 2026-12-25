@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lifetime-bound accounting for caller-owned native encode inputs.
-
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
@@ -22,7 +20,6 @@ pub(crate) struct NativeEncodeRetainedInput<'a> {
 }
 
 impl NativeEncodeRetainedInput<'static> {
-    /// Construct the zero baseline used by ordinary public encode entrypoints.
     #[must_use]
     pub(crate) const fn none() -> Self {
         Self {
@@ -45,14 +42,12 @@ impl<'a> NativeEncodeRetainedInput<'a> {
     }
 }
 
-/// One native encode invocation and the caller-owned baseline it retains.
 pub(crate) struct NativeEncodeSession<'a> {
     retained_input: NativeEncodeRetainedInput<'a>,
     cap: usize,
     openhtj2k_qfactor: Option<u8>,
 }
 
-/// Checked bytes retained by one encode phase before accepting backend output.
 pub(crate) struct NativeEncodePhase<'session, 'input> {
     session: &'session NativeEncodeSession<'input>,
     phase_bytes: usize,
@@ -109,9 +104,6 @@ impl<'a> NativeEncodeSession<'a> {
         Self::try_with_cap(retained_input, DEFAULT_MAX_CODEC_BYTES)
     }
 
-    /// Construct a session with the caller's
-    /// [`EncodeOptions::max_host_allocation_bytes`](crate::EncodeOptions::max_host_allocation_bytes),
-    /// or the default cap when it is unset.
     pub(crate) fn try_for_options(
         retained_input: NativeEncodeRetainedInput<'a>,
         options: &crate::EncodeOptions,
@@ -119,9 +111,8 @@ impl<'a> NativeEncodeSession<'a> {
         Self::try_with_cap(retained_input, options.host_allocation_cap())
     }
 
-    /// Construct a session whose cap can only be lower than the process-wide
-    /// codec ceiling. Cross-codec pipelines use this to reserve part of the
-    /// shared host budget for owners that remain live outside native encode.
+    /// Cross-codec pipelines use this to reserve part of the shared host
+    /// budget for owners that remain live outside native encode.
     pub(crate) fn try_with_lowered_cap(
         retained_input: NativeEncodeRetainedInput<'a>,
         requested_cap: usize,
@@ -154,7 +145,6 @@ impl<'a> NativeEncodeSession<'a> {
         Ok(session)
     }
 
-    /// Maximum simultaneously live host bytes of every phase in this session.
     pub(crate) const fn cap(&self) -> usize {
         self.cap
     }

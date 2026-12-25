@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inspection answers as decoding does for the same main header.
-//!
-//! Each case goes through the inspection functions and [`Image::new`].
-//! Either all of them reject it, or they all accept it and inspection reports
-//! what the opened image reports: the reference grid, tile grid and count,
-//! sampling, first component's precision and resolution levels; and whether
-//! it is HTJ2K, by whether `Image::new` opens it in a JPH file.
+//! Use JPH acceptance to check whether inspection and decoding agree on HTJ2K.
 
 use alloc::{format, string::String, vec, vec::Vec};
 
@@ -21,7 +15,6 @@ pub(super) const SOT_SOD_EOC: [u8; 16] = [
     0xFF, 0x90, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x01, 0xFF, 0x93, 0xFF, 0xD9,
 ];
 
-/// A marker segment: `marker`, then a length covering `payload`.
 pub(super) fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
     let length = u16::try_from(payload.len() + 2).expect("fixture segment length");
     let mut bytes = vec![0xFF, marker];
@@ -30,8 +23,7 @@ pub(super) fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A SIZ segment for a 128x64 image in 64x64 tiles with one `(Ssiz, XRsiz,
-/// YRsiz)` descriptor per component.
+/// Each component is `(Ssiz, XRsiz, YRsiz)`.
 pub(super) fn siz_with(rsiz: u16, components: &[(u8, u8, u8)]) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&rsiz.to_be_bytes());
@@ -77,14 +69,12 @@ pub(super) fn qcd() -> Vec<u8> {
     segment(0x5C, &[0x40, 0x48, 0x50, 0x50, 0x58, 0x50, 0x50, 0x58])
 }
 
-/// A CAP declaring Part 15 with the given `Ccap15`.
 pub(super) fn cap(ccap15: u16) -> Vec<u8> {
     let mut payload = 0x0002_0000_u32.to_be_bytes().to_vec();
     payload.extend_from_slice(&ccap15.to_be_bytes());
     segment(0x50, &payload)
 }
 
-/// SOC, then `segments`, then a tile part with no packets and EOC.
 pub(super) fn codestream(segments: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = vec![0xFF, 0x4F];
     for segment in segments {
@@ -98,7 +88,6 @@ pub(super) fn valid() -> Vec<u8> {
     codestream(&[siz(), cod(), qcd()])
 }
 
-/// Main headers both paths accept, and whether each is HTJ2K.
 fn accepted_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
     // Lcod 12 where Scod declares precincts: the decoder reads the three
     // precinct bytes that follow the fixed fields.
@@ -179,8 +168,6 @@ fn accepted_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
     ]
 }
 
-/// Main headers both paths accept with a POC, PLM, PPM, TLM, CRG, RGN or QCC
-/// segment, none of them HTJ2K.
 fn accepted_auxiliary_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
     vec![
         ("POC", codestream(&[siz(), cod(), qcd(), poc()]), false),
@@ -244,7 +231,7 @@ fn accepted_auxiliary_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
     ]
 }
 
-/// A POC for three components: resolutions 0 to 3, layer 1, LRCP.
+/// LRCP over three components, one layer and resolution levels 0 through 2.
 pub(super) fn poc() -> Vec<u8> {
     segment(0x5F, &[0, 0, 0, 1, 3, 3, 0])
 }
@@ -260,7 +247,6 @@ pub(super) fn qcd_for_one_level() -> Vec<u8> {
     segment(0x5C, &[0x40, 0x48, 0x50, 0x50, 0x58])
 }
 
-/// Main headers both paths reject.
 fn rejected_cases() -> Vec<(&'static str, Vec<u8>)> {
     let mut padded_cod = cod_payload();
     padded_cod.push(0);
@@ -331,8 +317,6 @@ fn rejected_cases() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// Main headers both paths reject for a POC, PLM, PPM, TLM, CRG, RGN or QCC
-/// segment.
 fn rejected_auxiliary_cases() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         (
@@ -380,8 +364,6 @@ fn rejected_auxiliary_cases() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// SIZ, COD, QCD and `count` PLM segments, numbered from 0 and wrapping,
-/// that list nothing.
 pub(super) fn many_plm_segments(count: usize) -> Vec<Vec<u8>> {
     let mut segments = vec![siz(), cod(), qcd()];
     for index in 0..count {
@@ -402,8 +384,6 @@ pub(super) fn many_ppm_segments(count: usize) -> Vec<Vec<u8>> {
     segments
 }
 
-/// A JPH file holding `codestream`, with the image header that
-/// `inspected` gives it.
 fn jph_file(codestream: &[u8], inspected: &J2kCodestreamHeaderMetadata) -> Vec<u8> {
     fn push_box(out: &mut Vec<u8>, kind: [u8; 4], payload: &[u8]) {
         let len = u32::try_from(payload.len() + 8).expect("fixture box length");
@@ -432,8 +412,6 @@ fn jph_file(codestream: &[u8], inspected: &J2kCodestreamHeaderMetadata) -> Vec<u
     file
 }
 
-/// Inspection accepts `bytes` when [`Image::new`] does, and then reports
-/// what the opened image reports. Returns whether they accepted it.
 fn assert_same_answer(label: &str, bytes: &[u8]) -> bool {
     let opened = Image::new(bytes, &DecodeSettings::default());
     let inspected = inspect_j2k_codestream_header(bytes);
@@ -474,7 +452,6 @@ fn assert_same_answer(label: &str, bytes: &[u8]) -> bool {
     true
 }
 
-/// `inspected` and `grid` hold what `image` reports.
 fn assert_opened_image(
     label: &str,
     image: &Image<'_>,
@@ -589,8 +566,7 @@ fn every_one_byte_change_to_a_main_header_gets_the_same_answer() {
     }
 }
 
-/// Zplm and Zppm are one byte: decoding rejects a 257th PLM or PPM segment
-/// as it rejects a malformed one.
+/// Zplm and Zppm are one-byte indexes.
 #[test]
 fn a_main_header_holds_at_most_256_plm_and_256_ppm_segments() {
     for (label, segments) in [
@@ -629,7 +605,8 @@ fn inspection_rejects_component_precision_the_decoder_rejects() {
 
 #[test]
 fn inspection_reads_cod_fields_as_the_decoder_does() {
-    // MCT values other than 1 are reserved; the decoder applies no MCT.
+    // MCT values above 1 are reserved and the decoder applies no transform for
+    // them.
     let main_header = inspect_j2k_codestream_header(&codestream(&[siz(), cod_with(4, 2), qcd()]))
         .expect("MCT byte 2");
     assert!(!main_header.has_mct);
@@ -655,15 +632,12 @@ fn inspection_reads_cod_fields_as_the_decoder_does() {
     assert_eq!(style.decomposition_levels, 32);
 }
 
-/// A QCD without quantization that covers 32 decomposition levels.
 pub(super) fn qcd_32() -> Vec<u8> {
     let mut payload = vec![0x40];
     payload.extend(core::iter::repeat_n(0x48, 1 + 3 * 32));
     segment(0x5C, &payload)
 }
 
-/// A codestream is HTJ2K when its main header declares Part 15 in CAP, or
-/// when its COD or a COC selects HT block coding.
 #[test]
 fn inspection_reports_htj2k_from_cap_or_a_main_header_coding_style() {
     let ht = |segments: &[Vec<u8>]| {
@@ -671,12 +645,11 @@ fn inspection_reports_htj2k_from_cap_or_a_main_header_coding_style() {
             .expect("inspect")
             .high_throughput
     };
-    // A CAP that declares Part 15 does, over classic code-blocks too.
+    // Part 15 in CAP is sufficient even with classic blocks. Without CAP, an HT
+    // flag in any COD or COC counts, even if overridden.
     assert!(ht(&[siz(), cap(0x8000), cod(), qcd()]));
     assert!(ht(&[siz(), cap(0x0000), cod_with(8, 0x40), qcd()]));
-    // Without CAP, a COC that selects HT for one component does.
     assert!(ht(&[siz(), cod(), coc(0, 0x40, 1), qcd()]));
-    // So does a COD that selects HT, even with every component overridden.
     assert!(ht(&[
         siz(),
         cod_with(8, 0x40),
@@ -685,7 +658,6 @@ fn inspection_reports_htj2k_from_cap_or_a_main_header_coding_style() {
         coc(2, 0, 1),
         qcd()
     ]));
-    // A Part 1 codestream does not.
     assert!(!ht(&[siz(), cod(), qcd()]));
     assert!(!ht(&[siz(), cod(), coc(0, 0, 0), qcd()]));
 }

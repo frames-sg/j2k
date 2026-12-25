@@ -132,9 +132,8 @@ const fn host_coverage_args() -> &'static [&'static str] {
     ]
 }
 
-/// Exercise the real prebuilt-PTX digest command under the host profile.
-/// It needs no CUDA toolchain or device, and its nested Cargo build uses its
-/// own target directory, so it cannot contend with this coverage build.
+/// Needs no CUDA toolchain or device. The nested Cargo build uses its own
+/// target directory, so it cannot contend with this coverage build.
 const fn host_cuda_ptx_coverage_args() -> &'static [&'static str] {
     &[
         "llvm-cov",

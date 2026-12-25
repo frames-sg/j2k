@@ -1,9 +1,7 @@
 # CI and GPU validation
 
-Most checks run on GitHub-hosted runners. CUDA and Metal tests need real
-GPUs, which run on paid self-hosted machines, so they only start when someone
-dispatches them by hand. This chapter says which jobs a pull request gets and
-when it also needs a GPU run.
+Most checks use GitHub-hosted runners. CUDA and Metal runtime tests use
+manually dispatched self-hosted GPU machines.
 
 ## Pull request checks
 
@@ -134,7 +132,7 @@ workflow so they don't hold up validation. Its suites are `smoke`,
 ## Full validation
 
 `.github/workflows/full-validation.yml` runs on every push to `main`, every
-Sunday, and on manual dispatch. Beyond the PR checks it runs, among others:
+Sunday, and on manual dispatch. Its checks include
 
 - strict Clippy, the panic-surface ratchet, the clone audit, `cargo machete`,
   `cargo deny`, and typos;

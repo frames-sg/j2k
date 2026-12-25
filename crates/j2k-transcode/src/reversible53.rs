@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared reversible integer 5/3 lifting helpers for transcode paths.
-
 use core::convert::Infallible;
 
 mod in_place;

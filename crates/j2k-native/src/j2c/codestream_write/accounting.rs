@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked sizing for a scratch-free single-tile codestream writer.
-
 use alloc::vec::Vec;
 
 use super::main_header::main_header_len;
@@ -12,7 +10,6 @@ use super::{CodestreamHeaderValues, TilePartData};
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::{EncodeError, EncodeResult};
 
-/// Completed codestream and the simultaneous writer-owned allocation peak.
 #[derive(Debug)]
 pub(crate) struct AccountedCodestream {
     pub(crate) codestream: Vec<u8>,

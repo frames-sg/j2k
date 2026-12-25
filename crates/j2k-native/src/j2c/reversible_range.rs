@@ -20,14 +20,12 @@ use super::tile::TileToDecode;
 use crate::error::Result;
 use crate::reader::BitCursor;
 
-/// The largest magnitude up to which `f32` holds every integer.
 pub(crate) const F32_EXACT_INTEGER_LIMIT: u64 = 1 << 24;
 
 /// The largest magnitude an `i32` holds, which every operand, sum and
 /// result of the `i32` 5/3 lifting must stay within.
 pub(crate) const I32_LIFTING_LIMIT: u64 = (1 << 31) - 1;
 
-/// The most coefficient bits `f32` holds exactly.
 const F32_EXACT_COEFFICIENT_BITS: u32 = 24;
 
 /// The error a decode plan's builder returns for a tile whose `f32`
@@ -38,11 +36,8 @@ const F32_EXACT_COEFFICIENT_BITS: u32 = 24;
 pub(crate) const PLAN_TRANSFORMS_NOT_EXACT: &str =
     "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
 
-/// How the image decoder runs the reversible transforms of a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReversibleRoute {
-    /// The header bounds every transform value within
-    /// [`F32_EXACT_INTEGER_LIMIT`] whatever the code blocks hold: `f32`.
     ProvenF32,
     /// `f32`, after a check of the decoded coefficients that switches a
     /// component's IDWT, or the tile's colour transform, to integers where
@@ -72,16 +67,11 @@ pub(crate) fn tile_reversible_route(tile: &TileToDecode<'_>) -> ReversibleRoute 
     }
 }
 
-/// Whether the `f32` reversible transforms of `tile` are exact whatever its
-/// code blocks hold, as the image decoder decides for it: the condition
-/// under which a decode plan, which has no data check, may take the tile.
+/// Decode plans have no data check, so they may take only such tiles.
 pub(crate) fn tile_transforms_proven_f32_exact(tile: &TileToDecode<'_>) -> bool {
     tile_reversible_route(tile) == ReversibleRoute::ProvenF32
 }
 
-/// Whether every tile of `tiles` passes [`tile_transforms_proven_f32_exact`]:
-/// whether the stream's `f32` reversible transforms are proven exact, as
-/// automatic GPU selection and every decode plan builder decide it.
 pub(crate) fn tiles_transforms_proven_f32_exact(tiles: &[TileToDecode<'_>]) -> bool {
     tiles.iter().all(tile_transforms_proven_f32_exact)
 }
@@ -118,7 +108,6 @@ pub(crate) fn tile_header_fits_f32(tile: &TileToDecode<'_>) -> bool {
     !tile_applies_rct(tile) || rct_fits(sample_bounds)
 }
 
-/// Whether `tile` applies the inverse RCT to its first three components.
 pub(crate) fn tile_applies_rct(tile: &TileToDecode<'_>) -> bool {
     tile.multiple_component_transformation
         && tile.components.len() >= 3
@@ -152,13 +141,9 @@ pub(crate) fn coefficients_fit_f32(info: &ComponentParameters) -> bool {
         })
 }
 
-/// A bound on the magnitude of the reconstructed samples of reversible
-/// `info` from its header alone, or `None` when a value of its inverse 5/3
-/// transform may exceed [`F32_EXACT_INTEGER_LIMIT`]. Components coded
-/// otherwise hold no such integers and bound nothing: `Some(0)`.
-///
-/// # Errors
-/// Returns the header's missing-step-size error.
+/// `None` means a value of the inverse 5/3 transform may exceed
+/// [`F32_EXACT_INTEGER_LIMIT`]. Components not coded reversibly bound nothing
+/// and return `Some(0)`.
 pub(crate) fn header_sample_bound(info: &ComponentParameters) -> Result<Option<u64>> {
     if !is_reversible(info) {
         return Ok(Some(0));
@@ -195,14 +180,13 @@ pub(crate) fn header_fits_i32(info: &ComponentParameters) -> bool {
     )
 }
 
-/// What the header of reversible `info` says about its levels, from the
-/// coarsest, for a decode that checks them as it reads their rows.
+/// Levels are ordered from the coarsest.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HeaderLevels {
-    /// The levels whose transform values the header bounds within
-    /// [`F32_EXACT_INTEGER_LIMIT`]: they need no check.
+    /// Count of leading levels bounded within [`F32_EXACT_INTEGER_LIMIT`],
+    /// which need no check.
     pub(crate) proven: u8,
-    /// For each of those, the bound on the samples it reconstructs.
+    /// Reconstructed sample bound of each proven level.
     pub(crate) bounds: [u64; 32],
     /// For each level, the header bounds on its HL, LH and HH coefficients
     /// when they keep its transform values within the limit beside an LL
@@ -253,9 +237,6 @@ pub(crate) fn header_levels(info: &ComponentParameters) -> HeaderLevels {
 
 /// The header bounds on the HL, LH and HH coefficients of `resolution`, or
 /// `None` when one exceeds what `f32` holds exactly.
-///
-/// # Errors
-/// Returns the header's missing-step-size error.
 pub(crate) fn header_band_bounds(
     info: &ComponentParameters,
     resolution: u8,
@@ -285,8 +266,6 @@ pub(crate) fn sample_bound(
     sample_bound_within(low, levels, bands, F32_EXACT_INTEGER_LIMIT)
 }
 
-/// [`sample_bound`] with the values bounded by `limit` instead of
-/// [`F32_EXACT_INTEGER_LIMIT`].
 pub(crate) fn sample_bound_within(
     mut low: u64,
     levels: u8,
@@ -332,9 +311,6 @@ pub(crate) fn rct_fits([y, cb, cr]: [u64; 3]) -> bool {
 /// The bits of one sub-band's decoded coefficient magnitudes after the
 /// inverse ROI shift: below `2^max(Mb, s)`, where `Mb = G + exponent - 1`
 /// (T.800 E-2) and `s` is the ROI maxshift (H.1).
-///
-/// # Errors
-/// Returns the header's missing-step-size error.
 fn coefficient_bits(
     info: &ComponentParameters,
     sub_band_kind: SubBandKind,
@@ -348,8 +324,6 @@ fn coefficient_bits(
     )
 }
 
-/// [`coefficient_bits`] as a magnitude bound, or `None` beyond
-/// [`F32_EXACT_COEFFICIENT_BITS`], which the transform can't take exactly.
 fn coefficient_bound(
     info: &ComponentParameters,
     sub_band_kind: SubBandKind,

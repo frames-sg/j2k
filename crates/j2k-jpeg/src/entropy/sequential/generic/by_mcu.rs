@@ -25,7 +25,6 @@ use crate::internal::bit_reader::BitReader;
 
 #[cfg(test)]
 std::thread_local! {
-    /// Rows [`decode_mcu_row_by_mcu`] has decoded on this thread.
     static ROWS_BY_MCU: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -61,10 +60,6 @@ pub(super) fn may_decode_by_mcu(context: &McuRowContext<'_>, state: &McuRowState
             .codes_at_least(state.br.input().len(), 3 * PARTIAL_ROW_MIN_BYTES_PER_BLOCK)
 }
 
-/// The tables of `context`'s scan in the form [`decode_mcu`] takes, when it
-/// serves them and the scan of MCUs of `blocks` blocks is dense enough for a
-/// row to decode an MCU at a time; `None` when a block-by-block kernel should
-/// decode the row.
 pub(super) fn dense_scan_tables<'a, const N: usize>(
     context: &McuRowContext<'a>,
     state: &McuRowState<'_, '_>,
@@ -82,23 +77,15 @@ pub(super) fn dense_scan_tables<'a, const N: usize>(
     {
         return None;
     }
-    // A scan whose tables do not resolve is the block-by-block kernel's to
-    // report.
+    // The block-by-block kernel reports table resolution errors.
     FastTile420Components::<N>::resolve(context.plan, context.wide_huffman)
         .ok()?
         .mcu_tables()
 }
 
-/// Decode MCU row `mcu_y` into `stripe` with one [`decode_mcu`] call per MCU
-/// of `B` blocks, the first `LUMA` of them luma in `luma.0` columns and
-/// `luma.1` rows.
-///
-/// Luma blocks are deposited at `LUMA_SIZE` and chroma blocks at
-/// `CHROMA_SIZE`: 8 is the full-size transform, 4 and 2 the reduced ones, and
-/// 1 the DC coefficient alone, whose block has its AC coefficients skipped. A
-/// `CHROMA_SIZE` of 0 skips the chroma blocks and leaves their planes as they
-/// were, for luma-only output. MCUs outside the decoded columns are skipped,
-/// as are the blocks of a region decode that lie outside its rectangle.
+/// A size of 1 needs only DC, so skip the AC coefficients. A chroma size of 0
+/// leaves chroma planes untouched. Skipped MCUs and blocks must still advance
+/// the entropy reader.
 pub(super) fn decode_mcu_row_by_mcu<
     const N: usize,
     const B: usize,
@@ -181,10 +168,6 @@ pub(super) fn decode_mcu_row_by_mcu<
     Ok(())
 }
 
-/// Deposit the first `decoded.2` blocks of the MCU at column `mx` of row
-/// `mcu_y` that `context`'s output rectangle shows: luma blocks in `luma.0`
-/// columns and `luma.1` rows at `LUMA_SIZE`, then one block of each chroma
-/// plane at `CHROMA_SIZE` unless that is 0.
 fn deposit_mcu<const B: usize, const LUMA: usize, const LUMA_SIZE: u32, const CHROMA_SIZE: u32>(
     (blocks, activities, decoded_blocks): (&[CoefficientBlock; B], &[BlockActivity; B], usize),
     (luma_h, luma_v): (u32, u32),
@@ -282,8 +265,6 @@ fn decode_mcu_with_ac<const N: usize, const B: usize, const LUMA: usize>(
     }
 }
 
-/// Deposit the `SIZE`x`SIZE` IDCT of a decoded `block` at `target`: 8 is the
-/// full-size transform and 1 the DC coefficient alone.
 fn deposit_decoded_block<const SIZE: u32>(
     activity: BlockActivity,
     block: &CoefficientBlock,

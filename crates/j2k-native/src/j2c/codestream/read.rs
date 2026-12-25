@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Runs the marker-segment parsers of [`crate::headers`] on a codestream.
-
 use crate::error::{DecodeError, MarkerError, Result, TileError, ValidationError};
 use crate::headers::segments::{Parsed, SegmentError};
 use crate::reader::BitCursor;
 
-/// Read the marker segment whose length field `reader` stands on. `reader`
-/// moves behind what `parse` used of it, or stays where it is on an error.
+/// Starts at the length field. Advances by the bytes `parse` used and leaves
+/// `reader` in place on error.
 pub(crate) fn read_segment<'a, T>(
     reader: &mut BitCursor<'a>,
     parse: impl FnOnce(&'a [u8]) -> core::result::Result<Parsed<T>, SegmentError>,

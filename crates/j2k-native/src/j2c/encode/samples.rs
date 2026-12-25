@@ -23,8 +23,7 @@ pub(super) fn sign_extend_sample(raw: u64, bit_depth: u8) -> i64 {
     i64::from_ne_bytes((raw << shift).to_ne_bytes()) >> shift
 }
 
-/// Whether two images have the same samples. Bits above the bit depth don't
-/// count.
+/// Ignores bits above `bit_depth`.
 pub(super) fn native_samples_equal(expected: &[u8], actual: &[u8], bit_depth: u8) -> bool {
     let Ok(sample_bytes) = raw_pixel_bytes_per_sample(bit_depth) else {
         return false;

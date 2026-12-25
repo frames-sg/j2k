@@ -22,7 +22,6 @@ pub(crate) fn check_signature(contents: &[u8]) -> Result<(), BoxError> {
 /// What the File Type box says about the file (Table I.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FileFormat {
-    /// A JP2 file, or any other without `jph `.
     Jp2,
     /// A JPH file: the brand or an entry of the compatibility list is `jph `.
     Jph,

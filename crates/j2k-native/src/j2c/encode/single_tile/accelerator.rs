@@ -267,10 +267,9 @@ pub(super) fn prepare_accelerated_components(
     })
 }
 
-/// 8-bit RGB under the forward MCT with every stage on the CPU: the first DWT
-/// level of all three components reads the pixels in one pass, so no
-/// component plane is written and read back and no spare plane is needed.
-/// `None` leaves other requests to the staged deinterleave, MCT and DWT.
+/// The first DWT level of all three components reads the pixels in one pass,
+/// so no component plane is written and read back and no spare plane is
+/// needed.
 fn try_prepare_rgb8_dwt_components(
     request: &AcceleratedComponentRequest<'_, '_>,
     plan_bytes: usize,
@@ -488,7 +487,6 @@ fn rgb_planes_retained_bytes(samples: usize) -> NativeEncodePipelineResult<usize
     .map_err(Into::into)
 }
 
-/// Three zeroed planes of `samples` samples, `bytes` in all with their owners.
 fn try_rgb_planes(
     samples: usize,
     bytes: usize,
@@ -808,9 +806,8 @@ fn try_dwt_workspace(
     })
 }
 
-/// One strip scratch of `scratch_len` samples per Rayon worker, so the CPU
-/// transform runs in parallel, when that fits the cap; otherwise one, so
-/// success never depends on the thread count.
+/// One strip scratch per Rayon worker when that fits the cap, otherwise one,
+/// so success never depends on the thread count.
 fn dwt_scratch_count(
     request: &AcceleratedComponentRequest<'_, '_>,
     scratch_len: fn(u32, u32) -> crate::EncodeResult<usize>,
@@ -843,9 +840,8 @@ fn dwt_scratch_count(
 }
 
 /// A plane-sized spare lets the first DWT level run out of place in
-/// cache-sized bands when it fits the cap; otherwise the transform runs in
-/// place, so success never depends on the headroom. Without decomposition
-/// levels no transform runs and no spare is needed.
+/// cache-sized bands. Without it the transform runs in place, so success never
+/// depends on the headroom.
 fn try_dwt_spare(
     request: &AcceleratedComponentRequest<'_, '_>,
     live_bytes: usize,

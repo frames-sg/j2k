@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal DCT-scaled decodes against the libjpeg-turbo reference matrix.
-//!
-//! The Metal fast families (8-bit baseline 4:4:4, 4:2:2 and 4:2:0) must
-//! reproduce libjpeg-turbo's scaled output exactly: 4:2:0 chroma decoded with
-//! the larger IDCT below full size, 4:2:2 chroma replicated at 1/8 and when at
-//! most two samples wide. Images at most four pixels wide, whose full-size
-//! 2:1 chroma libjpeg-turbo replicates, are not fast shapes; explicit Metal
-//! requests decode them through hybrid decode with the same replication.
-//! `tests/hybrid.rs` covers every other layout and coding in the matrix.
+//! Match libjpeg-turbo's larger chroma IDCT for scaled 4:2:0 and chroma
+//! replication for 4:2:2 at 1/8 or at most two chroma samples wide. Narrow
+//! subsampled images use hybrid decode.
 #![cfg(target_os = "macos")]
 
 use j2k_core::{BackendKind, BackendRequest, DeviceSurface, Downscale, PixelFormat, Rect};
@@ -32,7 +26,6 @@ fn downscale(denominator: u32) -> Downscale {
     }
 }
 
-/// 8-bit sequential cases in the Metal fast families.
 fn metal_family_cases() -> Vec<ScaledMatrixCase> {
     scaled_matrix_cases()
         .into_iter()
@@ -184,8 +177,6 @@ fn metal_scaled_region_decodes_match_libjpeg_turbo_crops() {
     assert_no_failures(&failures);
 }
 
-/// Batches group same-shape tiles into shared dispatches; every tile in a
-/// batch must still match its own reference.
 #[test]
 fn metal_scaled_tile_batches_match_libjpeg_turbo() {
     if !should_run_metal_runtime() {
@@ -273,8 +264,8 @@ fn explicit_metal_decodes_narrow_subsampled_images_like_libjpeg_turbo() {
     assert_no_failures(&failures);
 }
 
-/// Region edges on and beside MCU boundaries at every scale, where the
-/// smoothing filters need chroma from outside the decoded window.
+/// Near MCU boundaries the smoothing filters need chroma from outside the
+/// decoded window.
 #[test]
 fn metal_scaled_region_edge_sweep_matches_libjpeg_turbo_crops() {
     if !should_run_metal_runtime() {

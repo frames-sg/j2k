@@ -11,7 +11,6 @@ use super::super::{
     checked_sub_band_job_output_range, DirectWorkspaceBudget, SubBandJobOutputRange,
 };
 
-/// Output placement of one owned code-block job inside its sub-band.
 pub(in crate::direct_cpu) trait CodeBlockRowGeometry: Sync {
     fn output_x(&self) -> u32;
     fn output_y(&self) -> u32;
@@ -69,10 +68,9 @@ pub(in crate::direct_cpu) struct RowJob<'p, J, D> {
 /// A row of code blocks: its output rows, its jobs, and its first sample.
 type CodeBlockRow<'o, 'j, 'p, J, D> = (&'o mut [f32], &'j [RowJob<'p, J, D>], usize);
 
-/// Bytes owned together while one sub-band is dispatched in parallel, with
-/// `W` the pooled per-task workspace handle. Planning and execution share
-/// this helper so the private dispatch types cannot drift from their
-/// accounting.
+/// Planning and execution share this helper so the private dispatch types
+/// cannot drift from their accounting. `W` is the pooled per-task workspace
+/// handle.
 pub(in crate::direct_cpu) fn row_dispatch_transient_bytes<J, D, W>(
     entry_capacity: usize,
     row_capacity: usize,
@@ -93,7 +91,6 @@ pub(in crate::direct_cpu) fn row_dispatch_transient_bytes<J, D, W>(
         .ok_or_else(|| ValidationError::ImageTooLarge.into())
 }
 
-/// Codec-specific payload access for a parallel row attempt.
 pub(in crate::direct_cpu) trait RowPayloads {
     type Job: CodeBlockRowGeometry;
     type Data: Sync;
@@ -108,8 +105,8 @@ pub(in crate::direct_cpu) trait RowPayloads {
     fn next_for_row(&mut self, job: &Self::Job) -> Result<Option<Self::Data>>;
 }
 
-/// Try disjoint row decoding. Ineligibility leaves the output and the payload
-/// position untouched for serial decoding. Validation and decode errors propagate.
+/// Ineligibility leaves the output and the payload position untouched for
+/// serial decoding.
 pub(in crate::direct_cpu) fn try_decode_rows<P: RowPayloads, W: Send>(
     jobs: &[P::Job],
     dimensions: (u32, u32),
@@ -232,8 +229,6 @@ fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, W>(
     Ok(Some(rows))
 }
 
-/// Decode rows of code blocks on the Rayon pool, each with a pooled task
-/// workspace taken from `main` and `tasks`.
 fn decode_rows<J, D, W, F>(
     rows: alloc::vec::Vec<CodeBlockRow<'_, '_, '_, J, D>>,
     entry_capacity: usize,

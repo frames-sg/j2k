@@ -112,9 +112,6 @@ impl From<Rect> for J2kRect {
 impl TryFrom<J2kRect> for Rect {
     type Error = DecodeError;
 
-    /// # Errors
-    ///
-    /// `CodeBlockDecodeFailure` if a side of `rect` runs backwards.
     fn try_from(rect: J2kRect) -> Result<Self> {
         Self::new(rect.x0, rect.y0, rect.x1, rect.y1)
             .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())

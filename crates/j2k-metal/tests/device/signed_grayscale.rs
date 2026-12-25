@@ -2,8 +2,7 @@
 
 //! Signed grayscale output must match the CPU byte for byte. The CPU writes
 //! signed sources of more than eight bits to Gray16 as two's complement; the
-//! Metal fused store used to clamp negative samples to zero, which erased
-//! every negative CT Hounsfield value on an explicit Metal Gray16 request.
+//! Metal fused store must preserve negative values on explicit Gray16 requests.
 
 use super::*;
 
@@ -15,7 +14,6 @@ fn grayscale_fixture(bit_depth: u8, signed: bool, ht: bool) -> Vec<u8> {
     let offset = if signed { range / 2 } else { 0 };
     let samples = (0..WIDTH * HEIGHT).map(|index| {
         let index = i32::try_from(index).expect("fixture index fits i32");
-        // Spans the full sample range, including both extremes.
         ((index * 7919) % range) - offset
     });
     let pixels = if bit_depth <= 8 {

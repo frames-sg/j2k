@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Guarded chunked-entropy diagnostic transaction and retained report owner.
-
 use crate::{session::HostOwnerLease, CudaSession, Error};
 
 use super::plan::cuda_huffman_table;

@@ -5,23 +5,17 @@
 use super::Progression;
 use crate::tiles::tile::Tile;
 
-/// Why packets cannot be put in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OrderError {
-    /// No layer, no resolution level or no component is within the bounds and
-    /// in the tile.
     EmptyVolume,
-    /// The slice of cursors is too short.
     TooFewCursors,
-    /// The slice for the number of layers sent is too short.
     TooFewSent,
 }
 
-/// The bounds of the loops of B.12.1, Equation (B-21). Starts are included, ends
-/// are not. An end may be more than the tile has, and then means all.
+/// Half-open loop bounds of B.12.1, Equation (B-21). Ends beyond the tile are
+/// clamped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Volume {
-    /// First layer.
     pub(crate) layer_start: u16,
     /// Layer behind the last one, `LYEpoc`.
     pub(crate) layer_end: u16,
@@ -36,7 +30,6 @@ pub(crate) struct Volume {
 }
 
 impl Volume {
-    /// All packets of a tile.
     pub(crate) const ALL: Self = Self {
         layer_start: 0,
         layer_end: u16::MAX,
@@ -46,7 +39,6 @@ impl Volume {
         component_end: u16::MAX,
     };
 
-    /// Lowers the ends to what the tile has.
     pub(super) fn within(self, tile: &Tile) -> Result<Limits, OrderError> {
         let layer_end = self.layer_end.min(tile.layers().into());
         let limits = Limits {
@@ -65,13 +57,11 @@ impl Volume {
     }
 }
 
-/// A layer as `u8`. Those that do not fit become 255, which is behind the last
-/// layer of any tile.
+/// Tile layer counts fit in `u8`, so 255 is beyond every valid layer index.
 fn narrow(layer: u16) -> u8 {
     u8::try_from(layer).unwrap_or(u8::MAX)
 }
 
-/// A volume that lies within the tile.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limits {
     pub(super) layer_start: u8,
@@ -89,8 +79,6 @@ impl Limits {
             || self.component_start >= self.component_end
     }
 
-    /// The pairs of a component and a resolution level: all components of the
-    /// first level, then all of the next.
     pub(super) fn pairs(self) -> impl Iterator<Item = (u16, u8)> {
         let components = self.component_start..self.component_end;
         (self.resolution_start..self.resolution_end)

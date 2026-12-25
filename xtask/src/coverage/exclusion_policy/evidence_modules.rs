@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! AST-backed resolution for evidence tests moved into external Rust modules.
-
 use std::{
     collections::BTreeSet,
     fs,

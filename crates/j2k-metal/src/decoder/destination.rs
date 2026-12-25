@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Single-image decode into caller-owned Metal storage.
-
 use j2k::BatchLayout;
 use j2k_core::PixelFormat;
 
@@ -88,8 +86,8 @@ impl J2kDecoder<'_> {
         // The store below also checks the destination's device.
         destination
             .validate_image(dimensions, fmt)
-            // Before any GPU work is encoded: the store kernels index
-            // samples with 32 bits and would wrap on a larger layout.
+            // The store kernels index samples with 32 bits and would wrap on a
+            // larger layout.
             .and_then(|()| destination.layout().validate_u32_sample_indices())
             .map_err(|source| {
                 crate::error::metal_kernel_support_error(

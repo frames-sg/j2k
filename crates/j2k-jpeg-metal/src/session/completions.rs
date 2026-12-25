@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Transactional accounting for completed host-resident surfaces.
-
 use super::SessionState;
 use crate::{Error, Surface};
 

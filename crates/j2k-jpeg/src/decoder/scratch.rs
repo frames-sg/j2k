@@ -55,8 +55,6 @@ pub(super) fn compute_decode_scratch_bytes(
     Ok(total)
 }
 
-/// Checked size for a transient full-frame intermediate buffer, enforcing the
-/// decode memory cap at the allocation site.
 pub(super) fn checked_scratch_len(factors: &[usize]) -> Result<usize, JpegError> {
     let cap = DEFAULT_MAX_DECODE_BYTES;
     let len = checked_usize_product(factors, cap)?;
@@ -130,9 +128,7 @@ pub(super) fn additional_decode_scratch_bytes(
     Ok(additional)
 }
 
-/// Largest lossless workspace: the scan's own row buffers, the component
-/// planes of plane-rendered color, and the streaming row buffers (row-sink
-/// decodes of plane-rendered color hold planes and rows together).
+/// Row-sink decodes of plane-rendered color hold planes and rows together.
 pub(super) fn compute_lossless_scratch_bytes(info: &Info, cap: usize) -> Result<usize, JpegError> {
     let planes = lossless_plane_layout(info, cap)?.map_or(0, |layout| layout.total_bytes);
     let row_scratch = compute_lossless_row_scratch_bytes(info, cap)?;

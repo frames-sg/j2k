@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tiled decodes whose output is larger than one Metal allocation.
-
 use super::*;
 use crate::decoder::tiled::set_output_band_bytes_for_test;
 
-/// Restores the default output band size when a test ends.
 struct BandBytes;
 
 impl BandBytes {
@@ -21,7 +18,6 @@ impl Drop for BandBytes {
     }
 }
 
-/// Reads `surface` through `download_into` with padded rows.
 fn downloaded(surface: &Surface) -> Vec<u8> {
     let (width, height) = surface.dimensions();
     let row_bytes = width as usize * surface.pixel_format().bytes_per_pixel();
@@ -37,11 +33,8 @@ fn downloaded(surface: &Surface) -> Vec<u8> {
         .collect()
 }
 
-/// An output larger than one Metal allocation is kept as row bands, each in
-/// its own buffer, and reads back as the CPU's pixels. The band boundaries
-/// here fall inside tile rows, so groups are written across two bands. The
-/// output was one buffer, which failed with `BufferAllocationTooLarge` for
-/// an image over 512 MiB.
+/// Band boundaries fall inside tile rows so groups are written across two
+/// bands.
 #[test]
 fn tiled_full_decode_splits_an_output_over_one_allocation_into_row_bands() {
     if !should_run_metal_runtime()
@@ -59,7 +52,6 @@ fn tiled_full_decode_splits_an_output_over_one_allocation_into_row_bands() {
             let expected = cpu_pixels(&bytes, fmt);
             let whole = budgeted_decode(&bytes, fmt);
             let _budget = GroupBudget::set(whole.planned_bytes / 3);
-            // 50 of the 136 rows a band: bands of 50, 50 and 36 rows.
             let _bands = BandBytes::set(DIMENSIONS.0 as usize * fmt.bytes_per_pixel() * 50);
             let surface = J2kDecoder::new(&bytes)
                 .expect("Metal decoder")
@@ -86,9 +78,7 @@ fn tiled_full_decode_splits_an_output_over_one_allocation_into_row_bands() {
     }
 }
 
-/// A 16384 x 10923 RGB8 image in 2048 x 2048 tiles is just over 512 MiB, and
-/// decodes on Metal to the CPU's pixels. It failed with
-/// `BufferAllocationTooLarge`.
+/// The RGB8 output just exceeds the 512 MiB limit for one allocation.
 #[test]
 #[ignore = "encodes and decodes a 512 MiB image; run with --ignored"]
 fn tiled_full_decode_of_an_output_over_512_mib_matches_the_cpu() {
@@ -141,11 +131,8 @@ fn tiled_full_decode_of_an_output_over_512_mib_matches_the_cpu() {
     ));
 }
 
-/// A 9472 x 9472 12-bit RGB image in 1024 x 1024 tiles, one of whose tile
-/// groups the Metal kernels reject, decodes that group through the native
-/// decoder's hooks and the rest on the grouped route, to the CPU's pixels.
-/// The whole image fell back to the hooks, whose decode holds every
-/// component on the host and failed with the native decoder's 512 MiB limit.
+/// The native hooks hold every component on the host, so decoding this whole
+/// image through them would exceed the 512 MiB limit.
 #[test]
 #[ignore = "encodes and decodes a 538 MB image; run with --ignored"]
 fn tiled_decode_over_the_native_limit_takes_the_hooks_for_a_rejected_group_alone() {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 decode requests, routing, execution, and codec adapters.
-
 mod adapters;
 mod core;
 #[cfg(target_os = "macos")]

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fast-family inspection and packet materialization for cached plans.
-
 use crate::adapter::device_plan::{retained_decoder_allocation_bytes, DeviceBatchSummary};
 use crate::adapter::fast_packet::build::{
     build_fast420_packet_from_decoder, build_fast422_packet_from_decoder,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible checkpoint-vector allocation and aggregate live-byte checks.
-
 use alloc::vec::Vec;
 
 #[cfg(test)]

@@ -118,7 +118,6 @@ pub(crate) fn encode_forward_ict(
             _reserved1: 0,
             _reserved2: 0,
         };
-        // Pooled, so repeated stage calls reuse mapped memory.
         let mut pooled = Vec::new();
         let plane0_buffer = copied_recyclable_shared_slice_buffer(runtime, plane0, &mut pooled)?;
         let plane1_buffer = copied_recyclable_shared_slice_buffer(runtime, plane1, &mut pooled)?;
@@ -204,7 +203,6 @@ pub(crate) fn encode_quantize_subband(job: J2kQuantizeSubbandJob<'_>) -> Result<
         })?;
 
     with_runtime(|runtime| {
-        // Pooled, so the per-sub-band calls reuse mapped memory.
         let mut pooled = Vec::new();
         let input_buffer =
             copied_recyclable_shared_slice_buffer(runtime, job.coefficients, &mut pooled)?;

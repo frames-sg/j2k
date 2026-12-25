@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible JPEG 2000 codestreams whose 5/3 and colour transforms may
-//! compute values past 2^24, which `f32` doesn't hold exactly.
-//!
-//! The byte edits change a codestream's main header so that the decoder
-//! reads the same code-block bits as larger coefficients: raised
-//! no-quantization exponents (QCD, or a QCC for one component) or an RGN
-//! maxshift. The constructed stream codes coefficients whose `f32` inverse
-//! transform differs from the integer one at one sample. Codestreams are raw
-//! (`SOC` first) with their QCD in the main header.
+//! Changing QCD, QCC or RGN raises coefficient magnitudes without changing
+//! code-block bits. Beyond 2^24, `f32` can lose integer precision. The lifting
+//! fixture isolates a one-sample difference.
 
 /// The offset and length of the main header's QCD marker segment.
 ///

@@ -20,7 +20,6 @@ use super::{
 
 /// Threads per coefficient-clear block; the kernel strides by `blockDim`.
 const COEFFICIENT_CLEAR_THREADS: u32 = 256;
-/// Upper bound on blocks clearing one target.
 const MAX_COEFFICIENT_CLEAR_BLOCKS_PER_TARGET: u32 = 32;
 
 impl crate::J2kCudaEngine<'_> {
@@ -144,7 +143,6 @@ impl crate::J2kCudaEngine<'_> {
         self.decode_htj2k_codeblocks_with_resources(&resources, jobs, output_words)
     }
 
-    /// Upload HTJ2K decode payload and lookup tables once for reuse by sub-band dispatches.
     fn upload_htj2k_decode_resources(
         &self,
         payload: &[u8],
@@ -253,7 +251,6 @@ impl crate::J2kCudaEngine<'_> {
         })
     }
 
-    /// Decode HTJ2K code blocks using already resident payload and lookup tables.
     pub(crate) fn decode_htj2k_codeblocks_with_resources(
         &self,
         resources: &CudaHtj2kDecodeResources,

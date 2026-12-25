@@ -23,34 +23,21 @@ use crate::{
     Result,
 };
 
-/// Samples of each component's rows a tile streaming from pool bands
-/// reconstructs at most at once, before they are transformed and handed over.
+/// Per component, for a tile streaming from pool bands.
 const STREAMED_BATCH_SAMPLES: usize = 2 * 1024 * 1024;
 
-/// Batches a tile streaming from pool bands splits its rows into at least,
-/// so the two batches it holds at once stay at most half of the rows'
-/// samples.
+/// Keeps the two batches held at once to at most half of the rows' samples.
 const STREAMED_MIN_BATCHES: usize = 4;
 
-/// Rows a batch of a tile holding one batch keeps at least when it is
-/// halved: halving the 116-row batches of an 18000-wide tile cost 2 to 5%.
 const STREAMED_DEEP_MIN_ROWS: usize = 128;
 
-/// Rows a batch of a tile holding two batches keeps at most. HTJ2K tiles
-/// pipeline two: on 10 to 18 threads, 256-row batches of a 4096-wide tile
-/// decode as fast as 512-row ones (0.99-1.01 of their time) and hold two
-/// thirds of the memory (48 vs 72 MiB); 128-row ones hold half (36 MiB) but
-/// take 3-10% longer, and 1024 x 1024 regions 6-15% longer.
+/// HTJ2K tiles pipeline two batches to overlap reconstruction while bounding
+/// retained rows.
 const STREAMED_PIPELINED_MAX_ROWS: usize = 256;
 
-/// Rows of each component a tile streaming from pool bands through a reader
-/// per component reconstructs at once, for `height` rows of `width` samples.
-/// A tile that holds `one_batch` (a classic tile; HTJ2K tiles pipeline two)
-/// transforms it before the next one reconstructs, so its batches take half
-/// the rows while that leaves at least `STREAMED_DEEP_MIN_ROWS`: as fast,
-/// with half the rows held. Two batches keep to
-/// `STREAMED_PIPELINED_MAX_ROWS` each. A tile with one reader holds no
-/// batch: it finishes each row in the IDWT's ring.
+/// A single reader finishes rows in the IDWT ring. With a reader per component,
+/// classic tiles hold one batch and HTJ2K pipelines two. Halve classic batches
+/// only while each retains at least `STREAMED_DEEP_MIN_ROWS` rows.
 pub(crate) fn streamed_batch_rows(width: usize, height: usize, one_batch: bool) -> usize {
     let rows = STREAMED_BATCH_SAMPLES / width.max(1);
     let rows = if !one_batch {
@@ -63,22 +50,15 @@ pub(crate) fn streamed_batch_rows(width: usize, height: usize, one_batch: bool) 
     rows.min(height / STREAMED_MIN_BATCHES).clamp(1, 512)
 }
 
-/// The most coefficient samples [`apply_roi`] holds at once for one component.
-/// Whole-window storage uses the selected sample width; streamed rings use f32.
+/// For whole windows, count the input and output of one level together at the
+/// selected sample width. The last level may reuse plane padding. Without
+/// levels, only the copied LL window counts. Sequential components share the
+/// peak.
 ///
-/// Each level reads the previous level's window and writes a new one, so both
-/// are live together. With no active level, the copied sub-band window is the
-/// only buffer. Components run one after another, and [`apply_roi`] releases
-/// the previous component's output before it allocates, so the peak is the
-/// largest per-component peak rather than their sum. A last level written
-/// into a `component_planes` plane uses padding the plane already holds. The
-/// row-streamed IDWT instead holds every level's ring of rows at once, charged
-/// at the 9/7 ring depth whatever the component's transform. With no active
-/// level it holds nothing, since it copies the LL window straight into the
-/// plane. When the tile streams its rows to a sink, every component's rings
-/// are live at once, the rows finishing in place in them, with one or two
-/// batches of rows as wide as each final window from pool bands (see
-/// [`streamed_batch_rows`]), so the peak is their sum.
+/// Streaming needs all `f32` rings at once, budgeted at 9/7 depth. With no
+/// levels LL goes straight to the plane. A row sink keeps all components live
+/// together, plus one or two batches of final-width rows from pool bands (see
+/// [`streamed_batch_rows`]).
 pub(crate) fn roi_idwt_peak_elements(
     records: &TileRecords<'_>,
     skipped_resolution_levels: u8,
@@ -172,10 +152,8 @@ pub(crate) fn roi_idwt_peak_elements(
     Ok(peak.max(lockstep))
 }
 
-/// Whether every component of the tile can write its last IDWT level into
-/// the padding of its `component_planes` plane: the decode reserved that padding,
-/// each component has a level to apply and needs the whole output region,
-/// and each last level's window fits its plane's allocation.
+/// Whether every component can write its last IDWT level into the padding of
+/// its `component_planes` plane.
 pub(crate) fn last_level_fits_channels(
     records: &TileRecords<'_>,
     workspace: &TileWorkspace,
@@ -315,8 +293,6 @@ pub(super) fn apply_roi(
     Ok(())
 }
 
-/// Reconstruct the same planned windows for either sample representation.
-/// Only the coefficient storage and existing lifting filters are specialized.
 fn reconstruct_window_levels<T: Copy + Default>(
     records: &TileRecords<'_>,
     coefficients: &[T],
@@ -396,9 +372,8 @@ fn reconstruct_window_levels<T: Copy + Default>(
     ))
 }
 
-/// Stream the component's active levels a row at a time and write the last
-/// level's rows inside the tile and output region into its `component_planes`
-/// plane, leaving the level shift to `store`.
+/// Writes into the component's `component_planes` plane, leaving the level
+/// shift to `store`.
 fn apply_roi_lines(
     records: &TileRecords<'_>,
     workspace: &mut TileWorkspace,
@@ -423,10 +398,9 @@ fn apply_roi_lines(
     lines.finish(workspace, result)
 }
 
-/// A component's streamed IDWT, ready to run: its levels' windows and
-/// sub-bands, and the rings and output plane it writes, taken from the
-/// decode context until [`Self::finish`] returns them. While it runs, the
-/// rows it reads may be decoded on demand.
+/// Takes the rings and output plane from the decode context until
+/// [`Self::finish`] returns them. The rows it reads may be decoded on demand
+/// while it runs.
 pub(crate) struct ComponentLines {
     control: crate::DecodeOperationControl,
     component_index: usize,
@@ -442,7 +416,6 @@ pub(crate) struct ComponentLines {
     integer_switches: (usize, usize, usize),
 }
 
-/// The geometry of one component's streamed reconstruction.
 pub(crate) struct LinePlan {
     reconstruction: WindowedLinePlan,
     /// The last level's rows the output receives.
@@ -488,8 +461,6 @@ impl LinePlan {
             .clone()
             .take(active_levels)
         {
-            // Without a window the level has nothing to reconstruct, as in the
-            // whole-window path.
             let Some(window) = roi_plan.idwt_window(decomposition_idx) else {
                 if windows.is_empty()
                     && records.decomposition_levels[decomposition_idx]
@@ -533,29 +504,22 @@ impl LinePlan {
         }))
     }
 
-    /// Samples the levels' rings hold together, with a checked
-    /// reconstruction's row for its integer rows.
+    /// Includes a checked reconstruction's extra row.
     pub(crate) fn ring_len(&self) -> Result<usize> {
         self.reconstruction.workspace_elements()
     }
 
-    /// Start the reconstruction, with `ring` holding at least
-    /// [`Self::ring_len`] samples.
+    /// `ring` must hold at least [`Self::ring_len`] samples.
     pub(crate) fn reconstruction<'r>(&self, ring: &'r mut [f32]) -> Result<LineReconstruction<'r>> {
         self.reconstruction.reconstruction(ring)
     }
 
-    /// Whether the reconstruction runs the data check, recording what it
-    /// writes (see `decode::reversible_exact::StreamedSamples`).
     pub(crate) fn checked(&self) -> bool {
         self.reconstruction.is_checked()
     }
 }
 
 impl ComponentLines {
-    /// Prepare the first `active_levels` levels of the component, as
-    /// [`LinePlan::new`] plans them, with the plane that receives them,
-    /// checked as `storage.line_check` says.
     pub(crate) fn prepare(
         records: &TileRecords<'_>,
         workspace: &mut TileWorkspace,
@@ -617,8 +581,6 @@ impl ComponentLines {
         }))
     }
 
-    /// Reconstruct the levels, reading their sub-bands through `rows`, and
-    /// write the last level's rows into the plane.
     pub(crate) fn run(&mut self, rows: &mut dyn SubBandRows) -> Result<()> {
         let plan = &self.plan;
         let (copy, region) = (plan.copy, plan.region);
@@ -655,8 +617,6 @@ impl ComponentLines {
         Ok(())
     }
 
-    /// Return the rings and plane to the context and, when `result` is a
-    /// success, record that the plane holds the last level.
     pub(crate) fn finish(self, workspace: &mut TileWorkspace, result: Result<()>) -> Result<()> {
         workspace.idwt_line_rings = self.ring;
         workspace.component_planes[self.component_index].samples_f32 = self.plane;
@@ -676,7 +636,6 @@ impl ComponentLines {
     }
 }
 
-/// With no level left to reconstruct, the output is the LL sub-band's window.
 fn apply_roi_without_levels(
     records: &TileRecords<'_>,
     workspace: &mut TileWorkspace,
@@ -726,10 +685,8 @@ fn apply_roi_without_levels(
     Ok(())
 }
 
-/// With no level left to reconstruct, write the LL sub-band's overlap with
-/// the component's final window straight into its `component_planes` plane, as
-/// the streamed IDWT writes its last level, instead of copying the window into
-/// the IDWT output for `store` to copy again.
+/// Writes straight into the `component_planes` plane so `store` doesn't copy
+/// the window again.
 fn copy_ll_window_into_plane(
     records: &TileRecords<'_>,
     workspace: &mut TileWorkspace,
@@ -858,7 +815,7 @@ fn apply_level_roi<T: Copy + Default>(
     Ok(())
 }
 
-/// Apply one level into `target`, which holds exactly `output_window`.
+/// `target` holds exactly `output_window`.
 fn fill_level_roi<T: Copy + Default>(
     ll: CoefficientSource<'_, T>,
     target: &mut [T],
@@ -896,12 +853,9 @@ pub(super) fn interleave_samples_roi<T: Copy + Default>(
     output: &mut [T],
     output_window: Rect,
 ) {
-    // Interleaved output coordinate u reads band coordinate u / 2 on each
-    // axis: even u selects the low band (ceil(u / 2) == u / 2) and odd u the
-    // high band (floor(u / 2) == u / 2). Band coordinates are absolute
-    // (Formula B-15), and every source resolves them against its own rect in
-    // `get` — including windowed intermediate outputs whose rect origin lies
-    // inside the band plane, which must not be mistaken for a band origin.
+    // Band coordinates are absolute (Formula B-15). Each source resolves them
+    // against its own rect in `get`, because the origin of a windowed
+    // intermediate output can lie inside the band plane.
     let width = output_window.width() as usize;
     for y in output_window.y.start()..output_window.y.end() {
         let low_y = y % 2 == 0;

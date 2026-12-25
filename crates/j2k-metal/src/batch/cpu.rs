@@ -146,8 +146,6 @@ fn decode_cpu_region_scaled_batch_inner(
                 "CPU region-scaled batch contains a non-region-scaled request",
             ));
         };
-        // The reduced samples the region covers on the reference grid, which
-        // the tile batch decodes and reports.
         let grid = j2k::J2kDecoder::inspect_reference_grid(request.input.as_ref())?;
         let dimensions = j2k::DeviceDecodePlan::for_reference_grid(
             grid,

@@ -66,8 +66,6 @@ impl GrayscaleGroupEncoder<'_> {
         Ok(())
     }
 
-    /// Encodes `plans`, the group's images from `start`, as one stacked
-    /// submission into their destination ranges.
     fn encode_stacked(
         &mut self,
         start: usize,
@@ -133,9 +131,6 @@ impl GrayscaleGroupEncoder<'_> {
                 });
             }
             if broadcast {
-                // Immutable repeated plans share one decoded plane. Store it
-                // into each caller-owned image range without repeating Tier 1
-                // or reconstruction.
                 for destination_image_index in 0..store_count {
                     self.encode_stacked_destination(
                         &stacked.buffer,
@@ -257,9 +252,8 @@ impl GrayscaleGroupEncoder<'_> {
     }
 }
 
-/// Images per stacked submission of `dimensions`: its batched coefficient
-/// planes hold four bytes per sample of every image, and each must fit one
-/// allocation.
+/// Each batched coefficient plane holds four bytes per sample of every image
+/// and must fit one allocation.
 fn stacked_run_len(runtime: &MetalRuntime, dimensions: (u32, u32)) -> usize {
     #[cfg(test)]
     if let Some(len) = crate::engine::test_counters::stacked_run_len_for_test() {
@@ -276,7 +270,6 @@ fn stacked_run_len(runtime: &MetalRuntime, dimensions: (u32, u32)) -> usize {
     (limit / image_bytes).max(1)
 }
 
-/// Where and how a stacked grayscale group is packed into its destination.
 struct StackedDestinationTarget<'a> {
     offset_bytes: usize,
     params: J2kRepeatedGrayStoreParams,
@@ -284,9 +277,6 @@ struct StackedDestinationTarget<'a> {
     pipeline: &'a crate::metal_types::ComputePipelineState,
 }
 
-/// Validates `destination` for `count` dense images of `plan` from
-/// `destination_image_index`, and returns the group pack's binding and
-/// parameters.
 fn stacked_destination_target<'r>(
     runtime: &'r MetalRuntime,
     fmt: PixelFormat,

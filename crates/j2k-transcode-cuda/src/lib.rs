@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA acceleration for coefficient-domain JPEG to HTJ2K transcode stages.
+//! CUDA acceleration for JPEG-to-HTJ2K transcoding.
 //!
-//! Mirrors `j2k-transcode-metal`: it implements
-//! [`DctToWaveletStageAccelerator`] for direct DCT-grid to one-level 5/3 and 9/7
-//! wavelet projections (and the fused 9/7 HTJ2K code-block path), so JPEG can be
-//! transcoded to HTJ2K without an IDCT->pixels->DWT spatial round-trip. The CPU
-//! scalar code in `j2k-transcode` remains the oracle and fallback; this
-//! crate never reimplements it.
+//! [`DctToWaveletStageAccelerator`] converts DCT coefficients directly to
+//! one level of 5/3 or 9/7 wavelets. The 9/7 path can also prepare HTJ2K
+//! code blocks. The CPU implementation in `j2k-transcode` provides the
+//! reference output and handles jobs routed to it.
 //!
-//! The GPU kernels live in `j2k-cuda-transcode-engine` CUDA Oxide projects
-//! and are loaded through the `j2k-cuda-runtime` CUDA Driver API host layer. The GPU path is
-//! gated behind the `cuda-runtime` feature; without it this accelerator behaves
-//! like Metal's non-macOS path (Explicit -> typed `Err`, Auto -> `Ok(None)`
-//! scalar fallback).
+//! `j2k-cuda-transcode-engine` supplies the kernels. Enable `cuda-runtime` to
+//! load them with the CUDA Driver API. Without it, an explicit request returns
+//! an error and automatic mode returns `Ok(None)` for CPU processing.
 
 #[cfg(feature = "cuda-runtime")]
 mod cuda;
@@ -39,19 +35,12 @@ use j2k_transcode::{
 const DEFAULT_AUTO_MIN_SAMPLES: usize = 224 * 224;
 const DISABLE_COMPACT_PREENCODED_ENV: &str = "J2K_CUDA_DISABLE_COMPACT_PREENCODED";
 
-/// The most coded bitplanes the CUDA HT block encoder takes, one fewer than
-/// HTJ2K allows and the native encoder takes.
-///
-/// The resident 9/7 hooks HT-encode with the `cuda_oxide_htj2k_encode` kernel
-/// in `j2k-cuda-j2k-engine` (`HT_MAX_BITPLANES`). It packs magnitude-sign values in
-/// 32 bits, so at 31 bitplanes a magnitude above 2^30 would need the mask
-/// `(1 << 32) - 1`, and the kernel refuses such jobs. The resident hooks
-/// decline options past this limit before any device work; the transcoder
-/// then quantizes on the device and HT-encodes on the CPU.
+/// The CUDA HT kernel packs magnitude and sign into 32 bits. A 31-bitplane job
+/// can require `(1 << 32) - 1`, so resident 9/7 hooks decline it before
+/// dispatch. The transcoder then quantizes on the GPU and HT-encodes on the
+/// CPU.
 const RESIDENT_HT_MAX_CODED_BITPLANES: u8 = 30;
 
-/// Whether the resident HT encoder takes every subband these one-level
-/// code-block options produce.
 fn resident_ht_encode_accepts(options: Htj2k97CodeBlockOptions) -> bool {
     [
         J2kSubBandType::LowLow,
@@ -355,7 +344,6 @@ impl Default for CudaDctToWaveletStageAccelerator {
     }
 }
 
-/// Why an explicit CUDA accelerator refuses `TranscodePrecision::F64`.
 const CUDA_DWT97_F64_UNSUPPORTED: &str =
     "CUDA computes the 9/7 transcode in binary32 only; TranscodePrecision::F64 is CPU-only";
 
@@ -365,8 +353,6 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         true
     }
 
-    /// Explicit CUDA refuses binary64 9/7 work instead of falling back to the
-    /// CPU; Auto leaves it to the CPU path, which handles it.
     fn check_dwt97_precision(
         &self,
         precision: TranscodePrecision,
@@ -377,9 +363,6 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         Ok(())
     }
 
-    // The fused DCT->9/7->prequantized-codeblock path runs the staged 9/7
-    // kernels followed by per-subband deadzone quantization into code-block-major
-    // layout, mirroring the local Metal backend.
     fn supports_htj2k97_codeblock_batch(&self) -> bool {
         true
     }
@@ -760,8 +743,6 @@ mod tests {
 
     #[test]
     fn explicit_mode_without_cuda_runtime_errors_on_reversible_job() {
-        // Without the cuda-runtime feature, Explicit mode must surface a typed
-        // error rather than silently using the scalar fallback.
         let mut accelerator = CudaDctToWaveletStageAccelerator::new_explicit();
         let blocks: Vec<[i16; 64]> = vec![[0i16; 64]];
         let job = DctGridToReversibleDwt53Job {
@@ -783,8 +764,6 @@ mod tests {
 
     #[test]
     fn auto_mode_falls_back_to_scalar_for_small_jobs() {
-        // Auto mode returns Ok(None) for sub-threshold jobs so the transcode
-        // pipeline uses its scalar oracle.
         let mut accelerator = CudaDctToWaveletStageAccelerator::for_auto();
         let blocks: Vec<[i16; 64]> = vec![[0i16; 64]];
         let job = DctGridToReversibleDwt53Job {
@@ -900,7 +879,6 @@ mod tests {
         assert_eq!(accelerator.htj2k97_codeblock_batch_dispatches(), 0);
     }
 
-    /// The scale at which one-level options first need `bitplanes`.
     fn options_needing(bitplanes: u8) -> Htj2k97CodeBlockOptions {
         let mut options = test_htj2k97_codeblock_options();
         while !resident_ht_encode_needs(options, bitplanes) {
@@ -922,11 +900,9 @@ mod tests {
         .is_some_and(|most| most >= bitplanes)
     }
 
-    /// Options the shared validator accepts but the CUDA HT kernel cannot
-    /// encode (31 bitplanes) are declined by every resident hook before any
-    /// device work, even on an explicit accelerator, so the transcoder
-    /// offers the device quantize hook instead. Options within the kernel's
-    /// limit are not declined.
+    /// Every resident hook declines 31-bitplane options before any device
+    /// work, even on an explicit accelerator, so the transcoder offers the
+    /// device quantize hook instead.
     #[test]
     fn resident_hooks_decline_options_past_the_kernel_bitplane_limit() {
         let beyond = options_needing(RESIDENT_HT_MAX_CODED_BITPLANES + 1);

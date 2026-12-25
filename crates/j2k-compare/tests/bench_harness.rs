@@ -114,7 +114,6 @@ fn batch_compare_reused_outputs_decode_every_sample_into_kept_buffers() {
         .join(format!("batch-rgb-reused-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create fixture directory");
     std::fs::write(dir.join("rgb.j2c"), fixture.encoded).expect("write fixture");
-    // Every decoder decodes each sample into buffers it keeps.
     let output = Command::new(env!("CARGO_BIN_EXE_jp2k_batch_compare"))
         .arg(&dir)
         .arg("1")

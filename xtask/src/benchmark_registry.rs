@@ -1,5 +1,3 @@
-//! Authoritative benchmark packages, executables, lanes, features, and runtime gates.
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum BenchmarkLane {
     Host,

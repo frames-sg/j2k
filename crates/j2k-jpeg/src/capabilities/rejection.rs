@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Backend rejection contracts and planner-rejection classification.
-
 use crate::{DeviceBatchSummary, Info, JpegError, SofKind};
 
 /// Backend eligibility result with a stable rejection reason.

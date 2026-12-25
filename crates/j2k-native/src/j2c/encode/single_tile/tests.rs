@@ -298,11 +298,6 @@ fn ht_accelerator_hooks_keep_pipeline_order() {
     );
 }
 
-/// Past the precision its `f32` transforms are exact through, a reversible
-/// encode transforms with integers on the host. An accelerator is still
-/// offered the pixel stage first: one that must run on its device refuses
-/// the planes there, and one that declines leaves the encode to the host
-/// without being offered a transform.
 #[test]
 fn integer_reversible_encode_offers_an_accelerator_the_pixel_stage_first() {
     #[derive(Default)]
@@ -390,7 +385,6 @@ fn textured_samples(count: usize, mask: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Final byte of every non-empty code-block contribution, per packet.
 fn contribution_final_bytes(codestream: &[u8]) -> Vec<u8> {
     use crate::j2c::{build, decode::TileRecords, segment, tile};
 
@@ -536,7 +530,6 @@ use super::coefficient_source::{DwtBandView, DwtComponentSource, DwtLevelView, O
 use crate::measures::BlockCoder;
 use core::cell::Cell;
 
-/// Checks at its component's first read that every earlier one is dropped.
 struct CheckedSource<'a> {
     component: usize,
     source: OwnedDwtComponent,
@@ -672,8 +665,7 @@ fn staged_encodes_drop_each_component_source_once_its_code_blocks_are_prepared()
     }
 }
 
-/// Declines every stage after `begin_encode`, as Metal's Auto route does
-/// outside its measured cells, and is bound to its thread.
+/// Models Metal's Auto route outside its routing cells.
 struct ThreadBoundDecliningAccelerator {
     parallel_code_blocks: bool,
     _thread_bound: core::marker::PhantomData<std::rc::Rc<()>>,
@@ -736,11 +728,9 @@ fn declining_thread_bound_accelerator_encodes_the_cpu_only_bytes() {
 /// the component flat, and whether its phase is swapped.
 type CheckerboardLayout = [(u32, bool)];
 
-/// Interleaved samples of a full-scale checkerboard per component.
-///
 /// Cells a few pixels wide make the 5/3 low-pass filter overshoot, so a
-/// subband needs more bitplanes than its nominal `bit_depth + gain` count
-/// with one guard bit.
+/// subband needs more bitplanes than its nominal `bit_depth + gain` count with
+/// one guard bit.
 fn high_contrast_checkerboard(
     width: u32,
     height: u32,
@@ -765,7 +755,6 @@ fn high_contrast_checkerboard(
     pixels
 }
 
-/// The main header's `QCD` and `QCC` marker segments, in order.
 fn quantization_segments(codestream: &[u8]) -> Vec<&[u8]> {
     use crate::j2c::codestream::markers;
 
@@ -790,9 +779,8 @@ fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
     use crate::{DecodeSettings, Image};
 
     let (width, height) = (128_u32, 128_u32);
-    // Checkerboard layout, bit depth, decomposition levels, color transform.
-    // In the layouts that leave the leading components flat, only the last
-    // component raises an exponent, after the others are already prepared.
+    // With flat leading components, only the last component raises an
+    // exponent, after the others are already prepared.
     let cases: [(&CheckerboardLayout, u8, u8, bool); 7] = [
         (&[(2, false)], 8, 1, false),
         (&[(3, false)], 12, 2, false),
@@ -829,8 +817,7 @@ fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
                 .unwrap_or_else(|error| panic!("encode failed ({label}): {error:?}"))
             };
             let codestream = encode_image(&pixels);
-            // A flat image keeps the nominal exponents. If the checkerboard
-            // kept them too, it would no longer exercise the raised ones.
+            // A flat image keeps the nominal exponents.
             assert_ne!(
                 quantization_segments(&codestream),
                 quantization_segments(&encode_image(&flat)),
@@ -889,8 +876,7 @@ fn reversible_53_high_contrast_planes_of_mixed_depth_raise_their_own_exponents()
             let raised = quantization_segments(&codestream);
             let nominal = quantization_segments(&flat_codestream);
             assert_eq!(raised.len(), nominal.len(), "{label}");
-            // The second plane's `QCC` changes and nothing else does. A
-            // `QCC` segment names its component after the marker and length.
+            // A `QCC` segment names its component after the marker and length.
             for (raised, nominal) in raised.iter().zip(&nominal) {
                 let second_plane = raised[1] == markers::QCC && raised[4] == 1;
                 assert_eq!(

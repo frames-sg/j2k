@@ -314,7 +314,6 @@ impl J2kDirectCpuScratch {
             .unwrap_or(usize::MAX)
     }
 
-    /// Length and capacity of each extra classic task's payload buffer.
     #[cfg(test)]
     fn classic_task_payloads(&self) -> Vec<(usize, usize)> {
         self.classic_task_workspaces

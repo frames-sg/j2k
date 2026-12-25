@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The decoder against the literal reference.
 use super::support::annex_f;
 use super::support::blocks::{
     code, compare, compare_with, random_coded, samples, Coded, Kind, KINDS,
@@ -122,13 +121,11 @@ fn magnitudes_at_the_limit() {
     }
 }
 
-/// The suffix length, for MEL and VLC.
 fn suffix(cleanup: &[u8]) -> usize {
     let [.., low, high] = cleanup else { return 0 };
     usize::from(*high) << 4 | usize::from(low & 15)
 }
 
-/// Changes the suffix length without touching the data.
 fn set_suffix(cleanup: &mut [u8], suffix: usize) {
     let n = cleanup.len();
     if n < 2 {
@@ -267,7 +264,6 @@ fn around_the_length_of_a_buffer() {
     let mut d = Decoder::new();
     let mut lengths = vec![];
     for zeros in (1..90).step_by(2) {
-        // The same samples each time.
         let coded = full(&mut Rng::new(19), Kind::Dense, (819, 5), 27, zeros);
         let mag_sgn = &coded.cleanup[..coded.cleanup.len() - suffix(&coded.cleanup)];
         // 8 bits for each byte, or 7 after 0xFF.

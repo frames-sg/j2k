@@ -36,8 +36,7 @@ pub(super) fn default_public_code_block_style() -> crate::J2kCodeBlockStyle {
     }
 }
 
-/// The samples of each component of interleaved pixels, level shifted, one at
-/// a time: the reference for [`try_deinterleave_to_f32`].
+/// Test reference for [`try_deinterleave_to_f32`].
 #[expect(clippy::cast_precision_loss, reason = "samples are handed on as f32")]
 #[cfg(test)]
 pub(crate) fn deinterleave_to_f32(
@@ -57,7 +56,6 @@ pub(crate) fn deinterleave_to_f32(
             raw as f32 - level_shift as f32
         }
     });
-    // Pixels that aren't there are 0.
     let complete = pixels.len() / (sample_bytes * usize::from(num_components));
     let mut planes = vec![vec![0.0; num_pixels]; usize::from(num_components)];
     for pixel in 0..num_pixels.min(complete) {
@@ -68,8 +66,6 @@ pub(crate) fn deinterleave_to_f32(
     planes
 }
 
-/// Fallible production deinterleave used by the phase-bounded encode path.
-/// `parallel` lets the planes of a large image fill on the Rayon pool.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the codec float domain intentionally receives bounded integer samples at this rounding boundary"
@@ -141,17 +137,14 @@ pub(crate) fn try_deinterleave_to_f32(
     if !fill_planes_on_pool(pixels, &mut components, bytes_per_sample, parallel, sample) {
         fill_planes_serially(pixels, &mut components, bytes_per_sample, sample);
     }
-    // A short pixel buffer leaves the rest of each plane zero.
     for component in &mut components {
         component.resize(num_pixels, 0.0);
     }
     Ok(components)
 }
 
-/// Fill each plane on this thread. Samples of one to four bytes take loops
-/// specialized to their width; the function stays out of line, so its loops
-/// compile the same for every caller (inlined, their speed moved by up to
-/// half between builds).
+/// Keep the sample-width loops out of line so all callers use the same
+/// specialization.
 #[inline(never)]
 fn fill_planes_serially(
     pixels: &[u8],
@@ -178,7 +171,6 @@ fn fill_planes_serially(
     }
 }
 
-/// Fill each plane from samples of `BYTES` bytes, one plane at a time.
 fn fill_planes_of<const BYTES: usize>(
     pixels: &[u8],
     planes: &mut [Vec<f32>],
@@ -281,12 +273,9 @@ fn rgb_components(r: Vec<f32>, g: Vec<f32>, b: Vec<f32>) -> EncodeResult<Vec<Vec
     Ok(components)
 }
 
-/// Smaller images fill their planes on one thread.
 #[cfg(feature = "parallel")]
 const PARALLEL_DEINTERLEAVE_PIXELS: usize = 1 << 16;
 
-/// Fill each plane on the Rayon pool when that is allowed and worth it; one
-/// thread is faster filling all three in one pass.
 #[cfg(feature = "parallel")]
 fn fill_rgb_planes_on_pool(pixels: &[[u8; 3]], planes: [&mut Vec<f32>; 3], parallel: bool) -> bool {
     use rayon::prelude::*;

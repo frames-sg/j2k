@@ -368,8 +368,8 @@ fn validate_python_evidence_test_path(
     validate_python_evidence_test_source(name, expected_class, &source)
 }
 
-/// Resolves one `unittest.TestCase` method. A `skipIf`/`skipUnless` decorator on the method or
-/// its class makes the test conditional, so it can only be supplemental evidence.
+/// A `skipIf`/`skipUnless` decorator on the method or its class makes the test
+/// conditional, so it can only be supplemental evidence.
 fn validate_python_evidence_test_source(
     name: &str,
     expected_class: EvidenceClass,

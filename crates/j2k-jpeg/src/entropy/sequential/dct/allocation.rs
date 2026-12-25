@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! DCT extraction layout, fallible storage allocation, and lifecycle budgets.
-
 use alloc::vec::Vec;
 
 use super::super::PreparedDecodePlan;

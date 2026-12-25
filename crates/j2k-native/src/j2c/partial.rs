@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Telling a cut-off partial codestream from a malformed one.
-
 use super::codestream::markers;
 
-/// Whether a partial codestream holds a header in full: walking its marker
-/// segments from `start` reaches `terminator` before the data ends.
-///
-/// A header that is present but malformed (a byte that is not a marker, a
-/// segment length below two, an EOC) counts as present, so the parser
-/// reports it as the error it is rather than as missing data.
+/// Walks marker segments from `start` to `terminator`. A malformed header
+/// counts as present so that the parser reports its error instead of missing
+/// data.
 pub(crate) fn header_is_present(data: &[u8], start: usize, terminator: u8) -> bool {
     let mut pos = start;
     loop {

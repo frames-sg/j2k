@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Full decodes of tiled images whose output is larger than one Metal
-//! allocation (512 MiB), which Metal keeps in row bands.
-//!
-//! The two seeds, classic and HTJ2K, are 9472 x 9472 12-bit RGB in
-//! 1024 x 1024 tiles: 538 MB of RGB16, two bands, the second starting
-//! inside a tile row. Each case is a full RGB16 decode read back with
-//! `Surface::download_into`, compared with the CPU's. Where the CPU refuses
-//! the full decode for its working-memory limit, the reference is the CPU's
-//! region decodes of the image's rows, a band at a time. The cases are large,
-//! so the count comes from `J2K_MALFORMED_BANDED_CASES` (default
-//! [`DEFAULT_CASES`]) instead of `J2K_MALFORMED_CASES`, and the host memory
-//! limit defaults to 4 GiB:
+//! The 9472 × 9472 RGB16 output exceeds Metal's 512 MiB allocation limit. The
+//! second band starts inside a tile row. If the CPU cannot decode the whole image,
+//! compare one band at a time. These cases use `J2K_MALFORMED_BANDED_CASES`
+//! (default [`DEFAULT_CASES`]) and a 4 GiB default host budget.
 //!
 //! ```text
 //! cargo test --profile gpu-quick -p j2k-metal --test malformed_input -- --ignored --nocapture --test-threads=1 --exact explicit_metal_banded_output_survives_malformed_inputs
@@ -34,7 +26,6 @@ use super::{
     MetalBackendSession, Op, PixelFormat, SeedSet,
 };
 
-/// Every banded seed's name starts with this.
 const SEED_PREFIX: &str = "gen-banded-";
 const SIZE: (u32, u32) = (9472, 9472);
 const TILE: (u32, u32) = (1024, 1024);
@@ -46,14 +37,11 @@ const CASES_ENV: &str = "J2K_MALFORMED_BANDED_CASES";
 /// set: a case holds the Metal output, its download, and the CPU's output
 /// and working memory, over 2 GiB together.
 const DEFAULT_MEMORY_LIMIT_BYTES: u64 = 4 << 30;
-/// Rows of each region decode of a CPU reference built in bands (see
-/// [`cpu_full`]).
 const CPU_BAND_ROWS: u32 = 1024;
-/// A case whose mutated size makes its full output larger than this decodes
-/// at half size instead, so the harness never reads back gigabytes.
+/// Larger outputs decode at half size so the harness never reads back
+/// gigabytes.
 const MAX_FULL_OUTPUT_BYTES: usize = 1 << 30;
 
-/// Whether case id `id` names a banded seed.
 pub(super) fn names_banded_seed(id: &str) -> bool {
     id.split('/')
         .nth(1)
@@ -116,8 +104,6 @@ fn banded_seeds() -> Vec<J2kSeed> {
     seeds
 }
 
-/// The operation of a banded case on an image of `dims`: the full image, or
-/// half size when the full output would pass [`MAX_FULL_OUTPUT_BYTES`].
 fn op_for_dims(dims: (u32, u32)) -> Op {
     let bytes = (dims.0 as usize)
         .checked_mul(dims.1 as usize)
@@ -129,13 +115,8 @@ fn op_for_dims(dims: (u32, u32)) -> Op {
     }
 }
 
-/// The CPU's full RGB16 decode of `bytes`, tightly packed, or its error
-/// label. Where it refuses the decode for its working-memory limit (an image
-/// whose rows it can't stream, one with a grid offset for example, holds
-/// every component of the whole image, past 512 MiB here), the reference is
-/// its region decodes of [`CPU_BAND_ROWS`] rows at a time, as Metal decodes
-/// such an image a group of tiles at a time. A band the CPU rejects rejects
-/// the image.
+/// If the CPU cannot fit the full image in its memory budget, use region decodes
+/// as the reference. A single failed band rejects the entire image.
 fn cpu_full(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let label = |error: &j2k::J2kError| short_label(&format!("{error:?}"), &error.to_string());
     let mut cpu =
@@ -164,8 +145,7 @@ fn cpu_full(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The surface's pixels through `download_into`, which reads a banded
-/// surface as well as a single buffer.
+/// `download_into` reads banded surfaces as well as single buffers.
 fn downloaded(surface: &j2k_metal::Surface) -> Result<Vec<u8>, String> {
     let (width, height) = surface.dimensions();
     let stride = width as usize * surface.pixel_format().bytes_per_pixel();
@@ -261,7 +241,6 @@ fn explicit_metal_banded_output_survives_malformed_inputs() {
     });
     let tally = run_malformed_cases("j2k-metal banded", &factory, &cases, &[], &config);
     tally.assert_no_findings();
-    // The identity cases decode the seeds as they are.
     assert!(
         !config.only.is_empty() || tally.notes.contains_key("banded-output"),
         "no case produced a banded output, so the run did not test one"

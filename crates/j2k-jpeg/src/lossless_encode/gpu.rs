@@ -1,25 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Backend-neutral planning and host finishing for device lossless encode.
-//!
-//! Device encoders run the same stages on Metal and CUDA:
-//!
-//! 1. classify: one thread per sample predicts, differences, and
-//!    categorizes it, storing a token (category in the low 8 bits,
-//!    additional bits above bit 16) and counting categories.
-//! 2. The host builds the table with [`super::jpeg_lossless_huffman_table`].
-//! 3. chunk bits: one thread per chunk of [`JPEG_LOSSLESS_GPU_CHUNK_PIXELS`]
-//!    pixels of a row sums its tokens' code lengths.
-//! 4. row offsets: one thread per row prefix-sums its chunks; interval
-//!    offsets: one thread per restart interval prefix-sums its rows and
-//!    rounds its length up to whole bytes; interval bases: one thread
-//!    prefix-sums the interval lengths.
-//! 5. pack: one thread per chunk ORs its codes into a zeroed buffer of
-//!    32-bit words holding the bit stream in byte order, and the last chunk
-//!    of each interval pads its final byte with 1-bits.
-//! 6. The host copies each interval out with JPEG byte stuffing and restart
-//!    markers between intervals ([`finish_jpeg_lossless_gpu_entropy`]), then
-//!    assembles the frame with [`super::assemble_jpeg_lossless_frame`].
+//! Metal and CUDA store a token per sample (category in the low byte, extra
+//! bits from bit 16) and count categories for the host Huffman table. Prefix
+//! sums give each chunk its bit range. Restart intervals must end on byte
+//! boundaries. Pack into zeroed words with OR, padding the last byte with
+//! ones. The host applies byte stuffing and inserts restart markers.
 
 use alloc::vec::Vec;
 

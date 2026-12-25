@@ -196,7 +196,6 @@ pub(super) fn lossless_420_planes_to_rgb8(
     for y in 0..height {
         for x in 0..width {
             let c0_sample = c0[y * width + x];
-            // libjpeg-turbo's lossless upsampler replicates chroma.
             let c1_sample = c1[(y / 2) * chroma_width + x / 2];
             let c2_sample = c2[(y / 2) * chroma_width + x / 2];
             let rgb = match color_space {
@@ -226,7 +225,6 @@ pub(super) fn lossless_422_planes_to_rgb16(
         let c2_row = &c2[y * chroma_width..(y + 1) * chroma_width];
         for x in 0..width {
             let c0_sample = c0[y * width + x];
-            // libjpeg-turbo's lossless upsampler replicates chroma.
             let c1_sample = c1_row[x / 2];
             let c2_sample = c2_row[x / 2];
             let rgb = match color_space {
@@ -254,7 +252,6 @@ pub(super) fn lossless_420_planes_to_rgb16(
     for y in 0..height {
         for x in 0..width {
             let c0_sample = c0[y * width + x];
-            // libjpeg-turbo's lossless upsampler replicates chroma.
             let c1_sample = c1[(y / 2) * chroma_width + x / 2];
             let c2_sample = c2[(y / 2) * chroma_width + x / 2];
             let rgb = match color_space {

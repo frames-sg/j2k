@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Opt-in HTJ2K encoder interoperability mode within the encode comparator.
-
 use std::{
     fs,
     path::{Path, PathBuf},

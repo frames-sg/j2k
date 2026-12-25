@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Consume-only transition from a validated high-bit plan to execution state.
-
 use alloc::vec::Vec;
 
 use super::{TypedI64ExecutionPlan, TypedI64ExecutionRequest, TypedI64HighBitPlan};

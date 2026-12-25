@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Extended-precision plane layout, fallible allocation, and live-cap checks.
-
 use alloc::vec::Vec;
 
 use super::super::super::{

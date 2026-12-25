@@ -236,7 +236,6 @@ fn cuda_encode_htj2k_resident_components_body(
                 kind: CudaTileSubbandKind::LowLow,
             });
         }
-        // One dispatch encodes every component's code blocks.
         let subbands = cuda_encode_tile_subband_regions(
             runtime,
             components.buffer(),
@@ -460,9 +459,6 @@ fn cuda_dwt_component_regions(
     Ok(regions)
 }
 
-/// Takes one component's sub-bands from `subbands` and groups them into
-/// resolutions: resolution 0 holds LL; each later resolution holds one level's
-/// HL, LH and HH.
 #[cfg(feature = "cuda-runtime")]
 fn cuda_component_resolutions(
     subbands: &mut impl Iterator<Item = CudaEncodedHtj2kSubband>,

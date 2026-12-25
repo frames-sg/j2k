@@ -28,7 +28,6 @@ use pyo3::{
     types::{PyBytes, PyMemoryView, PyType},
 };
 
-/// Complete encoded bytes taken from one Python bytes-like object.
 pub(crate) struct EncodedInput<'py> {
     source: Source<'py>,
 }
@@ -47,9 +46,8 @@ enum Source<'py> {
 }
 
 impl<'py> EncodedInput<'py> {
-    /// Borrow `bytes` or an immutable buffer, or copy any other
-    /// one-dimensional, C-contiguous unsigned-byte buffer. Other objects
-    /// raise `TypeError`; other buffer layouts raise `BufferError`.
+    /// Unsupported objects raise `TypeError` and unsupported buffer layouts
+    /// raise `BufferError`.
     pub(crate) fn extract(data: &Bound<'py, PyAny>) -> PyResult<Self> {
         if let Ok(bytes) = data.cast::<PyBytes>() {
             return Ok(Self {

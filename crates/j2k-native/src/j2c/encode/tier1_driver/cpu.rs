@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded CPU Tier-1 execution and test parity helpers.
-
 #[cfg(test)]
 use super::super::{bitplane_encode, ht_block_encode, Vec};
 #[cfg(test)]

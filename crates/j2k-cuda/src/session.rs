@@ -155,8 +155,6 @@ pub struct CudaSession {
     last_htj2k_decode_chunk_count: usize,
 }
 
-/// Idle completed device scratch a session keeps for batch decode. The values
-/// are fixed, not scaled to device memory, and not derived from a measurement.
 #[cfg(feature = "cuda-runtime")]
 const DECODE_BATCH_POOL_MAX_CACHED_BUFFERS: usize = 2_048;
 #[cfg(feature = "cuda-runtime")]

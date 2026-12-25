@@ -1,40 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Deterministic malformed-input generation and a hang-safe runner for GPU
-//! decode robustness tests.
+//! Compare GPU output and errors with CPU decoding via [`Parity::classify`].
+//! Count documented unsupported inputs separately.
 //!
-//! Every GPU result is compared with the CPU decoder's for the same request
-//! (see [`Parity::classify`]): output that differs, output for an input the
-//! CPU rejects, and an error for an input the CPU decodes are findings,
-//! except errors the backend documents as unsupported, which are counted
-//! with their reasons.
-//!
-//! Every case has a stable id such as `j2k/gen-ht-rgb8-53/ht-scup/41`. The
-//! mutation is derived only from the seed bytes, the mutation family, and a
-//! [`SplitMix64`] stream seeded from the id, so setting
-//! `J2K_MALFORMED_CASE=<id>` regenerates exactly the same bytes.
-//!
-//! Environment:
-//!
-//! - `J2K_MALFORMED_CASES`: number of generated cases per entry point.
-//! - `J2K_MALFORMED_CASE`: comma-separated case ids to run instead.
-//! - `J2K_MALFORMED_TIMEOUT_SECS`: per-call watchdog limit (default 30). A
-//!   call still running after this is a `Timeout` finding; the run abandons
-//!   that call, builds a fresh target, and continues.
-//! - `J2K_MALFORMED_SLOW_SECS`: a GPU call that returns but took longer than
-//!   this is a `SlowCall` finding (default 5).
-//! - `J2K_MALFORMED_MEMORY_LIMIT_MB`: device bytes a session may hold, and
-//!   host resident-set growth the run may show, before it is a finding
-//!   (default 2048). One decode may use 512 MiB of working memory plus its
-//!   output, and the allocator keeps freed pages, so the default catches
-//!   leaks and over-limit allocations, not one large legitimate decode.
-//! - `J2K_MALFORMED_HEALTH_EVERY`: run the known-good session check after
-//!   this many cases even without an error (default 16).
-//! - `J2K_MALFORMED_DUMP_DIR`: write the bytes of every case with a finding
-//!   to this directory.
-//! - `J2K_MALFORMED_TRACE=1`: print each case id before its call, and the
-//!   host memory growth after the GPU call and after the CPU comparison, so
-//!   a process crash or a large allocation names its case.
+//! A case ID seeds [`SplitMix64`]. Reusing the ID with the same seed bytes and
+//! mutation family reproduces the input. See `contributor-book/testing.md`
+//! under GPU malformed input for replay and watchdog settings.
 
 #[cfg(feature = "j2k-reference")]
 pub mod j2k_reference;
@@ -217,7 +188,7 @@ impl MalformedConfig {
     }
 
     /// Scale the generated case count by `numerator / denominator`, keeping
-    /// at least one case, for entry points that cost more per case.
+    /// at least one case, for entry points with heavier per-case work.
     #[must_use]
     pub fn scaled(&self, numerator: usize, denominator: usize) -> Self {
         let mut scaled = self.clone();
@@ -270,9 +241,6 @@ pub fn select_cases(
         .collect()
 }
 
-/// `count` cases: one `identity` case per seed, then round-robin over seeds,
-/// with round `r` of a seed taking entry `r` of that seed's applicable
-/// schedule (cyclically). `build(seed, mutation, index)` makes each case.
 pub(crate) fn schedule_cases<M: Copy>(
     seed_count: usize,
     count: usize,
@@ -301,7 +269,6 @@ pub(crate) fn schedule_cases<M: Copy>(
     cases
 }
 
-/// Split `id` into `(codec, seed, mutation, index)`.
 pub(crate) fn parse_case_id(id: &str) -> Option<(&str, &str, &str, usize)> {
     let mut parts = id.split('/');
     let codec = parts.next()?;
@@ -314,7 +281,6 @@ pub(crate) fn parse_case_id(id: &str) -> Option<(&str, &str, &str, usize)> {
         .then_some((codec, seed, mutation, index))
 }
 
-/// Flip `count` random bits, each inside a randomly picked one of `ranges`.
 pub(crate) fn flip_bits_in(
     bytes: &mut [u8],
     ranges: &[std::ops::Range<usize>],
@@ -329,7 +295,6 @@ pub(crate) fn flip_bits_in(
     }
 }
 
-/// Flip `count` random bits inside `range` of `bytes`.
 pub(crate) fn flip_bits_in_range(
     bytes: &mut [u8],
     range: std::ops::Range<usize>,
@@ -345,7 +310,6 @@ pub(crate) fn flip_bits_in_range(
     }
 }
 
-/// A byte value biased toward the values decoders treat specially.
 pub(crate) fn interesting_byte(rng: &mut SplitMix64) -> u8 {
     match rng.below(6) {
         0 => 0x00,

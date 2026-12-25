@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Build direct tile geometry with payload ranges into the caller's encoded input.
 use super::super::WantedOutput;
 use super::{
     append_classic_payload_records, append_retained_records, build_direct_grayscale_tile_plan,
@@ -24,7 +23,6 @@ pub(crate) enum ReferencedLayout {
     Rgba,
 }
 
-/// What is needed to plan a decode whose code-blocks stay in the file.
 pub(crate) struct BlocksInFileRequest<'h, 'a> {
     pub(crate) codestream_bytes: &'a [u8],
     /// The whole file, boxes included.

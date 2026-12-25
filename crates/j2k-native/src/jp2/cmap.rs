@@ -10,7 +10,6 @@ use crate::jp2::{allocation::Jp2AllocationBudget, Jp2BoxContents};
 
 pub(crate) use crate::headers::boxes::{ChannelMapping, MappingKind};
 
-/// The Component Mapping box.
 #[derive(Debug)]
 pub(crate) struct ComponentMappingTable {
     pub(crate) mappings: Vec<ChannelMapping>,

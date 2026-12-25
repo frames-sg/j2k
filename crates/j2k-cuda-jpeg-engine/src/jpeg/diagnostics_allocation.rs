@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host workspace admission for CUDA JPEG entropy diagnostics.
-
 use super::{CudaJpegEntropyOverflowState, CudaJpegEntropySyncState};
 use crate::{allocation::HostPhaseBudget, error::CudaError};
 

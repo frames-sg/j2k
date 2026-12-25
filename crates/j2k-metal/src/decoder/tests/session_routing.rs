@@ -3,8 +3,6 @@
 use super::*;
 use j2k_core::DeviceSubmission;
 
-/// Lossless HTJ2K shapes whose single and repeated full decodes `Auto` sends
-/// to Metal.
 const AUTO_FULL_SHAPES: [(u16, PixelFormat, (u32, u32)); 2] = [
     (1, PixelFormat::Gray8, (2048, 2048)),
     (3, PixelFormat::Rgb8, (1024, 1024)),
@@ -169,7 +167,6 @@ fn tile_batch_with_session_decodes_distinct_inputs_on_supplied_session() {
     assert_session_used(&backend, &patterned, PixelFormat::Rgb8);
 }
 
-/// `count` small distinct grayscale HTJ2K codestreams and their pixels.
 fn small_gray_inputs(count: u8) -> Vec<(Arc<[u8]>, Vec<u8>)> {
     (0..count)
         .map(|seed| {

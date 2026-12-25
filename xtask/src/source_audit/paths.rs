@@ -47,9 +47,8 @@ pub(crate) fn auditable_rust_sources(
     Ok(sources.into_values().collect())
 }
 
-/// Symlinks are skipped, so only a link to a regular non-Rust file, such as a
-/// crate's license, is allowed. A link to a directory or a Rust file, or one
-/// that does not resolve, could hide sources from the audit.
+/// The audit skips symlinks. Require a regular non-Rust target so links cannot
+/// hide Rust sources.
 fn ensure_symlink_cannot_hide_rust_sources(path: &Path) -> Result<(), String> {
     let unsupported = || {
         format!(

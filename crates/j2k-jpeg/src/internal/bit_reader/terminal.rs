@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Terminal marker observation and real-versus-synthetic bit accounting.
-
 use super::{BitReader, ACC_BITS};
 
 impl BitReader<'_> {

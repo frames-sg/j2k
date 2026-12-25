@@ -163,8 +163,6 @@ fn adapter_device_plan_treats_trailing_ff_as_missing_eoi() {
     assert_eq!(plan.scan_bytes.last(), Some(&0xff));
 }
 
-/// A marker inside the scan fails device planning with the error CPU decode
-/// returns: here an APP0 where a restart marker belongs.
 #[test]
 fn adapter_device_plan_rejects_non_eoi_marker_after_entropy() {
     let mut bytes = restart_coded_grayscale_jpeg(24, 24);

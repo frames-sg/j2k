@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible, capped byte storage for encoded JPEG entropy and frames.
-
 use alloc::vec::Vec;
 
 use j2k_core::{try_host_vec_with_capacity, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
 
 use crate::encoder::JpegEncodeError;
 
-/// Capacity reserved above entropy bytes for every baseline frame assembled here.
 pub(crate) const JPEG_BASELINE_FRAME_OVERHEAD_CAPACITY: usize = 768;
 
-/// Maximum entropy payload that can still fit in the shared encoded-frame budget.
 pub(crate) const JPEG_BASELINE_MAX_ENTROPY_BYTES: usize =
     DEFAULT_MAX_HOST_ALLOCATION_BYTES - JPEG_BASELINE_FRAME_OVERHEAD_CAPACITY;
 

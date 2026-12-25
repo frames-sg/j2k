@@ -281,8 +281,6 @@ fn parallel_workspace_measurements(context: &DecoderContext<'_>) -> (usize, usiz
     )
 }
 
-/// A parallel `decode_into` from outside the pool runs on it with the same
-/// bytes; a serial one and one from a pool thread stay where they are.
 #[cfg(feature = "parallel")]
 #[test]
 fn decode_into_enters_the_pool_with_the_same_bytes() {
@@ -313,10 +311,8 @@ fn decode_into_enters_the_pool_with_the_same_bytes() {
     assert!(!image.enters_pool(&pooled));
 }
 
-/// A full-image `Auto` decode on a pool too large for zeroed allocations
-/// zeroes its coefficients beside packet parsing; on a smaller pool it takes
-/// them zeroed from the allocator. Both give the bytes of a serial decode and
-/// store, reserve and account the same coefficients.
+/// Pools too large for zeroed allocations clear coefficients beside packet
+/// parsing. Smaller pools take them zeroed from the allocator.
 #[cfg(feature = "parallel")]
 #[test]
 fn coefficients_zeroed_beside_packet_parsing_keep_the_bytes_and_accounting() {
@@ -361,8 +357,6 @@ fn coefficients_zeroed_beside_packet_parsing_keep_the_bytes_and_accounting() {
     }
 }
 
-/// A native-depth full decode from outside the pool runs on it with the same
-/// samples as one on the calling thread.
 #[cfg(feature = "parallel")]
 #[test]
 fn native_decode_enters_the_pool_with_the_same_samples() {
@@ -383,8 +377,6 @@ fn native_decode_enters_the_pool_with_the_same_samples() {
     );
 }
 
-/// An `Auto` decode of an image too small to repay forking runs serially,
-/// with the same bytes, and leaves the context's policy as it was.
 #[cfg(feature = "parallel")]
 #[test]
 fn small_auto_decodes_run_serially_with_the_same_bytes() {
@@ -418,7 +410,6 @@ fn small_auto_decodes_run_serially_with_the_same_bytes() {
             crate::CpuDecodeParallelism::Auto
         );
         assert_eq!(actual.data, expected.data);
-        // A larger image still forks.
         let large = parallel_gray_fixture(1024, 1024, true, false);
         let large = Image::new(&large, &DecodeSettings::default()).expect("large image");
         let mut context = DecoderContext::default();
@@ -430,9 +421,6 @@ fn small_auto_decodes_run_serially_with_the_same_bytes() {
     });
 }
 
-/// A native decode of an image too small to repay forking keeps its pack off
-/// the pool as well, the fused last level of a single component included,
-/// with the same bytes.
 #[cfg(feature = "parallel")]
 #[test]
 fn small_auto_native_decodes_pack_serially_with_the_same_bytes() {
@@ -460,7 +448,6 @@ fn small_auto_native_decodes_pack_serially_with_the_same_bytes() {
             .expect("small decode");
         assert!(!small.tile_decode_context.debug_counters.native_pack_on_pool);
         assert_eq!(actual.planes[0].bytes, expected.planes[0].bytes);
-        // A larger image still packs on the pool.
         let large = parallel_gray_fixture(1024, 1024, true, false);
         let large = Image::new(&large, &DecodeSettings::default()).expect("large image");
         let mut context = DecoderContext::default();
@@ -554,7 +541,6 @@ fn ht_task_workspaces_survive_input_lifetimes_and_region_errors() {
                 assert!(tasks > 0);
                 (context.into_workspace(), bank_bytes)
             };
-            // The original codestream and all borrowed parsing state are gone.
             let bytes = parallel_gray_fixture(241, 127, true, true);
             let image = Image::new(&bytes, &DecodeSettings::default()).expect("second image");
             let mut context = DecoderContext::from_workspace(workspace);
@@ -1077,8 +1063,6 @@ fn ht_workers_preserve_entropy_error_and_context_recovery() {
     }
 }
 
-/// IDWT level and band-scratch samples zero-initialized while serially decoding
-/// one 256x256, five-level HTJ2K tile with `components` components.
 fn idwt_zero_initialized_samples(components: u8) -> usize {
     let (width, height) = (256, 256);
     let pixels = super::gradient_pixels(width, height, components);
@@ -1140,11 +1124,9 @@ fn idwt_buffers_are_zero_initialized_once_per_tile_not_once_per_component() {
     }
 }
 
-/// Decode `bytes` twice with one context, serially. Before the second decode
-/// every retained component-plane sample is poisoned with a value no decode
-/// produces, so any sample `store` does not overwrite shows up in the output.
-/// Returns (first output, second output, retained plane samples the second
-/// decode zeroed).
+/// Poisons retained planes before the second decode so any sample `store` does
+/// not overwrite shows in the output. The count is the retained plane samples
+/// the second decode zeroed.
 fn decode_twice_with_poisoned_planes(
     bytes: &[u8],
     settings: &DecodeSettings,
@@ -1358,10 +1340,7 @@ fn malformed_classic_tile_route_matches_serial_error() {
     }
 }
 
-/// An HT band whose QCD exponent leaves it no magnitude bitplanes, holding
-/// code-blocks that carry coding passes, is malformed. The serial decode,
-/// the pooled decode and the direct plan GPU decoders build all reject it
-/// the same way; the serial decode used to skip those blocks and decode it.
+/// An HT band with zero magnitude bitplanes cannot contain coding passes.
 #[cfg(feature = "parallel")]
 #[test]
 fn ht_band_without_bitplanes_fails_on_every_route() {
@@ -1501,8 +1480,7 @@ fn failed_tile_route_clears_coefficients_before_serial_retry() {
     }
 }
 
-/// Samples with no structure for the wavelets to predict, so every
-/// code-block of an image coded from them carries data.
+/// Noise makes every code-block carry data.
 fn noise_samples(len: usize, seed: u32) -> Vec<u8> {
     let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
     (0..len)
@@ -1515,9 +1493,8 @@ fn noise_samples(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// A noisy image and a constant one of the same geometry and coding, so the
-/// constant image's empty code-blocks would show any coefficient the noisy
-/// image left behind in a kept buffer.
+/// The blank image's empty code-blocks expose any coefficient the noisy image
+/// left in a kept buffer.
 fn noisy_and_blank_fixtures(
     width: u32,
     height: u32,
@@ -1696,8 +1673,6 @@ fn kept_integer_coefficients_never_leak_into_a_later_exact_decode() {
     assert_eq!(workspace.stats().tier1_owner_reuses(), 1);
 }
 
-/// The smallest limit, to within `step` bytes, at which `fits` holds,
-/// between `low`, where it fails, and `high`, where it holds.
 fn smallest_limit(
     mut low: usize,
     mut high: usize,
@@ -1717,7 +1692,6 @@ fn smallest_limit(
     high
 }
 
-/// The 16-bit samples of `region` of `image`, or of the whole image.
 fn native_samples<'a>(
     image: &Image<'a>,
     region: Option<(u32, u32, u32, u32)>,

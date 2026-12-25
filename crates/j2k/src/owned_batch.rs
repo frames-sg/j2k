@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned, reusable batch contracts for native-width JPEG 2000 decode.
-
 use alloc::{sync::Arc, vec::Vec};
 use core::{fmt, mem::size_of, num::NonZeroUsize};
 use std::sync::Mutex;

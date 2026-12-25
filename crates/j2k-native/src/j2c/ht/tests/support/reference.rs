@@ -106,7 +106,6 @@ impl Cleanup<'_> {
 
     fn import_vlc_bit(&mut self) -> u32 {
         if self.vlc_bits == 0 {
-            // After the end there are zeros.
             self.vlc_tmp = if self.vlc_pos >= self.pcup as isize {
                 self.mod_dcup(self.vlc_pos as usize)
             } else {
@@ -465,7 +464,6 @@ pub(crate) fn decode(input: &Input) -> Result<Output, Fault> {
         }
     }
 
-    // Everything after this uses columns and lines.
     let at = |x: usize, y: usize| 4 * ((y / 2) * qw + x / 2) + 2 * (x % 2) + y % 2;
     let mut r = vec![0u32; 4 * qw * qh];
     let mut z = vec![false; 4 * qw * qh];

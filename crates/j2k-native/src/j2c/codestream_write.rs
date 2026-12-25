@@ -25,7 +25,6 @@ use crate::headers::writing::{Delimiter, Segment};
 use crate::measures::{BlockCoder, Dimensions, SampleFormat, SizeExponents};
 use crate::{EncodeError, EncodeResult};
 
-/// Which of the optional markers the encoder writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -41,20 +40,17 @@ pub(crate) struct OptionalMarkers {
     pub(crate) eph: bool,
 }
 
-/// What the headers of the codestream to write say.
 #[derive(Debug)]
 pub(crate) struct CodestreamHeaderValues {
     pub(crate) image_size: Dimensions,
     pub(crate) tile_size: Dimensions,
     pub(crate) component_count: u16,
-    /// Of all components, unless `component_formats` is filled.
     pub(crate) sample_format: SampleFormat,
     /// One for each component if they differ, else empty.
     pub(crate) component_formats: Vec<SampleFormat>,
     /// (exponent, mantissa) of each sub-band, for each component.
     pub(crate) step_sizes: Vec<Vec<(u16, u16)>>,
     pub(crate) decomposition_levels: u8,
-    /// Whether the 5-3 transformation is used.
     pub(crate) reversible: bool,
     /// Code-block size as COD writes it: xcb - 2 and ycb - 2.
     pub(crate) block_exponent_offsets: SizeExponents,
@@ -62,15 +58,14 @@ pub(crate) struct CodestreamHeaderValues {
     pub(crate) multiple_component_transformation: bool,
     pub(crate) guard_bits: u8,
     pub(crate) block_coder: BlockCoder,
-    /// Magnitude bound for CAP, if CAP is needed.
+    /// Magnitude bound for the CAP marker. Without one, derive it from bit
+    /// depth and ROI shift.
     pub(crate) ht_magnitude_bound: Option<u8>,
     pub(crate) progression_order: EncodeProgressionOrder,
     pub(crate) markers: OptionalMarkers,
-    /// Whether every coding pass ends its codeword segment.
     pub(crate) terminate_every_pass: bool,
     /// (`XRsiz`, `YRsiz`) of each component.
     pub(crate) sample_separations: Vec<(u8, u8)>,
-    /// Region-of-interest shift of each component.
     pub(crate) roi_shifts: Vec<u8>,
     /// (`PPx`, `PPy`) of each resolution level, the lowest first.
     pub(crate) precinct_exponents: Vec<(u8, u8)>,
@@ -145,11 +140,10 @@ pub(crate) struct TilePartData<'a> {
     pub(crate) packet_headers: &'a [Vec<u8>],
 }
 
-/// Write one tile while reporting the peak of writer-owned heap capacities.
-/// Borrowed parameters, quantization values, and tile bytes are intentionally
-/// excluded so the calling encode session can count each retained owner once.
-/// The peak check runs before reservation and again with allocator-returned
-/// capacity before marker writing starts.
+/// The reported peak excludes borrowed parameters, quantization values and
+/// tile bytes so the calling encode session can count each retained owner
+/// once. The check runs before reservation and again with the
+/// allocator-returned capacity.
 pub(crate) fn write_codestream_accounted_with_peak_check(
     header_values: &CodestreamHeaderValues,
     tile_data: &[u8],
@@ -172,8 +166,6 @@ pub(crate) fn write_codestream_accounted_with_peak_check(
     )
 }
 
-/// A codestream of one tile without packet lengths, for tests that compare
-/// other ways to it.
 #[cfg(test)]
 pub(crate) fn single_tile_codestream(
     header_values: &CodestreamHeaderValues,
@@ -290,7 +282,6 @@ fn write_single_tile_codestream_parallel(
     })
 }
 
-/// Write everything before the first tile-part.
 fn write_main_header(
     out: &mut Vec<u8>,
     header_values: &CodestreamHeaderValues,
@@ -315,7 +306,6 @@ fn write_main_header(
     Ok(())
 }
 
-/// Write everything of a tile-part before its data.
 fn write_tile_part_header(
     out: &mut Vec<u8>,
     header_values: &CodestreamHeaderValues,
@@ -342,7 +332,6 @@ mod tests {
         marker_offsets(codestream, marker).first().copied()
     }
 
-    /// What the first segment of `marker` has after its length.
     fn segment(codestream: &[u8], marker: u8) -> &[u8] {
         let offset = find_marker_offset(codestream, marker).expect("the segment");
         let end = offset + 2 + usize::from(marker_length(codestream, offset));

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic JPEG 2000 sub-band payload packing.
-
 use super::super::{
     classic_style_flags, ClassicTier1Inputs, DirectTier1Mode, Error, J2kClassicCleanupBatchJob,
     J2kClassicSegment, PreparedClassicSubBand,
@@ -314,7 +312,6 @@ mod strict_block_tests {
     use super::{check_code_block_without_data, check_strict_code_block};
     use crate::Error;
 
-    /// A 4x4 code-block of a 12-bit-plane sub-band that holds no data.
     fn block(
         missing_bit_planes: u8,
         number_of_coding_passes: u8,
@@ -352,7 +349,6 @@ mod strict_block_tests {
         }
     }
 
-    /// Whether `result` is the native decoder's `expected` error.
     fn is_native(result: &Result<(), Error>, expected: DecodingError) -> bool {
         matches!(
             result,

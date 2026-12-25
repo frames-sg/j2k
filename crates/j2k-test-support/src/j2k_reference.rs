@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared J2K CPU-operation fixtures for accelerator tests.
-
 use std::sync::Arc;
 
 use j2k::{

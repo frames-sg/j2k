@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared GPU test gates.
-
 use std::io::Write as _;
 
 /// Marker emitted when an optional GPU test skips because its require gate is unset.
@@ -52,9 +50,8 @@ pub(crate) fn report_gpu_test_skip(gate: &str, context: &str, reason: Option<&st
         .name()
         .filter(|name| *name != "main")
         .unwrap_or(context);
-    // libtest captures `eprintln!` output of passing tests, which is what made
-    // skips silent; a direct stderr write is not captured. A failed write to
-    // stderr has nowhere else to be reported.
+    // libtest captures `eprintln!` output of passing tests but not direct
+    // stderr writes. A failed stderr write cannot be reported elsewhere.
     let _ = writeln!(
         std::io::stderr().lock(),
         "{}",

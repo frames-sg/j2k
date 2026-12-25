@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Execution and accounting for one contiguous resident-source group.
-
 use alloc::vec::Vec;
 
 use super::ensure_entropy_output_within_plan;

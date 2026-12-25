@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible 5/3 kernels on windows one sample wide or tall
-//! (frames-sg/j2k#333). A lone sample at an odd coordinate is high-pass, and
-//! the inverse transform divides it by two with floor division, as the CPU
-//! does. Each kernel is compared with the integer reference in
-//! `j2k-test-support`.
+//! A lone sample at an odd coordinate is high-pass. Reversible 5/3 synthesis
+//! halves it with floor division.
 
 use super::super::checked_buffer_slice;
 use super::*;
@@ -75,19 +72,14 @@ fn buffer_of(runtime: &MetalRuntime, values: &[f32]) -> Buffer {
     copied_slice_buffer(&runtime.device, values).expect("Metal buffer")
 }
 
-/// The kernels a test runs, encoded on one compute encoder.
 #[derive(Clone, Copy, Debug)]
 enum Route {
-    /// Interleave, horizontal, and vertical passes as decode dispatches them.
     Production,
-    /// The fused interleave and horizontal kernel alone.
     InterleaveHorizontalFused,
-    /// The fused vertical kernel alone, on an interleaved plane.
     VerticalFused,
 }
 
 impl Route {
-    /// Whether the route lifts rows and columns.
     const fn axes(self) -> (bool, bool) {
         match self {
             Self::Production => (true, true),
@@ -97,8 +89,8 @@ impl Route {
     }
 }
 
-/// Encodes the fused vertical kernel on `decoded` without the height gate
-/// that keeps decode from routing a one-row window to it.
+/// Bypasses the height gate that keeps decode from routing one-row windows
+/// here.
 fn encode_vertical_fused(
     encoder: &ComputeCommandEncoderRef,
     kernels: &crate::engine::runtime::DecodeKernels,
@@ -131,9 +123,6 @@ fn encode_vertical_fused(
     );
 }
 
-/// Runs `route` on `window` for each item of `items`, through the
-/// single-image kernels when there is one item and the batched kernels
-/// otherwise, and returns the decoded planes.
 fn run(
     runtime: &MetalRuntime,
     window: Dwt53Window,
@@ -205,7 +194,6 @@ fn run(
         .expect("IDWT readback")
 }
 
-/// The mismatches of `route` on `window`, one line per batch size.
 fn mismatches(runtime: &MetalRuntime, window: Dwt53Window, route: Route) -> Vec<String> {
     let (horizontal, vertical) = route.axes();
     let mut found = Vec::new();

@@ -22,8 +22,6 @@ const fn has_rational_basis(natural: usize) -> bool {
     natural.is_multiple_of(4) && (natural / 8).is_multiple_of(4)
 }
 
-/// The canonical coefficient `j2k_codec_math::jpeg::fdct` defines for every
-/// baseline encoder backend.
 fn canonical_coefficient(block: &[u8; 64], quant: &[u8; 64], natural: usize) -> i16 {
     fdct_quantize_coefficient(block, quant[natural], natural)
 }
@@ -265,7 +263,6 @@ pub(super) fn fdct_quantize(
         }
     };
     if is_constant {
-        // A constant block has only the exact DC 8 * (sample - 128).
         return QuantizedBlock {
             dc: canonical_coefficient(block, quant, 0),
             ac_coefficients: [0; 64],
@@ -573,10 +570,9 @@ fn fdct_8(input: [f64; 8]) -> [f64; 8] {
     ]
 }
 
-/// Forward DCT and quantization of one block of level-shifted samples at a
-/// precision up to 12 bits, in natural order: the 8-bit path's AAN
-/// transform, rounding half away from zero, with the same exact fallback for
-/// results within rounding error of a tie.
+/// Quantize level-shifted samples up to 12 bits in natural order, rounding
+/// ties away from zero. Recompute values within 1e-9 of a half-integer with a
+/// direct `f64` DCT.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "12-bit DCT coefficients are bounded by 8 * 2048 and fit i16"
@@ -785,8 +781,6 @@ mod tests {
         }
     }
 
-    /// Every quantizing path of the CPU encoder yields the canonical
-    /// coefficients of `j2k_codec_math::jpeg::fdct`, including at rounding ties.
     fn assert_canonical(
         block: &[u8; 64],
         quant: &[u8; 64],
@@ -907,7 +901,6 @@ mod tests {
                 }
                 let context = format!("case {case}, quantizer case {quant_case}");
                 assert_canonical(&block, &quant, &divisors, &context);
-                // The f64 path that scalar-only and non-NEON builds use.
                 #[cfg(target_arch = "aarch64")]
                 {
                     let mut scalar = QuantizationDivisors::new(&quant);

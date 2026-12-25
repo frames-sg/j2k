@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HT code-block payload construction for one direct-plan sub-band.
-
 use super::{
     add_roi_shift_to_bitplanes, direct_sub_band_job_capacity, encoded_input_range, ht_block_decode,
     ht_code_block_has_decodable_passes, ComponentParameters, DecodeAllocationBudget,

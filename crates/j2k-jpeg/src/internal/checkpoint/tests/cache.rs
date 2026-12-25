@@ -20,7 +20,6 @@ fn lazy_non_restart_checkpoint_extends_to_the_grid_slot_before_target() {
     let plan = &decoder.plan;
     let scan_bytes = &decoder.bytes[plan.scan_offset..];
     let grid = CheckpointGrid::for_plan(plan);
-    // 48 pixels are 6 MCUs: one span per row, so slots are row starts.
     assert_eq!(grid.spans_per_row, 1);
     let cache = CpuCheckpointCache::default();
 
@@ -97,7 +96,6 @@ fn published_checkpoints_match_a_direct_skip_at_every_grid_slot() {
         );
         let reference = reference_checkpoints(plan, scan_bytes);
         let cache = CpuCheckpointCache::default();
-        // Extend in uneven steps, then look every slot up again.
         for target in [grid.mcu_at(3) + 1, grid.mcu_at(grid.len() / 2), u32::MAX] {
             checkpoint_before_mcu(plan, scan_bytes, target, 0, &cache).expect("extend");
         }

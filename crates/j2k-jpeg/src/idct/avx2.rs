@@ -72,7 +72,6 @@ exact_avx2_kernel! {
 }
 
 exact_avx2_kernel! {
-    /// [`idct_islow`] for blocks whose natural-order rows 4..7 are zero.
     pub(crate) fn idct_islow_bottom_half_zero(
         avx2: ExactAvx2,
         input: &[i16; 64],
@@ -83,7 +82,6 @@ exact_avx2_kernel! {
 }
 
 exact_avx2_kernel! {
-    /// [`idct_islow`] for blocks whose natural-order columns 4..7 are zero.
     pub(crate) fn idct_islow_right_half_zero(
         avx2: ExactAvx2,
         input: &[i16; 64],
@@ -117,14 +115,11 @@ exact_avx2_kernel! {
     }
 }
 
-/// An AVX2 IDCT entry point.
 #[cfg(any(test, feature = "bench-internals"))]
 pub(crate) type Kernel = fn(crate::simd::x86::ExactAvx2, &[i16; 64], &mut [u8; 64]);
 
-/// The sparse entry points as `(name, rows, cols, kernel)`: `kernel` accepts
-/// blocks whose coefficients outside natural-order rows `0..rows` and
-/// columns `0..cols` are zero. The one list the unit tests, the parity
-/// tests and the micro benches iterate.
+/// `(name, rows, cols, kernel)`, where coefficients outside natural-order rows
+/// `0..rows` and columns `0..cols` must be zero.
 #[cfg(any(test, feature = "bench-internals"))]
 pub(crate) const SHAPES: [(&str, usize, usize, Kernel); 4] = [
     ("bottom_half_zero", 4, 8, idct_islow_bottom_half_zero),
@@ -254,8 +249,6 @@ fn idct_islow_i16<const ROWS: usize, const COLS: usize>(input: &[i16; 64], outpu
     store_block(output, pass2_rows::<COLS>(transpose_pass1::<COLS>(pass1)));
 }
 
-/// `vpmaddwd` gain pairs: the low 128-bit lane applies `low`, the high lane
-/// `high`.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lane_gains(low: i32, high: i32) -> __m256i {
@@ -288,8 +281,6 @@ fn butterfly<const INPUTS: usize, const LOW: usize, const HIGH: usize>(
     [p04, p15, p26, p37]: [__m256i; 4],
     rounding: __m256i,
 ) -> [__m256i; 4] {
-    // tmp0 for output 0, tmp1 for output 1; adding and subtracting tmp3 or
-    // tmp2 gives tmp10 and tmp13, or tmp11 and tmp12.
     let even = _mm256_add_epi32(
         _mm256_madd_epi16(p04, lane_gains(EVEN_PAIRS[LOW][0], EVEN_PAIRS[HIGH][0])),
         rounding,
@@ -358,9 +349,8 @@ fn transpose_pass1<const COLS: usize>(
     ]
 }
 
-/// Second-pass 1-D IDCT of all eight rows at once. Returns output column `j`
-/// at index `j`, descaled and level-shifted, lanes in pass-2 row order. With
-/// `COLS` at most 2 the `(q2, q6)` and `(q3, q7)` pairs are zero and skipped.
+/// Returns descaled, level-shifted output column `j` at index `j`, lanes in
+/// pass-2 row order.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn pass2_rows<const COLS: usize>(pairs: [__m256i; 4]) -> [__m256i; 8] {
@@ -371,7 +361,6 @@ fn pass2_rows<const COLS: usize>(pairs: [__m256i; 4]) -> [__m256i; 8] {
         .map(|out| _mm256_srai_epi32::<PASS2_SHIFT>(out))
 }
 
-/// `pshufb` mask transposing the 4x4 bytes of each 128-bit lane.
 const TRANSPOSE_4X4_BYTES: [u8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
 
 /// Saturate the eight output columns to bytes, transpose them to rows and
@@ -389,7 +378,6 @@ fn store_block(output: &mut [u8; 64], columns: [__m256i; 8]) {
         _mm256_packs_epi32(columns[6], columns[7]),
     );
     let transpose_4x4 = x86_memory::broadcast_u8x16(&TRANSPOSE_4X4_BYTES);
-    // 32-bit lanes now hold four bytes of one row: rows [0, 3, 4, 7 | 1, 2, 5, 6].
     let left = _mm256_shuffle_epi8(left, transpose_4x4);
     let right = _mm256_shuffle_epi8(right, transpose_4x4);
     // 64-bit lanes hold whole rows: [0, 3 | 1, 2] and [4, 7 | 5, 6].
@@ -477,8 +465,6 @@ fn idct_islow_i32(input: &[i16; 64], output: &mut [u8; 64]) {
     store_row(&mut rows[7], fhl3, fhh3);
 }
 
-/// Load 8 `i16` values from `src` and sign-extend them to a pair of
-/// `__m128i` each carrying 4 `i32` lanes (low 4, high 4).
 #[inline]
 #[target_feature(enable = "avx2")]
 fn widen(src: &[i16; 8]) -> (__m128i, __m128i) {
@@ -489,11 +475,9 @@ fn widen(src: &[i16; 8]) -> (__m128i, __m128i) {
     (lo, hi)
 }
 
-/// Saturating narrow an `(i32x4, i32x4)` pair to `u8x8` and store at `dst`.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store_row(dst: &mut [u8; 8], lo: __m128i, hi: __m128i) {
-    // Lanes are [lo0..3, hi0..3] as i16.
     let i16_packed = _mm_packs_epi32(lo, hi);
     // The low eight lanes are the saturated output row.
     let u8_packed = _mm_packus_epi16(i16_packed, i16_packed);
@@ -568,17 +552,14 @@ fn idct_1d_x4<const SHIFT: i32>(
     }
 }
 
-/// 4×4 i32 transpose via SSE2 unpack intrinsics.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn transpose_4x4_i32(a: __m128i, b: __m128i, c: __m128i, d: __m128i) -> [__m128i; 4] {
-    // Stage 1: pairwise interleave i32 lanes.
     let t0 = _mm_unpacklo_epi32(a, b); // [a0, b0, a1, b1]
     let t1 = _mm_unpackhi_epi32(a, b); // [a2, b2, a3, b3]
     let t2 = _mm_unpacklo_epi32(c, d); // [c0, d0, c1, d1]
     let t3 = _mm_unpackhi_epi32(c, d); // [c2, d2, c3, d3]
 
-    // Stage 2: combine halves via i64 unpack — maps 2×2 quadrants to columns.
     let col0 = _mm_unpacklo_epi64(t0, t2); // [a0, b0, c0, d0]
     let col1 = _mm_unpackhi_epi64(t0, t2); // [a1, b1, c1, d1]
     let col2 = _mm_unpacklo_epi64(t1, t3); // [a2, b2, c2, d2]

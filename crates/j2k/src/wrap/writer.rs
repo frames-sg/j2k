@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Single-allocation, bounds-checked JP2/JPH serialization.
-
 use alloc::vec::Vec;
 
 use super::{

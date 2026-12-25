@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parse-free prepared-plan execution and dense CPU final store.
-
 #[cfg(test)]
 use super::cpu_fast::{CpuFlattenedPayloadJob, CpuGroupFastWorkspace};
 use super::cpu_materialize::write_batch_samples;

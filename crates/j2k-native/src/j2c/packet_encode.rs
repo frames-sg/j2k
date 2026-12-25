@@ -1,13 +1,9 @@
-//! Forms the packets of a codestream (T.800 Annex B).
-//!
-//! The facade keeps packet data contracts separate from state planning,
-//! checked header coding, retained-input accounting, and final assembly.
+//! Packet formation (T.800 Annex B).
 
 use alloc::vec::Vec;
 
 mod accelerator_ownership;
 
-/// A code-block's share of one packet.
 #[derive(Debug)]
 pub(crate) struct PacketCodeBlock {
     pub(crate) bytes: Vec<u8>,
@@ -23,14 +19,12 @@ pub(crate) struct PacketCodeBlock {
     /// Of the Part 1 codeword segments in this packet.
     pub(crate) segment_lengths: Vec<u32>,
     pub(crate) zero_bit_planes: u8,
-    /// Whether an earlier packet included the block.
     pub(crate) included_before: bool,
     /// Lblock as it is before this packet.
     pub(crate) lblock: u32,
     pub(crate) block_coder: BlockCoder,
 }
 
-/// The code-blocks of one sub-band in one precinct, for one packet.
 #[derive(Debug)]
 pub(crate) struct PacketSubBand {
     /// In raster order.
@@ -39,16 +33,13 @@ pub(crate) struct PacketSubBand {
     pub(crate) blocks_down: u32,
 }
 
-/// All that goes into one packet.
 #[derive(Debug)]
 pub(crate) struct PacketContents {
     pub(crate) sub_bands: Vec<PacketSubBand>,
 }
 
-/// Which packet it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PacketIdentity {
-    /// Its place in the output, counted in packets.
     pub(crate) output_index: u32,
     /// The precinct state (tag trees, Lblock) that it continues.
     pub(crate) state_index: u32,
@@ -58,7 +49,6 @@ pub(crate) struct PacketIdentity {
     pub(crate) precinct: u64,
 }
 
-/// The packets of a tile, written.
 pub(crate) struct WrittenTilePackets {
     pub(crate) bytes: Vec<u8>,
     /// One for each packet, for PLT and PLM.
@@ -69,12 +59,10 @@ pub(crate) struct WrittenTilePackets {
     pub(crate) ht_magnitude_bound: Option<u8>,
 }
 
-/// What the packet writer puts around packet headers.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PacketFraming {
     pub(crate) sop: bool,
     pub(crate) eph: bool,
-    /// Whether headers are kept apart from the bodies.
     pub(crate) headers_apart: bool,
 }
 

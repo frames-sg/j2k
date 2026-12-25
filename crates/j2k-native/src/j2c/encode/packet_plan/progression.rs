@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Order packet contributions by their position on the reference grid.
-
 use super::{
     CodestreamHeaderValues, EncodeProgressionOrder, J2kPacketizationPacketDescriptor,
     NativeEncodePipelineError, NativeEncodePipelineResult,

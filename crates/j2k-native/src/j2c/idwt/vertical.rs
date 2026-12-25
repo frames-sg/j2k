@@ -5,8 +5,6 @@ use super::super::transform;
 use crate::math::{dispatch, floor_div_i64, Level};
 use j2k_codec_math::dwt;
 
-/// One vertical lifting step, applied to every row of one parity from the
-/// rows above and below it.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum VerticalStep {
     /// Equation (F-5).
@@ -51,7 +49,6 @@ pub(super) fn vertical_steps(transform: Transformation, y0: u32) -> [(VerticalSt
     }
 }
 
-/// How many of [`vertical_steps`] the transform uses.
 pub(super) const fn vertical_step_count(transform: Transformation) -> usize {
     match transform {
         Transformation::Reversible53 => 2,
@@ -69,14 +66,11 @@ pub(super) fn irreversible_row_scale(y0: u32, even_offset: bool, high_pass: f32)
     }
 }
 
-/// Multiply every sample of `row` by `factor`, for callers outside a dispatch.
 pub(super) fn scale_one_row(row: &mut [f32], factor: f32) {
     dispatch!(Level::new(), simd => transform::scale_row(simd, row, factor));
 }
 
-/// The reversible 5-3 one-sample scaling: a lone high-pass sample is divided
-/// by two in integer arithmetic, as the integer path does, not multiplied by
-/// 0.5.
+/// Halves a lone high-pass row with floor division to match the integer path.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -88,8 +82,7 @@ pub(super) fn scale_one_row_53(row: &mut [f32]) {
     }
 }
 
-/// The row at `index` of a `width`-wide `scanline` to update, and the rows
-/// at `above` and `below`, which must differ from it.
+/// `above` and `below` must differ from `index`.
 pub(super) fn split_rows<T>(
     scanline: &mut [T],
     width: usize,

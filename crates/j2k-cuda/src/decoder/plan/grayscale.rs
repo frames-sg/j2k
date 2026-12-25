@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grayscale plan construction for prepared and one-shot inputs.
-
 use super::{
     native_decode_error, parse_with_host_cap, profile, CudaHtj2kDecodePlan,
     CudaHtj2kDecodeProfileDetail, CudaHtj2kProfileReport, DecodeSettings, DeviceDecodePlan,
@@ -419,7 +417,6 @@ impl J2kDecoder<'_> {
         Ok((cuda_plan, report))
     }
 
-    /// Build a flat CUDA HTJ2K grayscale decode plan and return stage timings.
     pub(crate) fn build_cuda_htj2k_grayscale_plan_with_profile(
         &mut self,
         fmt: PixelFormat,
@@ -447,7 +444,6 @@ impl J2kDecoder<'_> {
         )
     }
 
-    /// Build a flat CUDA HTJ2K grayscale region decode plan and return stage timings.
     pub(crate) fn build_cuda_htj2k_grayscale_region_plan_with_profile(
         &mut self,
         fmt: PixelFormat,
@@ -456,8 +452,6 @@ impl J2kDecoder<'_> {
         self.build_cuda_grayscale_op_with_profile(fmt, Downscale::None, Some(roi))
     }
 
-    /// Build a flat reduced-resolution CUDA HTJ2K grayscale decode plan and
-    /// return stage timings.
     pub(crate) fn build_cuda_htj2k_grayscale_scaled_plan_with_profile(
         &mut self,
         fmt: PixelFormat,
@@ -466,8 +460,6 @@ impl J2kDecoder<'_> {
         self.build_cuda_grayscale_op_with_profile(fmt, scale, None)
     }
 
-    /// Build a flat reduced-resolution CUDA HTJ2K grayscale region decode
-    /// plan and return stage timings.
     pub(crate) fn build_cuda_htj2k_grayscale_region_scaled_plan_with_profile(
         &mut self,
         fmt: PixelFormat,

@@ -1,21 +1,16 @@
 # JPEG
 
-`j2k-jpeg` reads and writes regular JPEG. It is written in Rust, has no C
-dependencies, and its decoder matches libjpeg-turbo's output byte for byte,
-with [one exception for gray output](#decode). It is a separate crate from
-`j2k`:
+`j2k-jpeg` is a standalone Rust JPEG codec with no C dependencies. Decoded
+bytes match libjpeg-turbo with [one grayscale exception](#decode).
 
 ```bash
 cargo add j2k-jpeg
 ```
 
-`j2k-jpeg` builds only for `x86_64` and `aarch64`; other targets fail at
-compile time.
+Builds require `x86_64` or `aarch64`.
 
-A JPEG frame can be 1 to 65,535 pixels wide and 1 to 65,535 pixels high.
-For compatibility with libjpeg-turbo, keep both sides at or below 65,500
-pixels. Larger frames still have to fit the memory budget for the requested
-operation.
+Each dimension can be 1–65,535 pixels within the memory budget. For
+libjpeg-turbo compatibility, limit both dimensions to 65,500.
 
 ## Decode
 
@@ -29,58 +24,51 @@ let mut rgb = vec![0_u8; stride * height as usize];
 let outcome = decoder.decode_into(&mut rgb, stride, PixelFormat::Rgb8)?;
 ```
 
-`Decoder::inspect(&bytes)` reads the size, color space, sampling, frame type
-(`SofKind`), bit depth, and restart interval without decoding. The output
-formats depend on the source: `Gray8`, `Rgb8`, or `Rgba8` for 8-bit JPEG;
-native-range (0-4095) `Gray16`, `Rgb16`, or `Rgba16` for 12-bit JPEG; and for
-lossless JPEG, the 8-bit formats up to 8-bit precision and the 16-bit formats
-above.
+Use `Decoder::inspect(&bytes)` to read dimensions, color space, sampling,
+frame type (`SofKind`), bit depth, and restart interval before decoding.
 
-`Gray8` from a JPEG stored as RGB is the one output that does not match
-libjpeg-turbo byte for byte: the two round the conversion to gray
-differently, so a pixel can differ by one level. `Gray8` from a grayscale or
-YCbCr JPEG is the stored luma and matches exactly.
+| Source | Output |
+| --- | --- |
+| 8-bit | `Gray8`, `Rgb8`, or `Rgba8` |
+| 12-bit | `Gray16`, `Rgb16`, or `Rgba16` with values from 0 to 4095 |
+| Lossless | 8-bit layouts through 8-bit precision, 16-bit layouts above it |
 
-Other ways to decode:
+For RGB input, `Gray8` can differ from libjpeg-turbo by one level because of
+rounding. Grayscale and YCbCr input return the stored luma exactly.
 
-- `decode_scaled_into` decodes at 1/2, 1/4, or 1/8 size (`Downscale`) using
-  reduced IDCTs, the way libjpeg-turbo does, including its chroma
-  interpolation for subsampled color. Lossless JPEG has no DCT to scale, so
-  reduced lossless output point-samples the full-size image.
-- `decode_region_into` and `decode_region_scaled_into` decode a rectangle.
-  For 8-bit sequential images they entropy-decode only the MCU rows the
-  region needs, starting at the nearest restart marker.
-- `decode_rows` hands rows to a `RowSink` without a whole-image buffer.
-- `decode_tiles_into`, `decode_tiles_scaled_into`, and
-  `decode_tiles_region_scaled_into` decode many independent JPEG tiles in
-  parallel into your buffers.
+- `decode_scaled_into` supports half, quarter, and eighth size. DCT images
+  use reduced IDCTs and libjpeg-turbo chroma interpolation. Lossless images
+  use point sampling.
+- `decode_region_into` and `decode_region_scaled_into` read a rectangle.
+  For 8-bit sequential input, entropy decoding starts at the nearest
+  restart marker and covers the required MCU rows.
+- `decode_rows` streams to a `RowSink`.
+- For parallel tiles, use `decode_tiles_into`, `decode_tiles_scaled_into`, or
+  `decode_tiles_region_scaled_into`.
 
 ### What it decodes
 
-- Baseline, extended, and progressive DCT JPEG at 8 and 12 bits, including
-  sequential frames whose components are split across several scans.
+- 8-bit baseline JPEG and 8- or 12-bit extended and progressive DCT JPEG.
+  Sequential frames can split components across scans.
 - Grayscale, YCbCr, RGB, and Adobe CMYK and YCCK, at any sampling whose
   factors divide the largest factor.
 - Lossless JPEG (SOF3) at every precision from 2 to 16 bits: predictors 1-7,
   point transforms, restart intervals, and split scans. Subsampled components
   are replicated, as libjpeg-turbo does, and samples keep their native range.
 
-Color spaces are chosen the way libjpeg-turbo chooses them: a JFIF marker
-means YCbCr, then the Adobe marker decides, then the component IDs. A
-three-component lossless frame without markers is RGB, as DICOM encoders
-write it. Lossless YCbCr has no libjpeg-turbo reference, because
-libjpeg-turbo does not convert color in lossless mode; we convert it with
-chroma centered on 2^(P-1).
+Color detection checks JFIF (YCbCr), then Adobe markers, then component IDs.
+Unmarked three-component lossless frames are RGB. For lossless YCbCr, J2K
+centers chroma at `2^(P-1)`. Libjpeg-turbo provides no reference conversion
+for this mode.
 
 Arithmetic coding, hierarchical JPEG, four-component lossless JPEG, and
 sampling whose factors don't divide the largest factor return an error.
 
 ## Strict and lenient decoding
 
-`DecodeOptions` is strict by default: input that needs recovery, or whose
-completeness can't be verified, returns `JpegError::RecoveryRequired`. A
-strict success has all the image data, with nothing concealed or
-substituted. To allow the supported recoveries:
+Strict decoding is the default. `JpegError::RecoveryRequired` means the
+decoder would have to conceal missing data or cannot verify completeness.
+Enable supported recoveries explicitly.
 
 ```rust
 use j2k_jpeg::{DecodeOptions, Decoder, JpegView};
@@ -120,14 +108,14 @@ let decoder = Decoder::from_view(JpegView::parse_with_options(&bytes, options)?)
   warnings leave them false.
 - Coefficient extraction and transcoding use the same policy.
 
-A reserved Adobe APP14 transform value leaves the color interpretation of a
-three- or four-component image undefined. Strict decoding returns
-`JpegError::AmbiguousColorTransform`. Lenient decoding reads it as
-libjpeg-turbo does (YCbCr for three components, YCCK for four), adds the
-`AdobeApp14Ambiguous` warning, and marks the image recovered. For three
-components, `with_color_transform(ColorTransform::ForceRgb)` or `ForceYCbCr`
-settles it under either policy, without a recovery. Use that when the
-container knows the photometric interpretation.
+A reserved Adobe APP14 transform makes color ambiguous. Strict decoding
+returns `JpegError::AmbiguousColorTransform`. Lenient decoding assumes YCbCr
+for three components or YCCK for four, marks the image recovered, and reports
+`AdobeApp14Ambiguous`.
+
+For three components with a known interpretation, use
+`with_color_transform(ColorTransform::ForceRgb)` or `ForceYCbCr`. Either
+policy then decodes without a color recovery.
 
 ## Batch decoding into tensors
 
@@ -153,14 +141,14 @@ for group in result.groups() {
 }
 ```
 
-`JpegBatchInput::new(bytes).with_options(...)` sets decode options per
-input; the bytes must stay alive until `decode` returns. Group order is
-unspecified, and `source_indices`, `warnings`, and `recovered` follow the
-rows of each group. Unsupported, oversized, and implausible images fail by
-index before any output is allocated, and large groups are split to fit the
-output and worker budget. Allocation and scheduling failures fail the whole
-call. `JpegBatchSession` is the lower-level interface for decoding into your
-own tile buffers.
+Set per-image options with `JpegBatchInput::new(bytes).with_options(...)`.
+Keep the bytes alive until `decode` returns. Group order can vary. Within each
+group, `source_indices`, `warnings`, and `recovered` follow tensor rows.
+
+Unsupported, oversized, or implausible inputs fail by index before output
+allocation. The decoder splits large groups to fit the output and worker
+budgets. Allocation and scheduling failures end the call. Use
+`JpegBatchSession` for caller-owned tile buffers.
 
 ## Encode
 
@@ -201,16 +189,14 @@ let jpeg = encode_jpeg_lossless(
 )?;
 ```
 
-The encoders write the JPEG codestream only. Wrapping it in a DICOM file
-(encapsulated pixel data) is up to you.
+For DICOM, encapsulate the resulting JPEG codestream as pixel data.
 
 ## Lossless crops and coefficients
 
 The `j2k_jpeg::transcode` module works on quantized DCT coefficients. It is
 experimental and hidden from the API docs.
 
-`lossless_crop` cuts a rectangle out of a JPEG without decoding and
-re-encoding it, so there is no generation loss:
+`lossless_crop` crops a baseline JPEG without re-encoding pixels.
 
 ```rust
 use j2k_jpeg::transcode::{lossless_crop, LosslessCropOptions};
@@ -221,41 +207,35 @@ let crop = lossless_crop(&bytes, area, LosslessCropOptions::default())?;
 std::fs::write("crop.jpg", &crop.data)?;
 ```
 
-The output is a standalone baseline JPEG that keeps the source's JFIF or
-Adobe signalling, component IDs, sampling, and quantization tables. Because
-it can only cut on MCU boundaries, it starts at the MCU corner above and to
-the left of the requested rectangle and ends at the rectangle's far edges,
-clamped to the image. `crop.region` locates the requested pixels inside it.
-`LosslessCropOptions::max_working_bytes` limits the memory a crop may use.
+The standalone JPEG retains JFIF or Adobe markers, component IDs, sampling,
+and quantization tables. The crop starts at the preceding MCU corner and ends
+at the requested far edges, clipped to the image. Use `crop.region` to locate
+the exact pixels and `LosslessCropOptions::max_working_bytes` to cap memory.
 
-For several windows from one image, `extract_dct_windows` with
-`DctExtractOptions::quantized_only()` reads a baseline scan once, keeps only
-the requested blocks, and uses restart markers to skip to the first window.
-`estimate_dct_windows` estimates the memory before entropy decoding.
-Progressive and multi-scan inputs hold the whole image's coefficients, and
-the estimate includes them. `extract_dct_blocks` returns every block.
+For several windows, `extract_dct_windows` with
+`DctExtractOptions::quantized_only()` uses restart markers to reach the first
+window and reads a single baseline scan once. It retains only the requested
+blocks. Progressive and multi-scan input require all coefficients.
+`estimate_dct_windows` accounts for these before entropy decoding. Use
+`extract_dct_blocks` for every block.
 
 ## TIFF and ICC helpers
 
-`prepare_tiff_jpeg_tile` turns a TIFF tile or strip, stored as abbreviated
-JPEG plus the file's `JPEGTables`, into a complete JPEG. It can also repair
-a frame header whose dimensions are zero, using the size from the container.
-`extract_icc_profile`, `insert_icc_profile`, and `set_icc_profile` read and
-write ICC profiles split across APP2 segments. Color management is left to
-you.
+`prepare_tiff_jpeg_tile` combines an abbreviated tile or strip with
+`JPEGTables`. It can fill zero frame dimensions from the container.
+
+Use `extract_icc_profile`, `insert_icc_profile`, and `set_icc_profile` for ICC
+profiles split across APP2 segments. Your application applies the profile.
 
 ## GPU JPEG
 
-`j2k-jpeg-cuda` and `j2k-jpeg-metal` decode JPEG into GPU memory and encode
-JPEG from GPU buffers. Both use `BackendRequest` as described in [GPU
-decoding and encoding](gpu.md): an explicit GPU request returns an error for
-anything it can't do, and never falls back to the CPU.
+`j2k-jpeg-cuda` and `j2k-jpeg-metal` decode to and encode from device buffers.
+An explicit [GPU request](gpu.md) fails on unsupported input.
 
 ### CUDA
 
-`j2k-jpeg-cuda` needs the `cuda-runtime` feature to run anything; without
-it, CUDA requests return `CudaUnavailable`. See
-[GPU decoding and encoding](gpu.md#cuda) for the build requirements.
+Enable [`cuda-runtime`](gpu.md#cuda) for CUDA. Otherwise requests return
+`CudaUnavailable`.
 
 - Decode: an explicit CUDA request decodes the full image to `Rgb8` for
   single-scan baseline or extended 8-bit YCbCr JPEG at 4:2:0, 4:2:2, or
@@ -269,10 +249,9 @@ it, CUDA requests return `CudaUnavailable`. See
 
 ### Metal
 
-`j2k-jpeg-metal` runs on macOS. An explicit `BackendRequest::Metal` decode
-accepts every request the CPU decoder accepts, including regions and 1/2,
-1/4, and 1/8 scaling, and returns the same bytes in Metal memory. Requests
-the CPU decoder rejects return `UnsupportedMetalRequest` before any GPU work.
+On macOS, explicit `BackendRequest::Metal` decodes match the CPU's supported
+requests and output bytes, including regions and 1/2, 1/4, and 1/8 scaling.
+Unsupported requests return `UnsupportedMetalRequest` before dispatch.
 
 | JPEG | How Metal decodes it |
 | --- | --- |
@@ -281,29 +260,23 @@ the CPU decoder rejects return `UnsupportedMetalRequest` before any GPU work.
 | Progressive 8-bit; extended and progressive 12-bit; multi-scan sequential | Entropy decoding on the CPU, the rest on the GPU |
 | Lossless at 2 to 16 bits | Difference decoding on the CPU, prediction and the rest on the GPU |
 
-The split routes run at about CPU speed for single DCT images, because CPU
-entropy decoding dominates, and up to about twice as slow as the CPU for
-lossless JPEG. Use them when the pixels are needed on the GPU, or to keep the
-CPU free of IDCT and color conversion. The [Metal JPEG
-decoder](../contributor-book/metal-jpeg-decoder.md) chapter of the
-contributor book explains the design.
+CPU entropy decoding dominates single DCT images, so split decoding runs at
+about CPU speed. Lossless JPEG can take twice as long. Use the [split
+route](../contributor-book/metal-jpeg-decoder.md) when output stays on the GPU
+or to offload IDCT and color conversion.
 
-`Auto` keeps single images on the CPU. It uses Metal for full-image RGB
-batches of at least 16 tiles of 4:2:0 or 4:2:2 JPEG without restart markers,
-each at least 256 x 256 and sharing dimensions, tables, and checkpoint count.
-Everything else under `Auto` stays on the CPU. Explicit Metal batches can
-mix JPEG types; tiles that can't share the GPU-only kernels are decoded
-through the split route into their slots.
+`Auto` uses Metal only for full-image RGB batches of at least 16 tiles. Tiles
+must be 4:2:0 or 4:2:2, at least 256 × 256, without restart markers, and share
+dimensions, tables, and checkpoint count. Explicit Metal batches can mix JPEG
+types. Incompatible tiles use the split route.
 
-`encode_jpeg_baseline_from_metal_buffer` and its batch form encode `Gray8`
-or `Rgb8` Metal buffers as baseline JPEG entirely on the GPU.
-`encode_jpeg_lossless_from_metal_buffer` encodes `Gray8`, `Gray16`, `Rgb8`, or
-`Rgb16` Metal buffers as lossless JPEG with the options of
-`encode_jpeg_lossless`; the GPU predicts and packs the bits, the CPU builds
-the Huffman table, and the output is byte-identical to the CPU encoder.
+`encode_jpeg_baseline_from_metal_buffer` and its batch form encode `Gray8` or
+`Rgb8` entirely on Metal. `encode_jpeg_lossless_from_metal_buffer` also
+accepts `Gray16` and `Rgb16`. It uses the CPU encoder's lossless options and
+produces identical bytes. Metal predicts and packs bits. The CPU builds the
+Huffman table.
 
-Batch baseline encode, on either GPU, submits consecutive tiles of one buffer
-together. Each submission is limited to 512 MiB of worst-case output, so a
-large batch is encoded in chunks. A `MemoryCapExceeded` error means one tile
-alone needs more than that, or the frames already encoded leave no room for
+Both GPU backends group consecutive baseline tiles from one buffer into
+submissions with at most 512 MiB of worst-case output. `MemoryCapExceeded`
+means one tile exceeds the limit or earlier frames leave too little room for
 the next tile.

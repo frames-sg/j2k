@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host reference for the lossless device decode contract: reconstruct each
-//! sample from the device differences with the per-sample recurrence device
-//! kernels evaluate, then pack each output pixel. Matching CPU decode pins
-//! the contract.
+//! Host reference for the lossless device decode contract, using the
+//! per-sample recurrence device kernels evaluate.
 
 use super::*;
 use crate::color::ycbcr;
@@ -12,7 +10,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use j2k_core::Downscale;
 
-/// Reconstruct one component plane from its differences.
 fn reconstruct(component: JpegDeviceLosslessComponent, diffs: &[u16]) -> Option<Vec<u16>> {
     let (width, height) = (component.width as usize, component.height as usize);
     let mut samples = vec![0u16; width * height];
@@ -170,7 +167,6 @@ fn device_lossless_reference_matches_cpu_on_lossless_matrix() {
     let mut unparsed = Vec::new();
     for case in j2k_test_support::lossless_matrix_cases() {
         let Ok(decoder) = Decoder::new(case.jpeg) else {
-            // The planner rejects the shape outright, so no backend decodes it.
             unparsed.push(case.name);
             continue;
         };
@@ -213,16 +209,13 @@ fn device_lossless_reference_matches_cpu_on_lossless_matrix() {
             }
         }
     }
-    // CPU decode plans every case: any precision and point transform,
-    // split scans, and odd subsampled sizes.
     assert!(compared > 300, "compared {compared}");
     assert_eq!(rejected, 0);
     assert!(unparsed.is_empty(), "unparsed {unparsed:?}");
 }
 
-/// A reserved Adobe transform on a lossless color frame: strict decode
-/// refuses it, and a lenient decoder reads it as YCbCr, as libjpeg-turbo
-/// does, on the CPU and through the device contract alike.
+/// Lenient decode reads a reserved Adobe transform as YCbCr, as libjpeg-turbo
+/// does.
 #[test]
 fn device_lossless_reference_matches_lenient_cpu_on_reserved_adobe_transforms() {
     fn decoder_with(jpeg: &[u8], options: crate::DecodeOptions) -> Result<Decoder<'_>, JpegError> {

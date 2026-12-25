@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded output collection for staged CUDA JPEG baseline batches.
-
 use super::{
     encode_allocation::checked_batch_private_host_bytes,
     encode_launch::validate_jpeg_encode_status, CudaJpegBaselineEncodeStatus,

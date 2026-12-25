@@ -1,21 +1,16 @@
 # Machine learning
 
-J2K can decode batches of images straight into tensors, so a training or
-inference pipeline doesn't have to go through an image library first:
+Choose an adapter by the tensor type or coefficients your model consumes.
 
-- [Burn](#burn): `j2k-ml` returns Burn integer tensors, decoded on the CPU,
-  CUDA, or Metal.
-- [MPSGraph](#mpsgraph): `j2k-mpsgraph` feeds Metal-resident batches to
-  Apple's MPSGraph on Apple Silicon. It is experimental.
-- [PyTorch and NumPy](#pytorch-and-numpy): the Python package decodes to
-  tensors.
-- [Wavelet coefficients](#wavelet-coefficients): train on the coded wavelet
-  bands instead of pixels.
+- [Burn](#burn) for integer tensors on CPU, CUDA, or Metal.
+- [MPSGraph](#mpsgraph) for Metal buffers on Apple Silicon.
+- [PyTorch and NumPy](#pytorch-and-numpy) for Python.
+- [Wavelet coefficients](#wavelet-coefficients) for training directly on bands.
 
 ## Burn
 
-`j2k-ml` turns batches of JPEG, JPEG 2000, and HTJ2K images into Burn 0.21
-integer tensors. We maintain it; it isn't an official Tracel or Burn crate.
+`j2k-ml` adapts JPEG, JPEG 2000, and HTJ2K batches to Burn 0.21. The J2K
+project maintains this integration independently of Tracel and Burn.
 
 | Decoder | Feature | Decodes on | How pixels reach Burn |
 | --- | --- | --- | --- |
@@ -44,9 +39,7 @@ for group in batch.into_groups() {
 }
 ```
 
-`files` is a `Vec<Arc<[u8]>>` of encoded images. The sample uses Burn's Flex
-CPU backend; any Burn backend works. The repository has runnable examples for
-each decoder:
+`files` holds encoded images as a `Vec<Arc<[u8]>>`.
 
 ```bash
 cargo run -p j2k-ml --example training_batcher --features cpu
@@ -55,43 +48,35 @@ cargo run -p j2k-ml --example cuda_upload --features cuda
 cargo run -p j2k-ml --example metal_upload --features metal
 ```
 
-`training_batcher` is a full `Dataset`, `DataLoader`, and `Batcher` setup. It
-keeps a `CpuBurnDecoder` behind a mutex, because Burn's `Batcher` receives
-`&self`, and reorders labels to match each group's `source_indices`.
+`training_batcher` pairs a `Dataset` and `DataLoader` with a `Batcher`. It
+uses a mutex because `Batcher` receives `&self`, and reorders labels by each
+group's `source_indices`.
 
 ### What `j2k-ml` does
 
-`j2k-ml` is an adapter, not a second codec. The codec crates parse, group,
-and decode; `j2k-ml` puts the result in a Burn tensor. Dataset assembly,
-labels, sampling, resizing, padding, augmentation, float conversion, and
-normalization stay in your application. Cast and normalize the integer
-tensors with ordinary Burn operations.
+`j2k-ml` returns integer tensors. Your application supplies datasets, labels,
+sampling, resizing, padding, and augmentation. Cast and normalize with Burn
+operations.
 
-A codec group is not a training batch. Burn's `DataLoader` picks items and
-calls your `Batcher`; the codec then splits those items into groups of the
-same shape and sample type, so one batch can come back as several tensors.
-Either build batches of uniform images, or handle every group and its
-`source_indices`.
+One training batch can produce several tensors. The codec groups items from
+your `Batcher` by compatible shapes and sample types. Supply uniform images or
+handle every group using `source_indices`.
 
 ### Inputs and preparation
 
-Inputs are owned `EncodedImage` values: an `Arc<[u8]>` holding JP2, JPH, or a
-raw codestream, plus a full, region, reduced, or region-and-reduced request.
-A decoder can:
+Each `EncodedImage` pairs an `Arc<[u8]>` containing JP2, JPH, or raw
+codestream bytes with a full, region, reduced, or reduced-region request.
 
-- prepare and decode in one call, with `decode`;
-- keep the `PreparedBatch` from `prepare` and call `decode_prepared` once per
-  epoch;
-- regroup `PreparedImage` values with `prepare_prepared_images` or
-  `decode_prepared_images`, without parsing or copying the codestreams again.
-  Source indices are then positions in the new list;
-  `PreparedImage::source_index` still holds the original.
+| Workload | Calls |
+| --- | --- |
+| One pass | `decode` |
+| Repeated epochs | Keep the `PreparedBatch` from `prepare` and call `decode_prepared` each epoch. |
+| Shuffle without parsing or copying again | Use `prepare_prepared_images` or `decode_prepared_images`. Group indices refer to the new list. `PreparedImage::source_index` retains the original position. |
 
-Regrouped images must agree on strict or lenient decoding; layout and worker
-settings can change. Images the batch planner supports are prepared down to
-their code blocks (`PreparationDepth::Htj2kOffsetPlan` or
-`ClassicOffsetPlan`). Other valid images stay `MetadataOnly` and decode
-through the general CPU decoder.
+Regrouped images must share a strictness policy. Layout and worker settings
+may change. The planner builds `Htj2kOffsetPlan` or `ClassicOffsetPlan` for
+supported images. Other valid images remain `MetadataOnly` and use the general
+CPU decoder.
 
 ### Mixed JPEG and JPEG 2000 input
 
@@ -107,7 +92,7 @@ one call. `ImageInput::Jpeg` carries a `j2k_jpeg::JpegBatchInput`, and
 
 ### Output
 
-Each group is one rank-4 Burn integer tensor, NCHW by default or NHWC:
+Each group produces one rank-4 integer tensor in NCHW (default) or NHWC.
 
 | Source samples | Tensor |
 | --- | --- |
@@ -115,47 +100,45 @@ Each group is one rank-4 Burn integer tensor, NCHW by default or NHWC:
 | Unsigned, 9 to 16 bits | `BurnBatchTensor::U16` |
 | Signed, up to 16 bits | `BurnBatchTensor::I16` |
 
-- Images share a group only if they match in decoded size, channel count,
-  sample type, layout, transform, execution shape, and alpha kind.
-  Straight and premultiplied alpha never mix. Nothing is padded.
-- Batches support Gray, RGB, and RGBA. Other component layouts need the
-  codec's component-plane APIs; see [Decoding](decoding.md).
-- `BurnBatchGroup` holds the codec metadata, the source indices in tensor
-  order, the decoded rectangles, and warnings. Group order is unspecified, so
-  use `source_indices`.
-- `BurnBatchDecode` holds the groups, the per-input preparation errors, and
-  one `BurnBatchGroupError` for each group that failed. A failed group doesn't
-  affect the others. Read it with `groups()`, `errors()`, and
-  `group_errors()`, or take the groups with `into_groups()`.
-- Decoding is strict by default. In a lenient session, a JPEG that needed
-  recovery comes back with `recovered()` set; a JPEG 2000 metadata recovery is
-  reported as a warning on its group. Lenient JPEG 2000 decoding doesn't
-  salvage damaged entropy-coded data.
-- A CUDA or Metal decoder never falls back to the CPU. Unsupported inputs and
-  transfer failures are errors.
+Images in a group share size, channel count, sample type, layout, transform,
+execution shape and alpha kind. Groups use no padding. For other layouts,
+use [component planes](decoding.md).
+
+`BurnBatchGroup` provides `source_indices` in tensor order, metadata, decoded
+rectangles, and warnings. Group order can vary.
+
+On `BurnBatchDecode`, read `groups()`, per-input `errors()`, and
+`group_errors()`, or take ownership with `into_groups()`. One failed group
+leaves the others usable.
+
+Decoding defaults to strict. Lenient JPEG recovery sets `recovered()`. JPEG
+2000 metadata recovery produces a group warning, but entropy errors remain
+fatal. CUDA and Metal decoders return errors on unsupported input or failed
+transfers.
 
 ### Synchronous and submitted decodes
 
-`CudaDirectBurnDecoder::decode` and `decode_prepared` return once the tensors
-are safe to use. There is no asynchronous form, because Burn 0.21 doesn't
-expose the CUDA stream needed to order the work safely.
+`CudaDirectBurnDecoder::decode` and `decode_prepared` wait until tensors are
+usable. Burn 0.21 does not expose the stream needed for safe asynchronous
+submission.
 
-The upload decoders also have `submit` and `submit_prepared`, which return a
-handle; its `wait` finishes the decode, the copy to the host, and the Burn
-upload. Only the decode overlaps with your own work. On CUDA, RGB and RGBA
-groups larger than 32 images decode in 32-image chunks, and `submit` waits for
-every chunk except the last. A decoder can be reused after a submitted batch
-is dropped.
+Upload decoders offer `submit` and `submit_prepared`. Only decoding overlaps
+with your work. `wait` finishes decoding, copies to the host, and uploads to
+Burn. CUDA processes RGB and RGBA groups in chunks of 32 and waits for all but
+the last chunk during submission. Dropping a submission leaves the decoder
+reusable.
 
 ### GPU adapter support
 
-The GPU decoders support less than the CPU decoder. "All requests" means
-full, region, reduced, and region-and-reduced, in NCHW and NHWC.
+“All requests” covers full images, regions, reductions, and reduced regions in
+either layout.
 
 | Output | CPU | CUDA | Metal |
 | --- | --- | --- | --- |
 | Gray, RGB, RGBA as `U8`, `U16`, `I16` | Classic and HTJ2K, all requests | Classic and HTJ2K, all requests, single- and multi-tile | Classic and HTJ2K, all requests, single-tile. Multi-tile: see below |
 
+- With mixed component sampling, CUDA rejects color batches. Metal accepts
+  only full-image RGB requests.
 - On Metal, multi-tile images are tested for HTJ2K Gray12 and RGB8 with all
   four requests, and for classic RGB8 full-image decodes.
 - Reversible 5/3 and irreversible 9/7 output match the CPU bit for bit.
@@ -175,12 +158,10 @@ Speed results for the Burn decoders are in
 
 ## MPSGraph
 
-`j2k-mpsgraph` is an experimental adapter for Apple Silicon Macs running
-macOS 11 or later. It hands decoded JPEG 2000 and HTJ2K batches to Apple's
-MPSGraph while they are still in GPU memory, without reading pixels back to
-the CPU. (`j2k-ml`'s Metal decoder, by contrast, copies through host memory.)
-On Intel Macs and other systems, its methods return
-`Error::UnsupportedPlatform`.
+`j2k-mpsgraph` passes JPEG 2000 and HTJ2K batches directly to MPSGraph in
+Metal memory. The Burn Metal adapter stages through host memory. MPSGraph
+support is experimental and requires Apple Silicon and macOS 11 or later.
+Other platforms return `Error::UnsupportedPlatform`.
 
 Each successful group becomes one static rank-4 tensor:
 
@@ -192,51 +173,36 @@ Each successful group becomes one static rank-4 tensor:
 | Gray, RGB, RGBA `U16` | Same shapes | Same shapes | `UInt16` |
 | Gray, RGB, RGBA `I16` | Same shapes | Same shapes | `Int16` |
 
-The crate doesn't provide models or graph builders. You build an `MPSGraph`,
-one static rank-4 image placeholder whose shape and data type match an
-`MpsGraphTensorSpec`, and one or more target tensors, and pass them to
-`MpsGraphProgram::new`. The image is the only runtime input: weights and other
-model inputs must be graph constants.
+Pass your graph, one rank-4 image placeholder matching `MpsGraphTensorSpec`,
+and at least one target tensor to `MpsGraphProgram::new`. The image is the
+only runtime input. Supply weights and other inputs as graph constants.
 
-There are three ways to run it:
+| Method on `MpsGraphBatchDecoder` | When to use it |
+| --- | --- |
+| `decode` | Wrap each decoded `MTLBuffer` as an `MpsGraphInputGroup` without copying. Pass a group to `MpsGraphProgram::submit_completed` on the same device. |
+| `run_prepared_group` | Queue decode and inference together and wait once for both. |
+| `submit_prepared_group` | Return a `SubmittedMpsGraphRun` immediately. Poll `is_complete` or call `wait` to check decode status and receive outputs. |
 
-- `MpsGraphBatchDecoder::decode` returns an `MpsGraphBatchDecode`. Its groups
-  wrap the codec's `MTLBuffer` as an `MpsGraphInputGroup` without copying, and
-  `MpsGraphProgram::submit_completed` runs the graph on one. The command queue
-  must belong to the same Metal device; a queue from another device is
-  rejected.
-- `MpsGraphBatchDecoder::run_prepared_group` queues the decode and the graph
-  on one command queue and waits for both. The CPU doesn't wait between
-  decode and inference.
-- `MpsGraphBatchDecoder::submit_prepared_group` does the same and returns at
-  once with a `SubmittedMpsGraphRun`. `is_complete` doesn't block; `wait`
-  checks the decode status and returns the graph outputs.
-
-`SubmittedMpsGraphRun` is neither `Send` nor `Sync`. Dropping one that is
-still running waits for it first, because MPSGraph doesn't promise to keep the
-input buffer alive. We don't call the adapter zero-copy: MPSGraph may copy
-internally.
+`SubmittedMpsGraphRun` is neither `Send` nor `Sync`. Dropping a pending run
+waits for completion to keep the input buffer alive. MPSGraph may copy
+data internally.
 
 ```bash
 cargo run -p j2k-mpsgraph --example resident_reference_graph
 ```
 
-The example builds a small normalize-and-average graph and runs it all three
-ways.
+The example normalizes and averages a batch using all three methods.
 
 ## PyTorch and NumPy
 
-The Python package decodes single images and batches to NumPy arrays and
-PyTorch tensors in the image's own sample type, including batches that mix
-JPEG and JPEG 2000, regions, and reduced resolutions. Built with CUDA, it
-decodes into PyTorch-owned GPU memory; built with Metal, it returns `mps`
-tensors. See [Python, C, and the command line](bindings.md).
+The [Python package](bindings.md) preserves sample types for individual
+images, mixed CPU batches, regions, and reductions. CUDA writes to PyTorch
+device memory and Metal returns `mps` tensors.
 
 ## Wavelet coefficients
 
-JPEG 2000 stores an image as wavelet bands. `J2kDecoder::decode_wavelets`
-returns the bands you select as exact integers (reversible 5/3) or
-dequantized floats (irreversible 9/7), without running the inverse
-transform, so a model can train on them directly. In Python, the same is
-`j2k.decode_wavelets`. Selection, memory use, and limits are described in
-[Wavelet coefficients](decoding.md#wavelet-coefficients).
+Use `J2kDecoder::decode_wavelets` or Python's `j2k.decode_wavelets` to train
+on selected bands without the inverse transform. Reversible 5/3 returns exact
+integers and irreversible 9/7 returns dequantized floats. See [Wavelet
+coefficients](decoding.md#wavelet-coefficients) for selection and memory
+limits.

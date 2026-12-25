@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JP2 header child traversal and recoverable optional-metadata parsing.
-
 use crate::error::{FormatError, Result};
 use crate::headers::boxes::{BitsPerComponent, ImageHeader};
 use crate::reader::BitCursor;

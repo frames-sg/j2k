@@ -23,11 +23,9 @@ pub(crate) type Large = [u8; LARGE + MARGIN];
 /// A buffer for bits. No place is out of its range, because damaged data can lead anywhere: the
 /// decoder notices that at the end of a block.
 pub(crate) trait Bits: AsRef<[u8]> + AsMut<[u8]> {
-    /// The start of a longer buffer. `None` if that is too short.
     fn of(bytes: &mut [u8]) -> Option<&mut Self>;
     /// `byte`, or another place if there are less than `MARGIN` bytes from there on.
     fn place(&self, byte: usize) -> usize;
-    /// Eight bytes from a place.
     fn load(&self, byte: usize) -> u64;
     fn store(&mut self, byte: usize, word: u64);
 }
@@ -106,12 +104,11 @@ pub(crate) fn buffer_length(bytes: usize) -> usize {
     bytes.max(SMALL).next_power_of_two() + MARGIN
 }
 
-/// The length of a buffer with an entry for each column.
 pub(crate) fn line_length(width: usize) -> usize {
     width.max(64).next_power_of_two()
 }
 
-/// Makes `v` at least `length` long. Either all of it stays as it is, or all of it is `value`.
+/// Either all of `v` stays as it is, or all of it becomes `value`.
 pub(crate) fn extend<T: Clone>(v: &mut Vec<T>, length: usize, value: T) -> Result<(), Error> {
     if v.len() < length {
         // The old memory goes first, and nothing is copied.

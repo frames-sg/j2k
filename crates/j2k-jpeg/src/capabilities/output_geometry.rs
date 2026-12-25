@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Output geometry derived from normalized decode operations.
-
 use super::JpegDecodeOp;
 use crate::{Info, Rect};
 use j2k_core::Downscale;

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//
-// Bit-exact parity: CUDA reversible 5/3 DCT->wavelet transcode vs the
-//j2k-transcode scalar oracle. Mirrors j2k-transcode-metal's dct53.rs.
-//
 // Compiled only with the `cuda-runtime` feature; asserts only on the CUDA runner
 // (J2K_REQUIRE_CUDA_RUNTIME set), matching the HTJ2K encode parity gate.
 #![cfg(feature = "cuda-runtime")]
@@ -45,8 +41,6 @@ fn cuda_reversible_dwt53_matches_scalar_oracle_when_required() {
         return;
     }
 
-    // (block_cols, block_rows, width, height) including non-multiple-of-8 and
-    // odd dimensions to exercise the 5/3 boundary cases.
     let cases = [
         (1usize, 1usize, 8usize, 8usize),
         (2, 2, 16, 16),

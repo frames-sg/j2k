@@ -19,14 +19,12 @@ pub(crate) struct Siz<I> {
     pub(crate) tile_size: (NonZeroU32, NonZeroU32),
     /// The corner of the first tile: `XTOsiz`, `YTOsiz`.
     pub(crate) tile_origin: (u32, u32),
-    /// The components, at most 16384.
     pub(crate) components: I,
 }
 
 impl<I: IntoIterator<Item = Component> + Clone> Siz<I> {
     /// `Csiz`.
     fn component_count(&self) -> Result<u16, WriteError> {
-        // One more than allowed is enough to see that there are too many.
         let limit = usize::from(MAX_COMPONENTS) + 1;
         let count = self.components.clone().into_iter().take(limit).count();
         u16::try_from(count)

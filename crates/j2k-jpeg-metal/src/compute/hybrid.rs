@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hybrid Metal decode for JPEG classes outside the fast-packet kernels.
-//!
-//! The CPU runs only the serial entropy stage, writing dequantized DCT blocks
-//! (or, for lossless JPEG, predictor differences) straight into shared Metal
-//! storage. Metal then runs each component's IDCT at the CPU decoder's
-//! per-component reduced size (or reconstructs lossless samples), followed by
-//! passes that upsample, color-convert, and pack each requested rectangle.
-//! The result is byte-identical to CPU decode.
+//! For scans outside the fast kernels the CPU writes dequantized blocks or
+//! lossless predictor differences into shared Metal storage. Metal must match
+//! the CPU's per-component IDCT sizes and output bytes.
 
 mod batch;
 mod lossless;
@@ -45,7 +40,6 @@ const PLANE_KEYS: [&str; 4] = [
     "jpeg_hybrid_plane3",
 ];
 
-/// One rectangle of the decoded image written into the output buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HybridPack {
     /// Source rectangle in full-resolution image coordinates.
@@ -54,18 +48,15 @@ pub(crate) struct HybridPack {
     pub(crate) dest: (u32, u32),
 }
 
-/// What one hybrid decode entropy-decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HybridSource {
     /// One decode request: exactly the MCUs CPU decode of it reads, so the
     /// two accept and reject the same damaged streams.
     Request(JpegCapabilityRequest),
-    /// RGB8 viewport packs at a scale: one pass over their bounding window.
     Viewport(Downscale),
 }
 
 impl HybridSource {
-    /// The request for `roi` of `decoder`'s image at `scale` in `fmt`.
     fn request(decoder: &CpuDecoder<'_>, fmt: PixelFormat, roi: Rect, scale: Downscale) -> Self {
         let full = roi == Rect::full(decoder.info().dimensions);
         let op = match (full, scale) {
@@ -99,7 +90,6 @@ impl HybridSource {
     }
 }
 
-/// Hybrid-decode `op` on the calling thread's default Metal runtime.
 pub(crate) fn decode_hybrid_op_to_surface(
     decoder: &CpuDecoder<'_>,
     fmt: PixelFormat,
@@ -109,7 +99,6 @@ pub(crate) fn decode_hybrid_op_to_surface(
     with_runtime(|runtime| decode_hybrid_to_surface(runtime, decoder, fmt, roi, scale))
 }
 
-/// Hybrid-decode `op` on a caller-owned Metal session.
 pub(crate) fn decode_hybrid_op_to_surface_with_session(
     decoder: &CpuDecoder<'_>,
     fmt: PixelFormat,
@@ -122,9 +111,8 @@ pub(crate) fn decode_hybrid_op_to_surface_with_session(
     })
 }
 
-/// Compose an RGB8 viewport from source regions of one JPEG on the default
-/// Metal runtime: entropy decode once, then pack each region in order onto a
-/// zeroed viewport, as the CPU viewport compositor does.
+/// Packs regions in order onto a zeroed viewport, as the CPU viewport
+/// compositor does.
 pub(crate) fn compose_hybrid_rgb8_viewport(
     decoder: &CpuDecoder<'_>,
     scale: Downscale,
@@ -151,7 +139,6 @@ pub(super) fn op_geometry(decoder: &CpuDecoder<'_>, op: BatchOp) -> (Rect, Downs
     }
 }
 
-/// Decode `roi` at `scale` into a Metal-resident surface of `fmt`.
 pub(crate) fn decode_hybrid_to_surface(
     runtime: &MetalRuntime,
     decoder: &CpuDecoder<'_>,
@@ -192,8 +179,7 @@ fn output_bytes(dims: (u32, u32), fmt: PixelFormat) -> Result<usize, Error> {
         .ok_or_else(|| plan::invariant("output size overflowed"))
 }
 
-/// Entropy-decode `decoder` once and write every pack rectangle into
-/// `output`, a tightly packed `output_dims` buffer of `fmt` pixels.
+/// `output` holds `output_dims` tightly packed pixels of `source.fmt()`.
 fn decode_hybrid_into(
     runtime: &MetalRuntime,
     decoder: &CpuDecoder<'_>,
@@ -274,8 +260,6 @@ fn decode_hybrid_into(
     Ok(())
 }
 
-/// Entropy-decode the blocks of `layout` straight into leased shared Metal
-/// storage: for a request, the MCUs CPU decode of it reads.
 fn stage_coefficients(
     runtime: &MetalRuntime,
     scratch: &mut crate::buffers::MetalBatchScratch,
@@ -329,8 +313,6 @@ struct DctPasses<'a> {
     output: &'a BufferRef,
 }
 
-/// Encode every component's IDCT and every pack rectangle in one serial
-/// compute encoder, then wait for completion.
 fn encode_dct_passes(runtime: &MetalRuntime, passes: &DctPasses<'_>) -> Result<(), Error> {
     let (idct_pipeline, pack_pipeline) = if passes.twelve_bit {
         (
@@ -377,7 +359,6 @@ fn encode_dct_passes(runtime: &MetalRuntime, passes: &DctPasses<'_>) -> Result<(
     commit_and_wait_jpeg(&command_buffer)
 }
 
-/// Union of every pack's scaled source rectangle.
 fn bounding_rect(packs: &[HybridPack], scale: Downscale) -> Result<Rect, Error> {
     let mut rects = packs
         .iter()

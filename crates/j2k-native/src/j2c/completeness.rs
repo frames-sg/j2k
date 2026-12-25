@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Which resolutions of a partial codestream can be decoded exactly.
-
 use alloc::vec::Vec;
 
 use super::codestream::MainHeader;
@@ -56,8 +54,6 @@ impl CodestreamCompleteness {
     }
 }
 
-/// Walk the packets of every tile of `data` and report which reductions read
-/// only packets that are present.
 pub(crate) fn codestream_completeness(
     data: &[u8],
     main_header: &MainHeader<'_>,
@@ -74,7 +70,6 @@ pub(crate) fn codestream_completeness(
     let mut tile_min_exact_reduction = Vec::new();
     crate::try_reserve_decode_elements(&mut tile_min_exact_reduction, tiles.len())?;
     let mut complete = true;
-    // The shallowest reduction every component of every tile can take.
     let mut deepest_supported = u8::MAX;
     let work = StructureWork::for_decode(main_header, &tiles);
     for tile in tiles.iter() {

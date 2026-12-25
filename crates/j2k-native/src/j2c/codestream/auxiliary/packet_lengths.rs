@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded parsing of PLM/PLT packet-length metadata.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -95,17 +93,10 @@ pub(crate) fn visit_plm_packet_lengths(
     .map_err(|failure| failure.error)
 }
 
-/// Pass `visit` the packet-length bytes of `segments`, in order, a run at a
-/// time. Their bytes after `Zplm` make one series of entries (T.800 A.7.2,
-/// Table A.36): a one-byte count `Nplm`, then that many bytes of packet
-/// lengths for one tile-part. An entry may continue into the next segment,
-/// which then starts with its lengths rather than an `Nplm`. Each run lies
-/// in one entry and one segment, and must end on a complete length: an
-/// entry ends on one, and so does every segment. The series must not end
-/// inside an entry.
-///
-/// A segment that releases 0.13 to 0.15.0 of this library wrote is read as
-/// they wrote it; see [`legacy_plm_run`].
+/// T.800 A.7.2, Table A.36. Each one-byte Nplm gives the byte count for one
+/// tile-part's packet lengths. An entry can span segments, but each segment and
+/// entry must end on a complete length. The last entry must be complete. See
+/// [`legacy_plm_run`] for the four-byte format.
 fn visit_plm_runs<'a>(
     segments: &[PlmSegment<'a>],
     mut visit: impl FnMut(&'a [u8]) -> Result<()>,
@@ -324,8 +315,6 @@ mod tests {
         }
     }
 
-    /// The packet lengths the PLM segments in `data`, each from its marker
-    /// on, list together.
     fn plm_lengths(data: &[u8]) -> Result<Vec<u32>> {
         let mut reader = BitCursor::new(data);
         let mut segments = Vec::new();
@@ -422,8 +411,6 @@ mod tests {
         assert_eq!(plm_lengths(&data).expect("PLM parses"), [2, 3]);
     }
 
-    /// A PLM segment as releases 0.13 to 0.15.0 wrote it: Zplm, a four-byte
-    /// byte count, then the lengths of every tile-part in one run.
     fn legacy_plm(sequence_idx: u8, lengths: &[u8]) -> Vec<u8> {
         let segment_len = u16::try_from(7 + lengths.len()).expect("legacy PLM length");
         let mut segment = vec![0xFF, 0x57];
@@ -478,12 +465,10 @@ mod tests {
             expected
         );
 
-        // A second, short legacy segment continues the run.
         let data = [legacy_plm(1, &[0x09]), legacy_plm(0, &run)].concat();
         expected.push(9);
         assert_eq!(plm_lengths(&data).expect("two legacy PLM"), expected);
 
-        // As before, a legacy run must end on a complete length.
         assert_eq!(
             plm_lengths(&legacy_plm(0, &[0x01, 0x81])).unwrap_err(),
             plm_failure()

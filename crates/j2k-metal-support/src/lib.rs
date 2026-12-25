@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared Metal runtime, allocation, access, and dispatch helpers for J2K
-//! adapter crates.
+//! Metal allocation, resource access, and dispatch for J2K adapters.
 //!
-//! This crate owns the Metal runtime for every J2K Metal adapter. Owned
-//! Objective-C objects are `Retained<ProtocolObject<dyn MTL...>>`, and
-//! borrowed values in the expert API are `&ProtocolObject<dyn MTL...>`.
-//! `metal-rs` types are not accepted.
+//! Use `Retained<ProtocolObject<dyn MTL...>>` for owned Objective-C objects
+//! and `&ProtocolObject<dyn MTL...>` for borrowed objects. The API requires
+//! `objc2-metal` types.
 
 #![warn(unreachable_pub)]
 #![warn(clippy::non_send_fields_in_send_ty)]

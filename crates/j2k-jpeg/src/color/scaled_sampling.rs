@@ -15,23 +15,17 @@
 
 use crate::info::{DownscaleFactor, SamplingFactors};
 
-/// How one component's decoded samples reach the output grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Upsample {
-    /// The component is already at output resolution.
     None,
-    /// `h2v1_fancy_upsample`: 2:1 horizontal triangle filter.
     FancyH2V1,
-    /// `h1v2_fancy_upsample`: 1:2 vertical triangle filter.
     FancyH1V2,
-    /// `h2v2_fancy_upsample`: 2:1 horizontal and vertical triangle filter.
     FancyH2V2,
     /// `int_upsample` and friends: each sample is repeated `h_ratio` times
     /// across and each row `v_ratio` times down.
     Replicate,
 }
 
-/// Decode geometry of one component at a DCT scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScaledComponent {
     /// Reduced IDCT output size per block side: 8, 4, 2 or 1.
@@ -44,11 +38,9 @@ pub(crate) struct ScaledComponent {
     pub(crate) width: u32,
     /// Decoded sample rows in the whole image (`downsampled_height`).
     pub(crate) height: u32,
-    /// Upsampler libjpeg-turbo selects for this component.
     pub(crate) upsample: Upsample,
 }
 
-/// Per-component geometry for one image at one DCT scale.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScaledSampling {
     components: [ScaledComponent; 4],
@@ -60,8 +52,6 @@ pub(crate) struct ScaledSampling {
 }
 
 impl ScaledSampling {
-    /// Geometry of an image with `sampling` and full-size `dimensions`
-    /// decoded at `downscale`.
     pub(crate) fn new(
         sampling: SamplingFactors,
         downscale: DownscaleFactor,
@@ -128,7 +118,6 @@ impl ScaledSampling {
         self.components[index]
     }
 
-    /// Whether every component decodes straight to output resolution.
     pub(crate) fn is_unsampled(&self) -> bool {
         self.components[..self.effective.len()]
             .iter()
@@ -145,7 +134,6 @@ impl ScaledSampling {
     }
 }
 
-/// `jdiv_round_up(image_extent * factor * idct_size, max_factor * DCTSIZE)`.
 fn downsampled_extent(image_extent: u32, factor_times_idct: u32, max_factor: u32) -> u32 {
     let numerator = u64::from(image_extent) * u64::from(factor_times_idct);
     let denominator = u64::from(max_factor) * 8;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The GPU generation a device has and the kernels need.
-
 use std::{ffi::c_int, fmt};
 
 use crate::{
@@ -12,11 +10,9 @@ use crate::{
 const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
 
-/// `--arch` the kernels of this build were compiled for, such as `sm_80`. The
-/// build script sets it for every CUDA crate alike.
+/// `--arch` value shared by every CUDA crate's kernels, such as `sm_80`.
 const KERNEL_ARCH: &str = env!("J2K_CUDA_KERNEL_ARCH");
 
-/// A CUDA compute capability, such as 8.0 for Ampere.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct ComputeCapability {
     major: c_int,

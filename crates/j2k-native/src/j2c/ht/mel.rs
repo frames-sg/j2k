@@ -7,7 +7,6 @@ use crate::j2c::ht::tables::{
 };
 
 pub(crate) struct Mel<'a> {
-    /// The suffix of the cleanup segment, as far as it has not been read.
     data: &'a [u8],
     /// Bits of the bit-stream, the next one on top.
     bits: u64,

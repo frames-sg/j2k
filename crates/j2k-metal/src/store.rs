@@ -258,7 +258,6 @@ mod tests {
             ("single tile".to_owned(), (4, 4), (4, 4), 1, 1),
             ("2 x 2 tiles".to_owned(), (8, 8), (4, 4), 1, 0),
             ("2 full-width tiles".to_owned(), (8, 8), (8, 4), 1, 0),
-            // A partial capture used to replace the completed CPU plane here.
             ("4 x 2 regression".to_owned(), (4, 2), (4, 1), 0, 0),
         ];
         for width in 1_u32..=9 {

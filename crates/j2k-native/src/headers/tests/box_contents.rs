@@ -217,7 +217,6 @@ fn palette_rows(palette: Palette<'_>) -> Vec<Vec<u64>> {
 
 #[test]
 fn palette() {
-    // Two entries of three columns: 8 bits, 10 bits and 38 bits signed.
     let bytes = hex("0002 03 07 09 A5 \
          01 0203 0405060708 \
          FF FFFF FFFFFFFFFF");

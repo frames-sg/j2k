@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Eight `f32` lanes, and three steps of a lifting filter on them.
-
 use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
 
 #[cfg(feature = "simd")]
@@ -19,7 +17,7 @@ use crate::math::lanes::{max_f32, min_f32};
 type Raw<S> = Array<f32, S>;
 
 vector! {
-    /// Eight `f32` lanes, of which lane 0 comes first in memory.
+    /// Lane 0 comes first in memory.
     f32x8, f32
 }
 
@@ -34,22 +32,14 @@ fn can_round<S: Simd>(simd: S) -> bool {
 }
 
 impl<S: Simd> f32x8<S> {
-    /// The eight elements of a slice.
-    ///
-    /// # Panics
-    ///
-    /// If the slice has more or fewer than eight elements.
+    /// Requires exactly eight elements.
     #[inline(always)]
     pub(crate) fn from_slice(simd: S, slice: &[f32]) -> Self {
         let lanes: &[f32; 8] = slice.as_array().expect("the slice has eight elements");
         either!(simd, Raw::simd_from(simd, *lanes), i => lanes[i])
     }
 
-    /// Writes the lanes into the first eight places of a slice.
-    ///
-    /// # Panics
-    ///
-    /// If the slice has fewer than eight places.
+    /// Requires space for eight lanes.
     #[inline(always)]
     pub(crate) fn store(self, slice: &mut [f32]) {
         let places = slice.first_chunk_mut().expect("the slice has eight places");
@@ -63,7 +53,6 @@ impl<S: Simd> f32x8<S> {
             i => self.0.simd.mul_add(self.0[i], factor.0[i], addend.0[i]))
     }
 
-    /// The largest whole number that isn't greater, in each lane.
     #[inline(always)]
     pub(crate) fn floor(self) -> Self {
         #[cfg(feature = "simd")]
@@ -74,21 +63,20 @@ impl<S: Simd> f32x8<S> {
         either!(self.0.simd, self.0.floor(), i => self.0.simd.floor(self.0[i]))
     }
 
-    /// The smaller number in each lane. If one of the two is NaN, the result may be either.
+    /// With one NaN input the result may be either.
     #[cfg(test)]
     #[inline(always)]
     pub(crate) fn min(self, other: Self) -> Self {
         either!(self.0.simd, self.0.min(other.0), i => min_f32(self.0[i], other.0[i]))
     }
 
-    /// The larger number in each lane. If one of the two is NaN, the result may be either.
+    /// With one NaN input the result may be either.
     #[cfg(test)]
     #[inline(always)]
     pub(crate) fn max(self, other: Self) -> Self {
         either!(self.0.simd, self.0.max(other.0), i => max_f32(self.0[i], other.0[i]))
     }
 
-    /// The even lanes of `self` and then of `next`, and the odd ones.
     #[inline(always)]
     pub(crate) fn deinterleave(self, next: Self) -> (Self, Self) {
         (
@@ -113,8 +101,6 @@ assigning_operators! { f32x8:
     DivAssign::div_assign(a, b: f32) => either!(a.0.simd, a.0 / b, i => a.0[i] / b);
 }
 
-/// Adds `k` times the two neighbours in the low band to each sample of the high band. The right
-/// neighbour of lane 7 is lane 0 of `next`.
 #[inline(always)]
 pub(crate) fn simd_lift_predict<S: Simd>(
     low: f32x8<S>,
@@ -125,8 +111,6 @@ pub(crate) fn simd_lift_predict<S: Simd>(
     (low + low.slide::<1>(next)).mul_add(k, high)
 }
 
-/// Adds `k` times the two neighbours in the high band to each sample of the low band. The left
-/// neighbour of lane 0 is lane 7 of `previous`.
 #[inline(always)]
 pub(crate) fn simd_lift_update<S: Simd>(
     previous: f32x8<S>,
@@ -137,7 +121,6 @@ pub(crate) fn simd_lift_update<S: Simd>(
     (previous.slide::<7>(high) + high).mul_add(k, low)
 }
 
-/// Lanes 1 to 7 and then lane 0 of `high`.
 #[inline(always)]
 pub(crate) fn simd_lift_mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
     high.slide::<1>(high)

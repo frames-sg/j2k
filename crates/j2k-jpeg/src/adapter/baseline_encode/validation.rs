@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Input, option, pixel-format, and resident-buffer validation.
-
 use super::types::{JpegBaselineGpuEncodeError, JpegBaselineGpuEncodeTile};
 use crate::encoder::{JpegBackend, JpegEncodeError, JpegEncodeOptions, JpegSubsampling};
 use crate::PixelFormat;
 
-/// Validate that dimensions can be represented in baseline JPEG markers.
 pub(crate) fn validate_jpeg_baseline_dimensions(
     width: u32,
     height: u32,
@@ -20,7 +17,6 @@ pub(crate) fn validate_jpeg_baseline_dimensions(
     Ok(())
 }
 
-/// Validate a user-provided restart interval.
 pub(crate) fn validate_jpeg_baseline_restart_interval(
     restart_interval: Option<u16>,
 ) -> Result<(), JpegEncodeError> {
@@ -30,7 +26,6 @@ pub(crate) fn validate_jpeg_baseline_restart_interval(
     Ok(())
 }
 
-/// Validate resident GPU baseline JPEG encode tile metadata.
 pub(super) fn validate_jpeg_baseline_gpu_encode_tile(
     tile: JpegBaselineGpuEncodeTile,
     options: JpegEncodeOptions,

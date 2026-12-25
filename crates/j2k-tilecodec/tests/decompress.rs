@@ -97,7 +97,6 @@ fn lzw_end_code_pending_after_last_byte(encoded: &[u8], decoded_len: usize) -> b
     result.consumed_in == encoded.len() && matches!(result.status, Ok(weezl::LzwStatus::Ok))
 }
 
-/// Deterministic short TIFF LZW streams and their sources.
 fn short_lzw_streams() -> impl Iterator<Item = (u32, u32, Vec<u8>, Vec<u8>)> {
     (1_u32..=96).flat_map(|length| {
         (0_u32..8).map(move |seed| {

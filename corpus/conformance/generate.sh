@@ -272,13 +272,8 @@ cat > manifest.json <<EOF
 }
 EOF
 
-# DCT-scaling reference matrix (every chroma layout, progressive and 12-bit)
-# for the scaled-decode tests; written to j2k-test-support/fixtures.
 python3 scaled_matrix.py
 
-# Lossless (SOF3) matrix: every predictor and precision, point transforms,
-# restarts, RGB/YCbCr chroma layouts, and split scans; written to
-# j2k-test-support/fixtures.
 python3 lossless_matrix.py
 
 # DICOM interoperability matrix: DCMTK-written codestreams with DCMTK's own

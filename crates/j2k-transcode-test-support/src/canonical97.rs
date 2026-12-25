@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Independent reference for the canonical binary32 9/7 transcode.
-//!
-//! Accelerator outputs are compared bit for bit with these helpers. They are
-//! a deliberately plain second implementation of
-//! [`j2k_codec_math::transcode97`]: per-block [`idct8x8`] into a sample plane,
-//! interleaved [`forward_lift97`] over every row and then every column, and
-//! [`quantize97`] with the host-rounded reciprocal step.
+//! The binary32 9/7 reference shares [`j2k_codec_math::transcode97`]
+//! primitives with the accelerator paths. Compare output bit for bit using the
+//! host-rounded reciprocal quantization step.
 
 use j2k_codec_math::transcode97::{
     forward_lift97, idct8x8, quantize97, quantize97_inv_delta, Transcode97Arithmetic,

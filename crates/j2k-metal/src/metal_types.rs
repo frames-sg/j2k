@@ -15,8 +15,6 @@ use objc2_metal::{
     MTLComputePipelineState, MTLDevice, MTLEvent, MTLResource, MTLSharedEvent, MTLSize,
 };
 
-/// Protocol traits and checked crate-private operations needed for method
-/// dispatch on objc2 protocol objects.
 pub(crate) mod prelude {
     pub(crate) use super::{J2kBlitEncoderExt, J2kComputeEncoderExt};
     pub(crate) use objc2_foundation::NSString;
@@ -65,8 +63,6 @@ pub(crate) trait J2kComputeEncoderExt {
     /// for debug runs, rejects it, and it has no work.
     fn dispatch_threads(&self, grid: MTLSize, threads_per_group: MTLSize);
 
-    /// Dispatch `groups` threadgroups of `threads_per_group` threads. An
-    /// empty grid dispatches nothing, as for [`Self::dispatch_threads`].
     fn dispatch_threadgroups(&self, groups: MTLSize, threads_per_group: MTLSize);
 }
 
@@ -255,8 +251,6 @@ mod tests {
         assert_eq!(panic_message(payload.as_ref()), expected);
     }
 
-    /// Binding at the buffer's length, an empty view, also passes Metal API
-    /// validation, which requires an offset below the length.
     #[test]
     fn compute_bindings_preserve_slot_offset_and_abi_validation() {
         if !j2k_test_support::metal_runtime_gate(module_path!())

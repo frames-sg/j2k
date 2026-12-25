@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grayscale status identity mapping and pending output ownership.
-
 use super::{
     Arc, CudaDecodedComponent, CudaDeviceBufferRange, CudaHtj2kProfileReport, CudaQueuedIdwtBatch,
     CudaQueuedJ2kStoreBatch, Error, HostPhaseBudget, PendingCleanup, PendingDecodeCompletion,

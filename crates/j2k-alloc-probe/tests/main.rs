@@ -111,8 +111,8 @@ fn main() {
 }
 
 fn harness_counts_allocation_and_deallocation() {
-    // Allocate the backing storage directly. In debug builds, constructing a
-    // large array inside `Box::new` can use an additional temporary allocation.
+    // In debug builds, constructing a large array inside `Box::new` can add a
+    // temporary allocation.
     let (allocation, retained) = measure(|| black_box(Box::<[u8]>::new_uninit_slice(4096)));
     assert_eq!(retained.allocations, 1);
     assert_eq!(retained.reallocations, 0);
@@ -191,7 +191,6 @@ fn harness_tracks_live_bytes_and_their_peak() {
         .expect("growth allocation must succeed");
     assert_eq!(live_bytes(), base + BLOCK / 2 + grown.capacity());
     assert_eq!(peak_bytes(), base + BLOCK / 2 + grown.capacity());
-    // Nothing was pushed: shrinking the empty vector frees its buffer.
     grown.shrink_to_fit();
     drop(second);
     assert_eq!(live_bytes(), base, "every byte allocated here was freed");
@@ -394,10 +393,8 @@ fn warmed_decoder_context_has_bounded_transients() {
     assert_eq!(output, pixels);
 }
 
-/// A raw codestream of one 16,383 x 16,383 gray tile with one decomposition
-/// level, one-sample precincts in the LL sub-band and two-sample ones above:
-/// 2^28 sub-band precincts, whose records no decode can hold within the cap,
-/// declared in 105 bytes. Its one tile-part holds one empty packet.
+/// An 87-byte stream declares 2^28 sub-band precinct records, more than a
+/// decode can hold within the cap.
 fn precinct_grid_past_the_cap() -> Vec<u8> {
     let mut bytes = vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
     for value in [16_383_u32, 16_383, 0, 0, 16_383, 16_383, 0, 0] {
@@ -414,12 +411,9 @@ fn precinct_grid_past_the_cap() -> Vec<u8> {
     bytes
 }
 
-/// A half-resolution direct plan and planes decode of a tile whose precinct
-/// records cannot fit the cap fail as the build would, before choosing the
-/// packets they read, which would walk and record each of the 2^27 precincts
-/// first: the plan holds no more than 4 MiB at once, the planes decode no
-/// more beside the 8,192 x 8,192 coefficient plane it allocates before it
-/// builds the tile.
+/// Walking all 2^27 precincts would exceed the cap. The planes route allocates
+/// its coefficient plane before tile construction, so exclude that plane from
+/// the overhead limit.
 fn reduced_decodes_reject_a_precinct_grid_past_the_cap_before_walking_it() {
     const PEAK: usize = 4 << 20;
     const PLANE: usize = 8_192 * 8_192 * size_of::<i32>();

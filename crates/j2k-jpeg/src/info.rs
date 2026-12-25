@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Image metadata and primitive value types.
-//!
-//! `info.rs` intentionally has **no dependency on `error.rs`** — `error`
-//! depends on us (for `Rect` and `SofKind`), and the reverse would create a
-//! cycle. `DecodeOutcome`, which does need `Warning`, lives in `decoder.rs`.
+//! Must not depend on `error`, which depends on this module for `Rect` and
+//! `SofKind`.
 
 use alloc::vec::Vec;
 
@@ -164,9 +161,8 @@ impl SamplingFactors {
         self.components().iter().copied()
     }
 
-    /// Whether every component's factors divide the maximum factors, so each
-    /// component upsamples by whole-number ratios. libjpeg-turbo rejects any
-    /// other layout (`JERR_FRACT_SAMPLE_NOTIMPL`).
+    /// libjpeg-turbo rejects layouts without integral ratios
+    /// (`JERR_FRACT_SAMPLE_NOTIMPL`).
     pub(crate) fn has_integral_ratios(&self) -> bool {
         self.iter()
             .all(|(h, v)| self.max_h.is_multiple_of(h) && self.max_v.is_multiple_of(v))
@@ -225,8 +221,6 @@ pub struct RestartSegment {
 }
 
 impl McuGeometry {
-    /// The MCU grid of a `sof_kind` frame of `dimensions` that decodes with
-    /// `sampling`.
     pub(crate) fn for_frame(
         sof_kind: SofKind,
         dimensions: (u32, u32),
@@ -235,7 +229,6 @@ impl McuGeometry {
         let data_unit = if sof_kind == SofKind::Lossless { 1 } else { 8 };
         let width = u32::from(sampling.max_h) * data_unit;
         let height = u32::from(sampling.max_v) * data_unit;
-        // An unsubsampled lossless scan has one MCU per pixel.
         let (columns, rows) = if (width, height) == (1, 1) {
             dimensions
         } else {
@@ -307,8 +300,6 @@ impl From<Rect> for j2k_core::Rect {
     }
 }
 
-/// Internal JPEG-specific output format used behind the public core
-/// `PixelFormat` + `Downscale` API adapters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputFormat {
     Rgb8,

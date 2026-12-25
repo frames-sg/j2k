@@ -1,6 +1,3 @@
-//! The encoder's component transforms, the reverse of those in `mct`: RCT for
-//! lossless and ICT for lossy images.
-
 use alloc::vec::Vec;
 
 use super::transform::{self, ForwardIct};
@@ -20,7 +17,6 @@ pub(crate) fn forward_rct<T: transform::Sample>(components: &mut [Vec<T>]) {
     debug_assert!(transformed.is_ok(), "the components have one size");
 }
 
-/// The forward RCT of one (R, G, B) sample triple.
 #[expect(clippy::inline_always, reason = "runs once per pixel")]
 #[inline(always)]
 pub(crate) fn rct_pixel(r: f32, g: f32, b: f32) -> [f32; 3] {
@@ -50,7 +46,6 @@ const FORWARD_ICT: ForwardIct = ForwardIct {
     cr: [mct::ICT_FWD_CR_R, mct::ICT_FWD_CR_G, mct::ICT_FWD_CR_B],
 };
 
-/// The forward ICT of one (R, G, B) sample triple.
 #[expect(clippy::inline_always, reason = "runs once per pixel")]
 #[inline(always)]
 pub(crate) fn ict_pixel(r: f32, g: f32, b: f32) -> [f32; 3] {
@@ -77,7 +72,6 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    /// What a transform makes of one pixel.
     fn transformed(forward: impl Fn(&mut [Vec<f32>]), pixel: [f32; 3]) -> [f32; 3] {
         let mut planes = pixel.map(|sample| vec![sample]);
         forward(&mut planes);
@@ -95,7 +89,6 @@ mod tests {
 
     #[test]
     fn rct_has_the_values_of_the_equations() {
-        // (100 + 2 * 150 + 200) / 4, 200 - 150, 100 - 150
         let pixel = transformed(forward_rct, [100.0, 150.0, 200.0]);
         assert_eq!(pixel, [150.0, 50.0, -50.0]);
         // -129 / 4 is rounded down.

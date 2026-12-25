@@ -37,8 +37,8 @@ pub const fn two_d_threads_per_group(simd_width: u64, max_threads: u64) -> MTLSi
     mtl_size(width, max_threads / width, 1)
 }
 
-/// Dispatch `grid` threads unless it has none. Metal API validation, which
-/// Xcode enables for debug runs, rejects a dispatch of an empty grid.
+/// Metal API validation, which Xcode enables for debug runs, rejects a
+/// dispatch of an empty grid.
 fn dispatch_threads(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     grid: MTLSize,

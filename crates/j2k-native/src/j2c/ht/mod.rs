@@ -111,7 +111,6 @@ macro_rules! with_lanes {
 #[cfg(any(test, not(feature = "simd")))]
 pub(crate) use with_lanes;
 
-/// Why a block could not be decoded or encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum Error {
@@ -124,7 +123,6 @@ pub(crate) enum Error {
     Bitplanes,
     /// More than three passes.
     Passes,
-    /// The workspace could not be allocated.
     OutOfMemory,
     /// The cleanup segment is shorter than 2 bytes.
     CleanupLength,

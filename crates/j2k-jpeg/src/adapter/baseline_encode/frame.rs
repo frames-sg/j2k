@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact baseline JPEG marker, table-segment, and frame assembly.
-
 use super::tables::{
     STD_CHROMA_AC_BITS, STD_CHROMA_AC_VALUES, STD_CHROMA_DC_BITS, STD_CHROMA_DC_VALUES,
     STD_LUMA_AC_BITS, STD_LUMA_AC_VALUES, STD_LUMA_DC_BITS, STD_LUMA_DC_VALUES,
@@ -69,8 +67,6 @@ pub(crate) struct JpegBaselineFrameMetadata<'a> {
     pub(crate) app_segments: &'a [u8],
 }
 
-/// Assemble a baseline frame that keeps a source's component identifiers,
-/// per-component quantization tables and color `APPn` segments.
 pub(crate) fn assemble_jpeg_baseline_frame_with_metadata(
     entropy: &[u8],
     width: u32,
@@ -101,7 +97,6 @@ pub(crate) fn assemble_jpeg_baseline_frame_with_metadata(
     )?;
     frame.raw_segments(app_segments)?;
 
-    // Components sharing a table share its DQT segment.
     let mut unique_quant = [[0_u8; 64]; 3];
     let mut unique_quant_count = 0usize;
     let mut components = [FrameComponent {
@@ -166,7 +161,6 @@ pub(crate) fn assemble_jpeg_baseline_frame_with_metadata(
     frame.finish(entropy, backend)
 }
 
-/// The component count matches and component identifiers are unique.
 fn validate_frame_components(
     component_ids: &[u8],
     component_quant: &[[u8; 64]],
@@ -185,7 +179,6 @@ fn validate_frame_components(
     Ok(())
 }
 
-/// The standard luma tables, and the chroma tables when `chroma`.
 fn standard_huffman_tables(chroma: bool) -> [Option<[HuffmanTable<'static>; 2]>; 2] {
     [
         Some([
@@ -211,7 +204,6 @@ fn standard_huffman_tables(chroma: bool) -> [Option<[HuffmanTable<'static>; 2]>;
     ]
 }
 
-/// Accept only complete `APPn` marker segments.
 fn validate_app_segments(segments: &[u8]) -> Result<(), JpegEncodeError> {
     let mut offset = 0usize;
     while offset < segments.len() {

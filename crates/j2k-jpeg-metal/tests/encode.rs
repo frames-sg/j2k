@@ -455,8 +455,6 @@ fn shared_session_concurrent_encodes_keep_scratch_isolated() {
     }
 }
 
-/// The CPU encoder's frame of `samples`, the bytes every baseline backend
-/// produces for them.
 #[cfg(target_os = "macos")]
 fn cpu_frame(samples: j2k_jpeg::JpegSamples<'_>, options: j2k_jpeg::JpegEncodeOptions) -> Vec<u8> {
     j2k_jpeg::encode_jpeg_baseline(
@@ -627,10 +625,8 @@ fn assert_staged_gray_matrix_matches_cpu(session: &j2k_jpeg_metal::MetalBackendS
     }
 }
 
-/// The staged route produces the CPU encoder's bytes for every tile: the
-/// stages share the CPU's colour conversion, sampling, tables and entropy
-/// coding, and the integer forward DCT of `j2k_codec_math::jpeg::fdct`, so
-/// the result is the same on every Metal GPU and under any shader math mode.
+/// The integer forward DCT of `j2k_codec_math::jpeg::fdct` keeps the bytes
+/// identical on every Metal GPU and under any shader math mode.
 #[cfg(target_os = "macos")]
 #[test]
 fn staged_metal_encoder_matches_the_cpu_encoder() {

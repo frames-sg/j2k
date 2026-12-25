@@ -205,8 +205,6 @@ mod batch_contract_tests {
         );
         assert_eq!(completion.warnings(), [Vec::new(), Vec::new()]);
 
-        // The synchronous convenience API must use the same coalesced graph,
-        // not the legacy per-image destination loop.
         // SAFETY: the prior submission completed and released this allocation;
         // the synchronous call retires its work before returning.
         let destination = unsafe {

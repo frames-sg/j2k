@@ -7,8 +7,6 @@ use super::runtime::should_run_metal_runtime;
 use crate::engine::test_counters::{fused_idwt_stores_for_test, reset_fused_idwt_stores_for_test};
 use crate::{J2kDecoder, MetalDecodeRequest};
 
-/// A `width` x `height` HTJ2K image of `bit_depth`-bit samples, signed or
-/// not, with structure and noise at every scale.
 fn image(width: u32, height: u32, bit_depth: u8, signed: bool, reversible: bool) -> Vec<u8> {
     seeded_image(width, height, bit_depth, signed, reversible, 0)
 }
@@ -192,7 +190,6 @@ fn stacked_batches_store_their_last_level_directly_and_match_the_cpu() {
             (12, true),
         ] {
             let label = format!("{bit_depth}-bit signed={signed} reversible={reversible}");
-            // Distinct images of one geometry form one stacked group.
             let inputs = || {
                 (0..4)
                     .map(|seed| j2k::EncodedImage {
@@ -235,7 +232,6 @@ fn stacked_batches_store_their_last_level_directly_and_match_the_cpu() {
     }
 }
 
-/// Restores allocation-sized stacked runs even if a test panics.
 struct DefaultStackedRuns;
 
 impl Drop for DefaultStackedRuns {
@@ -258,7 +254,6 @@ fn stacked_groups_split_into_runs_keep_every_image_in_place() {
     let mut metal = crate::MetalBatchDecoder::system_default_with_options(options)
         .expect("Metal batch decoder");
     let mut cpu = j2k::CpuBatchDecoder::new(options);
-    // Five images in runs of two leave a last image decoded on its own.
     let inputs = || {
         (0..5)
             .map(|seed| j2k::EncodedImage {

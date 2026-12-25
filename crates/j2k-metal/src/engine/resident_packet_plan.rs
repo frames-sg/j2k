@@ -46,8 +46,6 @@ pub(super) struct PreparedLosslessBatchTile {
     pub(super) codestream: J2kLosslessCodestreamAssemblyJob,
 }
 
-/// Moves resident batch encode items into the family-neutral per-tile form
-/// shared by the classic and HT batch drivers.
 pub(super) fn prepared_lossless_batch_tiles(
     items: Vec<J2kResidentBatchEncodeItem>,
 ) -> Result<Vec<PreparedLosslessBatchTile>, Error> {
@@ -174,7 +172,6 @@ pub(super) fn build_resident_batch_packet_plan(
     })
 }
 
-/// Build packet metadata for resident Classic/HT payloads, with optional GPU assembly.
 #[expect(
     clippy::too_many_lines,
     reason = "single-pass packet planning keeps descriptor offsets and capacities consistent"

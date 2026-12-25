@@ -440,12 +440,10 @@ fn encode_fixture(
         .unwrap_or_else(|error| panic!("encode {components} components {style:?}: {error}"))
 }
 
-/// The length of the marker segment at `at`, marker included.
 fn segment_len(codestream: &[u8], at: usize) -> usize {
     2 + usize::from(u16::from_be_bytes([codestream[at + 2], codestream[at + 3]]))
 }
 
-/// The offset and marker of each main-header segment after SOC.
 fn main_header_segments(codestream: &[u8]) -> Vec<(usize, u8)> {
     let mut segments = Vec::new();
     let mut at = 2;
@@ -468,7 +466,6 @@ fn main_header_segment(codestream: &[u8], marker: u8) -> Vec<u8> {
     codestream[at..at + segment_len(codestream, at)].to_vec()
 }
 
-/// Every main-header COD, COC, QCD and QCC segment, in order.
 fn main_header_coding_segments(codestream: &[u8]) -> Vec<u8> {
     main_header_segments(codestream)
         .into_iter()
@@ -483,7 +480,6 @@ fn insert_after_main_header_segment(codestream: &mut Vec<u8>, marker: u8, segmen
     codestream.splice(end..end, segment.iter().copied());
 }
 
-/// The offset of each tile-part's SOT, following the Psot lengths.
 fn tile_part_offsets(codestream: &[u8]) -> Vec<usize> {
     let &(last, _) = main_header_segments(codestream).last().expect("SIZ");
     let mut at = last + segment_len(codestream, last);
@@ -497,7 +493,6 @@ fn tile_part_offsets(codestream: &[u8]) -> Vec<usize> {
     offsets
 }
 
-/// Insert `segments` into tile-part `index`'s header, right after its SOT.
 fn insert_tile_part_segments(codestream: &mut Vec<u8>, index: usize, segments: &[u8]) {
     let sot = tile_part_offsets(codestream)[index];
     codestream.splice(sot + 12..sot + 12, segments.iter().copied());
@@ -506,8 +501,7 @@ fn insert_tile_part_segments(codestream: &mut Vec<u8>, index: usize, segments: &
     codestream[sot + 6..sot + 10].copy_from_slice(&grown.to_be_bytes());
 }
 
-/// Swap the `SPcod` or `SPcoc` wavelet of a COD or COC segment between 9/7 and
-/// 5/3. COC components are one byte, as for fewer than 257 components.
+/// COC components are one byte, as for fewer than 257 components.
 fn swap_wavelet(segment: &mut [u8]) {
     let at = match segment[1] {
         COD => 13,
@@ -523,7 +517,6 @@ fn swap_main_header_wavelet(codestream: &mut [u8]) {
     swap_wavelet(&mut codestream[at..]);
 }
 
-/// A COC giving `component` the coding style of `cod`.
 fn coc_from_cod(cod: &[u8], component: u8) -> Vec<u8> {
     let parameters = &cod[9..];
     let len = u16::try_from(4 + parameters.len()).expect("COC length");
@@ -546,7 +539,6 @@ fn with_other_mantissas(qcd: &[u8]) -> Vec<u8> {
     other
 }
 
-/// A QCC giving `component` the quantization of `qcd`.
 fn qcc_from_qcd(qcd: &[u8], component: u8) -> Vec<u8> {
     let len = u16::from_be_bytes([qcd[2], qcd[3]]) + 1;
     let mut qcc = vec![0xFF, QCC];
@@ -566,10 +558,8 @@ struct DecodeMode {
     jp2: bool,
 }
 
-/// Whole-image and region decodes, serial and parallel, at full and half
-/// resolution, of the codestream and of a JP2 file holding it. The first
-/// region crosses the vertical midline, the second lies right of it and the
-/// third spans the image's width.
+/// The regions cross the vertical midline, lie right of it, then span the
+/// image width.
 fn decode_modes(width: u32, height: u32) -> Vec<DecodeMode> {
     let mut modes = Vec::new();
     for parallelism in [CpuDecodeParallelism::Serial, CpuDecodeParallelism::Auto] {
@@ -599,8 +589,7 @@ fn decode_modes(width: u32, height: u32) -> Vec<DecodeMode> {
     modes
 }
 
-/// `codestream`, of 8-bit unsigned samples, in a JP2 file that defines its
-/// channels in codestream order.
+/// Expects 8-bit unsigned samples.
 fn jp2_with_channel_definitions(codestream: &[u8]) -> Vec<u8> {
     let jp2_box = |box_type: &[u8; 4], payload: &[u8]| {
         let len = u32::try_from(payload.len() + 8).expect("box length");
@@ -660,8 +649,6 @@ fn decode_with_mode(codestream: &[u8], mode: DecodeMode) -> RawBitmap {
     .unwrap_or_else(|error| panic!("decode {mode:?}: {error}"))
 }
 
-/// Gathers the rectangles a row sink receives into region-sized planes of
-/// sample bits.
 struct SinkPlanes {
     width: usize,
     samples: usize,
@@ -689,8 +676,6 @@ impl ComponentRowSink for SinkPlanes {
     }
 }
 
-/// Each serial region decode of `codestream` hands a row sink the samples
-/// its component planes hold. Those are the decodes that can stream.
 fn assert_rows_match_planes(codestream: &[u8], case: &str) {
     let full = Image::new(codestream, &DecodeSettings::default()).expect("parse codestream");
     for mode in decode_modes(full.width(), full.height()) {
@@ -1006,10 +991,8 @@ fn tile_part_coc_takes_precedence_over_tile_part_cod_in_either_order() {
     }
 }
 
-/// A tile-part COD whose Lcod (12) leaves out the precinct byte its Scod
-/// declares, followed by a tile-part QCD. The COD is malformed, as the same
-/// COD in the main header is, so decoding fails instead of reading the QCD
-/// marker as the precinct byte and skipping the QCD.
+/// Lcod 12 leaves out the precinct byte Scod declares. The parser must not
+/// read the following QCD marker as that byte and skip the QCD.
 #[test]
 fn tile_part_cod_missing_its_precinct_byte_is_rejected() {
     let style = Style {
@@ -1037,7 +1020,6 @@ fn tile_part_cod_missing_its_precinct_byte_is_rejected() {
     );
 }
 
-/// `segment` with `extra` after its fields, counted in its length.
 fn with_trailing_bytes(segment: &[u8], extra: &[u8]) -> Vec<u8> {
     let extra_len = u16::try_from(extra.len()).expect("extra bytes fit a segment");
     let len = u16::from_be_bytes([segment[2], segment[3]]) + extra_len;
@@ -1047,9 +1029,8 @@ fn with_trailing_bytes(segment: &[u8], extra: &[u8]) -> Vec<u8> {
     longer
 }
 
-/// A tile-part COD or QCD whose length counts bytes after its fields is read
-/// by that length: the fields are used and the bytes after them skipped,
-/// even when they look like a marker.
+/// Bytes that a segment's length counts past its fields are skipped, even when
+/// they look like a marker.
 #[test]
 fn tile_part_cod_and_qcd_longer_than_their_fields_decode() {
     for style in [REVERSIBLE, IRREVERSIBLE] {
@@ -1088,8 +1069,6 @@ fn tile_part_cod_and_qcd_longer_than_their_fields_decode() {
     assert_decodes_match(&padded, &exact, "scalar derived QCD with a spare step");
 }
 
-/// A tile-part COD or QCD whose fields run past its length is rejected, even
-/// when the bytes after the segment would complete them.
 #[test]
 fn tile_part_cod_and_qcd_fields_past_their_length_are_rejected() {
     let style = Style {
@@ -1102,7 +1081,7 @@ fn tile_part_cod_and_qcd_fields_past_their_length_are_rejected() {
     cod[4] |= 0x01; // Scod: precincts follow; Lcod still ends before them.
     cod.push(0x77); // A precinct byte after the segment.
     let qcd = main_header_segment(&original, QCD);
-    // A scalar derived QCD whose Lqcd 4 ends before its step.
+    // Lqcd ends halfway through the two-byte derived step.
     let derived = [0xFF, QCD, 0x00, 0x04, (qcd[4] & 0xE0) | 1, qcd[5], qcd[6]];
     for (case, segment) in [("COD", &cod[..]), ("QCD", &derived[..])] {
         let mut patched = original.clone();
@@ -1113,8 +1092,6 @@ fn tile_part_cod_and_qcd_fields_past_their_length_are_rejected() {
     }
 }
 
-/// Of two CODs, two QCDs or two COCs for one component in one tile-part
-/// header, the last one is used.
 #[test]
 fn the_last_of_repeated_tile_part_coding_segments_wins() {
     let style = Style {
@@ -1182,8 +1159,6 @@ fn tile_part_coc_and_qcc_longer_than_their_fields_decode() {
     }
 }
 
-/// A tile-part COC or QCC whose fields run past its length is rejected, even
-/// when the bytes after the segment would complete them.
 #[test]
 fn tile_part_coc_and_qcc_fields_past_their_length_are_rejected() {
     let original = encode_fixture(SINGLE_TILE, 1, IRREVERSIBLE, None);
@@ -1194,7 +1169,7 @@ fn tile_part_coc_and_qcc_fields_past_their_length_are_rejected() {
     ];
     coc.extend_from_slice(&[0x77; 6]);
     let qcd = main_header_segment(&original, QCD);
-    // A scalar derived QCC whose Lqcc 5 ends before its step.
+    // Lqcc ends halfway through the two-byte derived step.
     let qcc = [
         0xFF,
         QCC,
@@ -1214,8 +1189,6 @@ fn tile_part_coc_and_qcc_fields_past_their_length_are_rejected() {
     }
 }
 
-/// Thousands of COC and QCC segments for one component in one tile-part
-/// header: the last of each is the one used.
 #[test]
 fn thousands_of_repeated_tile_part_coc_and_qcc_decode_as_the_last() {
     let style = Style {
@@ -1270,9 +1243,8 @@ fn tile_part_qcc_takes_precedence_over_tile_part_qcd_in_either_order() {
 const TWO_TILES: (u32, u32) = (256, 64);
 const TILE: (u32, u32) = (128, 64);
 
-/// Tile 0 of `left` under its main header, then tile 1 of `right` with
-/// `right`'s main-header coding style and quantization in its tile-part
-/// header.
+/// Tile 1 carries `right`'s main-header coding style and quantization in its
+/// tile-part header.
 fn splice_second_tile(left: &[u8], right: &[u8]) -> Vec<u8> {
     assert_eq!(
         main_header_segment(left, 0x51),
@@ -1294,8 +1266,6 @@ fn tile_part_len(codestream: &[u8], sot: usize) -> usize {
     usize::try_from(psot).expect("Psot fits usize")
 }
 
-/// Each decode of the spliced image gives the columns of tile 0 as `left`
-/// decodes them and the rest as `right` does.
 #[test]
 fn tiles_with_different_coding_styles_decode_as_their_own_encodes() {
     let no_mct = |style: Style| Style {

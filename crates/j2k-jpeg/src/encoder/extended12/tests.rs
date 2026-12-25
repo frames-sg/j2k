@@ -63,7 +63,6 @@ fn grayscale_round_trips_within_quantization_error() {
         options(JpegSubsampling::Gray, 100),
     )
     .expect("encode");
-    // SOF1, 12-bit precision.
     let sof = encoded
         .data
         .windows(2)

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact, bounded formatting for profile rows and field lists.
-
 use alloc::string::String;
 
 use crate::allocation::{checked_add, ensure_limit, try_output_string};
@@ -70,7 +68,6 @@ fn format_fields<'a>(
     Ok(output)
 }
 
-/// Formats a profiling row from string fields.
 #[cfg(any(feature = "std", test))]
 pub(crate) fn format_profile_row<K, V>(
     codec: impl AsRef<str>,
@@ -100,7 +97,6 @@ where
     )
 }
 
-/// Formats a profiling row from typed fields.
 #[cfg(any(feature = "std", test))]
 pub(crate) fn format_profile_fields(
     codec: impl AsRef<str>,

@@ -22,7 +22,6 @@ fn cuda_encoder_auto_reports_unavailable_fallback_for_a_promoted_shape_and_reuse
     let mut encoder = CudaLosslessEncoder::new();
 
     for _ in 0..2 {
-        // Route as `Auto` does for a shape the routing evidence promotes.
         let result = encoder
             .encode_routed(samples, options, true)
             .expect("Auto must fall back when CUDA support is not compiled");

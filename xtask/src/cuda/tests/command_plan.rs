@@ -1,5 +1,3 @@
-//! Quick/full CUDA command-mode regressions.
-
 use super::super::{quick_runtime_args, validate_required_named_tests};
 use crate::gpu_validation::ValidationMode;
 

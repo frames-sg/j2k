@@ -118,9 +118,6 @@ impl CudaTranscodeEngine<'_> {
             },
         ))
     }
-    /// Run the shared staged 9/7 batch pipeline (alloc + upload, batched IDCT +
-    /// row lift, batched column lift) and return the device-resident bands plus
-    /// the three pre-readback stage timings.
     #[expect(
         clippy::too_many_lines,
         reason = "the method preserves three separately timed CUDA-resident stages and their order"
@@ -172,7 +169,6 @@ impl CudaTranscodeEngine<'_> {
             pool.take(bytes)
         };
 
-        // Stage: allocate batch buffers and upload all blocks.
         let (buffers, pack_upload_us) = self.time_default_stream_us(|| {
             let spatial = alloc_f32(item_count * width * height)?;
             let row_low = alloc_f32(item_count * height * low_width)?;
@@ -186,7 +182,6 @@ impl CudaTranscodeEngine<'_> {
         })?;
         let (spatial, row_low, row_high, ll, lh, hl, hh, blocks_dev) = buffers;
 
-        // Stage: batched separable IDCT then horizontal 9/7 row lift.
         let ((), idct_row_lift_us) = self.time_default_stream_us(|| {
             let idct_kernel = match input {
                 Dwt97BatchInput::F32(_) => CudaKernel::TranscodeDwt97IdctBatch,
@@ -210,7 +205,6 @@ impl CudaTranscodeEngine<'_> {
             Ok(())
         })?;
 
-        // Stage: batched vertical 9/7 column lift for both low and high rows.
         let ((), column_lift_us) = self.time_default_stream_us(|| {
             if dims.low_width > 0 {
                 self.launch_transcode_dwt97_column_lift_batch(&Dwt97ColumnLiftBatchLaunch {

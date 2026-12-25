@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public façade for the bounded backend-neutral JPEG plan cache.
-
 use std::collections::hash_map::RandomState;
 
 use super::{JpegCachedPlan, JpegPlanCacheError};

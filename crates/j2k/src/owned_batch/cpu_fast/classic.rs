@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic JPEG 2000 compressed-arena preparation for the retained CPU fast path.
-
 use j2k_core::BatchInfrastructureError;
 use j2k_native::{J2kClassicCodeBlockPayload, J2kCodestreamRange};
 

@@ -43,7 +43,6 @@ fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), banded: bool) -> RegionD
     decode_with(image, roi, banded, false)
 }
 
-/// [`decode`], with every band poisoned before its Tier-1 when `poisoned`.
 fn decode_with(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),
@@ -126,7 +125,6 @@ pub(super) fn cases() -> Vec<Case> {
                 ..base.clone()
             },
         ),
-        // 4x4 code-blocks in 8x8 precincts, three layers, RPCL without PLT.
         (
             "gray 4x4 blocks, precincts, layers",
             1,
@@ -140,7 +138,6 @@ pub(super) fn cases() -> Vec<Case> {
                 ..base.clone()
             },
         ),
-        // Wide, short code-blocks, LRCP with PLT.
         (
             "gray 32x8 blocks, PLT",
             1,
@@ -154,7 +151,6 @@ pub(super) fn cases() -> Vec<Case> {
                 ..base.clone()
             },
         ),
-        // Narrow, tall code-blocks.
         (
             "rgb 8x64 blocks",
             3,
@@ -307,7 +303,6 @@ fn banded_tier1_leaves_no_sample_of_an_earlier_band() {
     }
 }
 
-/// Outcome of a serial region decode: the pixels' hash, or the error.
 fn outcome(bytes: &[u8], strict: bool, roi: (u32, u32, u32, u32), banded: bool) -> String {
     let settings = DecodeSettings {
         strict,

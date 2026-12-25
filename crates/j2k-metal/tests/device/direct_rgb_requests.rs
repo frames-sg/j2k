@@ -267,10 +267,8 @@ fn explicit_metal_tile_unsupported_rgba16_is_rejected() {
     }
 }
 
-/// Reduced Metal decodes of an image whose reference-grid origin is odd at
-/// every resolution, whole and of a region, have the host decoder's
-/// dimensions and samples: the reduced samples the request covers on the
-/// reference grid, a sample narrower than `ceil(size / s)` here.
+/// The covered reference-grid samples can be one fewer per axis than
+/// `ceil(size / s)`.
 #[test]
 fn explicit_metal_reductions_of_an_odd_origin_image_match_host_decode() {
     use j2k_test_support::{OPENJPH_ORIGIN_23X17_AT_3_5, ORIGIN_REDUCED_RGB};

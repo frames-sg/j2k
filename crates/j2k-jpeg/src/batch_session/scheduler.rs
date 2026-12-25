@@ -30,18 +30,13 @@ use super::allocation::{
 use super::worker::WorkerSlot;
 use super::BatchResultSlot;
 
-/// Where a batch's workers run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkerThreads {
-    /// The caller's thread alone.
     Caller,
-    /// A batch pool this batch has to itself.
     Pool,
-    /// Scoped threads spawned for this batch; the caller is worker zero.
     Spawned,
 }
 
-/// The threads one batch runs on, chosen on the caller's thread.
 pub(super) struct BatchThreads {
     threads: WorkerThreads,
     pool: Option<PoolLease>,
@@ -82,7 +77,6 @@ impl BatchThreads {
         }
     }
 
-    /// Workers on `pool`, which the batch has to itself; for tests.
     #[cfg(test)]
     pub(super) fn on_pool(pool: rayon::ThreadPool) -> Self {
         Self {
@@ -97,7 +91,6 @@ impl BatchThreads {
     }
 }
 
-/// Whether the current thread is a worker of any Rayon pool.
 fn on_rayon_worker() -> bool {
     rayon::current_thread_index().is_some()
 }
@@ -191,7 +184,6 @@ fn start_workers<'s, T, R>(
     run_worker(workers.start);
 }
 
-/// Workers `1..worker_count` on spawned threads, worker zero on the caller.
 fn run_spawned<T, R>(
     worker_count: usize,
     shared: &DynamicJobs<'_, T, R>,
@@ -226,7 +218,6 @@ fn run_worker_claims<T, R, F>(
         &mut [BatchResultSlot<R>],
     ) -> Result<(), BatchInfrastructureError>,
 {
-    // The worker holds its slot for the whole batch.
     let mut guard = match lock_worker(slot) {
         Ok(guard) => guard,
         Err(error) => {
@@ -402,8 +393,6 @@ mod tests {
         (workers, plan)
     }
 
-    /// Spawned threads, a private two-thread pool, a one-thread pool that
-    /// runs both workers in turn, and the session's own batch pools.
     fn thread_choices() -> [(&'static str, BatchThreads); 4] {
         let pool = |threads| {
             rayon::ThreadPoolBuilder::new()
@@ -516,8 +505,8 @@ mod tests {
         use std::time::{Duration, Instant};
         for (label, threads) in thread_choices() {
             if label == "one-thread pool" {
-                // One thread runs the workers in turn, so job 2 cannot wait
-                // for a job another worker has not started.
+                // Job 2 waits for job 5. This case requires both workers to
+                // make progress concurrently.
                 continue;
             }
             let (workers, plan) = two_workers();
@@ -574,9 +563,6 @@ mod tests {
         (pool, release)
     }
 
-    /// Run `jobs` on `workers` slots and a busy one-thread pool, freeing the
-    /// pool once the last job is decoded. Returns the doubled jobs and the
-    /// threads that decoded them.
     fn decode_on_a_busy_pool(
         workers: &[Mutex<WorkerSlot>],
         jobs: &mut [usize],

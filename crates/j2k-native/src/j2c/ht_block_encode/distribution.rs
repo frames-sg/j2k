@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Statistics about the quads of a code-block, for tuning.
-
 use super::{MAGNITUDE_TOO_LARGE, TOO_MANY_BITPLANES};
 use crate::j2c::coefficient_view::{validate_tier1_code_block_geometry, CoefficientBlockView};
 use crate::j2c::ht;
 use crate::{EncodeResult, HtCleanupEncodeDistribution};
 use j2k_types::MAX_HTJ2K_CODED_BITPLANES;
 
-/// Count what the cleanup pass of all bit-planes codes. A block of zeros has
-/// nothing to count.
 pub(crate) fn collect_encode_distribution(
     coefficients: &[i32],
     width: u32,
@@ -71,7 +67,6 @@ fn count(distribution: &mut HtCleanupEncodeDistribution, quad: ht::Quad) {
     }
 }
 
-/// The place in a histogram of 32 values. The last one also has all above.
 fn bucket(value: u8) -> usize {
     usize::from(value.min(31))
 }

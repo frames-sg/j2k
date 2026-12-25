@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Scalar functions that give the same bits on every CPU and with every set of features.
+//! Same bits on every CPU and with every set of features, except [`log2_f32`].
 
 use crate::math::lanes::plain;
 
-/// The method of the standard library, or the other expression in a build without it.
 #[cfg(feature = "std")]
 macro_rules! std_or {
     ($method:expr, $other:expr) => {
@@ -38,7 +37,6 @@ pub(crate) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
     plain::mul_add(a, b, c)
 }
 
-/// The largest whole number that isn't greater than `x`, like `f32::floor`.
 #[inline(always)]
 #[must_use]
 pub(crate) fn floor_f32(x: f32) -> f32 {
@@ -52,16 +50,14 @@ pub(crate) fn round_f32(x: f32) -> f32 {
     std_or!(x.round(), plain::round(x))
 }
 
-/// `x` rounded to a whole number, halves to even, plus `addend`.
 #[inline(always)]
 #[must_use]
 pub(crate) fn round_ties_even_then_add(x: f32, addend: f32) -> f32 {
     std_or!(x.round_ties_even(), plain::round_ties_even(x)) + addend
 }
 
-/// The floor of half of `a + b`, where the sum is rounded to an `f32`.
-///
-/// The half is exact too, except for a sum of -2^-149, for which the result is -0 instead of -1.
+/// The sum rounds to an `f32`. Inexact halving changes the floor only for a
+/// sum of -2^-149, which gives -0 instead of -1.
 #[expect(
     clippy::manual_midpoint,
     reason = "the sum is meant to be an `f32`, and `f32::midpoint` takes a wider one"
@@ -72,7 +68,7 @@ pub(crate) fn floor_half_sum_f32(a: f32, b: f32) -> f32 {
     floor_f32((a + b) * 0.5)
 }
 
-/// The logarithm to base 2, like `f32::log2`. Without `std` the last bit may differ.
+/// Without `std` the last bit may differ.
 #[inline(always)]
 #[must_use]
 pub(crate) fn log2_f32(x: f32) -> f32 {
@@ -86,12 +82,11 @@ pub(crate) fn pow2i(n: i32) -> f32 {
     f32::from_bits(match n {
         ..-149 => 0,
         -149..-126 => 1 << (n + 149), // subnormal: a single bit of the fraction
-        -126..=127 => (n + 127).cast_unsigned() << 23, // only the exponent
+        -126..=127 => (n + 127).cast_unsigned() << 23,
         128.. => f32::INFINITY.to_bits(),
     })
 }
 
-/// The smaller number, or `b` if they are equal.
 #[cfg(all(test, not(feature = "simd")))]
 #[inline(always)]
 #[must_use]
@@ -103,7 +98,6 @@ pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
     }
 }
 
-/// The larger number, or `b` if they are equal.
 #[cfg(all(test, not(feature = "simd")))]
 #[inline(always)]
 #[must_use]

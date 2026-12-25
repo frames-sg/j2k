@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Entropy capacity and backend-neutral GPU tile/batch planning.
-
 mod batch;
 
 #[cfg(test)]
@@ -45,7 +43,6 @@ pub(crate) fn jpeg_baseline_entropy_capacity_bytes(
         .ok_or_else(entropy_capacity_overflow)
 }
 
-/// Conservative bound for a known MCU span and its emitted restart markers.
 pub(crate) fn jpeg_baseline_entropy_capacity_for_mcus(
     total_mcus: u64,
     sampling: JpegBaselineSampling,
@@ -121,7 +118,6 @@ pub fn preflight_jpeg_baseline_gpu_encode_tile(
     Ok(())
 }
 
-/// Build backend-neutral GPU baseline JPEG encode parameters.
 pub(super) fn jpeg_baseline_gpu_encode_params(
     tile: JpegBaselineGpuEncodeTile,
     options: JpegEncodeOptions,
@@ -168,7 +164,6 @@ pub(super) fn jpeg_baseline_gpu_encode_params(
     })
 }
 
-/// Build a validated backend-neutral GPU baseline JPEG encode plan for one tile.
 pub(super) fn jpeg_baseline_gpu_encode_tile_plan(
     tile: JpegBaselineGpuEncodeTile,
     options: JpegEncodeOptions,

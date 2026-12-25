@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inputs, comparisons and levels for the tests.
-
 use std::prelude::rust_2021::*;
 use std::vec;
-/// Every level that this machine offers, and the fallback of `fearless_simd`.
 #[cfg(feature = "simd")]
 pub(crate) fn levels() -> Vec<crate::math::lanes::Level> {
     use crate::math::lanes::{Level, Simd};
@@ -23,7 +20,6 @@ pub(crate) fn levels() -> Vec<crate::math::lanes::Level> {
     levels
 }
 
-/// Evaluates an expression at each level: `every_level!(simd => check(simd))`.
 #[cfg(feature = "simd")]
 macro_rules! every_level {
     ($simd:ident => $check:expr) => {
@@ -42,7 +38,6 @@ macro_rules! every_level {
 }
 pub(crate) use every_level;
 
-/// Marsaglia's xorshift generator.
 pub(crate) struct Random(u64);
 
 impl Random {
@@ -57,12 +52,10 @@ impl Random {
         (self.0 >> 32) as u32
     }
 
-    /// Any `f32`, also infinities and NaNs.
     pub(crate) fn any(&mut self) -> f32 {
         f32::from_bits(self.bits())
     }
 
-    /// A number with an exponent from `-range` to `range`.
     pub(crate) fn near_one(&mut self, range: u32) -> f32 {
         let exponent = 127 - range + self.bits() % (2 * range + 1);
         f32::from_bits(self.bits() & 0x807f_ffff | exponent << 23)
@@ -100,7 +93,6 @@ pub(crate) const NANS: [u32; 6] = [
     0xffa5_5aa5,
 ];
 
-/// Vectors in which each of the `values` appears, next to random ones.
 pub(crate) fn vectors(values: &[f32], random: usize) -> Vec<[f32; 8]> {
     let mut rng = Random::new();
     let mut lanes = values.to_vec();
@@ -108,7 +100,6 @@ pub(crate) fn vectors(values: &[f32], random: usize) -> Vec<[f32; 8]> {
     lanes.as_chunks().0.to_vec()
 }
 
-/// The same bits, or two NaNs.
 pub(crate) fn same(actual: f32, expected: f32) -> bool {
     actual.to_bits() == expected.to_bits() || actual.is_nan() && expected.is_nan()
 }
@@ -124,7 +115,6 @@ pub(crate) fn assert_bits(actual: [f32; 8], expected: [f32; 8]) {
     assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
 }
 
-/// Whether the function panics.
 pub(crate) fn panics<T>(function: impl FnOnce() -> T) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(function)).is_err()
 }
