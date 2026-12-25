@@ -31,7 +31,7 @@ concurrency:
 jobs:
   run:
     name: GPU
-    uses: frames-sg/j2k/.github/workflows/gpu-validation-runner.yml@ea14e5d99f3ae9c5178bba9666fcf99489651e56
+    uses: frames-sg/j2k/.github/workflows/gpu-validation-runner.yml@66868ea25f00ff318629cb301bcc205f1e98106b
     with:
       target: ${{ inputs.target }}
       mode: ${{ inputs.mode }}
