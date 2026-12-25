@@ -12,9 +12,22 @@ use super::{
 
 const REQUIRED_CARGO_LLVM_COV_VERSION: &str = "0.8.7";
 
+// Unoptimized codec tests don't fit in the GPU jobs' time limits.
+const TEST_OPT_LEVEL: (&str, &str) = ("CARGO_PROFILE_TEST_OPT_LEVEL", "1");
+
 const METAL_COVERAGE_ENV: &[(&str, &str)] = &[
     ("J2K_REQUIRE_METAL_RUNTIME", "1"),
     ("RUST_TEST_THREADS", "1"),
+    TEST_OPT_LEVEL,
+];
+
+// The threads of a large encode slow each other down by updating the same
+// coverage counters. The earlier passes measure the multithreaded code.
+const METAL_HARDWARE_COVERAGE_ENV: &[(&str, &str)] = &[
+    ("J2K_REQUIRE_METAL_RUNTIME", "1"),
+    ("RUST_TEST_THREADS", "1"),
+    TEST_OPT_LEVEL,
+    ("RAYON_NUM_THREADS", "1"),
 ];
 
 const CUDA_COVERAGE_ENV: &[(&str, &str)] = &[
@@ -22,6 +35,7 @@ const CUDA_COVERAGE_ENV: &[(&str, &str)] = &[
     ("J2K_REQUIRE_CUDA_OXIDE_BUILD", "1"),
     ("J2K_REQUIRE_CUDA_JPEG_HARDWARE_DECODE", "1"),
     ("RUST_TEST_THREADS", "1"),
+    TEST_OPT_LEVEL,
 ];
 
 pub(super) struct CoverageLaneRun {
@@ -93,7 +107,7 @@ fn run_metal_coverage(
     run_feature_coverage(CoverageLane::Metal, METAL_COVERAGE_ENV, target_dir)?;
     run_llvm_cov(
         metal_hardware_coverage_args(),
-        METAL_COVERAGE_ENV,
+        METAL_HARDWARE_COVERAGE_ENV,
         target_dir,
     )?;
     report_lcov(lcov_path, METAL_COVERAGE_ENV, target_dir)?;
@@ -342,7 +356,7 @@ mod tests {
         accelerator_coverage_args, current_build_env, feature_coverage_args, host_coverage_args,
         host_cuda_ptx_coverage_args, metal_hardware_coverage_args, package_coverage_args,
         parse_coverage_tool_version, report_compiler_regions_args, report_lcov_args, run_lane,
-        CoverageLane, CUDA_COVERAGE_ENV, METAL_COVERAGE_ENV,
+        CoverageLane, CUDA_COVERAGE_ENV, METAL_COVERAGE_ENV, METAL_HARDWARE_COVERAGE_ENV,
     };
 
     #[test]
@@ -696,8 +710,13 @@ printf '%b' "$cfg" > "$directory/output"
             METAL_COVERAGE_ENV,
             &[
                 ("J2K_REQUIRE_METAL_RUNTIME", "1"),
-                ("RUST_TEST_THREADS", "1")
+                ("RUST_TEST_THREADS", "1"),
+                ("CARGO_PROFILE_TEST_OPT_LEVEL", "1"),
             ]
+        );
+        assert_eq!(
+            METAL_HARDWARE_COVERAGE_ENV,
+            &[METAL_COVERAGE_ENV, &[("RAYON_NUM_THREADS", "1")]].concat()
         );
         assert_eq!(
             CUDA_COVERAGE_ENV,
@@ -706,6 +725,7 @@ printf '%b' "$cfg" > "$directory/output"
                 ("J2K_REQUIRE_CUDA_OXIDE_BUILD", "1"),
                 ("J2K_REQUIRE_CUDA_JPEG_HARDWARE_DECODE", "1"),
                 ("RUST_TEST_THREADS", "1"),
+                ("CARGO_PROFILE_TEST_OPT_LEVEL", "1"),
             ]
         );
     }

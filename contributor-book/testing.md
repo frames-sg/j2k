@@ -252,6 +252,10 @@ files.
   ownership, public API, parsing, security, and error-handling code. Kernel
   correctness is checked by comparing GPU output with the CPU on real
   hardware, not by line coverage.
+  These lanes build the tests with `opt-level = 1` to fit the GPU jobs' time
+  limits. Debug assertions and overflow checks stay on. The Metal lane's last
+  pass, over the tests marked `#[ignore]`, decodes and encodes on one CPU
+  thread.
 - `#[cfg(test)]` code and test, example, bench, and fuzz targets are reported
   separately, not as uncovered production code.
 - Only code that can't be instrumented on the host is excluded: CUDA device
