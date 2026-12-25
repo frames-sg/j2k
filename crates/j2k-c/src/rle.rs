@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! DICOM RLE Lossless frames. This module only translates ABI fields into
-//! `j2k-tilecodec` calls; the codec validates every frame.
+//! This module only translates ABI fields into `j2k-tilecodec` calls; the
+//! codec validates every frame.
 
 #![forbid(unsafe_code)]
 

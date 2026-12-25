@@ -27,9 +27,6 @@ fn put32(bytes: &mut [u8], value: usize) {
     bytes[..4].copy_from_slice(&u32::try_from(value).expect("ICC field").to_be_bytes());
 }
 
-/// The standard sRGB profile with every text signature naming one `mluc`
-/// tag whose `records` all name the same `units` UTF-16 code units. With
-/// `duplicate`, the profile's own text entries are kept as well.
 fn srgb_profile_with_amplifying_text(records: usize, units: usize, duplicate: bool) -> Vec<u8> {
     let profile = moxcms::ColorProfile::new_srgb()
         .encode()

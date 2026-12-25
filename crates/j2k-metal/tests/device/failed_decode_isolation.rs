@@ -222,8 +222,6 @@ fn failed_color_kernel_decode_zeroes_the_destination_instead_of_storing_the_prev
     assert_failed_decode_leaves_no_previous_image(3, PixelFormat::Rgb8);
 }
 
-/// One failed image invalidates the whole group, even if the caller drops the
-/// submission.
 #[test]
 fn failed_group_decode_zeroes_every_image_of_the_external_destination() {
     if !should_run_metal_runtime() {

@@ -23,7 +23,6 @@ done
 WIDTH=23
 HEIGHT=17
 
-# Interleaved RGB8 source, also the lossless oracle: source_23x17.rgb.
 python3 - "$WIDTH" "$HEIGHT" <<'PY'
 import sys
 
@@ -46,8 +45,6 @@ opj_compress -i source_23x17.ppm -o rgb_23x17_origin_3_5.j2k -d 3,5 -n 4
 ojph_compress -i source_23x17.ppm -o rgb_23x17_origin_3_5_ht.j2c -num_decomps 3 \
     -reversible true -colour_trans true -image_offset "{3,5}"
 
-# OpenJPEG's decodes with 1, 2 and 3 resolutions discarded, as raw RGB8. Both
-# codestreams must decode to the same samples, at full resolution as well.
 for codestream in rgb_23x17_origin_3_5.j2k rgb_23x17_origin_3_5_ht.j2c; do
     for levels in 0 1 2 3; do
         opj_decompress -i "$codestream" -o "decoded_r${levels}.ppm" -r "$levels" >/dev/null

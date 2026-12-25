@@ -36,7 +36,6 @@ pub(super) fn default_public_code_block_style() -> crate::J2kCodeBlockStyle {
     }
 }
 
-/// Test reference for [`try_deinterleave_to_f32`].
 #[expect(clippy::cast_precision_loss, reason = "samples are handed on as f32")]
 #[cfg(test)]
 pub(crate) fn deinterleave_to_f32(
@@ -192,8 +191,8 @@ fn fill_planes_of<const BYTES: usize>(
 #[cfg(feature = "parallel")]
 const PARALLEL_DEINTERLEAVE_SAMPLES: usize = 3 * PARALLEL_DEINTERLEAVE_PIXELS;
 
-/// Fill each plane on the Rayon pool when that is allowed and worth it: one
-/// thread converting every sample of a large image dominates its encode.
+/// One thread converting every sample of a large image dominates its
+/// encode.
 #[cfg(feature = "parallel")]
 fn fill_planes_on_pool(
     pixels: &[u8],

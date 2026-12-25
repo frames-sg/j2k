@@ -206,8 +206,6 @@ mod tests {
     use super::*;
     use crate::error::TableKind;
 
-    /// Data after a scan's last MCU other than fill and EOI needs recovery:
-    /// strict decoding refuses it and lenient decoding reports a recovery.
     #[test]
     fn extraneous_data_after_the_last_mcu_needs_recovery() {
         for warning in [

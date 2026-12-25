@@ -10,9 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 
-// Decodes into `dest`, whose length must equal the decoded image's, so a
-// benchmark caller's buffer receives the pixels directly, as the native
-// decoder's does.
+// Decodes into `dest`, so a benchmark caller's buffer receives the pixels
+// directly, as the native decoder's does.
 extern "C" int j2k_openjph_decode_u8(
     const std::uint8_t *bytes, std::size_t len, std::uint8_t reduce,
     std::uint32_t channels, std::uint32_t bytes_per_sample, std::uint8_t *dest,

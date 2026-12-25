@@ -3,8 +3,6 @@ use std::{fs, io, path::Path};
 pub(super) const SIMT_PRELUDE: &[u8] = include_bytes!("cuda_oxide_simt_prelude.rs");
 const CODEC_MATH_PATH_PLACEHOLDER: &str = "__J2K_CODEC_MATH_PATH__";
 
-/// Location of the staged `j2k-codec-math` copy, relative to the device crate.
-///
 /// The shared crates are copied inside the device crate's workspace. Cargo
 /// then hashes their location relative to that workspace root instead of by
 /// absolute path, so the crate disambiguators in the PTX symbol names don't
@@ -90,8 +88,6 @@ pub(super) fn copy_file_as(
     }
 }
 
-/// Removes everything an earlier build staged in `project_dir` except the
-/// device build's `target` directory, so stale files never reach the build.
 pub(super) fn clear_staged_project(project_dir: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(project_dir) {
         Ok(entries) => entries,

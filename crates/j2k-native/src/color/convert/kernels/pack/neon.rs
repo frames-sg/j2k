@@ -11,10 +11,9 @@ fearless_simd::kernel!(
     }
 );
 
-/// Interleaves the upper bytes of the numbers.
-///
-/// Left to itself, the compiler needs three or four shuffles for the last step instead of two. It
-/// also does if the upper bytes are taken with shifts and not like this.
+/// Left to itself, the compiler needs three or four shuffles for the last
+/// step instead of two. It also does if the upper bytes are taken with
+/// shifts and not like this.
 #[inline(always)]
 pub(crate) fn interleave<S: Simd>(neon: Neon, [r, g, b]: [u16x8<S>; 3], out: &mut [u8; 24]) {
     let red_green = r.bitcast::<u8x16<S>>().unzip_high(g.bitcast::<u8x16<S>>());

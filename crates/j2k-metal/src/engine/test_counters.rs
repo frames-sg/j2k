@@ -69,7 +69,6 @@ std::thread_local! {
     static SHARED_CLASSIC_TIER1_PASSES: Cell<usize> = const { Cell::new(0) };
     static FUSED_IDWT_STORES: Cell<usize> = const { Cell::new(0) };
     static CLASSIC_TIER1_RUNS: Cell<usize> = const { Cell::new(0) };
-    /// Per-buffer byte limit for classic Tier-1 runs; zero keeps the device's.
     static CLASSIC_TIER1_BUFFER_LIMIT: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -156,8 +155,6 @@ pub(crate) fn record_metal_command_buffer() {
     METAL_COMMAND_BUFFERS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Counts one check per Tier-1 dispatch group a direct decode completed on
-/// this thread.
 pub(crate) fn reset_retired_tier1_status_checks_for_test() {
     RETIRED_TIER1_STATUS_CHECKS.with(|count| count.set(0));
 }
@@ -178,9 +175,6 @@ pub(crate) fn peak_direct_command_buffer_bytes_for_test() -> usize {
     PEAK_DIRECT_COMMAND_BUFFER_BYTES.with(Cell::get)
 }
 
-/// Records the device bytes a direct decode command buffer holds: every
-/// distinct buffer it retains, scratch it returns to the pool, and Tier-1
-/// status, counted once each.
 pub(crate) fn record_direct_command_buffer_bytes<'a>(
     buffers: impl IntoIterator<Item = &'a crate::metal_types::Buffer>,
 ) {
@@ -438,8 +432,6 @@ pub(crate) fn record_idwt97_logical_dispatch(grid: (u32, u32, u32)) {
 #[cfg(test)]
 static FUSED_2D_IDWT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Images per stacked grayscale submission, overriding the allocation-sized
-/// runs when nonzero.
 #[cfg(test)]
 static STACKED_RUN_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -454,7 +446,6 @@ pub(crate) fn stacked_run_len_for_test() -> Option<usize> {
     (len != 0).then_some(len)
 }
 
-/// Disabling selects the two-pass 5/3 and 9/7 kernels.
 #[cfg(test)]
 pub(crate) fn set_fused_2d_idwt_for_test(enabled: bool) {
     FUSED_2D_IDWT.store(enabled, Ordering::Relaxed);
@@ -471,9 +462,7 @@ pub(crate) enum SingleStepKind {
     Tier1 = 0,
     Idwt = 1,
     Store = 2,
-    /// The HT coefficient arena zero fill inside each Tier-1 group.
     HtZero = 3,
-    /// The cooperative HT MEL/VLC kernel inside each Tier-1 group.
     HtVlc = 4,
 }
 
@@ -497,18 +486,13 @@ pub(crate) fn single_step_repeats_for_test(kind: SingleStepKind) -> u8 {
     SINGLE_STEP_REPEATS[kind as usize].load(Ordering::Relaxed)
 }
 
-/// Last decode stage whose GPU dispatches are encoded, for attributing GPU time
-/// by truncation (`decode_stage_profile`). Stages keep their buffers and host
-/// bookkeeping; only the dispatches of later stages are skipped, so outputs
-/// are meaningless below `Full`.
+/// Stages keep their buffers and host bookkeeping; only the dispatches of
+/// later stages are skipped, so outputs are meaningless below `Full`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DecodeStageLimit {
-    /// Zero-fill and the HT cleanup MEL/VLC kernel (it writes job status).
     HtVlc,
-    /// Adds the HT cleanup `MagSgn` kernel.
     Tier1,
     Idwt,
-    /// Adds the inverse color transform and final store.
     Full,
 }
 

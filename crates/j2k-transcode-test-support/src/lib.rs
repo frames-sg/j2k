@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Dev-only oracle helpers for transcode adapter parity tests.
-
 #![forbid(unsafe_code)]
 
 mod canonical97;
@@ -30,8 +28,6 @@ use j2k_types::{
 
 pub use dwt_diff::{max_abs_diff_53, max_abs_diff_97};
 
-/// Quantize one level of float 9/7 bands into a prequantized HTJ2K component.
-///
 /// Resolution nesting matches the native encoder for a single decomposition
 /// level: resolution 0 holds `[LL]`, resolution 1 holds `[HL, LH, HH]`.
 #[must_use]
@@ -58,7 +54,6 @@ pub fn prequantized_component_from_dwt97(
     )
 }
 
-/// Quantized coefficients of one decomposition level, row-major per band.
 struct QuantizedBands {
     ll: Vec<i32>,
     hl: Vec<i32>,
@@ -115,15 +110,8 @@ fn codeblock_component_from_quantized(
     }
 }
 
-/// Quantize a single float subband and slice it into code-block-major layout.
-///
 /// Code-blocks are emitted outer `cby`, inner `cbx`; each block's coefficients
 /// are row-major, matching the native encoder's `copy_code_block_coefficients`.
-///
-/// # Panics
-///
-/// Panics if a code-block dimension or count does not fit its codestream `u32`
-/// field.
 #[must_use]
 pub fn quantize_codeblock_subband(
     coefficients: &[f64],

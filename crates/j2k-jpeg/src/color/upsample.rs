@@ -10,8 +10,7 @@ pub(crate) fn upsample_1x1(input: &[u8], output: &mut [u8]) {
     output[..n].copy_from_slice(&input[..n]);
 }
 
-/// Matches libjpeg-turbo's `int_upsample` along a row. Columns past the last
-/// input sample repeat it.
+/// Matches libjpeg-turbo's `int_upsample` along a row.
 pub(crate) fn upsample_replicate_row<T: Copy>(input: &[T], h_ratio: usize, output: &mut [T]) {
     // The common ratios get a loop whose run length the compiler knows.
     match h_ratio {
@@ -40,8 +39,6 @@ fn replicate_runs<T: Copy>(input: &[T], ratio: usize, output: &mut [T]) {
     rest.fill(input.get(whole_runs).copied().unwrap_or(last));
 }
 
-/// Horizontal fancy upsample (4:2:2). `input_row` has length `input_cols`;
-/// `output_row` must have length `2 * input_cols`.
 #[cfg(test)]
 pub(crate) fn upsample_h2v1_fancy(input_row: &[u8], output_row: &mut [u8]) {
     let n = input_row.len();
@@ -49,7 +46,6 @@ pub(crate) fn upsample_h2v1_fancy(input_row: &[u8], output_row: &mut [u8]) {
     upsample_h2v1_fancy_row(input_row, output_row.len(), output_row);
 }
 
-/// Horizontal fancy upsample that emits only the visible output width.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "libjpeg-compatible weighted sums are divided back into the u8 chroma range"
@@ -123,7 +119,6 @@ pub(crate) fn upsample_h2v2_fancy(
     upsample_h2v2_fancy_rows(prev, curr, next, 2 * n, out_top, out_bot);
 }
 
-/// Vertical+horizontal fancy upsample that emits only the visible output width.
 pub(crate) fn upsample_h2v2_fancy_rows(
     prev: &[u8],
     curr: &[u8],

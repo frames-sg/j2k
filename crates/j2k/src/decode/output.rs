@@ -24,9 +24,8 @@ pub(super) use u8::{
     write_u8_output,
 };
 
-/// One gray component's rows as integers, each still without its level
-/// shift `addend` (see `j2k_native::IntegerComponentRows`), for the 8- and
-/// 16-bit integer row writers.
+/// Rows as integers, each still without its level shift `addend` (see
+/// `j2k_native::IntegerComponentRows`).
 #[derive(Clone, Copy, Debug)]
 struct IntegerGrayRows<'a> {
     samples: &'a [i32],

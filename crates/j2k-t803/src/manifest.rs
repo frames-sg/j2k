@@ -49,132 +49,86 @@ const REQUIRED_CODESTREAMS: [&str; 24] = [
     "files/codestreams_profile1/p1_07.j2k",
     "files/codestreams_hifi/hifi_p1_02.j2k",
 ];
-/// T.803 suite selected for one run.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum T803Suite {
-    /// Part 1 J2K decoder and JP2 reader cases.
     Part1,
-    /// Part 15 HTJ2K decoder and JPH reader cases.
     Part15,
-    /// Both formal suites.
     All,
 }
 
-/// Pinned source metadata for the external electronic attachment.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct T803Source {
-    /// Official ITU attachment handle.
     pub url: String,
-    /// Expected SHA-256 of the attachment archive.
     pub archive_sha256: String,
-    /// Expected archive size in bytes.
     pub archive_bytes: u64,
 }
 
-/// One externally stored file used by the selected test cases.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorpusFile {
-    /// Normalized path below the extracted corpus root.
     pub path: String,
-    /// Expected file SHA-256.
     pub sha256: String,
 }
 
-/// One reference-component comparison from an Annex C table.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DecoderCase {
-    /// Stable case identifier.
     pub id: String,
-    /// T.803 table containing the case.
     pub table: String,
-    /// Codestream path in the external corpus.
     pub codestream: String,
-    /// PGX reference path in the external corpus.
     pub reference: String,
-    /// Zero-based component to compare.
     pub component: usize,
-    /// Exact decoder resolution reduction level.
     pub reduction_levels: u8,
-    /// Whether the reference component is signed.
     pub signed: bool,
-    /// Reference precision.
     pub bit_depth: u8,
-    /// Reference width.
     pub width: u32,
-    /// Reference height.
     pub height: u32,
-    /// Inclusive peak-error bound.
     pub peak: u64,
-    /// Inclusive MSE bound.
     pub mse: f64,
-    /// Resolved Part 15 selection metadata; populated by [`T803Manifest::decoder_cases_for_suite`].
+    /// Populated by [`T803Manifest::decoder_cases_for_suite`].
     #[serde(skip)]
     pub part15: Option<Part15CaseMetadata>,
 }
 
-/// One Annex G JP2 reader comparison.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Jp2Case {
-    /// Stable case identifier.
     pub id: String,
-    /// JP2 input path in the external corpus.
     pub input: String,
-    /// TIFF reference path in the external corpus.
     pub reference: String,
-    /// Expected component count.
     pub components: u8,
-    /// Reference precision.
     pub bit_depth: u8,
-    /// Reference width.
     pub width: u32,
-    /// Reference height.
     pub height: u32,
-    /// Inclusive peak-error bound.
     pub peak: u64,
 }
 
-/// Complete, pinned T.803 v3 Part 1 and Annex G selection.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct T803Manifest {
-    /// Manifest schema version.
     pub schema_version: u32,
-    /// Standard edition represented by the case data.
     pub standard: String,
-    /// External attachment provenance.
     pub source: T803Source,
-    /// Hash inventory for every selected external file.
     pub files: Vec<CorpusFile>,
-    /// Annex C J2K decoder comparisons.
     pub decoder_cases: Vec<DecoderCase>,
-    /// Annex G JP2 reader comparisons.
     pub jp2_cases: Vec<Jp2Case>,
-    /// Official HTJ2K BSET inventory linked to the shared comparison rows.
     #[serde(default)]
     pub ht_bsets: Vec<HtBset>,
-    /// Official Annex G JPH BSET inventory.
     #[serde(default)]
     pub jph_bsets: Vec<JphBset>,
 }
 
-/// Error returned when the pinned manifest is malformed or incomplete.
 #[derive(Debug, Error)]
 pub enum ManifestError {
-    /// TOML syntax or schema error.
     #[error("invalid T.803 manifest TOML: {0}")]
     Toml(#[from] toml::de::Error),
-    /// Semantic or inventory error.
     #[error("invalid T.803 manifest: {0}")]
     Validation(String),
 }
 
 impl T803Manifest {
-    /// Parse and validate a complete T.803 v3 manifest.
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
         let mut manifest = toml::from_str::<Self>(text)?;
         manifest
@@ -184,7 +138,6 @@ impl T803Manifest {
         Ok(manifest)
     }
 
-    /// Return the number of selected comparisons from one Annex C table.
     pub fn table_case_count(&self, table: &str) -> usize {
         self.decoder_cases
             .iter()

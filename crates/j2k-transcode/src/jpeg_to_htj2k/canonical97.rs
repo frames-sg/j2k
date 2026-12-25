@@ -36,9 +36,6 @@ pub(super) struct ComponentWavelet97F32 {
     pub(super) levels: Vec<Dwt97TwoDimensional<f32>>,
 }
 
-/// Encoder input for one canonical component: canonical quantization into
-/// code blocks when the native prequantized route accepts the options,
-/// otherwise the canonical bands for the native precomputed encoder.
 pub(super) fn canonical_encode_component(
     wavelet: &ComponentWavelet97F32,
     component: &JpegDctComponent,
@@ -98,8 +95,6 @@ pub(super) fn rounded_wavelet97_f32_i32(
     Ok(output)
 }
 
-/// Canonical first level for one component: offered to the accelerator as a
-/// float-band job, otherwise computed by the CPU canonical transform.
 pub(super) fn canonical_97_wavelet_from_component(
     component: &JpegDctComponent,
     decomposition_levels: u8,
@@ -228,8 +223,6 @@ super::float_output::j2k_dwt_from_float_wavelet!(
     crate::allocation::try_vec_from_slice
 );
 
-/// Quantize a canonical wavelet into native prequantized code-block layout.
-///
 /// Resolution 0 holds the deepest LL band; resolution `r` holds HL, LH and HH
 /// of decomposition level `levels - r + 1`. The options pass the validator
 /// the GPU backends use, so the CPU and the GPUs accept the same options.

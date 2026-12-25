@@ -32,11 +32,9 @@ pub(crate) struct Input<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Output {
-    /// Raster order: the words W.
     pub(crate) words: Vec<u32>,
     /// Raster order: `z_n` of clause 7.4 and 7.5.
     pub(crate) refined: Vec<bool>,
-    /// In coding order: `rho_q`, the largest exponent, `kappa_q`, `u_q`, and the EMB^k pattern.
     pub(crate) quads: Vec<[u32; 5]>,
 }
 
@@ -152,7 +150,6 @@ impl Cleanup<'_> {
         }
     }
 
-    /// Returns the matching row of Annex C.
     fn decode_cxt_vlc(&mut self, table: &[Row], c_q: u32) -> Row {
         let mut len = 1;
         let mut cwd = self.import_vlc_bit();
@@ -308,7 +305,6 @@ pub(crate) fn decode(input: &Input) -> Result<Output, Fault> {
         });
     }
     let (dcup, dref) = (input.cleanup, input.refinement);
-    // The bit-plane of the cleanup pass, if the first one of the block is number 30.
     let p = 30 - u32::from(input.missing);
     let z_blk = if dref.is_empty() || p < 2 {
         1

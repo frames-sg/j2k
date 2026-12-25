@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Raw pointer validation, ownership transfer, and unwind containment.
-
 use crate::{
     abi::{
         J2kCColorInfo, J2kCCompleteness, J2kCComponentInfo, J2kCDecodeOptions, J2kCEncodeOptions,
@@ -39,7 +37,6 @@ pub struct J2kCDecoder {
 const IDLE: u8 = 0;
 /// A row callback can reenter while the outer call holds the decoder.
 const BUSY: u8 = 1;
-/// A contained panic or invariant failure left the decoder unusable.
 const POISONED: u8 = 2;
 
 /// Check the state before borrowing the decoder. A reentrant callback could
@@ -1004,9 +1001,6 @@ pub unsafe extern "C" fn j2k_encode(
     }
 }
 
-/// The parameters `params` points at, with its arrays as slices, or lossless
-/// defaults for a null pointer.
-///
 /// # Safety
 /// `params` is null or a readable ABI structure whose `targets` and
 /// `icc_profile` arrays are readable for their declared lengths while the
@@ -1270,7 +1264,6 @@ fn check_bytes(pointer: *const u8, length: usize) -> Result<()> {
     check_slice(pointer, length)
 }
 
-/// A non-null, aligned pointer to `length` values within the address space.
 fn check_slice<T>(pointer: *const T, length: usize) -> Result<()> {
     check_pointer(pointer)?;
     let bytes = length.saturating_mul(size_of::<T>());
@@ -1412,7 +1405,6 @@ mod tests {
         // SAFETY: Same live exclusive stack decoder, now poisoned.
         let status = unsafe { boundary(&raw mut error, || with_decoder(handle, |_| Ok(()))) };
         assert_eq!(status, J2K_PANIC);
-        // Diagnostics truncate at a UTF-8 boundary and stay NUL-terminated.
         let message = Error::new(J2K_INTERNAL_ERROR, "\u{e9}".repeat(200))
             .diagnostic()
             .message

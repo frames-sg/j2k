@@ -285,10 +285,8 @@ fn download(surface: &Surface, bytes: &[u8], format: PixelFormat) -> Vec<u8> {
     pixels
 }
 
-/// Automatic selection takes CUDA for large classic lossless grey and RGB
-/// images; for these, whose transforms the header doesn't prove, it
-/// returns the CPU's bytes. 8-bit, so that the sample the `f32` transforms
-/// get wrong, 131 on the CPU, shows in the output.
+/// 8-bit, so that the sample the `f32` transforms get wrong, 131 on the CPU,
+/// shows in the output.
 #[test]
 fn automatic_selection_returns_the_cpu_decode_of_streams_whose_transforms_are_not_proven_exact() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {

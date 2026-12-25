@@ -24,8 +24,6 @@ pub(crate) struct ValidatedScanBytes<'a> {
 }
 
 impl<'a> ValidatedScanBytes<'a> {
-    /// The scan's entropy-coded bytes: through its EOI marker, or up to the
-    /// marker or end of input that ends it.
     pub(crate) fn payload(&self) -> &'a [u8] {
         match self.end {
             ScanBytesEnd::Eoi(end) | ScanBytesEnd::Marker(end) => &self.bytes[..end],
@@ -116,11 +114,6 @@ pub(crate) fn expected_restart_markers(total_mcus: u32, restart_interval: Option
     }
 }
 
-/// Find where a scan's bytes end: at EOI, or at the first marker that may
-/// follow its last MCU instead (a restart marker past the `restart_markers`
-/// it holds, an APP or COM segment, or DNL; see `scan_end_warnings`), or at
-/// the end of the input.
-/// Any other marker is an error, as it is for CPU decode wherever it lies.
 pub(crate) fn validate_scan_bytes(
     scan_bytes: &[u8],
     restart_markers: u32,

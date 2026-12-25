@@ -4,8 +4,6 @@ use j2k_core::{CompressedPayloadKind, CompressedTransferSyntax};
 
 use super::{AutoRoutingCodec, AutoRoutingContainer, AutoRoutingWorkload, AutoRoutingWorkloadKind};
 
-/// Check a declared decode workload identity against production inspection.
-///
 /// # Errors
 ///
 /// Returns an error when the workload is not a decode input or its declared

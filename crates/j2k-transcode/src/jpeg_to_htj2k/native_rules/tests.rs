@@ -412,7 +412,6 @@ fn native_rules_agree_with_the_native_encoder() {
     }
 }
 
-/// Start at 1 and halve the scale until a sub-band reaches `bitplanes`.
 fn scale_reaching(options: Htj2k97CodeBlockOptions, levels: u8, bitplanes: u8) -> f32 {
     let mut scale = 1.0f32;
     loop {
@@ -465,8 +464,6 @@ fn codeblock_limit_rows(base: Htj2k97CodeBlockOptions) -> Vec<CodeblockLimitRow>
     // Deeper bands take finer steps: a scale one level allows can be too fine
     // for three levels.
     let deep_beyond = scale_reaching(base, 3, max + 1);
-    // The rows reach the boundary: one level needs exactly 31 bitplanes at
-    // `at_most`, and three levels pass 31 at a coarser scale.
     assert!(at_most > beyond && deep_beyond > beyond);
     let scaled = |scale: f32| edited(base, |o| o.irreversible_quantization_scale = scale);
     let code_block = |width_exp: u8, height_exp: u8| {

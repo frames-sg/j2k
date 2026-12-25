@@ -139,7 +139,6 @@ pub(super) fn emit_decode_scan_profile(
     });
 }
 
-/// Scan-component index feeding each of the three output channels.
 pub(super) fn lossless_output_order(
     decode_plan: &PreparedDecodePlan,
 ) -> Result<[usize; 3], JpegError> {

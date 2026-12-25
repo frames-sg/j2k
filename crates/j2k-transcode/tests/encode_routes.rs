@@ -19,8 +19,8 @@ use j2k_transcode_test_support::{
 
 type OptionsEdit = fn(&mut JpegToHtj2kOptions);
 
-/// An encode accelerator that keeps the trait defaults, so a batch whose
-/// components are all float bands is offered to the native batch API.
+/// Keeps the trait defaults, so a batch whose components are
+/// all float bands is offered to the native batch API.
 struct SharedTier1Encode;
 
 impl J2kEncodeStageAccelerator for SharedTier1Encode {}
@@ -375,16 +375,12 @@ fn assert_same_samples(device: &[u8], cpu: &[u8], context: &str) {
     );
 }
 
-/// A CPU stand-in for an accelerator that HT-encodes code blocks on the
-/// device, with and without the compact payload layout.
 #[derive(Default)]
 struct DeviceHtEncodeAccelerator {
     canonical: CanonicalStageAccelerator,
     compact_jobs: usize,
     last_dispatch_encoded_ht: bool,
     preencoded_jobs: usize,
-    /// The most coded bitplanes the device HT encoder takes, as for the CUDA
-    /// HT kernel; the HT hooks decline options past it.
     max_ht_bitplanes: Option<u8>,
 }
 
@@ -614,8 +610,7 @@ fn device_ht_encode_past_its_bitplane_limit_still_quantizes_on_the_device() {
     );
 }
 
-/// Device HT output must decode to the same samples as CPU output. The GPU
-/// equality tests cover fixtures larger than 512 × 512.
+/// The GPU equality tests cover fixtures larger than 512 × 512.
 #[test]
 fn route_variants_of_the_equality_matrix_encode_alike_on_every_path() {
     use j2k_transcode_test_support::transcode97_matrix::{

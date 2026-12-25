@@ -15,8 +15,8 @@ use crate::{
     JpegCudaEngine,
 };
 
-/// Threads per block; the classify kernel's block histogram needs at least
-/// one thread per category.
+/// The classify kernel's block histogram needs at least one thread per
+/// category.
 const BLOCK_THREADS: u32 = 256;
 const STATUS_WORDS: usize = 4;
 const STATUS_BAD_INDEX: usize = 0;
@@ -179,8 +179,7 @@ impl JpegCudaEngine<'_> {
         })
     }
 
-    /// Launch `kernel` over `threads` threads and wait for it. `pointers`
-    /// are device-pointer kernel arguments in parameter order.
+    /// `pointers` are device-pointer kernel arguments in parameter order.
     fn launch(
         self,
         kernel: CudaKernel,

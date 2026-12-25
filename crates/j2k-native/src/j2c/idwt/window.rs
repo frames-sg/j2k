@@ -47,8 +47,6 @@ pub(crate) struct WindowedImagePlan<'a> {
 }
 
 impl<'a> WindowedImagePlan<'a> {
-    /// Validate reversible Gray or RGB tile geometry and dense destination
-    /// coverage. Returns `None` when any tile has no active IDWT level.
     pub(crate) fn new(geometry: J2kReferencedImageGeometry<'a>) -> Result<Option<Self>> {
         let output = geometry.output_rect();
         let output_dimensions = (output.width(), output.height());
@@ -317,32 +315,22 @@ pub(crate) struct WindowScratchSize {
     pub(crate) metadata_bytes: usize,
 }
 
-/// The geometry-independent owner of one component's cropped row IDWT.
-///
 /// `windows` already include the synthesis halo chosen by the ROI planner.
 /// Band slots address the caller's [`super::SubBandRows`] implementation; the
-/// first LL slot is read only by the coarsest level, and each later level uses
-/// the previous level's reconstructed output as its LL input.
+/// first LL slot is read only by the coarsest level, and each later level
+/// uses the previous level's reconstructed output as its LL input.
 pub(crate) struct WindowedLinePlan {
     windows: Vec<Rect>,
     sub_bands: Vec<[usize; 3]>,
     ll_sub_band: usize,
     transform: Transformation,
     copy: Rect,
-    /// With the data check (see `decode::reversible_exact`), the levels the
-    /// header proves exact, and the decomposition of the first window.
     checked: Option<(HeaderLevels, usize)>,
-    /// Whether the levels lift in `i32` lanes (see `super::integer`),
-    /// unchecked.
     lanes: bool,
     direct_band_ids: Option<Vec<J2kDirectBandId>>,
 }
 
 impl WindowedLinePlan {
-    /// Own a validated explicit window plan whose band slots are already
-    /// mapped into the caller's [`super::SubBandRows`] implementation. Its
-    /// levels run the data check, or lift in `i32` lanes, as `(checked,
-    /// lanes)` say; never both.
     pub(crate) fn new(
         windows: Vec<Rect>,
         sub_bands: Vec<[usize; 3]>,
@@ -370,9 +358,6 @@ impl WindowedLinePlan {
         })
     }
 
-    /// Returns `None` when the plan has no IDWT level. The returned store
-    /// places the crop in the output. Band identifiers are in
-    /// [`super::SubBandRows`] slot order.
     pub(crate) fn from_direct_steps(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<(Self, J2kDirectStoreStep)>> {
@@ -454,7 +439,6 @@ impl WindowedLinePlan {
         Ok(direct_summary(plan)?.map(|summary| summary.store))
     }
 
-    /// Exact f32 elements required beside decoded band storage.
     pub(crate) fn workspace_elements(&self) -> Result<usize> {
         let rings = ring_samples(self.windows.iter().copied(), self.transform)?;
         if self.checked.is_none() {
@@ -521,7 +505,6 @@ impl WindowedLinePlan {
         self.windows[self.windows.len() - 1]
     }
 
-    /// Absolute source rectangle whose rows reconstruction returns.
     pub(crate) const fn copy_rect(&self) -> Rect {
         self.copy
     }

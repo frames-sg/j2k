@@ -382,9 +382,7 @@ fn bounding_rect(packs: &[HybridPack], scale: Downscale) -> Result<Rect, Error> 
     })
 }
 
-/// The CPU decoder's precision/output pairing: 8-bit DCT JPEG decodes to
-/// 8-bit formats, 12-bit DCT JPEG to native-range 16-bit formats, and Gray16
-/// only from grayscale.
+/// The CPU decoder's precision/output pairing.
 fn validate_dct_output_format(
     precision: u8,
     color_space: j2k_jpeg::ColorSpace,

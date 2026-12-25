@@ -10,7 +10,6 @@ use crate::golomb;
 use crate::info::InterleaveMode;
 use crate::markers::{next_marker, Scan, RST0};
 
-/// Why a line failed to decode; the caller adds the scan and line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineError {
     Truncated,
@@ -194,8 +193,7 @@ fn checked_error(error: i64, range: i32) -> Result<i32, LineError> {
         .ok_or(LineError::Invalid)
 }
 
-/// Decode a run length (T.87 A.7.1). Returns the run length and whether the
-/// run reached the end of the line.
+/// Decode a run length (T.87 A.7.1).
 fn decode_run_length(
     state: &mut ScanState,
     reader: &mut BitReader<'_>,

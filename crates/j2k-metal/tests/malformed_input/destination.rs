@@ -20,8 +20,6 @@ const MISALIGNED_LABEL: &str = "destination(misaligned offset or pitch)";
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Shape {
-    /// The image in `fmt` from byte `offset`, a multiple of 4, with
-    /// `padding` bytes past each row, a whole number of samples.
     Fits {
         fmt: PixelFormat,
         offset: usize,
@@ -206,10 +204,6 @@ pub(super) fn decode(
     }
 }
 
-/// The CPU's result for a destination of `shape`: its decode of the full
-/// image in the destination's format for one that fits, its rejection of a
-/// buffer of the same shortened shape, and a stand-in rejection for an
-/// alignment the API refuses, which the CPU has no counterpart of.
 pub(super) fn cpu_reference(bytes: &[u8], shape: Shape) -> CpuOutput {
     let fmt = shape.fmt();
     match shape {

@@ -706,9 +706,6 @@ mod auto_subsampling_tests {
         .expect("encode fixture")
     }
 
-    /// `Auto` keeps an image on the CPU when its components differ in
-    /// sampling. Uniformly sampled images, including a shared subsampling,
-    /// keep their ordinary routing decision.
     #[test]
     fn the_decoder_knows_whether_components_differ_in_sampling() {
         for (samplings, differing) in [

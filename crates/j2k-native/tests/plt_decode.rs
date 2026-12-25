@@ -268,9 +268,6 @@ fn strict_decode_rejects_wrong_plm_packet_length() {
     );
 }
 
-/// Replaces the encoder's PLT segments with the PLM segments `plm` builds from
-/// the raw packet-length bytes. Also returns a strict decode of the encoder's
-/// codestream.
 fn with_plm_from_plt(
     layers: u8,
     plm: impl FnOnce(&[u8]) -> Vec<u8>,
@@ -391,7 +388,7 @@ fn strict_decode_reads_plm_as_releases_0_13_to_0_15_wrote_it() {
     assert!(strict_decode(&wrong_last_length).is_err());
 }
 
-/// Decodes T.800 A.7.3 packet lengths.
+/// T.800 A.7.3 packet lengths.
 fn read_packet_lengths(bytes: &[u8]) -> Vec<usize> {
     let mut lengths = Vec::new();
     let mut value = 0;
@@ -405,9 +402,6 @@ fn read_packet_lengths(bytes: &[u8]) -> Vec<usize> {
     lengths
 }
 
-/// Reduced-resolution and region decodes skip packets they do not need by
-/// the PLM lengths of a one-tile, one-tile-part codestream without PLT, and
-/// decode as the same codestream without PLM does.
 #[test]
 fn reduced_and_region_decodes_skip_packets_by_plm_lengths() {
     let plm_of = |lengths: &[u8]| {

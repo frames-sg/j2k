@@ -240,7 +240,6 @@ fn neon_12bit_matches_scalar_on_random_blocks() {
 
 #[test]
 fn neon_12bit_matches_scalar_on_extreme_blocks_under_the_guard() {
-    // One extreme coefficient at each index: the largest single gains.
     for index in 0..64 {
         for value in [i16::MAX, i16::MIN] {
             let mut input = [0i16; 64];

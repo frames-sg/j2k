@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Destinations for decoded lines: interleaved samples in a byte buffer (16-bit
-//! samples little-endian) or in a `u16` buffer.
-
 use crate::error::JpegLsError;
 
 pub(crate) trait LineSink {
     fn store(&mut self, line: u32, component: usize, samples: &[i32]) -> Result<(), JpegLsError>;
 }
 
-/// Interleaved samples in bytes: one per sample, or two little-endian.
 pub(crate) struct ByteSink<'o> {
     pub(crate) out: &'o mut [u8],
     pub(crate) stride: usize,

@@ -34,8 +34,6 @@ impl BatchWorker {
         self.ctx.set_cpu_decode_parallelism(parallelism);
     }
 
-    /// Mark the current claim as one that parallelizes only because it comes
-    /// late in the batch (see `J2kDecoder::late_claim_decodes_alone`).
     pub(crate) fn set_tail_claim(&mut self, tail: bool) {
         self.tail_claim = tail;
     }
@@ -44,9 +42,6 @@ impl BatchWorker {
         self.inner_pool = pool;
     }
 
-    /// Whether the batch this worker runs in may parallelize inside an
-    /// image (see `BatchThreads`); when not, the worker decodes serially
-    /// whatever parallelism it is given until this is set again.
     pub(crate) fn allow_inner_parallelism(&mut self, allowed: bool) {
         self.inner_parallel_allowed = allowed;
         if !allowed {
@@ -54,9 +49,8 @@ impl BatchWorker {
         }
     }
 
-    /// Full-tile jobs for a retained session worker. The native decode
-    /// workspace stays with this worker across tiles and calls instead of
-    /// being reallocated for every tile.
+    /// The native decode workspace stays with this worker across tiles and
+    /// calls instead of being reallocated for every tile.
     pub(crate) fn decode_retained_tile_jobs(
         &mut self,
         jobs: &mut [TileDecodeJob<'_, '_>],
@@ -263,8 +257,6 @@ impl BatchWorker {
         Ok(used)
     }
 
-    /// Nested parallelism of the next offset-plan execution: only where the
-    /// owned scheduler allowed it for this worker's decodes.
     fn prepare_plan_parallelism(&mut self) {
         let parallel = self.owned_inner_parallelism == CpuDecodeParallelism::Auto;
         #[cfg(test)]

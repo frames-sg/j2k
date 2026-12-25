@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Coordinates up to 2^32 - 1 and up to 32 levels, against the equations in
-//! 128-bit arithmetic.
-
 use crate::tiles::tests::common::{OwnedTile, Parameters, Random};
 use crate::tiles::{
     ChangeMemory, ChangedOrder, CodeBlockGrid, Cursor, Orientation, Packet, PacketOrder,
@@ -30,7 +27,6 @@ struct Axis {
     tile: Span,
     subsampling: i128,
     levels: u32,
-    /// `PPx` or `PPy`, and xcb or ycb.
     precinct: u32,
     code_block: u32,
 }
@@ -51,7 +47,7 @@ impl Axis {
         })
     }
 
-    /// The first cell and the number of cells, (B-16).
+    /// (B-16).
     fn precincts(self, r: u32) -> (i128, i128) {
         let (start, end) = self.resolution(r);
         let first = start.div_euclid(1 << self.precinct);
@@ -320,7 +316,6 @@ fn positions_at_the_limits() {
     }
 }
 
-/// A step across of 255 * 2^47 with the tile at the end of the grid.
 #[test]
 fn largest_step() {
     for (x0, y0) in [(0, 0), (1, END - 1), (END - 1, 1), (END - 1, END - 1)] {
@@ -337,8 +332,7 @@ fn largest_step() {
     }
 }
 
-/// The first packets of a tile with over 2^69 precincts come at once: this test
-/// would not end if anything went through all precincts.
+/// This test would not end if anything went through all precincts.
 #[test]
 fn huge_tiles_start_quickly() {
     let area = Rect::new(0, 0, END, END).unwrap();

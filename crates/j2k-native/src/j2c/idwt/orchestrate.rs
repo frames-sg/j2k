@@ -23,9 +23,8 @@ use crate::{
     HtCodeBlockDecoder, J2kIdwtBand, J2kRect, Result,
 };
 
-/// The levels [`apply`] reconstructs for component `component_index`, and
-/// the LL band they start from. A last level left to the RGB8 pack stays in
-/// its sub-bands, and a lower resolution skips the finest levels.
+/// A last level left to the RGB8 pack stays in its sub-bands, and a lower
+/// resolution skips the finest levels.
 fn active_levels<'s>(
     records: &'s TileRecords<'_>,
     workspace: &TileWorkspace,
@@ -45,7 +44,6 @@ fn active_levels<'s>(
 
 enum LevelTarget<'t> {
     Buffer(&'t mut Vec<f32>),
-    /// The plane of another component that has room for the level.
     Plane(&'t mut [f32]),
 }
 
@@ -104,9 +102,6 @@ pub(crate) fn lifts_in_lanes(
             .all(|decomposition| super::integer::lifts_exactly(decomposition.combined_area))
 }
 
-/// Reconstruct a component from its sub-bands, up to the resolution that is
-/// needed (T.800 Annex F). The samples go to `workspace.reconstructed`.
-///
 /// With `lanes`, given only where [`lifts_in_lanes`] holds, the component
 /// lifts in `i32` lanes (see [`super::integer`]) and its output holds the
 /// samples' bits, which [`super::ReconstructedComponent::bits`] records.
@@ -392,11 +387,10 @@ pub(crate) fn planned_workspace_elements(
     }
 }
 
-/// [`apply`] of a component that lifts in `i32` lanes, whose levels are
-/// `decompositions` above the LL sub-band `ll_sub_band`. Every level keeps
-/// its samples as bits. The store turns the last level's into values as it
-/// copies them, with the level shift, unless the pool ran the two finest
-/// levels as one pass: its workers then do both with `final_shift`.
+/// Every level keeps its samples as bits. The store turns the last level's
+/// into values as it copies them, with the level shift, unless the pool ran
+/// the two finest levels as one pass: its workers then do both with
+/// `final_shift`.
 fn apply_lanes(
     records: &TileRecords<'_>,
     workspace: &mut TileWorkspace,

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The Metal decodes read packets with the walk the CPU decodes use: data a
-//! decode does not need is left unread on both, and packet data both must
-//! read and reject fails on both with the same error class.
-
 use std::ops::Range;
 
 use super::*;
@@ -69,9 +65,6 @@ impl Fixture {
         }
     }
 
-    /// Two layers over two decomposition levels, one precinct per
-    /// resolution, with PLT lengths; tiled fixtures are four
-    /// resolution-major 64 x 64 tiles, the others one layer-major tile.
     fn options(self) -> EncodeOptions {
         EncodeOptions {
             num_decomposition_levels: LEVELS,
@@ -109,8 +102,6 @@ impl Fixture {
         encode(&pixels, WIDTH, HEIGHT, self.components, 8, false, options).expect("encode fixture")
     }
 
-    /// Indices, among one tile's packets, of the packets of `resolution`
-    /// (of `layer` only, when given) in `progression`.
     fn packets_of(
         self,
         progression: EncodeProgressionOrder,
@@ -141,7 +132,6 @@ impl Fixture {
     }
 }
 
-/// Where each tile-part's packet data starts, after its SOD marker.
 fn tile_part_bodies(codestream: &[u8]) -> Vec<usize> {
     let segment_end = |at: usize| {
         at + 2 + usize::from(u16::from_be_bytes([codestream[at + 2], codestream[at + 3]]))
@@ -483,10 +473,6 @@ fn sop_fields_are_validated_on_metal_only_in_packets_the_cpu_parses() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Data after the tile's last packet in each tile-part, bytes or PLT
-/// lengths past it, is no packet's: every Metal entry point decodes such a
-/// codestream, at full and half resolution, to the CPU decode of the
-/// codestream without it.
 #[test]
 fn data_after_a_tiles_last_packet_decodes_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -527,11 +513,6 @@ fn data_after_a_tiles_last_packet_decodes_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Packet data the walk must reject fails every Metal entry point with the
-/// error class the CPU decode reports: a tile's last packet shorter than its
-/// PLT length (at full resolution, where that packet is read), a PLT length
-/// past a tile-part's packets while the tile's packets go on in the next
-/// tile-part, and a damaged first packet, which every resolution needs.
 #[test]
 fn rejected_packet_data_fails_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -631,7 +612,6 @@ fn half_resolution_skips_damaged_finest_packets_on_metal_as_on_the_cpu() {
                 write_plt: false,
                 ..options
             });
-            // (damaged packets, half resolution decodes with PLT, without)
             let cases = match progression {
                 EncodeProgressionOrder::Rpcl => [
                     (
@@ -702,11 +682,9 @@ fn half_resolution_skips_damaged_finest_packets_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A tile of one sample at an image corner has empty detail sub-bands, so its
-/// full-resolution precinct holds no code-block and its packet, the
-/// codestream's last, nothing a decode uses. With that packet's EPH marker
-/// damaged, every Metal entry point decodes, at full and half resolution, to
-/// the CPU decode of the undamaged codestream.
+/// A tile of one sample at an image corner has empty detail sub-bands, so
+/// its full-resolution precinct holds no code-block and its packet, the
+/// codestream's last, nothing a decode uses.
 #[test]
 fn packets_of_precincts_without_code_blocks_are_left_unread_on_metal_as_on_the_cpu() {
     // The one-sample corner tile's empty sub-bands lie at the end of their
@@ -885,8 +863,7 @@ fn plt_lengths_shorter_than_an_eph_packet_fail_on_metal_as_on_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// PPM/PPT separates headers from PLT-counted bodies. The fixture damages one
-/// packed header before and one after the reduced walk's last required packet.
+/// PPM/PPT separates headers from PLT-counted bodies.
 #[test]
 fn damaged_packed_headers_fail_reduced_decodes_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {
@@ -1004,8 +981,6 @@ fn interleaved_tile_parts_spare_reduced_decodes_per_tile_on_metal_as_on_the_cpu(
 
     let session = MetalBackendSession::system_default().expect("Metal session");
     let finest = usize::from(LEVELS);
-    // (image, codestream, formats, tiles, packets per tile, the packets of
-    // each tile's finest and coarsest resolution)
     let mut images = Vec::new();
     for fixture in FIXTURES.into_iter().filter(|fixture| fixture.tiled) {
         let options = EncodeOptions {

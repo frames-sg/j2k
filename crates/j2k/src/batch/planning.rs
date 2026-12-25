@@ -15,8 +15,6 @@ use crate::J2kDecodeWarning;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BatchPlan {
-    /// Workers that claim jobs as they finish earlier ones, so every one
-    /// stays busy while jobs remain.
     pub(super) worker_count: usize,
     pub(super) inner_parallelism: crate::CpuDecodeParallelism,
     pub(super) live_bytes: usize,

@@ -38,8 +38,7 @@ pub(in crate::engine) struct DecodeKernels {
     pub(in crate::engine) idwt53_mct_rgb8: [ComputePipelineState; 2],
     pub(in crate::engine) idwt97_mct_rgb8: [ComputePipelineState; 2],
     pub(in crate::engine) idwt_reversible53_fused_2d_batched: ComputePipelineState,
-    /// Last-level 5/3 and 9/7 tile kernels writing a grayscale store,
-    /// indexed by `GrayStoreKind`.
+    /// Indexed by `GrayStoreKind`.
     pub(in crate::engine) idwt53_gray_store: [ComputePipelineState; 4],
     pub(in crate::engine) idwt97_gray_store: [ComputePipelineState; 4],
     /// Indexed by `GrayStoreKind`, for `Gray8`, `Gray16` and `GrayI16` groups

@@ -36,8 +36,7 @@ impl ComputeCapability {
         })
     }
 
-    /// An error unless a device of this capability can load the kernels. PTX
-    /// runs on the capability it targets and every later one.
+    /// PTX runs on the capability it targets and every later one.
     pub(super) fn require_kernel_support(self) -> Result<(), CudaError> {
         self.require_arch(KERNEL_ARCH)
     }

@@ -30,11 +30,9 @@ use crate::j2c::ht::Error;
 /// 1 instead of its `y`: it counts for contexts, but not for the predictor.
 pub(crate) type Adjacent = [u32; 1024 + 16];
 
-/// In how many parts the four `MagSgn` fields of a quad are loaded.
-///
-/// A word loaded from the byte with a certain bit has at least 57 bits from that bit on. With
-/// up to `ONE_LOAD` bit-planes all four fields fit into them, with up to `TWO_LOADS` two of
-/// them do.
+/// A word loaded from the byte with a certain bit has at least 57 bits from
+/// that bit on. With up to `ONE_LOAD` bit-planes all four fields fit into
+/// them, with up to `TWO_LOADS` two of them do.
 pub(crate) mod loads {
     pub(crate) const ONE: u8 = 1;
     pub(crate) const TWO: u8 = 2;
@@ -92,8 +90,6 @@ pub(crate) struct Area {
     pub(crate) height: usize,
     /// Magnitude bit-planes that the cleanup pass codes: `S_blk` + 1.
     pub(crate) planes: u32,
-    /// Whether to be prepared for any number of bits after the ends of the bit-streams. See
-    /// `decode`.
     pub(crate) fill: bool,
 }
 
@@ -216,22 +212,19 @@ struct State<V> {
     /// The next bits of the VLC bit-stream, at least 48, and their position in it.
     bits: u64,
     at: usize,
-    /// The next MEL symbols, see `Mel::fill`.
     symbols: u64,
     /// Bits under the mask `LEFT` tell the next quad what is to its left.
     left: u32,
-    /// Position in the `MagSgn` bit-stream.
     mag_sgn: usize,
     /// Everything that must be less than `2^(planes + 1)`, combined with OR: `2^(U_q - 1)` for
     /// each quad, and twice the magnitude of each sample if the output is `LIMITED`.
     range: V,
     too_large: bool,
-    /// `y` for the last four columns.
     before: V,
 }
 
 impl<V: Copy> State<V> {
-    /// At the start of the block. A MEL symbol 1 on top means that there are no others.
+    /// A MEL symbol 1 on top means that there are no others.
     #[inline(always)]
     fn new(vlc: &BackwardBuffer, zero: V) -> Self {
         Self {
@@ -274,7 +267,6 @@ fn table_part<const N: usize>(table: &[u32], at: u32) -> &[u32; N] {
     }
 }
 
-/// 8 bytes of the VLC bit-stream, starting 4 bytes after the one with bit `at`.
 #[inline(always)]
 fn vlc_ahead(buffer: &BackwardBuffer, at: usize) -> u64 {
     let from = at / 8 % BACKWARD_BYTES;
@@ -607,8 +599,8 @@ fn line_to_samples<L: Lanes, O: Output<L>, const BITS: u32>(
     any
 }
 
-/// Fills in `adjacent`, except for the last entry, from the bottom line of a row of quads.
-/// Returns whether bit 0 is set in all of these entries.
+/// Fills in `adjacent`, except for the last entry, from the bottom line of
+/// a row of quads.
 #[inline(always)]
 fn line_to_adjacent(y: &[u64], adjacent: &mut [u32]) -> bool {
     let (Some(&y0), Some(first)) = (y.first(), adjacent.first_mut()) else {
@@ -711,8 +703,6 @@ fn last_pair<L: Lanes, O: Output<L>, B: Bits + ?Sized, const LOADS: u8>(
     p
 }
 
-/// Without vectors: makes the lines of samples and the entries of `Adjacent` from a row of quads.
-/// Returns whether bit 0 is set in all of these entries.
 #[inline(always)]
 fn finish_row<L: Lanes, O: Output<L>>(
     l: L,
@@ -729,10 +719,9 @@ fn finish_row<L: Lanes, O: Output<L>>(
     line_to_adjacent(y, adjacent)
 }
 
-/// Whether the result is complete, see `decode`.
-///
-/// Everything that can go wrong in the loops leaves a trace that stays until here. In the meantime
-/// samples can be wrong, but nothing goes out of bounds or takes longer.
+/// Everything that can go wrong in the loops leaves a trace that stays
+/// until here. In the meantime samples can be wrong, but nothing goes out
+/// of bounds or takes longer.
 #[inline(always)]
 fn verdict<L: Lanes>(l: L, s: &State<L::V>, ends: &Ends, planes: u32) -> Result<bool, Error> {
     if s.at > ends.vlc || s.mag_sgn > ends.mag_sgn {

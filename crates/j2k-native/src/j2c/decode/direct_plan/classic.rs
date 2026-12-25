@@ -11,7 +11,6 @@ use alloc::vec::Vec;
 pub(crate) struct ClassicAllocationCounts {
     pub(crate) data_bytes: usize,
     pub(crate) segments: usize,
-    /// Nonempty data fragments across layers.
     pub(crate) fragments: usize,
     #[cfg_attr(
         not(feature = "parallel"),

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Zero-valued, one-level wavelet inputs for coefficient-encoder tests.
-
 use j2k_types::{
     J2kForwardDwt53Level, J2kForwardDwt53Output, J2kForwardDwt97Level, J2kForwardDwt97Output,
 };
 
 macro_rules! zero_dwt {
     ($name:ident, $output:ident, $level:ident) => {
-        /// Create one decomposition level for an all-zero image.
         pub fn $name(width: u32, height: u32) -> $output {
             let low_width = width.div_ceil(2);
             let low_height = height.div_ceil(2);

@@ -227,7 +227,6 @@ fn encode_entropy<T: Copy + Into<u16>>(
 }
 
 trait DifferenceSink {
-    /// A restart interval ends before the next difference.
     fn restart(&mut self) -> Result<(), JpegEncodeError>;
     fn difference(&mut self, category: u8, bits: u16) -> Result<(), JpegEncodeError>;
 }
@@ -269,9 +268,6 @@ impl DifferenceSink for EntropySink<'_> {
     }
 }
 
-/// Predict and difference every sample in scan order: rows top to bottom,
-/// pixels left to right, components interleaved. The first row of the image
-/// and of each restart interval uses the 1-D predictor.
 fn for_each_difference<T: Copy + Into<u16>, S: DifferenceSink>(
     data: &[T],
     plan: &JpegLosslessEncodePlan,

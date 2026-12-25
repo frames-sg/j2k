@@ -113,7 +113,6 @@ macro_rules! define_ensure_prepared_direct_plan {
     };
 }
 
-/// A strict image for native hooks and requests that cannot borrow the CPU image.
 #[cfg(target_os = "macos")]
 pub(super) fn strict_image<'s, 'a>(
     bytes: &'a [u8],
@@ -360,8 +359,6 @@ impl J2kDecoder<'_> {
             None => self.ensure_prepared_direct_gray_plan()?,
         };
         let Some(plan) = plan else {
-            // A multi-tile image takes no plan here; one whose transforms
-            // aren't proven exact takes no Metal route at all.
             if self.transforms_not_proven_exact() {
                 return Err(crate::routing::reversible_transforms_rejection());
             }
@@ -520,7 +517,6 @@ pub(crate) fn is_direct_runtime_fallback_error(error: &Error) -> bool {
     )
 }
 
-/// One input's prepared plan, or `None` when it cannot take the direct route.
 #[cfg(target_os = "macos")]
 pub(super) type PreparedPlanOutcome<P> = Result<Option<Arc<P>>, Error>;
 
@@ -533,7 +529,7 @@ pub(super) enum BatchPlans<P> {
 #[cfg(target_os = "macos")]
 const MAX_PARALLEL_PLANS: usize = 16;
 
-/// Bounds planning memory. A larger input is planned alone.
+/// Bounds planning memory.
 #[cfg(target_os = "macos")]
 const MAX_PARALLEL_PLAN_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -647,8 +643,6 @@ pub(super) fn prepare_batch_plans<P: Send + Sync>(
     Ok(BatchPlans::Ready(plans))
 }
 
-/// How many of the next inputs, given their lengths, to plan at once: at
-/// most `max_inputs` and `max_bytes` in total, and always at least one.
 #[cfg(target_os = "macos")]
 pub(super) fn parallel_plan_chunk_len(
     lens: impl Iterator<Item = usize>,
@@ -710,8 +704,6 @@ fn first_identical_inputs(
     Ok(first)
 }
 
-/// Hash of an input's first and last bytes, which tells most distinct
-/// codestreams of one length apart without reading them whole.
 #[cfg(target_os = "macos")]
 fn edge_fingerprint(input: &[u8]) -> u64 {
     use std::hash::{DefaultHasher, Hasher};
@@ -846,14 +838,9 @@ pub(super) fn build_referenced_plan_copying_codestream(
     Ok((plan, shared.unwrap_or_else(|| Arc::from(bytes))))
 }
 
-/// Builds and prepares the direct grayscale plan, or `None` when the image
-/// cannot take the direct route.
-///
 /// HTJ2K code-block payloads stay ranges into one shared copy of the
 /// codestream, so neither planning nor preparation copies them block by
-/// block; the execution upload reads them straight from that copy. Other
-/// codestreams, and HTJ2K images the referenced plan does not support, use
-/// the owned plan.
+/// block; the execution upload reads them straight from that copy.
 #[cfg(target_os = "macos")]
 fn build_prepared_direct_gray_plan<'a>(
     source: &mut PlanSource<'_, 'a>,

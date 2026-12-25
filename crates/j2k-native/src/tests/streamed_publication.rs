@@ -371,11 +371,10 @@ fn a_band_stranded_after_published_rows_ends_the_decode() {
     }
 }
 
-/// The largest baseline from which the request fits, and from which it still
-/// fits with more room. The room a decode needs is not quite monotonic: with a
-/// little more of it the list of codeword segments doubles, or the optional row
-/// index is built, and the decode then misses the limit by less than that. Such
-/// gaps are stepped over, and have to be small.
+/// The room a decode needs is not quite monotonic: with a little more of it
+/// the list of codeword segments doubles, or the optional row index is
+/// built, and the decode then misses the limit by less than that. Such gaps
+/// are stepped over, and have to be small.
 fn fitting_baseline(
     image: &Image<'_>,
     route: Route,
@@ -510,8 +509,6 @@ fn capacity_failures_leave_the_sink_untouched(
         .expect("a reused context fits as a fresh one");
     assert_eq!(outcome.sink.rows(&clean.sink, label), rows);
 
-    // An image whose repeated regions built a packet directory gives it up
-    // for a request that fits without it.
     #[cfg(feature = "std")]
     {
         let image = Image::new(bytes, &DecodeSettings::default()).expect("parse fixture");

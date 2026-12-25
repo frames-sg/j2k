@@ -187,10 +187,8 @@ pub(crate) fn decode_block_with_activity<const N: usize>(
     Ok(activity_from_ac_indices(ac_index_or))
 }
 
-/// Decode one dequantized block directly into a freshly zeroed output block.
-///
-/// The caller must pass an output block that is all zeroes; this function only
-/// writes non-zero decoded coefficients.
+/// The caller must pass an output block that is all zeroes; this function
+/// only writes non-zero decoded coefficients.
 #[expect(
     clippy::inline_always,
     reason = "measured entropy-block hot path requires cross-helper inlining"
@@ -218,13 +216,11 @@ pub(crate) fn decode_block_dequantized_into<const N: usize>(
     Ok(())
 }
 
-/// Decode one dequantized block into `out` and classify it.
-///
 /// `out` must hold zero AC coefficients; this function writes the DC
 /// coefficient and the decoded AC coefficients only, the values
 /// [`decode_block_with_activity`] stores. A caller that reuses `out` zeroes
-/// it again after a block that is not [`BlockActivity::DcOnly`], and after a
-/// failed decode, which may have stored some coefficients.
+/// it again after a block that is not [`BlockActivity::DcOnly`], and after
+/// a failed decode, which may have stored some coefficients.
 #[expect(
     clippy::inline_always,
     reason = "measured entropy-block hot path requires cross-helper inlining"
@@ -260,10 +256,8 @@ pub(crate) fn decode_block_dequantized_into_with_activity<const N: usize>(
     Ok(activity_from_ac_indices(ac_index_or))
 }
 
-/// Decode one quantized block directly into a freshly zeroed output block.
-///
-/// The caller must pass an output block that is all zeroes; this function only
-/// writes non-zero decoded coefficients.
+/// The caller must pass an output block that is all zeroes; this function
+/// only writes non-zero decoded coefficients.
 #[expect(
     clippy::inline_always,
     reason = "the quantized crop path shares the measured entropy-block hot loop"
@@ -365,8 +359,6 @@ pub(crate) fn skip_block<const N: usize>(
     Ok(())
 }
 
-/// Whether [`decode_mcu`] is built for this architecture. It decodes every
-/// input as [`decode_block_with_activity`] does block by block.
 pub(crate) const MCU_DECODE: bool = cfg!(target_arch = "x86_64");
 
 /// [`activity_from_ac_indices`] for every OR of natural indices, so
@@ -390,10 +382,6 @@ pub(crate) struct BlockTables<'a, const N: usize> {
 }
 
 impl<'a, const N: usize> BlockTables<'a, N> {
-    /// The tables of a component, when [`decode_mcu`] serves them: it is
-    /// built for this architecture and the AC table has step entries.
-    /// Otherwise callers decode block by block with
-    /// [`decode_block_with_activity`].
     pub(crate) fn for_component(
         dc_table: DcHuffmanTable<'a, N>,
         ac_table: AcHuffmanTable<'a, N>,
@@ -500,9 +488,7 @@ pub(crate) fn decode_mcu<
     Ok(())
 }
 
-/// One block of [`decode_mcu`] on a window the caller carries from block to
-/// block over the reader's input `bytes`; without `AC` its AC coefficients
-/// are skipped. On error the reader holds the window.
+/// On error the reader holds the window.
 #[expect(
     clippy::inline_always,
     reason = "the MCU function around this is the out-of-line unit"
@@ -572,9 +558,6 @@ impl AcSink for DequantizingSink<'_> {
     }
 }
 
-/// [`DcHuffmanTable::decode_fast_dc`] on a window over the reader's input
-/// `bytes`: the fused lookup runs on the window, every other difference on
-/// the reader.
 #[expect(
     clippy::inline_always,
     reason = "the MCU function around this lookup is the out-of-line unit"
@@ -624,7 +607,6 @@ const LAST_UNCHECKED_K: usize = 32;
 )]
 #[inline(always)]
 const fn step_stays_in_block(last: usize) -> bool {
-    // The value's index, plus one for an EOB after it.
     (last % AC_STEP_EOB_DISTANCE) + (last / AC_STEP_EOB_DISTANCE) < 64
 }
 
@@ -634,7 +616,6 @@ const fn step_stays_in_block(last: usize) -> bool {
 /// before an EOB.
 const STEP_INDICES: usize = 64 + 256;
 
-/// `table` at the zigzag indices among [`STEP_INDICES`], zero elsewhere.
 const fn step_table<T: Copy>(table: &[T; 64], zero: T) -> [T; STEP_INDICES] {
     let mut step = [zero; STEP_INDICES];
     let mut k = 0;
@@ -672,10 +653,7 @@ fn drive_ac_window<const N: usize, S: AcSink>(
     Ok(())
 }
 
-/// [`drive_ac_window`] from zigzag index `k` to the end of the block, or
-/// while `k <= LAST_UNCHECKED_K` unless `CHECKED`: up to there a step stays
-/// inside the block without a test. Returns the index it stopped at, or
-/// `None` at the end of the block. On error the reader holds the window.
+/// On error the reader holds the window.
 #[expect(
     clippy::inline_always,
     reason = "the MCU function around this loop is the out-of-line unit"
@@ -744,9 +722,8 @@ struct OutlinedAcLookup {
     values: [(usize, i32); 2],
 }
 
-/// One lookup of [`drive_ac_fast_with_width`] at zigzag index `k`, on the
-/// reader, for what [`drive_ac_window`] leaves to it. The coefficients come
-/// back by value so the caller's loop state stays in registers.
+/// The coefficients come back by value so the caller's loop state stays in
+/// registers.
 #[cold]
 #[inline(never)]
 fn ac_lookup_outlined<const N: usize>(
@@ -919,7 +896,6 @@ mod tests {
         HuffmanTable::from_raw(&raw, HuffmanTableRole::Dc).unwrap()
     }
 
-    /// AC table that decodes bit `0` → symbol `0x00` (EOB).
     fn eob_ac_table() -> HuffmanTable {
         let raw = RawHuffmanTable {
             bits: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -1201,8 +1177,6 @@ mod tests {
         assert!(block.coefficients().iter().all(|&c| c == 0));
     }
 
-    /// The AC loop before pair extensions: one `decode_fast_ac` (or, when
-    /// `skip`, `skip_fast_ac`) per symbol. Returns the dequantized block.
     fn one_symbol_block<const N: usize>(
         br: &mut BitReader<'_>,
         dc_table: DcHuffmanTable<'_, N>,

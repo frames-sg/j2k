@@ -437,9 +437,6 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Why a full-image decode of `image` in `fmt` that the route planner kept
-/// on the planes could not stream, or `None` when it could and the planes
-/// were chosen on their merits.
 fn full_decode_blocker(
     image: &Image<'_>,
     fmt: PixelFormat,
@@ -611,9 +608,8 @@ fn native_blocker(blocker: RegionRowsBlocker) -> J2kStreamingBlocker {
     }
 }
 
-/// The packed pixel format a native region plans: signed samples plan the
-/// word layout of their unsigned 16-bit format, keeping their signedness in
-/// the sample contract.
+/// Signed samples plan the word layout of their unsigned 16-bit format,
+/// keeping their signedness in the sample contract.
 fn native_planning_format(samples: &BatchGroupInfo) -> Option<PixelFormat> {
     Some(match samples.native_pixel_format()? {
         PixelFormat::GrayI16 => PixelFormat::Gray16,

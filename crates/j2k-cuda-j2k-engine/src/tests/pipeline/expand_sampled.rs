@@ -72,7 +72,6 @@ fn cases() -> Vec<CudaJ2kExpandSampledPlaneJob> {
         job((4, 3), (16, 12), (4, 4)),
         job((4, 3), (4, 3), (1, 1)),
         job((1, 1), (255, 255), (255, 255)),
-        // The last footprints are clipped at the image edge.
         job((5, 4), (9, 7), (2, 2)),
         job((5, 4), (13, 7), (3, 2)),
         job((1, 1), (1, 1), (2, 2)),

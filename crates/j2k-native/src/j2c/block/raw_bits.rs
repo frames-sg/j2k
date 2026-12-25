@@ -33,7 +33,6 @@ pub(crate) struct RawReader<'a> {
     /// Bits read ahead, the next one at the top.
     ahead: u64,
     count: u32,
-    /// All bits read ahead so far, including those taken since.
     total: u64,
 }
 
@@ -66,8 +65,6 @@ impl<'a> RawReader<'a> {
     }
 }
 
-/// Returns the bits, their number, which is not 0, and the position of the
-/// next byte.
 #[cold]
 #[inline(never)]
 fn read_ahead(data: &[u8], mut next: usize) -> (u64, u32, usize) {
@@ -81,7 +78,6 @@ fn read_ahead(data: &[u8], mut next: usize) -> (u64, u32, usize) {
         let Some(&byte) = data.get(next) else {
             return (bits | u64::MAX >> count, u64::BITS, next);
         };
-        // The bit after 0xFF is shifted out at the top.
         let (aligned, width) = if after_ff { (byte << 1, 7) } else { (byte, 8) };
         bits |= u64::from(aligned) << 56 >> count;
         count += width;

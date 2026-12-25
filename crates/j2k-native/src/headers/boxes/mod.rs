@@ -28,11 +28,8 @@ pub(crate) enum BoxError {
         /// part starts.
         offset: usize,
     },
-    /// `LBox` is one of the reserved values 2 to 7.
     ReservedLength,
-    /// `XLBox` is below 16, the size of the box header.
     ExtendedLength,
-    /// `XLBox` does not fit a `usize`.
     LengthTooLarge,
     Signature,
     FileType,
@@ -47,12 +44,8 @@ pub(crate) enum BoxError {
 /// The parts of a box (Figure I.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BoxPart {
-    /// `LBox`, the length.
     Length,
-    /// `TBox`, the type.
     Type,
-    /// `XLBox`, the extended length.
     ExtendedLength,
-    /// `DBox`, the contents.
     Contents,
 }

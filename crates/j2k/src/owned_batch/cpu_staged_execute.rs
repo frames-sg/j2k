@@ -164,10 +164,8 @@ pub(super) fn run_staged_typed_group<T: Copy + Send>(
     Ok(())
 }
 
-/// Images in the next staged window (at least one, at most
-/// [`CPU_ENTROPY_IMAGES_PER_WINDOW`]) whose planned execution claims together
-/// fit `budget`, and their summed claim, never above `budget`: one image's
-/// claim is at most one worst-case decode, which the cap always admits.
+/// One image's claim is at most one worst-case decode, which the cap always
+/// admits.
 fn staged_window_len(claims: impl IntoIterator<Item = usize>, budget: usize) -> (usize, usize) {
     let mut count = 0;
     let mut bytes = 0usize;

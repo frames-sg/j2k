@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SOF/SOS validation shared by the header and progressive-script walkers.
-
 use crate::error::JpegError;
 use crate::info::SofKind;
 use crate::parse::scan::ParsedScan;

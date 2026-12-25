@@ -12,7 +12,6 @@ use crate::j2c::mq::MqContext;
 
 pub(crate) const TOP_ROW: u64 = 0x1111_1111_1111_1111;
 pub(crate) const BOTTOM_ROW: u64 = TOP_ROW << 3;
-/// Shift from the first to the last column of a word.
 const LAST_COLUMN: u32 = 60;
 
 /// Positions 0 to 15 are [`Labels`] codes, of which nine occur.
@@ -121,7 +120,6 @@ impl Neighbours {
     }
 }
 
-/// Bit by bit, whether at least two of four inputs are set.
 #[inline(always)]
 fn two_of([a, b, c, d]: [u64; 4]) -> u64 {
     a & b | c & d | (a | b) & (c | d)
@@ -225,7 +223,6 @@ static SIGN_RULES: [u8; 16] = {
 
 #[derive(Clone, Copy)]
 pub(crate) struct NeighbourSigns {
-    /// Positive and negative horizontal ones, then vertical ones.
     outside: [u64; 4],
 }
 
@@ -247,7 +244,6 @@ impl NeighbourSigns {
         }
     }
 
-    /// Context position and `XORbit` for the sign of the coefficient at `at`.
     #[inline(always)]
     pub(crate) fn rule(&self, word: Signs, at: u32) -> (usize, u32) {
         let [h_plus, h_minus, v_plus, v_minus] = self.outside;

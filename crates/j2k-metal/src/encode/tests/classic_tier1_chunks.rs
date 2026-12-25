@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// Returns the number of code blocks sent to Metal Tier-1.
 fn assert_classic_lossless_rgb8_matches_cpu(width: u32, height: u32, pixels: &[u8]) -> usize {
     let cpu_options = lossless_options! {
         backend: EncodeBackendPreference::CpuOnly,
@@ -64,8 +63,7 @@ impl Drop for BufferLimitOverride {
 }
 
 /// A 2048x2048 RGB image's classic Tier-1 output buffers (about 1 GB at the
-/// conservative per-block capacity) exceed one Metal allocation; the batch
-/// must still encode, in several runs, byte for byte as the CPU does.
+/// conservative per-block capacity) exceed one Metal allocation.
 #[test]
 fn metal_classic_lossless_rgb8_2048_encode_matches_cpu_codestream() {
     if !should_run_metal_runtime() {

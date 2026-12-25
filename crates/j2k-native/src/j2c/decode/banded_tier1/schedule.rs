@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The band schedule: each band of a tile's sub-bands decodes just before
-//! the streamed IDWT reads its first row, and the bands it never reads
-//! decode after it.
-
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -229,7 +225,6 @@ struct SubBandBands {
     component: usize,
     resolution: u8,
     stored: Rect,
-    /// The stored rows of the band its coefficients hold.
     slot: Rect,
     /// The first row of the last band decoded.
     last_band: Option<u32>,
@@ -327,8 +322,8 @@ impl BandedRows<'_, '_> {
             .ok_or(DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// The precincts whose code-block rows can contain `y`. Build visits
-    /// precincts from top to bottom, then left to right within a row.
+    /// Build visits precincts from top to bottom, then left to right within a
+    /// row.
     fn band_precincts(&self, index: usize, y: u32) -> Result<Range<usize>> {
         let rows = self
             .precinct_rows
@@ -342,9 +337,8 @@ impl BandedRows<'_, '_> {
             .ok_or(DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// The rows of the sub-band's first band below `last_band`, or `None`
-    /// when no code-block starts below it. A code-block row of a sub-band
-    /// starts and ends on the same rows for all of its code-blocks.
+    /// A code-block row of a sub-band starts and ends on the same rows for all of
+    /// its code-blocks.
     fn next_band(&self, index: usize) -> Option<Range<u32>> {
         let bands = &self.bands[index];
         let Some(indexed) = self.precinct_rows.as_ref() else {
@@ -496,10 +490,6 @@ const ZERO_UNWRITTEN_COLUMNS_ONLY: bool = !cfg!(target_arch = "aarch64");
 #[cfg(test)]
 const POISON: f32 = 1.0e6;
 
-/// Whether every code-block of `sub_band` that starts on row `band_y0`
-/// covers all rows of `slot`, the band's stored rows, wherever it covers any:
-/// then the serial Tier-1 can zero just the columns no block writes (see
-/// [`TileRecords::tier1_band_columns`]).
 fn band_blocks_span_rows(
     records: &TileRecords<'_>,
     sub_band: usize,

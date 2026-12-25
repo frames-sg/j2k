@@ -10,11 +10,8 @@ use j2k_native::{
 
 #[derive(Clone, Copy)]
 struct Siz {
-    /// `Xsiz`, `Ysiz`.
     extent: (u32, u32),
-    /// `XOsiz`, `YOsiz`.
     origin: (u32, u32),
-    /// `XTsiz`, `YTsiz`.
     tile: (u32, u32),
 }
 

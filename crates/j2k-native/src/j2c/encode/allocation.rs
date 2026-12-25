@@ -15,7 +15,6 @@ const SEALED_BIT: usize = 1usize << (usize::BITS - 1);
 const LIVE_BYTES_MASK: usize = !SEALED_BIT;
 pub(crate) const MAX_ENCODE_ALLOCATION_CAP: usize = LIVE_BYTES_MASK;
 
-/// Atomic accounting domain for simultaneously live native encode bytes.
 #[derive(Debug)]
 pub(crate) struct EncodeAllocationLedger {
     cap: usize,
@@ -113,7 +112,6 @@ impl EncodeAllocationLedger {
         BudgetedVec::try_zeroed_bytes(self, count, what)
     }
 
-    /// Prevent every subsequent claim before tracked outputs are handed off.
     pub(crate) fn seal(&self) -> EncodeResult<()> {
         self.ensure_healthy("native encode allocation ledger was poisoned")?;
         let mut state = self.allocation_state.load(Ordering::Acquire);
@@ -135,7 +133,6 @@ impl EncodeAllocationLedger {
         }
     }
 
-    /// Verify that all scoped claims were released after sealed handoff.
     pub(crate) fn finalize(&self) -> EncodeResult<()> {
         self.ensure_healthy("native encode allocation ledger release underflowed")?;
         if self.allocation_state.load(Ordering::Acquire) & SEALED_BIT == 0 {
@@ -306,7 +303,6 @@ impl Drop for EncodeAllocationClaim<'_> {
     }
 }
 
-/// A vector whose allocator-returned capacity and ledger claim share a lifetime.
 #[derive(Debug)]
 pub(crate) struct BudgetedVec<'a, T> {
     values: Vec<T>,
@@ -376,7 +372,6 @@ impl<'a, T> BudgetedVec<'a, T> {
         Ok(values)
     }
 
-    /// Release tracking only after the ledger has forbidden further claims.
     pub(crate) fn into_untracked(self) -> EncodeResult<Vec<T>> {
         self.claim.ledger.ensure_handoff_ready()?;
         let Self {

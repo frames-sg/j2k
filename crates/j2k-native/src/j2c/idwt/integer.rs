@@ -32,7 +32,6 @@ pub(crate) fn lifts_exactly(rect: Rect) -> bool {
         && (rect.height() != 1 || rect.y.start().is_multiple_of(2))
 }
 
-/// How a buffer of `f32` slots holds the integers a lifting step reads.
 pub(super) trait Load: Copy {
     fn block<S: Simd>(simd: S, samples: &[f32]) -> i32x8<S>;
 
@@ -64,7 +63,6 @@ impl Load for Values {
     }
 }
 
-/// Lifted samples, held as `i32` bits.
 #[derive(Clone, Copy)]
 pub(super) struct Bits;
 
@@ -154,9 +152,7 @@ fn window_pairs(high_len: usize) -> usize {
     high_len.saturating_sub(2 * SIMD_WIDTH) / SIMD_WIDTH * SIMD_WIDTH
 }
 
-/// Horizontal 5/3 synthesis (F.3.6) of one row, interleaved into `row` as
-/// bits. `x0` is its first absolute column. `low` and `high` are scratch two
-/// samples longer than their band rows.
+/// `low` and `high` are scratch two samples longer than their band rows.
 #[expect(
     clippy::inline_always,
     reason = "specialized inside each SIMD dispatch target"
@@ -235,10 +231,6 @@ fn interleave_into<L: Load>(low_first: bool, low: &[f32], high: &[f32], row: &mu
     }
 }
 
-/// Interleave row `y` of a level window spanning columns `x0..x1` into
-/// `row` as bits: even columns from `low`, which holds bits when
-/// `low_bits` and decoded coefficients otherwise, odd ones from `high`,
-/// decoded coefficients; samples outside a source's rectangle are zero.
 pub(super) fn interleave_sources(
     (low, low_bits): (CoefficientSource<'_>, bool),
     high: CoefficientSource<'_>,
@@ -268,11 +260,6 @@ pub(super) fn interleave_sources(
 /// them a sample at a time.
 const STACK_BAND_ROW: usize = 128;
 
-/// The `2D_SR` procedure (Figure F.6) of a level too small for the banded
-/// synthesis into `target` as bits: the level `rect`, from its LL band,
-/// which holds bits when `ll_bits` and decoded coefficients otherwise, and
-/// its HL, LH and HH bands of decoded coefficients, each packed as wide as
-/// its rectangle (see `banded::packed_band_rects`).
 pub(super) fn synthesize_level(rect: Rect, bands: [&[f32]; 4], ll_bits: bool, target: &mut [f32]) {
     dispatch!(Level::new(), simd => {
         if ll_bits {
@@ -307,7 +294,6 @@ fn synthesize_level_at<S: Simd, L: Load>(
     let in_lanes = low_width.max(high_width) <= STACK_BAND_ROW;
     let mut low = [0.0; STACK_BAND_ROW + 2];
     let mut high = [0.0; STACK_BAND_ROW + 2];
-    // Rows of even absolute index lift LL and HL, the others LH and HH.
     let even_start = usize::from(!rect.y.start().is_multiple_of(2));
     for (row, target) in target.chunks_exact_mut(width).enumerate() {
         let (low_band, high_band, band_row, ll_row) = if row % 2 == even_start {
@@ -399,11 +385,9 @@ fn filter_step_horizontal(row: &mut [f32], first: usize, step: impl Fn(i32, i32,
     }
 }
 
-/// Copy `source`, held as `L` holds it, into `buffer[1..]` as bits, leaving
-/// room for a ghost at each end.
-///
-/// On x86, whole blocks load in lanes because scalar `f32` to `i32` saturation
-/// expands to several instructions. Other targets use a plain loop or bit copy.
+/// On x86, whole blocks load in lanes because scalar `f32` to `i32`
+/// saturation expands to several instructions. Other targets use a plain loop
+/// or bit copy.
 #[expect(
     clippy::inline_always,
     reason = "inlined into the dispatched row synthesis"
@@ -426,8 +410,6 @@ fn load_ghosted<S: Simd, L: Load>(simd: S, buffer: &mut [f32], source: &[f32]) {
     buffer[source.len() + 1] = 0.0;
 }
 
-/// `target[k] = f(target[k], source[k + a], source[k + b])` with
-/// ghost-relative offsets, after the source ghosts mirror its edge samples.
 #[expect(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
@@ -464,8 +446,6 @@ fn lift_band<S: Simd>(
     }
 }
 
-/// Equation (F-6) on the high band scratch from the lifted low band, each
-/// result interleaved with its paired low sample straight into `row`.
 #[expect(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
@@ -525,11 +505,7 @@ fn lift_high_to_row<S: Simd>(
     }
 }
 
-/// The horizontal 5/3 synthesis of the first `row.len() / 2` pairs of an
-/// even-origin row from its band rows in one pass of `SIMD_WIDTH`-pair
-/// blocks: equation (F-5) a block ahead of (F-6), neighbors taken across
-/// blocks by `slide`, each block interleaved and stored. High sample -1
-/// mirrors high sample 0 (F.3.7).
+/// High sample -1 mirrors high sample 0 (F.3.7).
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
@@ -564,7 +540,6 @@ fn lift_row_window<S: Simd, L: Load>(simd: S, low: &[f32], high: &[f32], row: &m
     }
 }
 
-/// Equation (F-5), or (F-6) when `high`, on rows held as bits.
 #[expect(
     clippy::inline_always,
     reason = "the vertical lifting step is specialized inside each SIMD dispatch target"
@@ -687,8 +662,6 @@ pub(super) fn filter_columns<S: Simd>(simd: S, samples: &mut [f32], width: usize
     }
 }
 
-/// Turn `samples`, integers held as bits, into `f32` values plus `addend`
-/// in place, rounded once where an integer passes 2^24.
 pub(crate) fn values_from_bits(samples: &mut [f32], addend: f32) {
     dispatch!(Level::new(), simd => values_from_bits_at(simd, samples, addend));
 }
@@ -714,8 +687,6 @@ fn values_from_bits_at<S: Simd>(simd: S, samples: &mut [f32], addend: f32) {
     }
 }
 
-/// Write `input`, integers held as bits, to `output` as `f32` values plus
-/// `addend`, as [`values_from_bits`] would in place.
 pub(crate) fn copy_values_from_bits(input: &[f32], output: &mut [f32], addend: f32) {
     dispatch!(Level::new(), simd => {
         let shift = f32x8::splat(simd, addend);

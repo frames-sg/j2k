@@ -120,8 +120,6 @@ fn component(bytes: &[u8], at: usize, count: u16) -> Option<(u128, usize)> {
     (index < u128::from(count)).then_some((index, size))
 }
 
-/// `SPcod` or `SPcoc` at `at`: five fields, then both precinct exponents of
-/// each resolution level.
 fn parameters(bytes: &[u8], at: usize, style: u128) -> Option<Reading> {
     let get = |offset| number(bytes, at + offset, 1);
     let (levels, xcb, ycb) = (get(0)?, get(1)? + 2, get(2)? + 2);
@@ -147,7 +145,6 @@ fn parameters(bytes: &[u8], at: usize, style: u128) -> Option<Reading> {
     Some((at + 6 + small(levels), fields))
 }
 
-/// COD: `Scod`, progression, layers, transformation, then the parameters.
 pub(crate) fn cod(bytes: &[u8]) -> Option<Reading> {
     let style = number(bytes, 2, 1)?;
     let progression = number(bytes, 3, 1)?;
@@ -162,7 +159,6 @@ pub(crate) fn cod(bytes: &[u8]) -> Option<Reading> {
     Some((used, fields))
 }
 
-/// COC: component, `Scoc`, then the parameters.
 pub(crate) fn coc(bytes: &[u8], count: u16) -> Option<Reading> {
     let (component, size) = component(bytes, 2, count)?;
     let style = number(bytes, 2 + size, 1)?;
@@ -194,7 +190,6 @@ fn quantization(bytes: &[u8], at: usize, left: u128) -> Option<Reading> {
     Some((at + 1 + count * size, fields))
 }
 
-/// QCD: style, guard bits, steps.
 pub(crate) fn qcd(bytes: &[u8]) -> Option<Reading> {
     let length = number(bytes, 0, 2)?;
     if length < 3 {
@@ -203,7 +198,6 @@ pub(crate) fn qcd(bytes: &[u8]) -> Option<Reading> {
     quantization(bytes, 2, length - 3)
 }
 
-/// QCC: component, style, guard bits, steps.
 pub(crate) fn qcc(bytes: &[u8], count: u16) -> Option<Reading> {
     let length = number(bytes, 0, 2)?;
     let (component, size) = component(bytes, 2, count)?;
@@ -215,8 +209,6 @@ pub(crate) fn qcc(bytes: &[u8], count: u16) -> Option<Reading> {
     Some((used, fields))
 }
 
-/// The steps by sub-band from a reading of QCD: for each resolution level 0 to
-/// `levels` the steps of its bands, or the fault.
 pub(crate) fn steps_by_band(qcd: &[u128], levels: u8) -> Vec<Result<[u128; 2], SegmentError>> {
     let mut signalled = qcd[2..].chunks(2).map(|step| [step[0], step[1]]);
     if qcd[0] != 1 {
@@ -251,7 +243,6 @@ pub(crate) fn rgn(bytes: &[u8], count: u16) -> Option<Reading> {
     (number(bytes, 0, 2)? == used as u128).then_some((used, fields))
 }
 
-/// The contents behind a length field, one number for each byte.
 pub(crate) fn uninterpreted(bytes: &[u8]) -> Option<Reading> {
     let length = small(number(bytes, 0, 2)?);
     if length < 2 || length > bytes.len() {
@@ -261,7 +252,6 @@ pub(crate) fn uninterpreted(bytes: &[u8]) -> Option<Reading> {
     Some((length, contents))
 }
 
-/// PPM: index and data.
 pub(crate) fn ppm(bytes: &[u8]) -> Option<Reading> {
     uninterpreted(bytes).filter(|(used, _)| *used > 2)
 }
@@ -277,13 +267,11 @@ pub(crate) fn sot(bytes: &[u8]) -> Option<Reading> {
     Some((used, fields?))
 }
 
-/// CRG: no fields.
 pub(crate) fn crg(bytes: &[u8], count: u16) -> Option<Reading> {
     let (used, _) = uninterpreted(bytes)?;
     (used == 2 + 4 * usize::from(count)).then_some((used, Vec::new()))
 }
 
-/// POC: for each change `RSpoc`, `CSpoc`, `LYEpoc`, `REpoc`, `CEpoc`, `Ppoc`.
 pub(crate) fn poc(bytes: &[u8], count: u16) -> Option<Reading> {
     let length = small(number(bytes, 0, 2)?);
     let size = if count < 257 { 1 } else { 2 };
@@ -374,7 +362,6 @@ pub(crate) fn image_header(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// bpcc: depth and sign of each component.
 pub(crate) fn bits_per_component(bytes: &[u8]) -> Option<Vec<u128>> {
     let mut fields = Vec::new();
     for &byte in bytes {
@@ -383,8 +370,6 @@ pub(crate) fn bits_per_component(bytes: &[u8]) -> Option<Vec<u128>> {
     (!fields.is_empty()).then_some(fields)
 }
 
-/// colr: `METH`, then `EnumCS` and all parameters that are there, or the bytes
-/// of the profile.
 pub(crate) fn colour_specification(bytes: &[u8]) -> Option<Vec<u128>> {
     number(bytes, 0, 3)?;
     let mut fields = vec![number(bytes, 0, 1)?];
@@ -406,7 +391,6 @@ pub(crate) fn colour_specification(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// pclr: rows, columns, depth and sign by column, all values.
 pub(crate) fn palette(bytes: &[u8]) -> Option<Vec<u128>> {
     let (rows, columns) = (number(bytes, 0, 2)?, number(bytes, 2, 1)?);
     if rows == 0 || columns == 0 {

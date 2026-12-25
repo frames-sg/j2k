@@ -2,11 +2,6 @@
 
 //! Tag trees (T.800 B.10.2): the node order, and the decoder that packet
 //! headers fill in.
-//!
-//! A tag tree codes a two-dimensional array of numbers. Halving the array
-//! again and again, with each element the smallest of the up to four below
-//! it, ends in a single number. Reading a leaf starts there, and every bit
-//! read says something about all leaves below a node.
 
 use alloc::vec::Vec;
 
@@ -48,7 +43,6 @@ impl Shape {
         })
     }
 
-    /// Node indices from the top node to leaf (`x`, `y`), which must exist.
     #[inline]
     pub(super) fn path(self, x: u32, y: u32) -> impl Iterator<Item = usize> {
         debug_assert!(x < self.width && y < self.height);
@@ -113,9 +107,7 @@ impl TagTree {
         self.shape.node_count().unwrap_or(usize::MAX)
     }
 
-    /// Put the tree on the `count` nodes from `start`, with nothing read yet.
-    /// `count` is [`Self::node_count`], which the caller has at hand. Fails if
-    /// `nodes` is too short.
+    /// `count` is [`Self::node_count`], which the caller has at hand.
     pub(crate) fn place(
         &mut self,
         start: usize,
@@ -133,11 +125,8 @@ impl TagTree {
     }
 
     /// Read just enough bits to tell whether the value of leaf (`x`, `y`) is
-    /// below `threshold`. Returns the value if it is, and otherwise a number
-    /// that isn't below `threshold`. `None` if the bits end.
-    ///
-    /// What the bits say about nodes is kept, so later reads for this and
-    /// other leaves only need the bits that are still missing.
+    /// below `threshold`. Returns the value if it is, and otherwise a number that
+    /// isn't below `threshold`.
     pub(crate) fn read(
         &mut self,
         x: u32,

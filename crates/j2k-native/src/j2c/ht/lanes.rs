@@ -10,7 +10,6 @@ pub(crate) trait Lanes: Copy {
 
     fn splat(self, value: u32) -> Self::V;
     fn array(self, value: [u32; 4]) -> Self::V;
-    /// Two pairs of lanes, the lower half of each word first.
     fn halves(self, a: u64, b: u64) -> Self::V;
     fn to_array(self, v: Self::V) -> [u32; 4];
     fn and(self, a: Self::V, b: Self::V) -> Self::V;
@@ -34,31 +33,21 @@ pub(crate) trait Lanes: Copy {
     fn shl<const N: u32>(self, a: Self::V) -> Self::V;
     fn shr<const N: u32>(self, a: Self::V) -> Self::V;
     fn shr_by(self, a: Self::V, by: Self::V) -> Self::V;
-    /// All ones where a lane is not 0.
     fn not_zero(self, a: Self::V) -> Self::V;
     fn largest(self, a: Self::V) -> u32;
-    /// All ones where a lane has the same highest bit as `with`, 0 elsewhere. A lane of 0
-    /// has none.
     fn same_top(self, a: Self::V, with: u32) -> Self::V;
     /// One bit for each lane, which has to be 0 or all ones: first those of `masks[0]`, the
     /// lowest lane first, and so on.
     fn flags(self, masks: [Self::V; 4]) -> u32;
-    /// Lanes of `a` and `b` in turns: first those from the lower halves, then the rest.
     fn zip(self, a: Self::V, b: Self::V) -> (Self::V, Self::V);
     fn to_halves(self, v: Self::V) -> [u64; 2];
-    /// Even lanes of `a` and `b`, and odd lanes.
     fn unzip(self, a: Self::V, b: Self::V) -> (Self::V, Self::V);
-    /// The last lane of `a` followed by the first three of `b`.
     fn after(self, a: Self::V, b: Self::V) -> Self::V;
     fn factor(self, value: f32) -> Self::F;
-    /// The bits of `v as f32 * by`.
     fn scale(self, v: Self::V, by: Self::F) -> Self::V;
     fn store(self, v: Self::V, to: &mut [u32; 4]);
     fn store_f32(self, v: Self::V, to: &mut [f32; 4]);
-    /// Writes 32 bytes that begin 8 - `shift` bits into `from`. Is one of the first 32
-    /// bytes of `from` 0xFF?
     fn shift_block(self, from: &[u8; 33], shift: u32, to: &mut [u8; 32]) -> bool;
-    /// Writes 32 bytes that begin `skip` bits, up to 7, into `from`. Is one of them 0xFF?
     fn unaligned_block(self, from: &[u8; 33], skip: u32, to: &mut [u8; 32]) -> bool;
     /// Calls `f` as a function of its own, compiled for the same instructions.
     fn call<R>(self, f: impl FnOnce() -> R) -> R;
@@ -238,8 +227,8 @@ impl Lanes for Plain {
     }
 }
 
-/// Pack two lanes per word, low half first. Decoder operations never carry
-/// between halves. Encoder-only operations use `Plain`.
+/// Decoder operations never carry between halves. Encoder-only operations use
+/// `Plain`.
 #[derive(Clone, Copy)]
 pub(crate) struct Halves;
 
@@ -408,7 +397,6 @@ mod vector {
     use fearless_simd::prelude::*;
     use fearless_simd::{f32x4, u32x4, u64x2, u8x16};
 
-    /// Vector instructions, proven to be available by the token.
     #[derive(Clone, Copy)]
     pub(crate) struct Vector<S>(pub S);
 

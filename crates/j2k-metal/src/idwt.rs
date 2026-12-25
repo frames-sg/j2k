@@ -755,9 +755,6 @@ mod tests {
                 assert!(decoder.kernel_dispatches() >= 3);
                 drop(actual);
 
-                // The prepared image and CPU workspace are retained. Each
-                // iteration still executes the actual synchronous host-slice
-                // callbacks, including their Metal transfers and completion.
                 let mut decode = || {
                     let output = image
                         .decode_components_with_ht_decoder(&mut context, &mut decoder)

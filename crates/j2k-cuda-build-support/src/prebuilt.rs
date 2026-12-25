@@ -7,7 +7,6 @@ use std::{
     path::{Component, Path},
 };
 
-/// Directory, relative to an engine crate's manifest, that holds prebuilt PTX.
 pub(super) const PREBUILT_DIR: &str = "ptx";
 pub(super) const PREBUILT_ARCH: &str = "sm_80";
 
@@ -18,12 +17,8 @@ pub(super) enum Prebuilt {
     Fresh(Vec<u8>),
 }
 
-/// Digest of everything a device build reads: the staged project tree
-/// (without its `target` directory), the shared SIMT prelude, and the target
-/// architecture.
-///
-/// It detects changed sources; it is not a security boundary, because the
-/// PTX ships beside the sources it describes.
+/// It detects changed sources; it is not a security boundary, because the PTX
+/// ships beside the sources it describes.
 pub(super) fn source_digest(project_dir: &Path, prelude: &[u8], arch: &str) -> io::Result<String> {
     let mut files = Vec::new();
     collect_files(project_dir, project_dir, &mut files)?;
@@ -122,8 +117,8 @@ fn portable_relative_path(root: &Path, path: &Path) -> io::Result<String> {
     Ok(portable)
 }
 
-/// 64-bit FNV-1a. Each field is written with its length first, so field
-/// boundaries can't shift between inputs.
+/// Each field is written with its length first, so field boundaries can't
+/// shift between inputs.
 struct Fnv1a64(u64);
 
 impl Fnv1a64 {

@@ -10,7 +10,6 @@ pub(crate) struct Style {
     /// Selective arithmetic coding bypass (D.6): from the fifth coded bit-plane
     /// on, only the cleanup passes use the arithmetic coder.
     pub(crate) bypass: bool,
-    /// All contexts return to their initial states before each coding pass.
     pub(crate) reset_contexts: bool,
     pub(crate) terminate_each_pass: bool,
     /// Contexts treat the rows below the current stripe as insignificant (D.7).
@@ -25,8 +24,7 @@ pub(crate) struct Style {
 const FIRST_RAW_PASS: u32 = 10;
 
 impl Style {
-    /// Reads the style byte of an `SPcod` or `SPcoc` parameter. The two top bits,
-    /// which T.800 allows decoders to ignore, are ignored.
+    /// The two top bits, which T.800 allows decoders to ignore, are ignored.
     #[must_use]
     #[cfg(test)]
     pub(crate) const fn from_bits(bits: u8) -> Self {
@@ -77,20 +75,15 @@ impl Style {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Orientation {
     LL,
-    /// Horizontal high-pass.
     HL,
-    /// Vertical high-pass.
     LH,
     HH,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PassKind {
-    /// Significance propagation pass (D.3.1).
     Significance,
-    /// Magnitude refinement pass (D.3.3).
     Refinement,
-    /// Cleanup pass (D.3.4).
     Cleanup,
 }
 

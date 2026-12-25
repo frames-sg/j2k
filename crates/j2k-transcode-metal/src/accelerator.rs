@@ -20,8 +20,6 @@ const DEFAULT_AUTO_MIN_SAMPLES: usize = 224 * 224;
 // stage with local measurements.
 const DEFAULT_AUTO_DWT97_MIN_SAMPLES: usize = usize::MAX;
 const DEFAULT_AUTO_REVERSIBLE_MIN_SAMPLES: usize = usize::MAX;
-// Auto avoids the staged 9/7 Metal path for very large tile axes by default;
-// strict Metal and caller-lowered thresholds remain explicit policy decisions.
 const MAX_AUTO_DWT97_STAGED_BATCH_AXIS: usize = 1024;
 
 /// Optional Metal accelerator for `j2k-transcode` transform stages.

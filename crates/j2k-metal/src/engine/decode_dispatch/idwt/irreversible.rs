@@ -275,9 +275,8 @@ pub(super) fn dispatch_irreversible97_horizontal_scale(
     encoder.memory_barrier_with_resources(&[decoded]);
 }
 
-/// Threadgroup geometry of the fused lifting kernels; must match
-/// `J2K_IDWT97_*` in `idwt.metal`. Each horizontal group owns whole rows and
-/// each vertical group a whole strip of columns.
+/// Must match `J2K_IDWT97_*` in `idwt.metal`. Each horizontal group owns
+/// whole rows and each vertical group a whole strip of columns.
 pub(super) const IDWT97_ROWS_PER_GROUP: u32 = 4;
 pub(super) const IDWT97_ROW_THREADS: u32 = 64;
 pub(super) const IDWT97_ROW_TILE: u32 = 128;

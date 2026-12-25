@@ -1,29 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! APP14 "Adobe" color-transform detection.
-//!
 //! Layout per libjpeg-turbo's `jdmarker.c` and the Adobe DCT filters guide:
 //!
 //! ```text
 //! APP14 payload:
-//!   bytes[0..5]  = "Adobe" ASCII signature
-//!   bytes[5..7]  = DCTEncodeVersion (unused)
-//!   bytes[7..9]  = APP14Flags0
-//!   bytes[9..11] = APP14Flags1
-//!   bytes[11]    = ColorTransform:  0 = Unknown (no transform applied),
-//!                                   1 = YCbCr,
-//!                                   2 = YCCK,
-//!                                   3.. reserved
+//! bytes[0..5]  = "Adobe" ASCII signature
+//! bytes[5..7]  = DCTEncodeVersion (unused)
+//! bytes[7..9]  = APP14Flags0
+//! bytes[9..11] = APP14Flags1
+//! bytes[11]    = ColorTransform:  0 = Unknown (no transform applied),
+//! 1 = YCbCr,
+//! 2 = YCCK,
+//! 3.. reserved
 //! ```
-//!
-//! We return `None` for non-Adobe APP14 segments (any APP14 not beginning
-//! with `"Adobe"` — those may be Adobe DCT but in an older container).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdobeTransform {
-    Unknown,  // 0 — no transform: RGB for 3 components, CMYK for 4
-    YCbCr,    // 1
-    Ycck,     // 2
+    Unknown, // 0 — no transform: RGB for 3 components, CMYK for 4
+    YCbCr,
+    Ycck,
     Reserved, // 3.. — libjpeg-turbo warns and assumes YCbCr (3) or YCCK (4)
 }
 

@@ -152,9 +152,6 @@ pub(in super::super) fn htj2k97_codeblock_options(
     }
 }
 
-/// Canonical binary32 wavelets for one same-geometry group: the first level
-/// from the accelerator's batch hook when it serves the group, otherwise from
-/// the per-component path; later levels always on the CPU.
 pub(in super::super) fn float97_wavelets_for_batch_group<A: DctToWaveletStageAccelerator>(
     group: &[BatchComponentRef],
     tiles: &[Float97BatchTile],

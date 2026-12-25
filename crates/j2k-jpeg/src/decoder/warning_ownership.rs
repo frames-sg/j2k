@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible ownership transfer for parsed and entropy-scan warnings.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{

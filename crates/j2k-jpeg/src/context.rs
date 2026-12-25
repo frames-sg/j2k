@@ -202,9 +202,8 @@ impl DecoderContext {
         ))
     }
 
-    /// Clone a prepared sequential decoder template whose complete validated
-    /// header prefix matches `input`. Bytes after the first entropy offset stay
-    /// input-specific and are checked by the normal entropy decoder.
+    /// Bytes after the first entropy offset stay input-specific and are checked
+    /// by the normal entropy decoder.
     pub(crate) fn clone_cached_sequential_template(
         &mut self,
         input: &[u8],

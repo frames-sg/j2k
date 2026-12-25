@@ -251,8 +251,8 @@ pub(super) fn validate_irreversible_quantization_profile(
     }
 }
 
-/// Packet and tile option invariants shared by raw and exact-integer input routes.
-/// Keep these malformed-request checks ahead of route-specific capabilities.
+/// Keep these malformed-request checks ahead of route-specific
+/// capabilities.
 pub(super) fn validate_common_encode_options(
     options: &EncodeOptions,
 ) -> super::NativeEncodePipelineResult<()> {

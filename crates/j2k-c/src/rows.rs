@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-by-row decode of the full image in the native layout of
-//! `j2k_decoder_output_info`, without a whole-image output buffer.
-
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -82,8 +79,6 @@ impl Decoder {
         })
     }
 
-    /// Decode the full image into `consumer` one row at a time, in order and
-    /// once each, holding at most `stripe_rows` decoded rows at once.
     pub(crate) fn decode_rows(
         &mut self,
         options: J2kCDecodeOptions,

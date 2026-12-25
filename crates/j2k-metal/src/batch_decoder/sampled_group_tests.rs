@@ -178,9 +178,6 @@ fn assert_resident_matches_cpu_with_options(
     }
 }
 
-/// Decodes one prepared group into caller destinations with `layout`, through
-/// the submitting and the synchronous entry points, and returns how many images
-/// the submitted group decoded with CPU Tier-1.
 fn assert_external_matches_cpu(inputs: &[Arc<[u8]>], layout: BatchLayout, case: &str) -> usize {
     let options = options(layout);
     let encoded = inputs
@@ -452,10 +449,6 @@ fn sampled_region_requests_remain_a_metal_capability_rejection() {
     );
 }
 
-/// Images whose components all share one sampling prepare for any decoder,
-/// on their component grid. A group the Metal decoder decodes holds the CPU
-/// batch decoder's samples on that grid, on Metal; a shape its prepared
-/// routes don't cover is an error, never a CPU decode.
 #[test]
 fn shared_sampling_groups_decode_on_metal_or_are_errors() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {

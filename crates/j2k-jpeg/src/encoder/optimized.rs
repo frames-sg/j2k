@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Baseline JPEG encode with Huffman tables built from the image's own
-//! statistics, as `cjpeg -optimize` writes it.
-//!
 //! The image is first encoded exactly as [`super::encode_jpeg_baseline`]
 //! encodes it; its quantized coefficients are then re-coded with optimal
 //! tables. Decoded pixels are therefore identical to the standard-table

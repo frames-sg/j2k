@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The examples follow the T.800 tables. `naive` implements the same formats
-//! independently.
+//! The examples follow the T.800 tables.
 
 mod box_contents;
 mod box_structure;

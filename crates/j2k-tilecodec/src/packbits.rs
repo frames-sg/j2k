@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `PackBits` runs, shared by TIFF `PackBits` and DICOM RLE segments.
-
 use crate::{error::truncated_input_at, pool::NoPool, TileCodecError};
 use j2k_core::{BufferError, TileDecompress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Run<'a> {
-    /// Header `n` in 0..=127: the next `n + 1` bytes, copied as they are.
     Literal(&'a [u8]),
-    /// Header `n` in -127..=-1: the next byte, repeated `1 - n` times.
     Replicate { byte: u8, count: usize },
-    /// Header -128: no output.
     NoOp,
 }
 
@@ -54,12 +49,10 @@ impl Run<'_> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TruncatedRun<'a> {
-    /// Literal bytes present after the header; empty for a replicate run.
     pub(crate) available: &'a [u8],
 }
 
-/// Iterator over the `PackBits` runs of a byte stream. After a truncated run
-/// it yields nothing more.
+/// After a truncated run it yields nothing more.
 #[derive(Debug, Clone)]
 pub(crate) struct Runs<'a> {
     rest: &'a [u8],
@@ -163,8 +156,6 @@ fn decoded_len(input: &[u8]) -> Result<usize, TileCodecError> {
     })
 }
 
-/// The error for a payload that decodes past `have` bytes: the full decoded
-/// length when the payload is otherwise valid, or the payload's own error.
 fn output_too_small(input: &[u8], have: usize) -> TileCodecError {
     match decoded_len(input) {
         Ok(required) => TileCodecError::Buffer(BufferError::OutputTooSmall { required, have }),

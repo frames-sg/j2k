@@ -45,9 +45,7 @@ fn too_large(requested: usize, cap: usize) -> Error {
 }
 
 enum Rows<'d> {
-    /// Codec-owned bands of `band_rows` rows (the last may hold fewer), one
-    /// buffer each; one band unless the output is larger than one
-    /// allocation.
+    /// One band unless the output is larger than one allocation.
     Bands {
         buffers: Vec<Buffer>,
         band_rows: u32,
@@ -55,19 +53,15 @@ enum Rows<'d> {
     Destination(&'d MetalImageDestination),
 }
 
-/// RGBA8 output takes RGB8 surfaces and makes them opaque.
 pub(super) struct TiledOutput<'d> {
     dimensions: (u32, u32),
     fmt: PixelFormat,
     pitch_bytes: usize,
     rows: Rows<'d>,
-    /// Whether a group may have written rows.
     written: Cell<bool>,
 }
 
 impl<'d> TiledOutput<'d> {
-    /// A new codec-owned output, in bands when it is larger than one Metal
-    /// allocation.
     pub(super) fn allocate(
         device: &Device,
         dimensions: (u32, u32),
@@ -114,8 +108,7 @@ impl<'d> TiledOutput<'d> {
         })
     }
 
-    /// The caller's `destination`, already validated for an image of
-    /// `dimensions` in `fmt`.
+    /// `destination`, already validated for an image of `dimensions` in `fmt`.
     pub(super) fn destination(
         destination: &'d MetalImageDestination,
         dimensions: (u32, u32),
@@ -130,8 +123,6 @@ impl<'d> TiledOutput<'d> {
         }
     }
 
-    /// `result`, after zeroing the caller's destination when the decode did
-    /// not finish and a group has already written to it.
     pub(super) fn fail_closed(
         &self,
         session: Option<&MetalBackendSession>,

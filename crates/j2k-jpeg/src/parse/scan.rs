@@ -89,23 +89,15 @@ impl<'a> IntoIterator for &'a ScanComponents {
     }
 }
 
-/// Parsed SOS header (not including the entropy-coded scan bytes that follow).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedScan {
     pub(crate) components: ScanComponents,
-    /// Spectral start. Baseline sequential always has `ss == 0`.
     pub(crate) ss: u8,
-    /// Spectral end. Baseline sequential always has `se == 63`.
     pub(crate) se: u8,
-    /// Successive-approximation high nibble. Baseline sequential always `0`.
     pub(crate) ah: u8,
-    /// Successive-approximation low nibble. Baseline sequential always `0`.
     pub(crate) al: u8,
 }
 
-/// Parse the SOS payload. `payload` is the bytes after the 2-byte SOS length
-/// field — i.e. starts with `Ns`. Returns a structural error on wrong length
-/// or out-of-range selectors.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "SOS payload lengths are bounded by the JPEG 16-bit segment-length field"

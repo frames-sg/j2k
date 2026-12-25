@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A CPU stand-in for a GPU 9/7 transform accelerator.
-
 use j2k_native::encode_ht_code_block_scalar;
 use j2k_transcode::{
     validate_htj2k97_codeblock_options, DctGridToDwt97Job, DctGridToHtj2k97CodeBlockJob,
@@ -17,23 +15,18 @@ use j2k_types::{
 
 use crate::{canonical_dwt97_from_blocks, canonical_prequantized_component_from_dwt97};
 
-/// Serves the 9/7 hooks the Metal backend serves, float bands and
-/// prequantized code blocks, with the canonical reference, so tests can take
-/// the accelerated batch routes without a GPU.
+/// Serves the 9/7 hooks the Metal backend serves, with the canonical
+/// reference, so tests can take the accelerated batch routes without a GPU.
 ///
 /// Like the GPU backends it checks code-block options with
-/// [`validate_htj2k97_codeblock_options`] before any work, and it counts the
-/// jobs it takes, so a test can tell whether a request reached it.
+/// [`validate_htj2k97_codeblock_options`] before any work.
 #[derive(Debug, Default)]
 pub struct CanonicalStageAccelerator {
-    /// Float-band jobs taken, single and batched.
     pub dwt97_jobs: usize,
-    /// Prequantized code-block jobs taken.
     pub codeblock_jobs: usize,
 }
 
 impl CanonicalStageAccelerator {
-    /// Jobs of any kind this accelerator took.
     #[must_use]
     pub const fn jobs(&self) -> usize {
         self.dwt97_jobs + self.codeblock_jobs
@@ -50,12 +43,6 @@ fn bands(job: &DctGridToDwt97Job<'_>) -> Dwt97TwoDimensional<f64> {
     )
 }
 
-/// The canonical prequantized component of one code-block job, after the
-/// shared option check every backend makes.
-///
-/// # Errors
-/// Returns [`TranscodeStageError::Unsupported`] when the shared validator
-/// rejects `options`.
 pub fn canonical_codeblock_component(
     job: &DctGridToHtj2k97CodeBlockJob<'_>,
     options: Htj2k97CodeBlockOptions,
@@ -113,8 +100,6 @@ impl DctToWaveletStageAccelerator for CanonicalStageAccelerator {
     }
 }
 
-/// Encode each quantized block with the native scalar HT encoder.
-///
 /// # Panics
 ///
 /// Panics if the encoder rejects a block.
@@ -157,7 +142,6 @@ pub fn encode_component(prequantized: PrequantizedHtj2k97Component) -> Preencode
     }
 }
 
-/// Append a component's coded blocks to the compact image payload and retain their ranges.
 pub fn compact_component(
     component: PreencodedHtj2k97Component,
     payload: &mut Vec<u8>,

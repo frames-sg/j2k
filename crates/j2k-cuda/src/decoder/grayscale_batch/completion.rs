@@ -143,8 +143,6 @@ impl Drop for GrayscaleHtj2kCleanup {
     }
 }
 
-/// Pending external grayscale batch whose internal codec resources remain live
-/// until the asynchronous final store completes.
 pub(crate) struct SubmittedGrayscaleExternalBatch {
     pub(super) ranges: Vec<CudaDeviceBufferRange>,
     pub(super) report: CudaHtj2kProfileReport,

@@ -35,8 +35,6 @@ impl Rng {
         (0..len).map(|_| self.next() as u8).collect()
     }
 
-    /// Bytes in which 0xFF, the values around the marker limit, and small
-    /// values after 0xFF are common.
     pub(crate) fn stuffing_heavy_bytes(&mut self, len: usize) -> Vec<u8> {
         const EDGES: [u8; 10] = [0x00, 0x01, 0x7F, 0x80, 0x81, 0x8E, 0x8F, 0x90, 0xFE, 0xFF];
         (0..len)

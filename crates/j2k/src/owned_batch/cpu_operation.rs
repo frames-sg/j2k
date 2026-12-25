@@ -281,7 +281,6 @@ impl CpuOperationCache {
     }
 }
 
-/// Every backend groups by this rule.
 fn joins_operation_group(group_info: &BatchGroupInfo, len: usize, info: &BatchGroupInfo) -> bool {
     let per_image = info.output_bytes(1).unwrap_or(usize::MAX);
     group_info == info
@@ -295,8 +294,6 @@ fn unsupported(what: &'static str) -> BatchItemError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OperationPlans {
-    /// Controlled CPU operations decode from native geometry alone; others
-    /// build an offset plan when the source supports one.
     Cpu,
     /// Device routes have no native geometry fallback: always build the plan,
     /// under the operation's control when it has one.

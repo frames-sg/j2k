@@ -16,24 +16,17 @@ pub(crate) const U_OFF: u32 = 1 << 6;
 /// in an index: all of it in the first row of quads, one bit in the other rows.
 pub(crate) const LEFT: u32 = 7 << CODE_BITS;
 pub(crate) const LEFT_OTHER: u32 = 1 << CODE_BITS;
-/// The quad takes a MEL symbol, because its context is 0.
 pub(crate) const TAKES_MEL_SHIFT: u32 = 10;
 /// `gamma_q` of Formula (6): more than one significant sample.
 pub(crate) const GAMMA_SHIFT: u32 = 11;
-/// Index of the quad's row in `PATTERNS`.
 pub(crate) const PATTERN_SHIFT: u32 = 12;
 
-/// The place of the MEL symbol in an index.
 pub(crate) const SYMBOL_SHIFT: u32 = CODE_BITS + 3;
-/// The place of the context bits that come from the row above.
 pub(crate) const ABOVE_SHIFT: u32 = CODE_BITS + 1;
 
-/// What `rho_q` and the two EMB patterns mean for the four samples of a quad.
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub(crate) struct Pattern {
-    /// All ones for significant samples. Here and in the next two fields each word has two
-    /// samples, the first one in the lower half.
     pub(crate) significant: [u64; 2],
     /// `2^(m_n) = width * 2^(U_q - 1)`: 2 for a significant sample, 1 if `k_n` is set, and 0
     /// for an insignificant sample.
@@ -63,8 +56,6 @@ impl Pattern {
 
 pub(crate) const PATTERN_COUNT: usize = 256;
 
-/// The combinations of `rho_q` and the two EMB patterns that occur in Annex C. The first
-/// one is a quad without significant samples.
 const KEYS: [(u8, u8, u8); PATTERN_COUNT] = {
     let mut keys = [(0, 0, 0); PATTERN_COUNT];
     let mut count = 1;
@@ -249,7 +240,6 @@ pub(crate) const SUFFIX_1_SHIFT: u32 = 21;
 pub(crate) const SUFFIX_2_SHIFT: u32 = 24;
 pub(crate) const LONG: u32 = 1 << 31;
 
-/// Value, length and suffix length of the prefix at the start of `bits`.
 const fn prefix(bits: usize) -> (u32, u32, u32) {
     if bits & 1 != 0 {
         (1, 1, 0)
@@ -295,7 +285,6 @@ const fn residual_entry(bits: usize, first: bool, second: bool, both: Option<boo
     entry | (u1 + RESIDUAL_OFFSET) << RESIDUAL_1_SHIFT | (u2 + RESIDUAL_OFFSET) << RESIDUAL_2_SHIFT
 }
 
-/// Index: eight bits of the bit-stream, `u_off` of the second and of the first quad.
 pub(crate) static RESIDUALS: [u32; 4 << RESIDUAL_BITS] = {
     let mut out = [0; 4 << RESIDUAL_BITS];
     let mut i = 0;
@@ -306,7 +295,6 @@ pub(crate) static RESIDUALS: [u32; 4 << RESIDUAL_BITS] = {
     out
 };
 
-/// For the first row of quads. The index has the MEL symbol in addition.
 pub(crate) static FIRST_RESIDUALS: [u32; 8 << RESIDUAL_BITS] = {
     let mut out = [0; 8 << RESIDUAL_BITS];
     let mut i = 0;
@@ -332,11 +320,7 @@ pub(crate) const MEL_COUNT_SHIFT: u32 = 32;
 pub(crate) const MEL_USED_SHIFT: u32 = 40;
 pub(crate) const MEL_NEXT_SHIFT: u32 = 48;
 
-/// Index: `MEL_k`, then the next six bits with the first one on top.
-///
-/// An entry holds all codewords that are complete in the six bits, as long as they stand for
-/// at most 32 symbols: the symbols with the first one lowest, their number, the number of
-/// bits, and where the entries for the new `MEL_k` begin. There is no `MEL_k` above 12.
+/// There is no `MEL_k` above 12.
 pub(crate) static MEL_STEPS: [u64; 16 << MEL_BITS] = {
     let mut out = [0; 16 << MEL_BITS];
     let mut i = 0;
@@ -373,18 +357,14 @@ pub(crate) static MEL_STEPS: [u64; 16 << MEL_BITS] = {
     out
 };
 
-// Entry for encoding a quad: the length in the low six bits as usual, what the quad
-// contributes to the context of the next one at the place it has in an index, the codeword,
-// and the index of the row of `PATTERNS`.
 pub(crate) const ENCODE_LEFT: u32 = 7 << 8;
 pub(crate) const ENCODE_CODE_SHIFT: u32 = 16;
 pub(crate) const ENCODE_PATTERN_SHIFT: u32 = 24;
 
-/// Index: `rho_q`, the EMB pattern (Formula (F.4)), and `c_q` in the order of the standard.
-///
-/// The entry comes from the matching row of Annex C with the most known EMB bits (F.3, NOTE
-/// 1). There is only one such row, and no other matching row leads to fewer bits in total.
-/// A quad that has no codeword, because it is insignificant and has context 0, gets 0.
+/// The entry comes from the matching row of Annex C with the most known EMB
+/// bits (F.3, NOTE 1). There is only one such row, and no other matching row
+/// leads to fewer bits in total. A quad that has no codeword, because it is
+/// insignificant and has context 0, gets 0.
 const fn encoding(rows: &[Row], first_row: bool) -> [u32; 1 << 11] {
     let mut out = [0; 1 << 11];
     let mut known = [0; 1 << 11];
@@ -433,8 +413,6 @@ pub(crate) const fn residual_code(u: u32) -> ((u32, u32), (u32, u32)) {
     }
 }
 
-/// Index: `u_q` of the first and of the second quad, five bits each. The entry has the length
-/// in the low six bits and the bits above them (Figure 4).
 pub(crate) static ENCODE_RESIDUALS: [u32; 1 << 10] = {
     let mut out = [0; 1 << 10];
     let mut i = 0;

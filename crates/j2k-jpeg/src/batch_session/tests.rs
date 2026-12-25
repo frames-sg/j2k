@@ -134,9 +134,6 @@ fn exact_header_template_preserves_warnings_across_distinct_payloads() {
     }
 }
 
-/// A lenient decode caches a header whose reserved Adobe transform it read as
-/// libjpeg-turbo does. A later strict call that matches the template refuses
-/// it before decoding, exactly as a fresh parse would; lenient calls reuse it.
 #[test]
 fn exact_header_template_applies_each_calls_reserved_adobe_policy() {
     let jpeg = j2k_test_support::with_adobe_transform(JPEG_BASELINE_420_16X16, 7);

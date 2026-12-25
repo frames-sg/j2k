@@ -78,8 +78,8 @@ pub(super) struct SharedClassicTier1Group {
 }
 
 impl SharedClassicTier1Group {
-    /// Returns the shared buffer and the step's byte offset. Coefficients are
-    /// laid out as the group's own dispatch would have written them.
+    /// Coefficients are laid out as the group's own dispatch would have written
+    /// them.
     pub(super) fn take_step(
         &mut self,
         step_idx: usize,
@@ -157,8 +157,6 @@ pub(super) fn stacked_plans_use_classic_tier1_only(plans: &[&PreparedDirectGrays
 }
 
 /// Each entry of `groups` lists component plans in stacked-batch order.
-/// Returns `None` when the combined output does not fit the kernel's 32-bit
-/// coefficient offsets.
 pub(super) fn encode_shared_classic_tier1(
     runtime: &Arc<MetalRuntime>,
     groups: &[Vec<&PreparedDirectGrayscalePlan>],

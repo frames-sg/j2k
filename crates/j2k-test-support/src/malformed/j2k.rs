@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 / HTJ2K codestream mutations that keep headers parseable and
-//! damage what the GPU kernels read: code-block payloads, HT cleanup segment
-//! parts (`MagSgn`, MEL, VLC, and the `Scup` suffix length), refinement bytes,
-//! and packet headers. Truncation, length-field, header-field, splice, and
-//! whole-file bit-flip mutations cover the rest.
-
 use std::ops::Range;
 
 use super::{
@@ -27,38 +21,25 @@ const CAP: u8 = 0x50;
 const PLT: u8 = 0x58;
 const TLM: u8 = 0x55;
 
-/// One marker segment: the offset of its `0xFF` byte and its exclusive end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkerSegment {
-    /// Marker code (the byte after `0xFF`).
     pub code: u8,
-    /// Offset of the `0xFF` byte.
     pub at: usize,
-    /// Exclusive end of the segment.
     pub end: usize,
 }
 
-/// One tile-part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TilePart {
-    /// Offset of the `SOT` marker.
     pub sot: usize,
-    /// Tile-part header marker segments after `SOT`.
     pub header: Vec<MarkerSegment>,
-    /// Packet data after `SOD`.
     pub body: Range<usize>,
 }
 
-/// Marker layout of a raw codestream or a JP2/JPH file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct J2kLayout {
-    /// Offset of `SOC`.
     pub codestream_start: usize,
-    /// Exclusive end of the codestream (after `EOC` when present).
     pub codestream_end: usize,
-    /// Main-header marker segments.
     pub main_header: Vec<MarkerSegment>,
-    /// Tile-parts in codestream order.
     pub tile_parts: Vec<TilePart>,
 }
 
@@ -133,9 +114,6 @@ fn marker_segments_until(
 }
 
 impl J2kLayout {
-    /// Parse the marker layout, or `None` when the input is not a
-    /// well-formed codestream with nonzero-length tile-parts or a final
-    /// tile-part running to `EOC`.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let (start, end) = codestream_bounds(bytes)?;
@@ -182,7 +160,6 @@ impl J2kLayout {
             .collect()
     }
 
-    /// Whether COD or CAP signals HT block coding.
     #[must_use]
     pub fn is_htj2k(&self, bytes: &[u8]) -> bool {
         self.segments(CAP).next().is_some()
@@ -194,32 +171,22 @@ impl J2kLayout {
     }
 }
 
-/// Byte ranges the GPU kernels read, from the CPU's prepared plan of the
-/// unmodified seed. Offsets are absolute in the seed bytes.
+/// Offsets are absolute in the seed bytes.
 #[derive(Clone, Debug, Default)]
 pub struct J2kTargets {
-    /// Every code-block payload fragment (classic) or HT cleanup range.
     pub payloads: Vec<Range<usize>>,
-    /// HT cleanup segments, each ending in the 12-bit Scup suffix length.
     pub ht_cleanup: Vec<Range<usize>>,
-    /// HT SigProp/MagRef refinement ranges.
     pub ht_refinement: Vec<Range<usize>>,
 }
 
-/// A valid seed input and what to aim at.
 #[derive(Clone, Debug)]
 pub struct J2kSeed {
-    /// Unique name without `/`.
     pub name: String,
-    /// Seed bytes.
     pub bytes: Vec<u8>,
-    /// Payload ranges from the prepared plan; empty when the seed has none.
     pub targets: J2kTargets,
 }
 
 impl J2kSeed {
-    /// A seed with targets, dropping ranges that do not fit `bytes`.
-    ///
     /// # Panics
     ///
     /// Panics when `name` contains `/`, which would break case ids.
@@ -246,45 +213,27 @@ impl J2kSeed {
     }
 }
 
-/// Mutation families. The `Payload*` and `Ht*` families keep every header
-/// and packet header intact so the decode reaches the kernels.
+/// The `Payload*` and `Ht*` families keep every header and packet header
+/// intact so the decode reaches the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum J2kMutation {
-    /// The unmodified seed.
     Identity,
-    /// Flip 1-8 bits inside code-block payloads.
     PayloadBitFlip,
-    /// Set 1-4 payload bytes to boundary or random values.
     PayloadByteSet,
-    /// Replace one whole payload with random bytes.
     PayloadBlockRandom,
-    /// Fill one whole payload with a constant.
     PayloadBlockFill,
-    /// Damage one byte in each of many payloads.
     PayloadMany,
-    /// Rewrite the 12-bit Scup suffix length at the end of a cleanup segment.
     HtScup,
-    /// Damage the MEL stream at the start of the cleanup suffix.
     HtMel,
-    /// Damage the VLC stream at the end of the cleanup suffix.
     HtVlc,
-    /// Damage the `MagSgn` stream at the start of the cleanup segment.
     HtMagSgn,
-    /// Damage `SigProp`/`MagRef` refinement bytes.
     HtRefinement,
-    /// Flip bits in packet-header bytes (tile body outside payloads).
     PacketHeaderBitFlip,
-    /// Flip bits anywhere in tile-part bodies.
     TileBodyBitFlip,
-    /// Truncate, optionally re-terminating with `EOC`.
     Truncate,
-    /// Edit `Psot`, a marker length, or packet-length markers.
     LengthField,
-    /// Edit SIZ, COD, QCD, CAP, COC, QCC, or RGN fields.
     HeaderField,
-    /// Delete, duplicate, or insert a run inside a tile body.
     Splice,
-    /// Flip 1-16 bits anywhere in the file.
     FileBitFlip,
 }
 
@@ -339,7 +288,6 @@ impl J2kMutation {
         Self::FileBitFlip,
     ];
 
-    /// Stable name used in case ids.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -392,8 +340,6 @@ impl J2kMutation {
     }
 }
 
-/// Generate `count` cases over `seeds`: first one identity case per seed,
-/// then the weighted schedule, round-robin across seeds.
 #[must_use]
 pub fn j2k_cases(seeds: &[J2kSeed], count: usize) -> Vec<MalformedCase> {
     let layouts = seeds
@@ -426,7 +372,6 @@ pub const J2K_REGRESSION_CASE_IDS: &[&str] = &[
     "j2k/fuzz-classic_gray1_j2c/payload-bitflip/10297",
 ];
 
-/// The cases of [`J2K_REGRESSION_CASE_IDS`] whose seeds are in `seeds`.
 #[must_use]
 pub fn j2k_regression_cases(seeds: &[J2kSeed]) -> Vec<MalformedCase> {
     J2K_REGRESSION_CASE_IDS
@@ -435,7 +380,6 @@ pub fn j2k_regression_cases(seeds: &[J2kSeed]) -> Vec<MalformedCase> {
         .collect()
 }
 
-/// Regenerate the case named `id` from `seeds`.
 #[must_use]
 pub fn j2k_case_by_id(seeds: &[J2kSeed], id: &str) -> Option<MalformedCase> {
     let (codec, seed_name, mutation, index) = parse_case_id(id)?;
@@ -853,7 +797,6 @@ fn mutate_siz(bytes: &mut [u8], segment: &MarkerSegment, rng: &mut SplitMix64) {
     let components = be16(bytes, at + 38).unwrap_or(0);
     match rng.below(5) {
         0 | 1 if components > 0 => {
-            // Component precision and signedness.
             let component = rng.below(components);
             let precision = *rng
                 .pick(&[0x00, 0x07, 0x0b, 0x0f, 0x10, 0x87, 0x8f, 0x1f, 0x25, 0x7f])
@@ -913,9 +856,6 @@ fn splice(bytes: &[u8], layout: &J2kLayout, rng: &mut SplitMix64) -> Vec<u8> {
     out
 }
 
-/// The checked-in decode fuzz seeds of `j2k` and `j2k-native` as seeds
-/// without targets. Every file is read; a missing directory fails loudly.
-///
 /// # Panics
 ///
 /// Panics when a corpus directory cannot be read.

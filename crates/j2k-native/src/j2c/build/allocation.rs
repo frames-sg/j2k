@@ -395,10 +395,8 @@ pub(super) fn prepare_decomposition_storage(
     Ok(plan)
 }
 
-/// Add the integer IDWT workspace before a tile whose header selected the
-/// float path switches to exact reconstruction after inspecting its
-/// coefficients. The planned `f32` workspace stays live: after the integer
-/// reconstruction, its output is rounded into the float output beside it.
+/// The planned `f32` workspace stays live: after the integer reconstruction,
+/// its output is rounded into the float output beside it.
 pub(crate) fn charge_data_checked_integer_idwt(records: &mut TileRecords<'_>) -> Result<()> {
     if records.data_checked_integer_idwt_charged {
         return Ok(());
@@ -482,10 +480,9 @@ const DEEP_RING_EXTRA_SLOTS: u32 = 1;
 /// into parts instead of waiting for whole bands further ahead.
 const SHALLOW_FINEST_LEVEL_BAND_SLOTS: u32 = 2;
 
-/// Returns the slots for the finest active level and for the others. With
-/// `shared_pool_band_rings` the finest ring stays shallow because idle pool
-/// threads take another image's bands instead of bands further ahead. The deep
-/// rings' extra band needs a larger pool.
+/// With `shared_pool_band_rings` the finest ring stays shallow because idle
+/// pool threads take another image's bands instead of bands further ahead.
+/// The deep rings' extra band needs a larger pool.
 fn pool_band_slots(records: &TileRecords<'_>) -> (u32, u32) {
     let finest = if records.shallow_band_rings || records.shared_pool_band_rings {
         SHALLOW_FINEST_LEVEL_BAND_SLOTS
@@ -500,11 +497,6 @@ fn pool_band_slots(records: &TileRecords<'_>) -> (u32, u32) {
     (finest + extra, OTHER_LEVEL_BAND_SLOTS + extra)
 }
 
-/// Give each sub-band of a region decode the coefficient range for its
-/// stored rectangle: the required code-blocks, clipped to the IDWT windows
-/// unless `clip_to_idwt_windows` is false. With banded Tier-1, a range holds
-/// one band of the rectangle's rows, and with parallel bands as many bands as
-/// the sub-band has slots. Returns the coefficients the ranges need.
 fn lay_out_region_coefficients(
     records: &mut TileRecords<'_>,
     clip_to_idwt_windows: bool,
@@ -625,10 +617,8 @@ pub(crate) fn lay_out_whole_region_coefficients(records: &mut TileRecords<'_>) -
     Ok(())
 }
 
-/// Hold the tile's coefficients as integers beside the floats, within the
-/// cap, for a component whose decoded coefficients need the exact
-/// reversible transforms (see `decode::reversible_exact`). The integer
-/// storage stays for the rest of the tile; the next tile's build releases it.
+/// The integer storage stays for the rest of the tile; the next tile's build
+/// releases it.
 pub(crate) fn convert_coefficients_to_integers(records: &mut TileRecords<'_>) -> Result<()> {
     let length = records.coefficients_f32.len();
     let mut budget =

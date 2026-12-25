@@ -19,15 +19,10 @@ use core::iter::FusedIterator;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProgressionChange {
     pub(crate) progression: Progression,
-    /// First resolution level, `RSpoc`.
     pub(crate) resolution_start: u8,
-    /// Resolution level behind the last one, `REpoc`.
     pub(crate) resolution_end: u8,
-    /// First component, `CSpoc`.
     pub(crate) component_start: u16,
-    /// Component behind the last one, `CEpoc`.
     pub(crate) component_end: u16,
-    /// Layer behind the last one, `LYEpoc`.
     pub(crate) layer_end: u16,
 }
 
@@ -49,17 +44,10 @@ impl ProgressionChange {
 pub(crate) struct ChangeMemory {
     pub(crate) cursors: usize,
     pub(crate) sent: usize,
-    /// At most how many steps the changes take that give no packet, because it
-    /// was sent before or there is none.
     pub(crate) empty_steps: u64,
 }
 
 impl ChangeMemory {
-    /// What a list of changes needs, found in one step for each change.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::EmptyVolume`] if that is true of any of the changes.
     pub(crate) fn needed(tile: &Tile, changes: &[ProgressionChange]) -> Result<Self, OrderError> {
         let mut cursors = 0;
         let mut empty_steps = 0_u64;
@@ -90,13 +78,8 @@ pub(crate) struct ChangedOrder<'t, 'm> {
 }
 
 impl<'t, 'm> ChangedOrder<'t, 'm> {
-    /// The packets of all `changes`. The slices may be longer than
-    /// [`ChangeMemory::needed`] says, and what they contain does not matter.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::EmptyVolume`] if that is true of any of the changes,
-    /// [`OrderError::TooFewCursors`] or [`OrderError::TooFewSent`].
+    /// The slices may be longer than [`ChangeMemory::needed`] says, and what
+    /// they contain does not matter.
     pub(crate) fn new(
         tile: &Tile<'t>,
         changes: &'t [ProgressionChange],
@@ -118,8 +101,6 @@ impl<'t, 'm> ChangedOrder<'t, 'm> {
         })
     }
 
-    /// How many of the next packets are further layers of the precinct of the
-    /// last one, as [`PacketOrder::layers_left`](super::PacketOrder::layers_left).
     #[must_use]
     pub(crate) fn layers_left(&self) -> u8 {
         self.present.map_or(0, |(_, walk)| walk.layers_left())
@@ -178,7 +159,6 @@ pub(super) struct Sent<'a> {
 }
 
 impl<'a> Sent<'a> {
-    /// For a progression without changes.
     pub(super) const NOTHING: Self = Self {
         layers: &[],
         resolutions: 0,

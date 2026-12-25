@@ -54,7 +54,6 @@ impl HtEncodeWorkspace {
         }
     }
 
-    /// Allocates what any code-block can need, so that none of them does.
     pub(crate) fn try_with_all_memory() -> EncodeResult<Self> {
         let mut workspace = Self::new();
         let (width, height, passes) = Self::LARGEST;
@@ -137,8 +136,7 @@ fn validate_coding_passes(target_coding_passes: u8) -> EncodeResult<()> {
     })
 }
 
-/// The passes that a block gets if `requested` are asked for. A sub-band with
-/// a single bit-plane has none below it to refine.
+/// A sub-band with a single bit-plane has none below it to refine.
 pub(crate) const fn effective_coding_passes(total_bitplanes: u8, requested: u8) -> u8 {
     if total_bitplanes > 1 && requested > 1 {
         requested
@@ -175,8 +173,7 @@ pub(crate) fn try_encode_code_block_with_passes(
 }
 
 /// Encode a block so that its last pass codes bit-plane 0: with one pass that
-/// is the cleanup pass, with more it is a refinement pass. `max_magnitude` is
-/// the largest magnitude if the caller has it.
+/// is the cleanup pass, with more it is a refinement pass.
 pub(crate) fn try_encode_code_block_with_passes_in_workspace(
     coefficients: &[i32],
     width: u32,
@@ -224,7 +221,6 @@ struct HtSet {
 }
 
 impl HtSet {
-    /// The set that reaches down to bit-plane 0 with `requested` passes.
     fn finest(total_bitplanes: u8, requested: u8) -> Self {
         Self {
             total_bitplanes,

@@ -46,7 +46,6 @@ fn sampled_high_bit_tiles_preserve_absolute_component_origins() {
         let decoded = Image::new(&encoded, &DecodeSettings::strict())
             .and_then(|image| image.decode_native_components())
             .expect("decode sampled high-bit tiles");
-        // Native component output is expanded onto the reference grid.
         assert_eq!(decoded.planes()[0].dimensions(), (width, height));
         for y in 0..height {
             for x in 0..width {
@@ -1209,8 +1208,8 @@ fn sampled_expected_packet_count(case: &SampledPrecinctCase) -> usize {
 const P677: &[(u8, u8)] = &[(6, 6), (7, 7), (7, 7)];
 
 const SAMPLED_PRECINCT_CASES: [SampledPrecinctCase; 4] = [
-    // Smallest failing shape: the (2,2) component is one 4x4 precinct, while
-    // the reference-grid tile would split it into four.
+    // The (2,2) component is one 4x4 precinct, while the reference-grid tile
+    // would split it into four.
     SampledPrecinctCase {
         size: (8, 8),
         bit_depth: 8,

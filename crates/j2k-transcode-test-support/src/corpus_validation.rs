@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validation harness helpers for the experimental JPEG-DCT to HTJ2K path.
-
 use core::fmt;
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,38 +10,27 @@ use j2k_transcode::{
     jpeg_to_htj2k, JpegToHtj2kError, JpegToHtj2kOptions, TranscodeValidationClassification,
 };
 
-/// External WSI JPEG roots, separated using the platform path separator.
 pub const TRANSCODE_WSI_ROOT_ENV: &str = "J2K_TRANSCODE_WSI_ROOT";
-/// Require `TRANSCODE_WSI_ROOT_ENV` to be configured and non-empty.
 pub const REQUIRE_TRANSCODE_WSI_ROOT_ENV: &str = "J2K_REQUIRE_TRANSCODE_WSI_ROOT";
-/// Maximum number of external WSI tiles to include. `0` means no limit.
 pub const TRANSCODE_WSI_TILE_LIMIT_ENV: &str = "J2K_TRANSCODE_WSI_TILE_LIMIT";
-/// Maximum accepted external JPEG payload size in bytes.
 pub const TRANSCODE_WSI_MAX_PAYLOAD_BYTES_ENV: &str = "J2K_TRANSCODE_WSI_MAX_PAYLOAD_BYTES";
 
 const DEFAULT_EXTERNAL_TILE_LIMIT: usize = 8;
 const DEFAULT_MAX_EXTERNAL_PAYLOAD_BYTES: u64 = 67_108_864;
 
-/// Borrowed JPEG fixture for corpus validation.
 #[derive(Debug, Clone, Copy)]
 pub struct CorpusFixture<'a> {
-    /// Human-readable fixture name used in failure messages and reports.
     pub name: &'a str,
-    /// JPEG codestream bytes.
     pub bytes: &'a [u8],
 }
 
-/// Owned JPEG fixture loaded from a local corpus path.
 #[derive(Debug, Clone)]
 pub struct OwnedCorpusFixture {
-    /// Human-readable fixture name, usually a path.
     pub name: String,
-    /// JPEG codestream bytes.
     pub bytes: Vec<u8>,
 }
 
 impl OwnedCorpusFixture {
-    /// Borrow this owned fixture for validation.
     #[must_use]
     pub fn as_fixture(&self) -> CorpusFixture<'_> {
         CorpusFixture {
@@ -53,19 +40,12 @@ impl OwnedCorpusFixture {
     }
 }
 
-/// Options for deterministic and optional external corpus validation.
 #[derive(Debug, Clone)]
 pub struct CorpusValidationOptions {
-    /// Options passed to `jpeg_to_htj2k`. Validation metrics are enabled by the
-    /// corpus harness regardless of this value.
     pub transcode_options: JpegToHtj2kOptions,
-    /// Optional local roots containing extracted WSI JPEG tiles.
     pub external_wsi_roots: Vec<PathBuf>,
-    /// Whether missing or empty external roots are hard failures.
     pub require_external_wsi: bool,
-    /// Maximum number of external JPEG tiles to load. `0` means no limit.
     pub external_tile_limit: usize,
-    /// Maximum accepted external JPEG payload size in bytes.
     pub max_external_payload_bytes: u64,
 }
 
@@ -82,7 +62,6 @@ impl Default for CorpusValidationOptions {
 }
 
 impl CorpusValidationOptions {
-    /// Build options from the opt-in external corpus environment variables.
     #[must_use]
     pub fn from_env() -> Self {
         let mut options = Self::default();
@@ -104,69 +83,41 @@ impl CorpusValidationOptions {
     }
 }
 
-/// Aggregate validation report across all tested fixtures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorpusValidationReport {
-    /// Number of JPEG fixtures validated.
     pub fixture_count: usize,
-    /// Number of compared wavelet coefficients.
     pub sample_count: usize,
-    /// Number of coefficients matching the float oracle exactly after
-    /// rounding.
     pub exact_match_count: usize,
-    /// Maximum absolute rounded-coefficient error.
     pub max_abs_error: i64,
-    /// Threshold classification for the aggregate corpus metrics.
     pub classification: TranscodeValidationClassification,
-    /// Absolute-error histogram keyed by LSB distance.
     pub histogram_buckets: BTreeMap<i64, usize>,
-    /// Per-fixture summaries.
     pub fixtures: Vec<CorpusFixtureReport>,
 }
 
-/// Validation summary for one JPEG fixture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorpusFixtureReport {
-    /// Fixture name.
     pub name: String,
-    /// Source reference-grid dimensions.
     pub dimensions: (u32, u32),
-    /// Number of JPEG/HTJ2K components.
     pub component_count: usize,
-    /// Compared coefficient count.
     pub sample_count: usize,
-    /// Exact coefficient matches after rounding.
     pub exact_match_count: usize,
-    /// Maximum absolute rounded-coefficient error.
     pub max_abs_error: i64,
-    /// Threshold classification for this fixture's integer-reference metrics.
     pub classification: TranscodeValidationClassification,
 }
 
-/// Corpus validation failure.
 #[derive(Debug)]
 pub enum CorpusValidationError {
-    /// No fixtures were provided to the deterministic validation pass.
     EmptyCorpus,
-    /// External WSI roots were required but not configured or empty.
     MissingRequiredExternalCorpus(&'static str),
-    /// Reading an external fixture failed.
     Io {
-        /// Path that failed.
         path: PathBuf,
-        /// Source IO error.
         source: std::io::Error,
     },
-    /// Transcoding one fixture failed.
     Transcode {
-        /// Fixture name.
         name: String,
-        /// Source transcode error.
         source: JpegToHtj2kError,
     },
-    /// The transcode completed without the required validation metrics.
     MissingMetrics {
-        /// Fixture name.
         name: String,
     },
 }
@@ -207,9 +158,6 @@ impl std::error::Error for CorpusValidationError {
     }
 }
 
-/// Validate a deterministic set of JPEG fixtures against the integer
-/// ISLOW-IDCT-then-reversible-5/3 oracle and aggregate coefficient error
-/// metrics.
 pub fn validate_transcode_corpus(
     fixtures: &[CorpusFixture<'_>],
     options: &CorpusValidationOptions,
@@ -304,8 +252,6 @@ fn classify_corpus_report(report: &CorpusValidationReport) -> TranscodeValidatio
     }
 }
 
-/// Load optional external WSI JPEG fixtures from `options.external_wsi_roots`.
-///
 /// Normal CI should leave the root list empty. Signoff hosts can set
 /// `J2K_TRANSCODE_WSI_ROOT` and build options with
 /// [`CorpusValidationOptions::from_env`].

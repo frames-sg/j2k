@@ -5,9 +5,6 @@ use crate::j2c::block::Orientation;
 
 pub(crate) type Sample = (bool, u64);
 
-/// Blocks with the statistics of wavelet coefficients: Laplacian values whose
-/// scale varies smoothly over the block, along the edges that the sub-band
-/// responds to. `scale` sets the overall size of the values.
 pub(crate) fn wavelet_like(
     rng: &mut Rng,
     width: usize,
@@ -43,7 +40,6 @@ pub(crate) fn wavelet_like(
         .collect()
 }
 
-/// Box-averaged white noise with unit variance.
 fn smooth_noise(rng: &mut Rng, width: usize, height: usize, rx: usize, ry: usize) -> Vec<f64> {
     let (outer_w, outer_h) = (width + 2 * rx, height + 2 * ry);
     let noise: Vec<f64> = (0..outer_w * outer_h)

@@ -182,16 +182,10 @@ pub struct DecoderContext<'a> {
     #[cfg(test)]
     pub(crate) direct_plan_code_blocks: usize,
     pub(super) cpu_decode_parallelism: CpuDecodeParallelism,
-    /// Whether region decodes may use the row-streamed region IDWT. On by
-    /// default; it applies only to region decodes without a hook, of images
-    /// without palette, component-definition or sYCC/CIELab post-processing.
-    /// Tests turn it off to compare against the whole-window IDWT.
     pub(crate) line_region_idwt: bool,
-    /// Whether a decode keeps its decomposition buffers for the next one.
     /// Contexts created from a reusable workspace keep them; default contexts
     /// release them so a one-shot decode does not hold coefficient storage
-    /// beside its output. Also off while an operation runs again without them
-    /// (see `DecoderContext::without_kept_buffers_on_capacity`).
+    /// beside its output.
     pub(super) keep_decomposition_buffers: bool,
     workspace_stats: DecoderWorkspaceStats,
 }
@@ -434,8 +428,6 @@ impl DecoderContext<'_> {
         self.tile_decode_context.shared_pool = shared;
     }
 
-    /// Turn the row-streamed region IDWT on or off; it is on by default and
-    /// lowers region-decode memory without changing output.
     #[cfg(test)]
     pub(crate) fn set_line_region_idwt(&mut self, enabled: bool) {
         self.line_region_idwt = enabled;

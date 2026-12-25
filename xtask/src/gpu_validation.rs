@@ -41,9 +41,6 @@ impl ValidationMode {
     }
 }
 
-/// Names `j2k-test-support`'s per-skip log for the GPU-gated tests a hosted
-/// command runs, then reports how many skipped: on stdout and, under GitHub
-/// Actions, in the job summary. It never changes a command's outcome.
 pub(crate) struct GpuSkipLog {
     path: std::path::PathBuf,
 }

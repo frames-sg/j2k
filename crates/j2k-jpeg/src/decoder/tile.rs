@@ -110,8 +110,6 @@ pub(crate) fn decode_prepared_jpeg_tile_rgb8_in_context(
     })
 }
 
-/// Conservative live-byte claim covering decoder metadata, the context
-/// reservation, decode scratch and the largest possible ROI checkpoint cache.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PlannedJpegTileDecode {
     pub(crate) worker_live_bytes: usize,

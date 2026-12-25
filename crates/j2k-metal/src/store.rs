@@ -48,11 +48,11 @@ impl HtCodeBlockDecoder for MetalStoreDecoder {
     }
 }
 
-/// Stores that provably fill the whole output plane. A partial tile store
-/// would copy the whole plane to the GPU and back, and keep it, for every tile.
-/// The plane may end in up to 7 samples of SIMD padding. Below 8 samples wide,
-/// that tail can also contain real rows, so we require an exact length match.
-/// Wider planes leave at least 8 real samples uncovered for each missing row.
+/// A partial tile store would copy the whole plane to the GPU and back, and
+/// keep it, for every tile. The plane may end in up to 7 samples of SIMD
+/// padding. Below 8 samples wide, that tail can also contain real rows, so
+/// we require an exact length match. Wider planes leave at least 8 real
+/// samples uncovered for each missing row.
 #[cfg(target_os = "macos")]
 fn supports_metal_store(job: &J2kStoreComponentJob<'_>) -> bool {
     let fills_output = job.output_x == 0
@@ -253,7 +253,6 @@ mod tests {
             return;
         }
 
-        // (row, dimensions, tile size, levels, captured planes)
         let mut rows = vec![
             ("single tile".to_owned(), (4, 4), (4, 4), 1, 1),
             ("2 x 2 tiles".to_owned(), (8, 8), (4, 4), 1, 0),

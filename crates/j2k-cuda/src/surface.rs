@@ -320,7 +320,6 @@ pub(crate) fn cuda_pooled_range_storage(
     }
 }
 
-/// Leading surfaces whose tight bytes are adjacent in one CUDA allocation.
 #[cfg(feature = "cuda-runtime")]
 struct CudaDownloadRun<'a> {
     buffer: &'a CudaDeviceBuffer,
@@ -362,9 +361,6 @@ fn leading_cuda_download_run(surfaces: &[Surface]) -> Option<CudaDownloadRun<'_>
     })
 }
 
-/// Download all-CUDA surfaces run by run into uninitialized host output.
-///
-/// Returns `None` when any surface needs the per-surface fallback.
 #[cfg(feature = "cuda-runtime")]
 fn download_cuda_runs_uninit(
     surfaces: &[Surface],

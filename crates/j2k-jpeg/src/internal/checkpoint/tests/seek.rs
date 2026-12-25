@@ -8,9 +8,6 @@ use crate::entropy::sequential::{decode_scan_dct_window_into, sequential_mcu_gri
 use crate::internal::checkpoint::{checkpoint_before_mcu, CpuCheckpointCache};
 use crate::JpegSubsampling;
 
-/// Coefficient windows entered through `scan_position_before_mcu` at a
-/// decoder resume point equal the same windows entered without one (restart
-/// marker scan, or the scan start), before and after the caches fill.
 #[test]
 fn resume_points_decode_windows_exactly_like_the_unindexed_seek() {
     for restart_interval in [None, Some(5), Some(37)] {

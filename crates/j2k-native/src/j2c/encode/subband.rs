@@ -109,10 +109,8 @@ fn apply_roi_maxshift_encode_for_session<T: QuantizedCoefficient>(
     Ok(())
 }
 
-/// Scale one 32-bit coefficient by the ROI maxshift.
-///
-/// The coded-bitplane limit is checked per block-coding mode, not per storage
-/// width. A subband whose shifted coefficients may need more than
+/// The coded-bitplane limit is checked per block-coding mode, not per
+/// storage width. A subband whose shifted coefficients may need more than
 /// [`MAX_I32_CODED_BITPLANES`] is widened to 64 bits before the shift, so a
 /// value that would still lose high bits or change sign here is refused
 /// rather than wrapped.
@@ -216,8 +214,8 @@ pub(super) fn prepare_subband(
 pub(super) enum SubbandSamples<'a> {
     /// Row-major samples, as the stage hooks take them.
     Contiguous(&'a [f32]),
-    /// Rows of a packed transform plane. Only an accelerator that declines
-    /// every stage gets these: each code block quantizes from the rows.
+    /// Only an accelerator that declines every stage gets these: each code
+    /// block quantizes from the rows.
     Packed(PackedSubbandView<'a, f32>),
 }
 
@@ -338,8 +336,6 @@ pub(super) fn prepare_subband_for_session(
     )
 }
 
-/// A 64-bit copy of a quantized subband, charged beside the 32-bit one it is
-/// made from.
 fn widen_quantized_subband(
     quantized: &[i32],
     quantized_bytes: usize,
@@ -583,11 +579,7 @@ fn try_quantize_subband(
 #[cfg(feature = "parallel")]
 const MIN_PARALLEL_BAND_SAMPLES: usize = 4 * 64 * 64;
 
-/// For single-layer, cleanup-only HT blocks, encode directly from the worker's
-/// quantization buffer. Tier-1 needs the preencoded payloads and exact
-/// magnitude bound. Return `None` if output, scratch and result owners exceed
-/// the cap. Bands below `MIN_PARALLEL_BAND_SAMPLES` stay on the calling
-/// thread.
+/// Tier-1 needs the preencoded payloads and exact magnitude bound.
 fn try_prepare_encoded_ht_blocks(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -706,7 +698,6 @@ fn preencoded_output_bound(
     })
 }
 
-/// A preencoded HT block and its largest magnitude.
 type PreencodedHtBlock = NativeEncodePipelineResult<(crate::EncodedHtJ2kCodeBlock, u64)>;
 type PreencodeState = (Vec<i32>, Option<ht_block_encode::HtEncodeWorkspace>);
 

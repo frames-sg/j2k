@@ -17,8 +17,8 @@ use crate::headers::{BitDepth, View};
 
 use crate::headers::tests::support::{hex, rounds, Random};
 
-/// Writes a segment. The size must be the number of bytes, and an error must
-/// come before the first byte.
+/// The size must be the number of bytes, and an error must come before the
+/// first byte.
 fn written(segment: &impl Segment) -> Result<Vec<u8>, WriteError> {
     let mut bytes = Vec::new();
     let mut pieces = 0;

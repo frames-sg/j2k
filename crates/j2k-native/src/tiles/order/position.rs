@@ -6,10 +6,7 @@ use crate::tiles::rect::Span;
 /// Reference grid distances, both less than 2^55.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Steps {
-    /// From one sample of the resolution level to the next:
-    /// `XRsiz` * 2^(NL - r).
     sample: u64,
-    /// From one precinct to the next: `XRsiz` * 2^(`PPx` + NL - r).
     precinct: u64,
 }
 

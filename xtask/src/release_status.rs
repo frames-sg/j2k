@@ -109,7 +109,6 @@ fn cuda_waiver(root: &Path, scope: &str) -> Result<Option<String>, String> {
     Ok(root.join(&waiver).exists().then_some(waiver))
 }
 
-/// A CUDA waiver replaces the all-lane T.803 check with separate CPU and Metal checks.
 fn t803_verify_scopes(scope: &str, cuda_waived: bool) -> Vec<&str> {
     if cuda_waived {
         vec!["cpu", "metal"]

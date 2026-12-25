@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! How much memory a coder needs, and the buffers for bit-streams.
-//!
-//! Many coders live for one or two blocks only. So memory is allocated when a block needs it, and
-//! as much as blocks of that size can need, but not more. It stays for later blocks.
+//! Many coders live for one or two blocks only. So memory is allocated when a
+//! block needs it, and as much as blocks of that size can need, but not more.
+//! It stays for later blocks.
 
 use alloc::vec::Vec;
 
@@ -20,11 +19,10 @@ pub(crate) type Small = [u8; SMALL + MARGIN];
 pub(crate) const LARGE: usize = 1 << 14;
 pub(crate) type Large = [u8; LARGE + MARGIN];
 
-/// A buffer for bits. No place is out of its range, because damaged data can lead anywhere: the
+/// No place is out of its range, because damaged data can lead anywhere: the
 /// decoder notices that at the end of a block.
 pub(crate) trait Bits: AsRef<[u8]> + AsMut<[u8]> {
     fn of(bytes: &mut [u8]) -> Option<&mut Self>;
-    /// `byte`, or another place if there are less than `MARGIN` bytes from there on.
     fn place(&self, byte: usize) -> usize;
     fn load(&self, byte: usize) -> u64;
     fn store(&mut self, byte: usize, word: u64);
@@ -61,7 +59,6 @@ impl<const N: usize> Bits for [u8; N] {
     }
 }
 
-/// Any length, for blocks that are rare.
 impl Bits for [u8] {
     #[inline(always)]
     fn of(bytes: &mut [u8]) -> Option<&mut Self> {
@@ -92,8 +89,8 @@ pub(crate) fn quads(width: usize, height: usize) -> usize {
     width.div_ceil(2) * height.div_ceil(2)
 }
 
-/// Bytes for the `MagSgn` bits of a block. A quad has four fields, and none has more than
-/// `planes` + 1 bits, because that is the largest `U_q`.
+/// A quad has four fields, and none has more than `planes` + 1 bits, because
+/// that is the largest `U_q`.
 pub(crate) fn field_bytes(quads: usize, planes: u32) -> usize {
     (quads * (planes as usize + 1)).div_ceil(2)
 }

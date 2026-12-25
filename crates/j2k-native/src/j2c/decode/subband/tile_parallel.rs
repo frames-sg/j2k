@@ -147,8 +147,6 @@ impl ScratchSizes {
         .fold(0, usize::saturating_add)
     }
 
-    /// Bytes of a thread's scratch of these sizes with its entry in the
-    /// threads' list, as the workspace peak records it.
     fn thread_bytes(self) -> usize {
         self.bytes().saturating_add(size_of::<BlockScratch>())
     }
@@ -300,7 +298,6 @@ struct BlockJob<'a> {
     /// Cleanup plus refinement bytes for HT, or the bytes of every segment for
     /// classic.
     payload_length: u32,
-    /// Bytes at the end of the payload that are an HT refinement segment.
     refinement_length: u32,
     placement: BlockPlacement,
     width: u32,
@@ -328,15 +325,11 @@ struct TilePlan<'a> {
     jobs: Vec<BlockJob<'a>>,
     strips: Vec<Strip>,
     max_gathered_len: usize,
-    /// Codeword segments of the classic block of several with the most.
-    /// Each worker collects their descriptors into scratch of this size.
     max_segments: usize,
     skipped: usize,
     coded_bytes: usize,
     max_width: u32,
     max_height: u32,
-    /// Samples in the largest block its sub-band stores only part of. Each
-    /// worker decodes such blocks into scratch of this size.
     max_clipped_samples: usize,
     /// The sub-band of each band, in the order of `bands` or `classic_bands`.
     band_sub_bands: Vec<usize>,
@@ -387,9 +380,8 @@ pub(in crate::j2c::decode) enum TileRoute {
     PerSubBand,
 }
 
-/// The parallel route requires either all HT or all classic blocks and enough
-/// data to amortize the fork. Only `TileRoute::Decoded` indicates that the
-/// tile is decoded.
+/// The parallel route requires either all HT or all classic blocks and
+/// enough data to amortize the fork.
 pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     tile: &TileToDecode<'a>,
     components: Range<usize>,
@@ -457,7 +449,6 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     let workers = rayon::current_num_threads().min(plan.strips.len());
     let counts = TaskCounts::new(&plan, workers, records.stale_coefficients)?;
     let route_budget = (|| -> Result<()> {
-        // Each worker holds scratch of its own, reserved before it starts.
         plan.scratch_sizes(counts.scratch_samples)
             .include(&mut budget, workers)?;
         // `plan_tile` charged one task per strip.
@@ -499,8 +490,6 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     Ok(TileRoute::Decoded)
 }
 
-/// Decode the plan with the retained bank of its block coding. Returns the
-/// bank's growths, or `None` when the bank does not fit the budget.
 fn decode_with_retained_bank<'a>(
     plan: &TilePlan<'a>,
     workers: usize,
@@ -602,10 +591,6 @@ fn plan_bytes(plan: &TilePlan<'_>) -> usize {
     .fold(0, usize::saturating_add)
 }
 
-/// Prepare one workspace per worker in the retained `bank`, then decode the
-/// plan's strips into `storage`'s coefficients in place through
-/// `decode_block`, which leaves a stale buffer current. Returns the bank's
-/// growths, or `None` when the bank does not fit the budget.
 fn decode_with_bank<'a, W: TaskScratch>(
     plan: &TilePlan<'a>,
     workers: usize,
@@ -845,10 +830,8 @@ fn plan_tile<'a>(
     Ok(Some(plan))
 }
 
-/// The code blocks of `components` with `coding` that the decode needs,
-/// which bounds the plan's jobs and strips, and the bytes of all their
-/// segments. The stored block grid bounds the number of strips without
-/// allocating or sorting jobs, so skinny classic tiles can decline early.
+/// The stored block grid bounds the number of strips without allocating or
+/// sorting jobs, so skinny classic tiles can decline early.
 fn required_code_blocks(
     tile: &TileToDecode<'_>,
     components: Range<usize>,
@@ -918,10 +901,6 @@ fn required_code_blocks(
     Ok((count, segment_bytes, rows))
 }
 
-/// A block's job, and the codeword segments whose descriptors it collects
-/// when it decodes: those of a classic block of several, or none. A payload
-/// in one codestream segment is borrowed; others are gathered when the
-/// block decodes.
 fn plan_block<'a>(
     code_block: &CodeBlockRecord,
     code_block_idx: usize,
@@ -967,10 +946,6 @@ fn ht_payload<'a>(
     Ok((payload_length, refinement_length, single))
 }
 
-/// A classic block's payload length, checked as
-/// `collect_classic_code_block_data` checks it, its segment data when at
-/// most one segment holds any, and its codeword segments when it has
-/// several.
 fn classic_payload<'a>(
     code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
@@ -1025,9 +1000,6 @@ fn single_cleanup_segment<'a>(
     Ok(cleanup)
 }
 
-/// Group one sub-band's jobs into rows of code blocks. A strip covers the
-/// stored rows of its blocks. Returns `false` when the stored parts of the
-/// blocks do not tile the sub-band in rows of equal height.
 fn plan_band_strips(
     plan: &mut TilePlan<'_>,
     first_job: usize,
@@ -1167,8 +1139,6 @@ fn gather_payload<'s>(
     Ok(scratch)
 }
 
-/// Make the first `count` retained workspaces fit `width` x `height` blocks,
-/// replacing the bank in one budgeted transaction when any slot is short.
 fn prepare_uniform_task_workspaces<W: TaskScratch>(
     workspaces: &mut Vec<TaskWorkspace<W>>,
     count: usize,
@@ -1256,7 +1226,6 @@ impl StripTask<'_, '_, '_> {
 struct TaskCounts {
     /// Queue entries, at most.
     tasks: usize,
-    /// Strips split into parts, which share their output.
     shared: usize,
     scratch_samples: usize,
     part_work: Option<usize>,
@@ -1349,8 +1318,8 @@ fn split_runs(
     Ok(())
 }
 
-/// Queue `task`. The budget covers [`TaskCounts`], so the queue never grows
-/// past the capacity reserved from it.
+/// The budget covers [`TaskCounts`], so the queue never grows past the
+/// capacity reserved from it.
 fn push_task<T>(tasks: &mut Vec<T>, task: T) -> Result<()> {
     if tasks.len() == tasks.capacity() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -1480,9 +1449,6 @@ fn decode_strips<'plan, 'coefficients, W: Send>(
         })
 }
 
-/// Decode jobs `jobs` of `strip`, whose output its parts share: each block
-/// into scratch, then into the output under its lock. In a stale buffer the
-/// part first zeroes its columns, from its first block to the next part's.
 #[expect(
     clippy::too_many_arguments,
     reason = "a part carries its strip's shared output and the worker's scratch explicitly"
@@ -1672,10 +1638,6 @@ fn job_payload<'p>(
     Ok((data, &[]))
 }
 
-/// The payload and codeword segments of `job`, a classic block of several:
-/// one walk over its segment records collects the segments into
-/// `segments` and, when its payload spans several fragments, gathers them
-/// into `payload`. The thread's scratch holds both for the plan's largest.
 fn collect_segments<'p>(
     style: CodeBlockStyle,
     job: &BlockJob<'p>,
@@ -1715,10 +1677,8 @@ fn band_style(plan: &TilePlan<'_>, band: usize) -> CodeBlockStyle {
     internal_j2k_code_block_style(plan.classic_bands[band].style)
 }
 
-/// Where a band decodes: into its slot, or as run `part` of its blocks split
-/// for `parts` parts (see [`BandRoute::strip_parts`]), into the slot its
-/// parts share. A part zeroes its own columns of the slot, from its first
-/// block to the next part's, and copies each block in under the lock.
+/// A part zeroes its own columns of the slot, from its first block to the
+/// next part's, and copies each block in under the lock.
 pub(in crate::j2c::decode) enum BandOutput<'o, 'c> {
     Whole(&'o mut [f32]),
     Part {
@@ -1728,8 +1688,8 @@ pub(in crate::j2c::decode) enum BandOutput<'o, 'c> {
     },
 }
 
-/// One code-block row of a sub-band, as [`plan_band_route`] plans it: the
-/// band's rows, counted from the top of the sub-band's stored rectangle.
+/// The band's rows, counted from the top of the sub-band's stored
+/// rectangle.
 #[derive(Clone, Copy)]
 pub(in crate::j2c::decode) struct BandStrip {
     pub(in crate::j2c::decode) sub_band: usize,
@@ -1738,16 +1698,12 @@ pub(in crate::j2c::decode) struct BandStrip {
     pub(in crate::j2c::decode) work: usize,
 }
 
-/// A component's code-block rows planned for decoding band by band on the
-/// worker pool, each into a slot of its own, with a workspace per worker in
-/// the retained bank of the plan's block coding.
 pub(in crate::j2c::decode) struct BandRoute<'a> {
     plan: TilePlan<'a>,
     workers: usize,
     growths: usize,
-    /// The budget after planning this route. Independent routes include
-    /// worker scratch and bank growth here. Lockstep routes charge those
-    /// to the shared budget after planning all components.
+    /// Independent routes include worker scratch and bank growth here. Lockstep
+    /// routes charge those to the shared budget after planning all components.
     budget: DecodeAllocationBudget,
 }
 
@@ -1928,8 +1884,6 @@ impl BandRoute<'_> {
         self.plan.coding
     }
 
-    /// The decode's budget with the route's own allocations charged; the
-    /// executor charges what it adds to a copy.
     pub(in crate::j2c::decode) fn budget(&self) -> DecodeAllocationBudget {
         self.budget
     }
@@ -1971,9 +1925,6 @@ impl BandRoute<'_> {
         })
     }
 
-    /// The runs of blocks strip `index` splits into when it aims at
-    /// `parts` parts of about equal work: `parts` at most, fewer when a few
-    /// blocks hold most of its work.
     pub(in crate::j2c::decode) fn strip_parts(&self, index: usize, parts: usize) -> Result<usize> {
         let strip = self
             .plan

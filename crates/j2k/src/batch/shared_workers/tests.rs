@@ -140,8 +140,6 @@ fn concurrent_calls_use_separate_sets_and_keep_both() {
     let inputs = rgb8_tiles(4);
     let expected = single_tile_reference(&inputs);
     decode_shared(&shared, &inputs, 2, usize::MAX);
-    // A call in flight holds the only idle set; another call neither waits
-    // for it nor shares it.
     let (held, generation) = shared.take_set();
     assert_eq!(held.len(), 2);
     assert_eq!(shared.retained_bytes(), 0, "only idle sets count");
@@ -214,8 +212,6 @@ fn over_the_cap_only_the_largest_workers_are_released() {
         "{large_bytes} vs {small_bytes}"
     );
 
-    // Returning the small set over a cap that fits only it releases the
-    // large worker and keeps both small ones.
     shared.keep_set(small_set, generation, small_bytes);
     assert_eq!(idle_workers(&shared), [2]);
     assert_eq!(shared.retained_bytes(), small_bytes);

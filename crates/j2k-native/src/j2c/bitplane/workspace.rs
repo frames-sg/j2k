@@ -57,12 +57,9 @@ const STRIPE_ROWS: usize = 4;
 #[derive(Default)]
 pub(crate) struct ClassicBlockWorkspace {
     decoder: BlockDecoder,
-    /// The coefficients of one stripe, row by row without gaps.
     stripe: Vec<Coefficient>,
-    /// Size of the last block; without rows if there is none.
     width: usize,
     height: usize,
-    /// Whether the last block had nothing to decode, so all of it is zero.
     blank: bool,
     bitplanes: u8,
 }
@@ -169,8 +166,8 @@ impl ClassicBlockWorkspace {
             && header.size.height != 0
     }
 
-    /// Decode the block that [`Self::start`] prepared for. Passes beyond the
-    /// last bit-plane are left out; a strict decode has rejected them.
+    /// Passes beyond the last bit-plane are left out; a strict decode has
+    /// rejected them.
     pub(super) fn decode<'a>(
         &mut self,
         header: &Part1BlockToDecode,

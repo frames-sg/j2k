@@ -53,9 +53,7 @@ pub(crate) enum Kind {
     Dense,
     Smooth,
     Noisy,
-    /// Only the largest magnitude.
     Extreme,
-    /// Zero or the largest magnitude.
     Mixed,
     Ones,
     /// Magnitudes that give long runs of 1 bits in the `MagSgn` bit-stream.
@@ -74,7 +72,6 @@ pub(crate) const KINDS: [Kind; 9] = [
     Kind::Ff,
 ];
 
-/// Samples with magnitudes below `2^planes`.
 pub(crate) fn samples(
     rng: &mut Rng,
     kind: Kind,
@@ -114,8 +111,6 @@ pub(crate) fn samples(
         .collect()
 }
 
-/// The cleanup pass is at bit-plane `plane` of `planes`, and `above` more
-/// bit-planes are said to be missing.
 #[expect(
     clippy::too_many_arguments,
     reason = "every test varies other ones of them"
@@ -182,8 +177,8 @@ pub(crate) fn random_coded(rng: &mut Rng, size: (usize, usize)) -> Coded {
     )
 }
 
-/// The two kinds of `f32` output, from the words W and the number of bit-planes Mb, with every
-/// product in the order that the decoder has to use.
+/// The two kinds of `f32` output, with every product in the order that the
+/// decoder has to use.
 pub(crate) fn to_f32(word: u32, bitplanes: u8, step: f32, midpoint: bool) -> f32 {
     let shift = 31 - u32::from(bitplanes);
     let magnitude = word & 0x7FFF_FFFF;
@@ -200,7 +195,6 @@ pub(crate) fn to_f32(word: u32, bitplanes: u8, step: f32, midpoint: bool) -> f32
     }
 }
 
-/// Words turned into samples for the encoder, where bit p of a magnitude belongs to bit-plane p.
 pub(crate) fn at_true_places(words: &[u32], bitplanes: u8) -> Vec<u32> {
     words
         .iter()
@@ -288,7 +282,6 @@ pub(crate) fn compare_with(
     }
 }
 
-/// Returns whether the block was decoded.
 pub(crate) fn compare(decoder: &mut Decoder, coded: &Coded, gap: usize) -> bool {
     let want = coded.reference().ok().map(|out| out.words);
     let step = STEPS[(coded.cleanup.iter().map(|&b| usize::from(b)).sum::<usize>()) % STEPS.len()];

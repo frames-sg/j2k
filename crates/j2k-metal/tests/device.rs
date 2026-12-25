@@ -359,9 +359,7 @@ fn fixture_rgb12_with_height(height: u8) -> Vec<u8> {
     encode(&pixels, 2, u32::from(height), 3, 12, false, &options).expect("encode rgb12")
 }
 
-/// A 64x64 reversible codestream of full-range noise whose components are
-/// `bit_depth` (17 to 24) bits wide: its 5/3 and RCT sums leave the integers
-/// f32 holds exactly.
+/// Its 5/3 and RCT sums leave the integers f32 holds exactly.
 fn fixture_wide_plane(components: u16, bit_depth: u8, ht: bool) -> Vec<u8> {
     let mask = (1_u32 << bit_depth) - 1;
     let mut state = 0x2545_f491_u32;

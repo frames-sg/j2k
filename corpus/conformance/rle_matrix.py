@@ -49,7 +49,6 @@ PYDICOM_VERSION = "2.4.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "..", "..", "crates", "j2k-tilecodec", "tests", "fixtures", "dicom_rle")
 
-# Bundled RLE files and the uncompressed original when pydicom ships one.
 # The two-frame SC_rgb variants are left out to keep the fixtures small.
 REAL_FILES = [
     ("MR_small_RLE.dcm", "MR_small.dcm"),

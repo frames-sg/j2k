@@ -257,8 +257,8 @@ pub(crate) fn decode_operations(
     Ok(decoded)
 }
 
-/// [`decode_operations`] on a device backend. `decode` decodes the exact
-/// operations, with result indices referring to positions in its slice.
+/// `decode` decodes the exact operations, with result indices referring to
+/// positions in its slice.
 #[cfg(any(
     feature = "cuda",
     all(feature = "metal", target_os = "macos", target_arch = "aarch64")
@@ -279,8 +279,6 @@ pub(crate) fn decode_device_operations(
     Ok(decoded)
 }
 
-/// One exact operation per prepared image, applying any overrides, and each
-/// operation's original source index.
 fn exact_requests<'a>(
     prepared: &'a PreparedState,
     region: Option<Rect>,
@@ -455,8 +453,6 @@ pub(crate) fn plan_region<'py>(
     Ok(result)
 }
 
-/// The control of one raw sRGB call, refusing a token already cancelled
-/// before any input is parsed.
 pub(crate) fn checked_normalized_control(
     control: Option<&DecodeControl>,
 ) -> PyResult<J2kDecodeControl> {

@@ -20,7 +20,6 @@ pub(crate) struct Case {
     pub(crate) columns: u16,
     pub(crate) samples: u16,
     pub(crate) bits: u16,
-    /// The RLE frame as its encoder wrote it.
     pub(crate) rle: &'static [u8],
     /// Native little-endian samples, color-by-pixel.
     reference: &'static [u8],

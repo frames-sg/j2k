@@ -12,8 +12,6 @@ use super::types::{
     CudaHtj2kPacketizationPlanTagNodeState, PacketizationPlanResult,
 };
 
-/// Move-only packet tag-tree state.
-///
 /// Cloning would infallibly duplicate six allocator-backed state arrays.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct CudaHtj2kPacketizationTagTreeState {
@@ -43,9 +41,6 @@ pub(in crate::encode) fn cuda_htj2k_tag_tree_fits(width: u32, height: u32) -> bo
     width == 0 || height == 0 || for_each_tag_tree_level(width, height, |_, _, _| {}).is_ok()
 }
 
-/// Visits each level of a nonempty tag tree over a `width` x `height` grid,
-/// leaves first, with its dimensions and first node offset, and returns the
-/// node count; fails when the tree exceeds the kernel's level or node bounds.
 fn for_each_tag_tree_level(
     width: u32,
     height: u32,

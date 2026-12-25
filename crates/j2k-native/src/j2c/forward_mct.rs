@@ -4,9 +4,8 @@ use super::transform::{self, ForwardIct};
 use crate::math::{dispatch, floor_f32, mul_add, Level};
 use j2k_codec_math::mct;
 
-/// The reversible transform of the first three components, in place (T.800 G.2.1).
-///
-/// They become `(R + 2G + B) / 4` rounded down, `B - G` and `R - G`.
+/// The reversible transform of the first three components, in place (T.800
+/// G.2.1).
 pub(crate) fn forward_rct<T: transform::Sample>(components: &mut [Vec<T>]) {
     let [first, second, third, ..] = components else {
         debug_assert!(false, "a component transform needs three components");
@@ -27,8 +26,8 @@ pub(crate) fn rct_pixel(r: f32, g: f32, b: f32) -> [f32; 3] {
     ]
 }
 
-/// The irreversible transform of the first three components, in place (T.800
-/// G.3.1). The factors are in `j2k_codec_math::mct`.
+/// The irreversible transform of the first three components, in place
+/// (T.800 G.3.1).
 pub(crate) fn forward_ict(components: &mut [Vec<f32>]) {
     let [first, second, third, ..] = components else {
         debug_assert!(false, "a component transform needs three components");

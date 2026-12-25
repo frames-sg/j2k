@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! In-place expansion of an interleaved RGB row to RGBA.
-//!
-//! The RGB kernels write three bytes per pixel into the start of the
-//! caller's RGBA row; expanding from the last pixel backwards then never
-//! overwrites an RGB pixel that is still to be read.
+//! The RGB kernels write three bytes per pixel into the start of the caller's
+//! RGBA row; expanding from the last pixel backwards then never overwrites an
+//! RGB pixel that is still to be read.
 
-/// Expand the `width` RGB pixels at the start of `row` to `width` RGBA
-/// pixels with a constant `alpha`. `row` holds at least `4 * width` bytes;
-/// bytes past them are left alone.
+/// `row` holds at least `4 * width` bytes; bytes past them are left alone.
 pub(super) fn expand_rgb_row_in_place(row: &mut [u8], width: usize, alpha: u8) {
     expand_leading_pixels(&mut row[..width * 4], width, alpha);
 }

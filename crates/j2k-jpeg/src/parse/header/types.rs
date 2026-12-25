@@ -16,12 +16,7 @@ use crate::parse::tables::{HuffmanTables, ProgressiveTableState, QuantTables};
 /// stream for what follows that header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HeaderWalk {
-    /// Keep the tables, warnings, and scans decoding needs, and walk every
-    /// scan of a progressive or split frame.
     Decode,
-    /// Keep nothing and allocate nothing: tables are validated but not
-    /// stored, warnings are dropped, and the walk stops after the first
-    /// scan header. Later scans are counted by their SOS markers only.
     Inspect,
 }
 
@@ -29,7 +24,6 @@ pub(super) enum HeaderWalk {
 pub(crate) struct ParsedProgressiveScan {
     pub(crate) scan: ParsedScan,
     pub(crate) entropy_offset: usize,
-    /// Absolute byte offset and marker code ending this entropy segment.
     /// Code zero denotes physical EOF without EOI.
     pub(crate) terminal_offset: usize,
     pub(crate) terminal_code: u8,
@@ -49,7 +43,6 @@ pub(crate) struct ParsedHeader {
     pub(crate) huffman_tables: HuffmanTables,
     pub(crate) restart_interval: Option<u16>,
     pub(crate) adobe: Option<AdobeTransform>,
-    /// Whether a JFIF APP0 header preceded the first scan.
     pub(crate) jfif: bool,
     pub(crate) scan_count: u16,
     pub(crate) warnings: Vec<Warning>,
@@ -59,7 +52,6 @@ pub(crate) struct ParsedHeader {
 }
 
 impl ParsedHeader {
-    /// Progressive and split sequential scans accumulate a whole-image DCT grid.
     pub(crate) fn needs_dct_accumulator(&self) -> bool {
         matches!(
             self.sof_kind,

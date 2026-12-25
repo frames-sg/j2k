@@ -20,11 +20,8 @@ pub(crate) struct InverseIct {
 /// second and third input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ForwardIct {
-    /// First output, Equation (G-9).
     pub(crate) y: [f32; 3],
-    /// Second output, Equation (G-10).
     pub(crate) cb: [f32; 3],
-    /// Third output, Equation (G-11).
     pub(crate) cr: [f32; 3],
 }
 

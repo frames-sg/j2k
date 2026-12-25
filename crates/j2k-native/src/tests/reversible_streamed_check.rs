@@ -19,9 +19,6 @@ use crate::{
 
 type Region = (u32, u32, u32, u32);
 
-/// Collects the rows a sink receives into region-sized planes and, when it
-/// offers an RGB8 region, the RGB8 pixels, packed by the decode or rounded
-/// and saturated here from the rows it hands over.
 struct Rows {
     width: usize,
     samples: usize,
@@ -120,7 +117,6 @@ const ROUTES: [Route; 5] = [
 ];
 
 struct Streamed {
-    /// Native samples from planes, or the sink's RGB8 pixels.
     native: Vec<u8>,
     planes: Vec<Vec<f32>>,
     pool_band_components: usize,
@@ -204,8 +200,6 @@ fn streamed(image: &Image<'_>, roi: Region, route: &Route, rgb8: bool) -> Stream
     })
 }
 
-/// The integer path's native region samples, its region planes, and its
-/// RGB8 rows when `rgb8`, with every reversible component on it.
 fn reference(image: &Image<'_>, roi: Region, rgb8: bool) -> (Vec<u8>, Vec<Vec<f32>>, Vec<u8>) {
     FORCE_EXACT_INTEGER_DECODE.with(|force| force.set(true));
     let mut context = DecoderContext::default();
@@ -262,9 +256,6 @@ fn assert_planes_match(actual: &[Vec<f32>], expected: &[Vec<f32>], label: &str) 
     }
 }
 
-/// What routes switched to integers: levels, levels that switched after
-/// streaming rows in `f32`, tiles and rows whose RCT ran in integers; and
-/// the rows that did so on batches of a reader per component.
 #[derive(Default, Debug)]
 struct Switches {
     levels: usize,
@@ -272,7 +263,6 @@ struct Switches {
     rct_tiles: usize,
     rct_rows: usize,
     batched_rct_rows: usize,
-    /// Levels that lifted in `i32` lanes.
     lanes: usize,
 }
 
@@ -280,9 +270,6 @@ fn assert_streams_match_integer_decode(bytes: &[u8], label: &str) -> Switches {
     assert_regions_match_integer_decode(bytes, label, &[(17, 9, 40, 33)], true)
 }
 
-/// [`assert_streams_match_integer_decode`] over the whole image and
-/// `regions`, its bands on the pool where the route names them when
-/// `pooled`, which small tiles leave to the serial bands.
 fn assert_regions_match_integer_decode(
     bytes: &[u8],
     label: &str,
@@ -408,9 +395,6 @@ fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_pat
     }
 }
 
-/// Noise only below the middle of the image: the levels stream their top
-/// rows in `f32` and switch to integers when they reach it, keeping every
-/// row they made.
 #[test]
 fn streamed_levels_switch_to_integers_partway_down_the_image() {
     for lanes in [false, true] {
@@ -441,8 +425,6 @@ fn streamed_levels_switch_to_integers_partway_down_the_image() {
     }
 }
 
-/// Tiles of 64 x 64 with noise in one of them: only that tile switches,
-/// and regions across tiles stream each tile's rows.
 #[test]
 fn streamed_tiles_switch_on_their_own_data() {
     for high_throughput in [false, true] {

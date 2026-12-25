@@ -11,8 +11,6 @@ mod terminal;
 
 const ACC_BITS: u8 = 64;
 
-/// Top up for subsequent 16-bit Huffman peeks unless scan data runs out.
-/// Deferred reads share a final top-up.
 const REFILL_THRESHOLD: u8 = 56;
 
 #[cold]
@@ -51,30 +49,22 @@ pub(crate) struct BitReader<'a> {
     /// the unread synthetic count is `min(synthetic_pushed, bits)`. Deriving
     /// it keeps this bookkeeping out of `consume_bits`.
     synthetic_pushed: u8,
-    /// Set when refill stopped at a marker. Cleared by [`Self::take_marker`].
     marker: Option<u8>,
-    /// Cursor immediately after the observed marker code, including FF fill.
     marker_end: usize,
-    /// Pad Huffman lookahead at the end of the input as at a marker, so a
-    /// scan cut off before its terminating marker decodes as if EOI followed.
     allow_eof_padding: bool,
 }
 
 impl<'a> BitReader<'a> {
-    /// Build a reader over an entropy-coded scan. `bytes` must start at the
-    /// first entropy byte — i.e. the byte *after* an SOS payload, what
-    /// `ParsedHeader.sos_offset` points at.
+    /// `bytes` must start at the first entropy byte — i.e. the byte *after* an
+    /// SOS payload, what `ParsedHeader.sos_offset` points at.
     ///
-    /// The end of `bytes` ends the scan as an EOI marker would: a file with
-    /// all its entropy data and no EOI decodes like the same file with one,
-    /// and the scan's finish reports `Warning::MissingEoi`.
+    /// The end of `bytes` ends the scan as an EOI marker would: a file with all
+    /// its entropy data and no EOI decodes like the same file with one, and the
+    /// scan's finish reports `Warning::MissingEoi`.
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self::new_with_eof_padding(bytes, true)
     }
 
-    /// [`Self::new`], with the end of `bytes` ending the scan only when
-    /// `allow_eof_padding` is set. Without it, Huffman lookahead that runs
-    /// off the end of the input is an error.
     pub(crate) fn new_with_eof_padding(bytes: &'a [u8], allow_eof_padding: bool) -> Self {
         Self {
             bytes,
@@ -88,8 +78,6 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Ensure at least `n` bits are in the accumulator, refilling as needed.
-    /// Returns `HuffmanDecode { TableExhausted }` if the scan is truncated.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -199,10 +187,10 @@ impl<'a> BitReader<'a> {
         true
     }
 
-    /// Like libjpeg-turbo's `FILL_BIT_BUFFER_SLOW`, pad lookahead with ones at
-    /// a marker so a short final Huffman code can decode. EOF, including a
-    /// truncated marker containing only 0xFF bytes, pads the same way unless
-    /// EOF padding is disabled. In that case return `TableExhausted`.
+    /// Like libjpeg-turbo's `FILL_BIT_BUFFER_SLOW`, pad lookahead with ones at a
+    /// marker so a short final Huffman code can decode. EOF, including a
+    /// truncated marker containing only 0xFF bytes, pads the same way unless EOF
+    /// padding is disabled.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -221,9 +209,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// The refill behind [`Self::ensure_bits_padded`]; `None` when the scan
-    /// is truncated. An `Option` for the reason given on
-    /// [`Self::ensure_bits_slow`].
+    /// An `Option` for the reason given on [`Self::ensure_bits_slow`].
     #[cold]
     #[inline(never)]
     fn ensure_bits_padded_slow(mut self, n: u8) -> Option<Self> {
@@ -250,9 +236,6 @@ impl<'a> BitReader<'a> {
         Some(self)
     }
 
-    /// Refill one byte of data into the accumulator. Returns `true` if a
-    /// byte was added, `false` if the refill paused at a marker or ran out
-    /// of input.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -362,15 +345,13 @@ impl<'a> BitReader<'a> {
         Ok(v)
     }
 
-    /// Read one bit like `read_bits(1)` but without the trailing top-up.
-    ///
-    /// A top-up loads the fewest bytes that leave at least 56 buffered bits
-    /// (or stops at a marker), and it never unloads bytes, so the loaded
-    /// frontier after a top-up depends only on the bits consumed so far. A
-    /// run of deferred reads followed by one [`Self::finish_deferred_bits`]
-    /// therefore leaves the same observable reader state as the same run of
-    /// `read_bits(1)` calls. Callers must finish before any Huffman decode,
-    /// restart marker, or end-of-scan check.
+    /// A top-up loads the fewest bytes that leave at least 56 buffered bits (or
+    /// stops at a marker), and it never unloads bytes, so the loaded frontier
+    /// after a top-up depends only on the bits consumed so far. A run of deferred
+    /// reads followed by one [`Self::finish_deferred_bits`] therefore leaves the
+    /// same observable reader state as the same run of `read_bits(1)` calls.
+    /// Callers must finish before any Huffman decode, restart marker, or
+    /// end-of-scan check.
     #[expect(
         clippy::inline_always,
         reason = "progressive refinement reads single bits per coefficient"
@@ -419,9 +400,8 @@ impl<'a> BitReader<'a> {
         self
     }
 
-    /// Signed-value extension per T.81 §F.2.2.1 ("EXTEND" procedure). `ssss`
-    /// is the category in `0..=15`; category 0 returns 0. The return is the
-    /// signed coefficient value.
+    /// Signed-value extension per T.81 §F.2.2.1 ("EXTEND" procedure). `ssss` is
+    /// the category in `0..=15`; category 0 returns 0.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -446,9 +426,6 @@ impl<'a> BitReader<'a> {
         })
     }
 
-    /// Consume and return the marker that paused the last refill. Returns
-    /// `None` if no marker has been observed. The MCU loop calls this at
-    /// restart-interval boundaries to observe `RST0..=RST7` and resume.
     pub(crate) fn take_marker(&mut self) -> Option<u8> {
         let m = self.marker.take()?;
         self.pos = self.marker_end;
@@ -474,13 +451,11 @@ impl<'a> BitReader<'a> {
         (self, next_rst)
     }
 
-    /// Consume the next restart marker and return the following RST index.
-    ///
-    /// Entropy decoders normally prefetch far enough to observe the marker.
-    /// When at most one byte's legal alignment padding remains buffered, one
-    /// refill attempt probes the next byte without discarding an `ensure_bits`
-    /// error. A missing marker is a scan-position failure rather than a
-    /// Huffman-symbol failure, so it retains the caller's MCU coordinates.
+    /// Entropy decoders normally prefetch far enough to observe the marker. When
+    /// at most one byte's legal alignment padding remains buffered, one refill
+    /// attempt probes the next byte without discarding an `ensure_bits` error. A
+    /// missing marker is a scan-position failure rather than a Huffman-symbol
+    /// failure, so it retains the caller's MCU coordinates.
     pub(crate) fn consume_restart_marker(
         &mut self,
         expected_rst: u8,
@@ -611,8 +586,6 @@ impl BitWindow {
         debug_assert!(
             skip <= 16 && (1..=self.bits).contains(&len) && len <= skip + MOST_BITS_AFTER
         );
-        // The 15 bits after `skip`, cut down to the ones `len` covers: none
-        // when the count reaches 15.
         let following = ((self.acc << skip) >> (u32::from(ACC_BITS) - MOST_BITS_AFTER)) as u32;
         (following >> (skip + MOST_BITS_AFTER - len)) as i32
     }
@@ -646,10 +619,9 @@ impl BitWindow {
 
 const MOST_BITS_AFTER: u32 = 15;
 
-/// [`BitWindow::refill`] on the window's fields: the refilled accumulator and
-/// cursor, or both unchanged. A function of its own that takes and returns
-/// registers: inlined, its constants and the input slice would compete with
-/// the coefficient loop's state for registers.
+/// A function of its own that takes and returns registers: inlined, its
+/// constants and the input slice would compete with the coefficient loop's
+/// state for registers.
 #[inline(never)]
 fn refill_window(acc: u64, bits: u32, pos: usize, bytes: &[u8]) -> (u64, usize) {
     let Some(window) = bytes.get(pos..).and_then(|tail| tail.first_chunk::<8>()) else {
@@ -690,9 +662,7 @@ impl BitReader<'_> {
         }
     }
 
-    /// Refill `window` to at least `n` bits as [`Self::ensure_bits_padded`]
-    /// does, for the inputs [`BitWindow::refill`] leaves to the reader. On
-    /// error the reader holds `window` unchanged.
+    /// On error the reader holds `window` unchanged.
     #[cold]
     #[inline(never)]
     pub(crate) fn refill_window_padded(
@@ -793,9 +763,6 @@ impl<'a> BitReader<'a> {
         self.bytes
     }
 
-    /// Reader positioned at a [`Self::data_position`] of `bytes`, or `None`
-    /// when `byte`/`bit` cannot name a data bit there (past the end, or a
-    /// partly read byte that is not data).
     pub(crate) fn from_data_position(bytes: &'a [u8], byte: usize, bit: u8) -> Option<Self> {
         if bit >= 8 || byte > bytes.len() {
             return None;
@@ -1095,10 +1062,6 @@ pub(crate) mod tests {
         ));
     }
 
-    /// Huffman lookahead past the end of the input, or past the fill bytes
-    /// of a marker that was cut off, is padded with ones and leaves the data
-    /// read so far where it ended. Value bits are never padded, and a reader
-    /// built without EOF padding fails the lookahead.
     #[test]
     fn huffman_lookahead_is_padded_at_the_end_of_the_input() {
         for data in [&[0x55u8][..], &[0x55, 0xFF], &[0x55, 0xFF, 0xFF]] {

@@ -4,11 +4,8 @@
 /// 1 (YCbCr) and 2 (YCCK).
 pub const RESERVED_ADOBE_TRANSFORMS: [u8; 3] = [3, 7, 255];
 
-/// `jpeg` with its Adobe APP14 transform byte set to `transform`.
-///
 /// A stream without an Adobe marker gets one after SOI, and its JFIF APP0
 /// marker, which would fix a three-component frame as YCbCr, is dropped.
-/// Everything from the first SOS on is copied unchanged.
 ///
 /// # Panics
 ///

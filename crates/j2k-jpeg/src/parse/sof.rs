@@ -77,8 +77,7 @@ pub(crate) fn parse_sof(
     Ok(sof)
 }
 
-/// Read the declared sampling factors. Only TIFF tile preparation can
-/// repair zero dimensions from the container.
+/// Only TIFF tile preparation can repair zero dimensions from the container.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "validated SOF component counts fit the JPEG component-count byte"

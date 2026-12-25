@@ -5,15 +5,14 @@ use crate::j2c::transform::lifting::{Predict, Step, UndoPredict, UndoUpdate, Upd
 use crate::j2c::transform::{same_length, Error, Sample};
 use crate::math::Simd;
 
-/// Samples in one round of the main loop, a multiple of every vector length.
+/// A multiple of every vector length.
 const BLOCK: usize = 16;
 
 type Block<T> = [T; BLOCK];
 
-/// Visits the blocks of `N` rows together.
-///
-/// Nested `zip`s have a single counter, so no block needs a range check. That is why this
-/// is written out for every number of rows instead of indexing them.
+/// Nested `zip`s have a single counter, so no block needs a range check. That
+/// is why this is written out for every number of rows instead of indexing
+/// them.
 pub(crate) trait Zip<const N: usize> {
     fn blocks<T>(rows: [&[T]; N]) -> impl Iterator<Item = [&Block<T>; N]>;
     fn blocks_mut<T>(rows: [&mut [T]; N]) -> impl Iterator<Item = [&mut Block<T>; N]>;
@@ -74,7 +73,6 @@ impl Zip<0> for Count<0> {
     }
 }
 
-/// Applies `f` to every position of `W` rows that change and `R` rows that do not.
 /// The caller has checked that all rows have the same length.
 // Without optimization every intermediate vector has its own place on the stack, and
 // inlining this everywhere would need hundreds of kilobytes.
@@ -178,7 +176,6 @@ pub(crate) fn one_step<L: Lanes>(
     );
 }
 
-/// Two lifting steps. The first one changes the lower row, the second one the upper row.
 #[inline(always)]
 pub(crate) fn two_steps<L: Lanes>(
     token: L::Token,
@@ -200,7 +197,6 @@ pub(crate) fn two_steps<L: Lanes>(
     );
 }
 
-/// Four lifting steps, from the lowest of the four rows to the highest.
 #[inline(always)]
 pub(crate) fn four_steps<L: Lanes>(
     token: L::Token,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tiles and samples against counting single points on small grids.
-
 use std::ops::Range;
 use std::prelude::rust_2021::*;
 use std::vec;
@@ -130,7 +128,6 @@ fn every_grid_up_to_4_by_4_points() {
 
 #[test]
 fn example_of_clause_b_4() {
-    // 1432 by 954 with the offset (152, 234), tiles of 396 by 297.
     let x = Line {
         image: 152..1432,
         tile_start: 0,

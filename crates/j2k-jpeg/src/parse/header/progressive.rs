@@ -103,8 +103,6 @@ struct ProgressiveCollector<'a> {
     place: MarkerPlace,
     position: usize,
     script: ProgressiveScriptState<'a>,
-    /// Split frame coverage: frame components coded so far, and the
-    /// first scan header offset for an incomplete-coverage error.
     covered: [bool; MAX_SPLIT_COMPONENTS],
     first_scan_offset: usize,
 }
@@ -183,9 +181,9 @@ impl<'a> ProgressiveCollector<'a> {
         self.allocation_budget.try_push(self.warnings, warning)
     }
 
-    /// Returns `None` at the end of the input. Input that ends inside fill
-    /// bytes is truncated, except in a lossless frame, where the last scan is
-    /// judged from where its data ends and the input counts as having no EOI.
+    /// Input that ends inside fill bytes is truncated, except in a lossless
+    /// frame, where the last scan is judged from where its data ends and the
+    /// input counts as having no EOI.
     fn next_marker(&self) -> Result<Option<(usize, u8)>, JpegError> {
         match next_marker_after_entropy(self.bytes, self.position) {
             Err(JpegError::Truncated { .. }) if self.sof.sof_kind == SofKind::Lossless => Ok(None),

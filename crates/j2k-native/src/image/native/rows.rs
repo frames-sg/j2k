@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native-bit-depth component planes packed from a region decode's
-//! streamed rows instead of from region-sized `f32` planes.
-
 use alloc::vec::Vec;
 
 use super::{convert_samples, try_clone_color_space, NativeOutputBudget};
@@ -106,16 +103,11 @@ impl<'a> Image<'a> {
     }
 }
 
-/// Packs each rectangle of a region decode into the native planes it
-/// covers. The planes are allocated when the first rectangle arrives, once
-/// per decode. The first error, an allocation or a rectangle that does not
-/// fit the planes, stops every later write and fails the decode.
 struct NativePlanesSink<'i> {
     components: &'i [ComponentParameters],
     color_space: &'i ColorSpace,
     dimensions: (u32, u32),
     planes: Vec<NativeComponentPlane>,
-    /// One row of samples wider than 16 bits, packed before it is copied.
     scratch: Vec<u8>,
     error: Option<DecodeError>,
     #[cfg(test)]
@@ -309,10 +301,6 @@ impl<'i> NativePlanesSink<'i> {
     }
 }
 
-/// Write `samples` to `destination` as the packed little-endian native
-/// samples `Image::extend_component_native_sample_bytes` appends for an
-/// `f32` component of `bit_depth`, at the dispatched SIMD level (see `math`).
-/// Samples wider than 16 bits are packed in `scratch` first.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::inline_always,
@@ -390,7 +378,6 @@ mod tests {
             Some(crate::DecodingError::HostAllocationFailed.into())
         );
 
-        // A later decoder failure must not hide the sink's original error.
         let mut sink = NativePlanesSink::new(&image, (96, 80));
         sink.fail_allocation = true;
         crate::ComponentRowSink::write_rows(&mut sink, 0, 0, &[]);
@@ -400,7 +387,6 @@ mod tests {
             Some(crate::DecodingError::HostAllocationFailed.into())
         );
 
-        // Without a sink error, preserve a decoder failure before any output.
         let sink = NativePlanesSink::new(&image, (96, 80));
         assert_eq!(
             sink.finish_decode(Err(crate::DecodingError::SinkStopped.into()))

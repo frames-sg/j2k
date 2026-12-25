@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Conservative allocation model for one classic Tier-1 worker.
-//!
-//! The model deliberately separates retained output from worker-local scratch.
-//! A driver can therefore account every block output for the lifetime of the
-//! parallel phase while charging scratch only for simultaneously active workers.
+//! The model deliberately separates retained output from worker-local
+//! scratch. A driver can therefore account every block output for the
+//! lifetime of the parallel phase while charging scratch only for
+//! simultaneously active workers.
 
 use core::mem::size_of;
 
@@ -29,7 +28,6 @@ const MIN_BITS_PER_BYTE: usize = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::struct_field_names, reason = "fields expose byte units")]
 pub(crate) struct ClassicWorkerAllocation {
-    /// Retained after the worker returns.
     pub(crate) output_bytes: usize,
     pub(crate) scratch_bytes: usize,
     pub(super) payload_bytes: usize,

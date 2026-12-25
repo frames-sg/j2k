@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The one-byte description of a sample format that SIZ and the boxes share.
-
 use crate::headers::view::View;
 
 /// The depth and sign of samples: `Ssiz` (Table A.11), `BPC` (Tables I.6 and
@@ -41,7 +39,6 @@ pub(crate) struct BitDepths<'a> {
 }
 
 impl<'a> BitDepths<'a> {
-    /// `None` if one of the bytes is not a valid description.
     pub(crate) fn new(bytes: &'a [u8]) -> Option<Self> {
         bytes
             .iter()

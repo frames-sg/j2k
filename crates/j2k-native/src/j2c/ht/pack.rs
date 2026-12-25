@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Writes plain bit-streams, then stuffs the bits in bulk (F.4). The reverse
-//! of `unstuff`.
-
 use crate::j2c::ht::lanes::Lanes;
 use crate::j2c::ht::memory::Bits;
 use crate::j2c::ht::unstuff::first_ff_byte;
 
-/// Appends to a bit-stream, first bit lowest.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Writer {
     word: u64,
@@ -40,11 +36,9 @@ impl Writer {
 pub(crate) struct Rest {
     pub(crate) bits: u8,
     pub(crate) count: u32,
-    /// How many bits the byte takes: 7 or 8.
     pub(crate) most: u32,
 }
 
-/// Bits from any place, at least 57.
 #[inline(always)]
 fn bits_at(buffer: &[u8], at: usize) -> u64 {
     let mut word = [0; 8];
@@ -52,8 +46,8 @@ fn bits_at(buffer: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(word) >> (at % 8)
 }
 
-/// Stuffs a bit-stream that is read forward: a byte after 0xFF takes only seven bits
-/// (emitMagSgnBits and emitSPBit). Returns the number of whole bytes, and the rest.
+/// Stuffs a bit-stream that is read forward: a byte after 0xFF takes only
+/// seven bits (emitMagSgnBits and emitSPBit).
 #[inline(always)]
 pub(crate) fn stuff_forward<L: Lanes>(
     l: L,
@@ -100,10 +94,9 @@ pub(crate) fn stuff_forward<L: Lanes>(
     )
 }
 
-/// Stuffs a bit-stream that is read backward (emitVLCBits and emitMRBit): a byte whose
-/// lower seven bits are all 1 takes no more if the one before is greater than 0x8F, which the
-/// byte before the first one is taken to be. The bytes are in the order in which they are
-/// read. Returns the number of whole bytes, and the rest.
+/// Stuffs a bit-stream that is read backward (emitVLCBits and emitMRBit): a
+/// byte whose lower seven bits are all 1 takes no more if the one before is
+/// greater than 0x8F, which the byte before the first one is taken to be.
 #[inline(always)]
 pub(crate) fn stuff_backward(buffer: &[u8], length: usize, out: &mut [u8]) -> (usize, Rest) {
     const LOW_7: u64 = 0x7F_7F7F_7F7F_7F7F;
@@ -151,7 +144,6 @@ pub(crate) fn stuff_backward(buffer: &[u8], length: usize, out: &mut [u8]) -> (u
 
 #[derive(Clone, Copy)]
 pub(crate) struct MelWriter {
-    /// Bits that do not fill a byte yet, the last one lowest.
     bits: u32,
     count: u32,
     most: u32,

@@ -100,8 +100,6 @@ fn submit_native_color_group_into(
     })
 }
 
-/// Submit exact-native colour output into one codec-owned dense allocation.
-///
 /// Groups above [`COLOR_BATCH_CHUNK_IMAGES`] decode in successive bounded
 /// chunks; every chunk except the last completes before this returns.
 pub(crate) fn submit_native_color_resident_prepared_batch(

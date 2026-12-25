@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Only the first level uses direct DCT mapping. Further levels apply the 5/3
-//! transform to LL.
-
 use core::fmt;
 
 use crate::max_abs_diff_53;
@@ -11,24 +8,18 @@ use j2k_transcode::{
     dev_support::linearized_53_2d_from_plane, Dwt53TwoDimensional,
 };
 
-/// Multilevel 5/3 decomposition result for one component plane.
 #[derive(Debug, PartialEq)]
 pub struct Dwt53MultiLevel<T> {
-    /// Decomposition levels in order from full resolution to lowest LL.
+    /// In order from full resolution to lowest LL.
     pub levels: Vec<Dwt53TwoDimensional<T>>,
-    /// Lowest-resolution LL band after all requested levels.
     pub final_ll: Vec<T>,
-    /// Width of `final_ll`.
     pub final_ll_width: usize,
-    /// Height of `final_ll`.
     pub final_ll_height: usize,
 }
 
 j2k_types::assert_move_only!(Dwt53MultiLevel<f64>);
 
 impl Dwt53MultiLevel<f64> {
-    /// Maximum absolute coefficient difference across matching levels.
-    ///
     /// # Panics
     ///
     /// Panics if the two decompositions differ in level count or final LL
@@ -61,7 +52,6 @@ impl Dwt53MultiLevel<f64> {
     }
 }
 
-/// Error returned when the requested decomposition level count is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dwt53MultiLevelError {
     requested_levels: usize,
@@ -69,13 +59,11 @@ pub struct Dwt53MultiLevelError {
 }
 
 impl Dwt53MultiLevelError {
-    /// Requested decomposition levels.
     #[must_use]
     pub const fn requested_levels(self) -> usize {
         self.requested_levels
     }
 
-    /// Maximum levels supported by the supplied starting plane.
     #[must_use]
     pub const fn available_levels(self) -> usize {
         self.available_levels
@@ -94,13 +82,6 @@ impl fmt::Display for Dwt53MultiLevelError {
 
 impl std::error::Error for Dwt53MultiLevelError {}
 
-/// Direct level-1 DCT-to-5/3 followed by conventional LL recursion.
-///
-/// # Errors
-///
-/// Returns [`Dwt53MultiLevelError`] when `levels` is zero or exceeds what an
-/// 8x8 block supports.
-///
 /// # Panics
 ///
 /// Never in practice: a single 8x8 block is always a valid DCT grid.
@@ -115,14 +96,6 @@ pub fn dct8x8_to_dwt53_multilevel_float_linear(
     ))
 }
 
-/// Reference multilevel path:
-/// DCT coefficients -> float IDCT samples -> conventional 5/3 recursion.
-///
-/// # Errors
-///
-/// Returns [`Dwt53MultiLevelError`] when `levels` is zero or exceeds what an
-/// 8x8 block supports.
-///
 /// # Panics
 ///
 /// Never in practice: a single 8x8 block is always a valid DCT grid.

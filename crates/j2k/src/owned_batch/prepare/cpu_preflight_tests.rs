@@ -309,8 +309,6 @@ fn cpu_prepare_rejects_plans_over_the_bound_without_a_streamed_route() {
         u8_samples(reference.groups(), 0)
     );
 
-    // Shared preparation keeps the image for device decoders; the CPU
-    // decoder still rejects it before decoding.
     let shared = prepare_batch(inputs(), single_worker_options()).expect("shared prepare");
     assert_eq!(shared.errors(), &[] as &[IndexedBatchError]);
     assert_eq!(
@@ -619,9 +617,6 @@ fn groups_whose_images_stream_never_stage_and_others_stage_at_one_worker() {
         };
         // Prepared on this thread, where the threshold override applies.
         let batch_preparer = CpuBatchDecoder::new(single_worker_options());
-        // Copies, distinct and mixed images stream at every worker count, on
-        // a pool of that many threads when there are several; the codec's
-        // own count and a lone image keep their threads.
         for (workers, pattern, pool) in [
             (Some(1), Pattern::Copies(4), None),
             (Some(1), Pattern::Distinct, None),
@@ -720,8 +715,7 @@ fn htj2k_groups_stream_with_one_or_two_workers() {
 fn streamed_groups_from_a_locked_parallel_iterator_never_wait_on_the_stream_pool() {
     // A Rayon worker waiting in the stream pool's `install` runs its own
     // pool's queued items meanwhile; one that held this lock and ran an item
-    // taking it would wait for itself. From Rayon workers, streamed images
-    // decode serially on the batch's own threads instead.
+    // taking it would wait for itself.
     use rayon::prelude::*;
     use std::sync::{mpsc, Mutex};
     use std::time::Duration;
@@ -930,8 +924,6 @@ fn planned_images_among_streamed_ones_keep_the_group_worker_policy() {
             .map(|(_, execution)| execution.streams())
             .collect::<Vec<_>>();
         assert_eq!(streams, [true, false, true], "gray {is_gray}");
-        // `[a, b, a]`: `b` decodes its plan without nested parallelism, as
-        // the group's other plans would, and in the pool of two threads.
         for workers in [1, 2] {
             let label = format!("gray {is_gray}, {workers} workers");
             let mut decoder = CpuBatchDecoder::new(BatchDecodeOptions {

@@ -14,7 +14,6 @@ use super::super::{combine_cuda_cleanup_errors, Error};
 
 use crate::decoder::pending_completion::{map_tier1_status_error, Tier1JobIdentity};
 
-/// Pending pass-homogeneous HTJ2K chunks retained through final-store completion.
 pub(in crate::decoder) struct ChunkedHtj2kCleanup {
     pub(super) group: Option<CudaQueuedHtj2kCleanupGroup>,
     pub(super) resources: Vec<CudaHtj2kDecodeResources>,

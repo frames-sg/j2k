@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Eight `i32` lanes. A codec keeps whole numbers in buffers of `f32`, as bits.
+//! A codec keeps whole numbers in buffers of `f32`, as bits.
 
 use core::ops::{Add, Sub};
 
@@ -16,7 +16,7 @@ use crate::math::lanes::Simd;
 type Raw<S> = Array<i32, S>;
 
 vector! {
-    /// Eight `i32` lanes, of which lane 0 comes first in memory.
+    /// Lane 0 comes first in memory.
     i32x8, i32
 }
 
@@ -34,7 +34,6 @@ impl<S: Simd> i32x8<S> {
             i => bits[i].to_bits().cast_signed())
     }
 
-    /// Requires space for eight lanes. Preserve the integer bit patterns.
     #[inline(always)]
     pub(crate) fn store_bits(self, slice: &mut [f32]) {
         #[cfg(feature = "simd")]
@@ -47,12 +46,8 @@ impl<S: Simd> i32x8<S> {
         bits.store(slice);
     }
 
-    /// Converts the first eight places of a slice, which have to be whole numbers of at most 2^24
-    /// in magnitude.
-    ///
-    /// # Panics
-    ///
-    /// If the slice has fewer than eight places.
+    /// Converts the first eight places of a slice, which have to be whole numbers
+    /// of at most 2^24 in magnitude.
     #[inline(always)]
     pub(crate) fn from_values(simd: S, slice: &[f32]) -> Self {
         let values = first_eight(slice);

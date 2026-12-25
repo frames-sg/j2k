@@ -28,8 +28,6 @@ pub fn minimal_j2k_codestream() -> Vec<u8> {
     bytes
 }
 
-/// Rewrites one component's SIZ sampling factors in a raw codestream fixture.
-///
 /// # Panics
 ///
 /// Panics if `codestream` does not contain a SIZ marker or the requested
@@ -49,12 +47,10 @@ pub fn rewrite_j2k_component_sampling(
     codestream[component_offset + 2] = y_rsiz;
 }
 
-/// Minimal JP2 wrapper around [`minimal_j2k_codestream`].
 pub fn minimal_jp2() -> Vec<u8> {
     wrap_jp2_codestream(&minimal_j2k_codestream(), 128, 64, 3, 8, 16)
 }
 
-/// Wraps a codestream in a JP2 container with an enumerated colorspace.
 pub fn wrap_jp2_codestream(
     codestream: &[u8],
     width: u32,
@@ -78,7 +74,6 @@ pub fn wrap_jp2_codestream(
     bytes
 }
 
-/// Wraps a four-component codestream in a JP2 container with an alpha channel.
 pub fn wrap_jp2_rgba_codestream(
     codestream: &[u8],
     width: u32,

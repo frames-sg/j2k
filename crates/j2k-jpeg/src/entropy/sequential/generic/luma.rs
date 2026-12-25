@@ -40,7 +40,6 @@ impl LumaRowKernel {
     }
 }
 
-/// Writes only plane 0 of `stripe`.
 pub(super) fn decode_mcu_row_luma<const N: usize>(
     kernel: LumaRowKernel,
     context: &McuRowContext<'_>,
@@ -154,8 +153,6 @@ struct RowEntropy<'a, 'b> {
     cr_dc: &'a mut i32,
 }
 
-/// The row state the kernel keeps behind pointers: the full-size pixel block
-/// it decodes into and the restart bookkeeping.
 struct RowScratch<'a> {
     pixels: &'a mut [u8; 64],
     restart: &'a mut RestartState,
@@ -190,9 +187,6 @@ fn decode_mcu_row_luma_local<const N: usize, const LUMA_SIZE: u32>(
     let columns = context.columns;
     let whole_image = context.full_output_rect;
     let rect = context.output_rect;
-    // A region decode skips the luma blocks of its MCU columns that lie
-    // outside the requested rectangle. A block covers `LUMA_SIZE` output
-    // pixels each way.
     let is_visible = |x: u32, y: u32| {
         whole_image
             || (x < rect.x + rect.w

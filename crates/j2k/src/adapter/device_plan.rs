@@ -195,8 +195,6 @@ struct Axis {
 }
 
 impl Axis {
-    /// [`reference_grid_covering`] on this axis: the first reduced sample,
-    /// counted from the reduced image's first, and the count.
     fn covering(&self, denominator: u32) -> (u32, u32) {
         let sampling = u64::from(self.sampling.max(1));
         let denominator = u64::from(denominator.max(1));

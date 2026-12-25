@@ -7,7 +7,6 @@ use super::*;
 use crate::entropy::huffman::HuffmanTable;
 use crate::parse::tables::{HuffmanTableRole, HuffmanValues, RawHuffmanTable};
 
-/// DC table giving every category 0..=16 a 5-bit code equal to the category.
 fn category_table() -> HuffmanTable {
     let mut bits = [0u8; 16];
     bits[4] = 17;
@@ -202,8 +201,6 @@ fn scan_samples(
     Ok(samples)
 }
 
-/// Encode a grayscale image with T.81 prediction, restarting every
-/// `restart_rows` rows (0 disables restarts).
 fn encode_gray(
     samples: &[u16],
     width: usize,

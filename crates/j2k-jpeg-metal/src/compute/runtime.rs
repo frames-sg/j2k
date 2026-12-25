@@ -69,8 +69,6 @@ pub fn release_default_session_buffers() -> Result<(), Error> {
     }
 }
 
-/// Registers a libdispatch memory-pressure source (warning and critical
-/// levels) that calls `release_default_session_buffers`, once per process.
 fn install_memory_pressure_release() {
     use dispatch2::{
         dispatch_source_memorypressure_flags_t as PressureFlags, DispatchObject, DispatchQoS,
@@ -181,8 +179,6 @@ impl MetalRuntime {
         self.batch_scratch.try_acquire()
     }
 
-    /// Shared output buffer of at least `bytes` for batch surfaces that the
-    /// caller keeps after this call; see `surface_output_pool`.
     pub(in crate::compute) fn surface_output_buffer(&self, bytes: usize) -> Result<Buffer, Error> {
         self.surface_outputs.acquire(&self.device, bytes)
     }

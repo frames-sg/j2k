@@ -1042,9 +1042,7 @@ fn whole_window_level(
     output
 }
 
-/// Clipped or missing bands force windowed interleaving. Use scalar
-/// whole-window reconstruction as the reference for both wavelets, origin
-/// parities and ring wraparound.
+/// Clipped or missing bands force windowed interleaving.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one table-driven equivalence sweep")]
 fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
@@ -1306,9 +1304,6 @@ fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
     }
 }
 
-/// Deep band rings hold one batch instead of two pipelined ones. That batch
-/// takes half the rows that fit unless fewer than 128 would remain, while each
-/// pipelined batch is capped at 256 rows.
 #[test]
 fn deep_band_rings_halve_the_streamed_row_batch() {
     use super::roi::streamed_batch_rows;

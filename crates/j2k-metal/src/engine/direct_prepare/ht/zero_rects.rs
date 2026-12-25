@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The parts of an HT coefficient arena that no code-block job writes.
-//!
 //! A successful HT job writes every sample of its block, so only blocks
 //! without coding passes, which have no job, need zeroing before decode.
 
@@ -11,9 +9,6 @@ use crate::engine::abi::J2kZeroRect;
 /// Rows per rectangle, so a large empty region is spread over threadgroups.
 const MAX_RECT_ROWS: u32 = 16;
 
-/// Appends the rectangles of one `width` x `height` sub-band, stored row-major
-/// at arena word `base`, that none of `jobs` covers.
-///
 /// Job edges are code-block grid lines, so the cells between consecutive
 /// edges are either inside one job or outside every job.
 pub(super) fn append_uncovered_rects(
@@ -84,8 +79,7 @@ pub(super) fn append_uncovered_rects(
     Ok(())
 }
 
-/// Which square cells of a sub-band its code-block jobs cover; the cell map
-/// `J2kSparseBands` reads in `idwt.metal`.
+/// The cell map `J2kSparseBands` reads in `idwt.metal`.
 pub(in crate::engine) struct BandCells {
     pub(in crate::engine) row_cells: u32,
     pub(in crate::engine) shift: u32,

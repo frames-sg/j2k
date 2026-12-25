@@ -26,12 +26,11 @@ const MAX_CASE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TOTAL_CASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_CASES: usize = 4_096;
 
-/// Load and hash-check every case named by an external Auto-routing manifest.
-///
 /// # Errors
 ///
-/// Returns an error for malformed or oversized manifests, unsafe paths, duplicate
-/// case IDs, unsupported layouts, non-regular files, or hash mismatches.
+/// Returns an error for malformed or oversized manifests, unsafe paths,
+/// duplicate case IDs, unsupported layouts, non-regular files, or hash
+/// mismatches.
 pub fn load_auto_routing_manifest(
     manifest_path: &Path,
     corpus_root: &Path,
@@ -202,12 +201,10 @@ fn case_format(
     Ok(format)
 }
 
-/// Serialize validated route evidence deterministically with a trailing newline.
-///
 /// # Errors
 ///
-/// Returns an error when evidence identity, route labels, output hashes, or the
-/// destination path are invalid.
+/// Returns an error when evidence identity, route labels, output hashes, or
+/// the destination path are invalid.
 pub fn write_auto_routing_evidence(
     output_path: &Path,
     evidence: &AutoRoutingEvidence,
@@ -232,14 +229,11 @@ pub fn write_auto_routing_evidence(
     })
 }
 
-/// Return the lowercase SHA-256 digest for an output byte sequence.
 #[must_use]
 pub fn auto_routing_sha256(bytes: &[u8]) -> String {
     sha256_hex(bytes)
 }
 
-/// Parse and cross-check one encode workload as a binary 8-bit PGM or PPM.
-///
 /// # Errors
 ///
 /// Returns an error when the workload is not a codestream encode input, the
@@ -284,7 +278,6 @@ pub fn load_auto_routing_pnm(workload: &AutoRoutingWorkload) -> Result<AutoRouti
     })
 }
 
-/// Build one CPU-versus-hybrid route cell with no GPU-only measurement.
 #[must_use]
 pub fn auto_routing_route_cell(
     workload: &str,
@@ -312,8 +305,6 @@ pub fn auto_routing_route_cell(
     }
 }
 
-/// Append one length-delimited route output to a batch parity buffer.
-///
 /// # Errors
 ///
 /// Returns an error when the output length cannot be represented as `u64`.

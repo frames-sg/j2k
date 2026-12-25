@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked MSB-first bit reader for externally generated Tier-1 tokens.
-
 pub(super) struct ClassicTier1TokenReader<'a> {
     bytes: &'a [u8],
     bit_pos: usize,

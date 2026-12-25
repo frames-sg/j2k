@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checkpoints store the next unread bit position and DC predictors. The grid
-//! slot implies the MCU index, so device checkpoints can be rebuilt on demand.
-//! A single writer traverses the entropy stream outside the lock and publishes
-//! batches so concurrent lookups can proceed.
+//! The grid slot implies the MCU index, so device checkpoints can be rebuilt
+//! on demand. A single writer traverses the entropy stream outside the lock
+//! and publishes batches so concurrent lookups can proceed.
 
 use alloc::vec::Vec;
 use std::sync::{Mutex, MutexGuard};
@@ -29,7 +28,6 @@ pub(super) use self::allocation::{
     checked_checkpoint_reservation_peak, reconcile_actual_checkpoint_capacity,
 };
 
-/// Approximate output width between span checkpoints within an MCU row.
 pub(crate) const CHECKPOINT_SPAN_PX: u32 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,14 +124,9 @@ impl CompactCheckpoint {
 
 #[derive(Debug, Default)]
 struct CacheState {
-    /// Published checkpoints for grid slots `0..len`, in MCU order.
     checkpoints: Vec<CompactCheckpoint>,
     extending: bool,
-    /// The scan's validated restart-marker index, once built, so restart
-    /// seeks stop rescanning the entropy data.
     restart_index: Option<RestartIndex>,
-    /// Restart seeks answered without an index. The first seek scans only up
-    /// to its marker; a decoder that seeks again builds and keeps the index.
     uncached_restart_seeks: u32,
 }
 
@@ -174,8 +167,7 @@ fn restart_index_bytes(index: &RestartIndex) -> Result<usize, JpegError> {
     checked_allocation_bytes::<RestartSegment>(index.segments.capacity())
 }
 
-/// Per-decoder entropy seek cache: lazily published checkpoints and the
-/// restart-marker index. Internally synchronized; `Decoder` is `Sync`.
+/// Internally synchronized; `Decoder` is `Sync`.
 #[derive(Debug, Default)]
 pub(crate) struct CpuCheckpointCache {
     state: Mutex<CacheState>,
@@ -192,8 +184,6 @@ impl CpuCheckpointCache {
         self.lock()?.retained_allocation_bytes()
     }
 
-    /// Grow checkpoint capacity to `capacity` under the decoder baseline and
-    /// host cap, counting the old and the replacement storage once each.
     #[cfg(test)]
     pub(crate) fn reserve(
         &self,

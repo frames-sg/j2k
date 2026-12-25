@@ -13,9 +13,6 @@ const WIDTH: u32 = 197;
 #[cfg(feature = "cuda-runtime")]
 const HEIGHT: u32 = 141;
 
-/// Little-endian u16 samples of `bit_depth` bits: a smooth ramp plus texture,
-/// with the padding bits above the precision set, wholly or partly, in most
-/// words.
 #[cfg(feature = "cuda-runtime")]
 fn padded_samples(components: u16, bit_depth: u8) -> Vec<u8> {
     let mask = (1u32 << bit_depth) - 1;

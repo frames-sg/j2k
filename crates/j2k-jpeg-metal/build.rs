@@ -2,9 +2,7 @@
 
 //! Renders the JPEG constants of `j2k_codec_math::jpeg` into the Metal
 //! fragment `$OUT_DIR/jpeg_codec_math.metal`, which leads the shader source,
-//! so the shaders carry no hand-copied value: the IDCT constants of
-//! `jpeg::idct`, the forward DCT basis of `jpeg::fdct` and the colour
-//! conversion constants of `jpeg::ycbcr`, plus the JPEG zigzag order.
+//! so the shaders carry no hand-copied value.
 
 use std::env;
 use std::error::Error;

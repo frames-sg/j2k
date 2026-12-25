@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// A pinned external workload manifest for Auto-routing benchmarks.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRoutingManifest {
@@ -14,7 +13,6 @@ pub struct AutoRoutingManifest {
     pub cases: Vec<AutoRoutingManifestCase>,
 }
 
-/// One hash-pinned input in an Auto-routing workload manifest.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRoutingManifestCase {
@@ -27,7 +25,6 @@ pub struct AutoRoutingManifestCase {
     pub sha256: String,
 }
 
-/// JPEG 2000 coding system exercised by one routing workload.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum AutoRoutingCodec {
     #[serde(rename = "jpeg-2000-part-1")]
@@ -37,14 +34,12 @@ pub enum AutoRoutingCodec {
 }
 
 impl AutoRoutingCodec {
-    /// Whether this workload uses Part 15 high-throughput block coding.
     #[must_use]
     pub const fn is_high_throughput(self) -> bool {
         matches!(self, Self::Htj2kPart15)
     }
 }
 
-/// Compressed payload shape produced or consumed by one routing workload.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoRoutingContainer {
@@ -53,7 +48,6 @@ pub enum AutoRoutingContainer {
     Jph,
 }
 
-/// Whether a workload is a compressed decode input or an uncompressed encode input.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoRoutingWorkloadKind {
@@ -61,7 +55,6 @@ pub enum AutoRoutingWorkloadKind {
     Encode,
 }
 
-/// Pixel layout used for route-parity comparisons.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoRoutingPixelFormat {
@@ -69,7 +62,6 @@ pub enum AutoRoutingPixelFormat {
     Rgb8,
 }
 
-/// One validated, in-memory external workload.
 #[derive(Clone, Debug)]
 pub struct AutoRoutingWorkload {
     pub id: String,
@@ -81,7 +73,6 @@ pub struct AutoRoutingWorkload {
     pub bytes: Vec<u8>,
 }
 
-/// A validated manifest, its exact hash, and the inputs it names.
 #[derive(Clone, Debug)]
 pub struct AutoRoutingWorkloadSet {
     pub manifest: AutoRoutingManifest,
@@ -89,7 +80,6 @@ pub struct AutoRoutingWorkloadSet {
     pub workloads: Vec<AutoRoutingWorkload>,
 }
 
-/// Validated 8-bit PGM/PPM input for an encode benchmark cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AutoRoutingPnm {
     pub id: String,
@@ -100,7 +90,6 @@ pub struct AutoRoutingPnm {
     pub components: u16,
 }
 
-/// Accelerator lane that produced route evidence.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoRoutingBackend {
@@ -108,7 +97,6 @@ pub enum AutoRoutingBackend {
     Metal,
 }
 
-/// Hardware and software identity for one benchmark lane.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRoutingPlatform {
@@ -118,7 +106,6 @@ pub struct AutoRoutingPlatform {
     pub driver: String,
 }
 
-/// Workload class evaluated for a fixed Auto-routing decision.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoRoutingOperation {
@@ -130,7 +117,6 @@ pub enum AutoRoutingOperation {
     LossyEncode,
 }
 
-/// Actual execution class of a measured route.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoRoutingExecution {
@@ -139,7 +125,6 @@ pub enum AutoRoutingExecution {
     DeviceNative,
 }
 
-/// Criterion result identity and exact output produced by one route.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRoutingRoute {
@@ -148,7 +133,6 @@ pub struct AutoRoutingRoute {
     pub output_sha256: String,
 }
 
-/// CPU, hybrid, and optional device-native measurements for one workload class.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRoutingCell {
@@ -162,7 +146,6 @@ pub struct AutoRoutingCell {
     pub strict_device: Option<AutoRoutingRoute>,
 }
 
-/// Versioned route evidence emitted beside Criterion estimates.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRoutingEvidence {

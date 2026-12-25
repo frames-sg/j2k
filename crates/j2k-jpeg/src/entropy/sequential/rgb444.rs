@@ -23,10 +23,6 @@ use crate::internal::scratch::ScratchPool;
 use crate::output::{InterleavedRgbWriter, OutputWriter};
 use alloc::vec::Vec;
 
-/// Decode `request.roi` of a 4:4:4 (`LUMA_H` 1) or 4:2:2 (`LUMA_H` 2) scan
-/// into `writer`, whose row 0 is `request.roi.y`, entering the scan at
-/// `request.checkpoint` or a restart marker when either is nearer than the
-/// scan start.
 pub(super) fn decode_scan_fast_rgb_rows<
     const LUMA_H: u32,
     W: OutputWriter + InterleavedRgbWriter,

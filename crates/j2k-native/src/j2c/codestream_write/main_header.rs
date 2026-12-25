@@ -75,7 +75,6 @@ pub(super) fn main_header_len(
     Ok(len)
 }
 
-/// Pass the TLM of a tile-part of `length` bytes to `out`.
 pub(super) fn tile_part_length(
     tile: &TilePartData<'_>,
     length: u32,
@@ -190,7 +189,6 @@ fn coding_style(
     }
 }
 
-/// `step_sizes` as pairs of exponent and mantissa.
 fn quantization<'a>(
     header_values: &CodestreamHeaderValues,
     step_sizes: &'a [(u16, u16)],

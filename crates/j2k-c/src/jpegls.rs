@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG-LS inspection, decoding and encoding. This module only translates ABI
-//! fields into `j2k-jpegls` calls; the codec validates every coding rule.
+//! This module only translates ABI fields into `j2k-jpegls` calls; the codec
+//! validates every coding rule.
 
 #![forbid(unsafe_code)]
 

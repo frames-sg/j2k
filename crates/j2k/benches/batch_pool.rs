@@ -116,7 +116,6 @@ fn main() {
     }
 }
 
-/// Returns batch times and the mean job time, in milliseconds.
 fn during_batches(
     job: Job,
     inputs: &[Input],

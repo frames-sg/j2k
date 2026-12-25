@@ -69,7 +69,6 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
     let mut br = BitReader::new(scan_bytes);
     let mut restart = RestartState::new(plan.restart_interval.unwrap_or(0));
     let columns = McuColumns::whole_rows(grid);
-    // Resolve once per scan on AArch64; x86-64 keeps the lookup in the loop.
     let resolved = if cfg!(target_arch = "aarch64") {
         Some(plan.resolved_components_with_entries::<N>(false)?)
     } else {
@@ -146,8 +145,6 @@ pub(crate) fn sequential_mcu_size(plan: &PreparedDecodePlan) -> (u32, u32) {
     )
 }
 
-/// MCU grid `(mcus_per_row, mcu_rows)` of a sequential interleaved scan, at
-/// full size or any downscale (both edges round up to whole MCUs).
 pub(crate) fn sequential_mcu_grid(plan: &PreparedDecodePlan) -> (u32, u32) {
     let (mcu_width_px, mcu_height_px) = sequential_mcu_size(plan);
     (
@@ -208,8 +205,6 @@ fn decode_scan_dct_blocks_into_with_entries<const N: usize>(
 
 const DEVICE_MAX_COMPONENTS: usize = 4;
 
-/// Layout of caller-owned device DCT storage: each plane's width in blocks
-/// and the index of its first block.
 struct DeviceBlockGrid {
     cols: [u32; DEVICE_MAX_COMPONENTS],
     bases: [usize; DEVICE_MAX_COMPONENTS],
@@ -312,11 +307,8 @@ pub(crate) struct McuWindow {
 }
 
 impl McuWindow {
-    /// Whether the window is non-empty and inside an MCU grid of
-    /// `(mcus_per_row, mcu_rows)`.
-    ///
-    /// The ends are added with overflow checks: device windows arrive through
-    /// a public type with public fields, and release builds do not check
+    /// The ends are added with overflow checks: device windows arrive through a
+    /// public type with public fields, and release builds do not check
     /// arithmetic, so a wrapped end would otherwise pass the bounds test.
     pub(crate) fn lies_within(self, (mcus_per_row, mcu_rows): (u32, u32)) -> bool {
         self.cols != 0
@@ -339,10 +331,8 @@ impl McuWindow {
     }
 }
 
-/// Resume at the nearest valid checkpoint, restart or scan start. Skip
-/// out-of-window MCUs in entropy order and stop at the last requested row. The
-/// scan tail remains unchecked. Each output plane holds `window.cols * h` by
-/// `window.rows * v` blocks.
+/// The scan tail remains unchecked. Each output plane holds
+/// `window.cols * h` by `window.rows * v` blocks.
 pub(crate) fn decode_scan_dct_window_into(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],

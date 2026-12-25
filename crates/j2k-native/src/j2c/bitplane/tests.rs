@@ -112,10 +112,8 @@ fn coefficients_hold_sign_and_38_bit_magnitude() {
 
 #[test]
 fn per_block_midpoint_reconstruction_matches_the_reference_bit_for_bit() {
-    // Magnitudes cover zero, low bits, every single-bit position, dense
-    // patterns, and the 63-bit ceiling; the pass sweep hits every final-pass
-    // kind, and nonzero ROI shifts (decode caps bitplanes plus shift at 63)
-    // take the reference path.
+    // Nonzero ROI shifts (decode caps bitplanes plus shift at 63) take the
+    // reference path.
     let mut magnitudes = vec![0_u64, 1, 2, 3, 5, 0x55, 0xAA, 0xFFFF, (1 << 63) - 1];
     magnitudes.extend((0..63).map(|bit| 1_u64 << bit));
     magnitudes.extend((1..63).map(|bits| (1_u64 << bits) - 1));

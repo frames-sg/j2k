@@ -36,8 +36,6 @@ pub(crate) struct Decoder {
     support: J2kSupportInfo,
     grid: J2kReferenceGrid,
     pub(crate) session: CpuBatchDecoder,
-    /// The decoder's own threads when `workers` asked for them; otherwise the
-    /// codec's shared pool runs its work.
     pub(crate) pool: Option<rayon::ThreadPool>,
     prepared: Option<(DecodeRequest, PreparedBatch, J2kCOutputInfo)>,
     pub(crate) operation_source: Option<crate::operations::OperationSource>,
@@ -121,10 +119,8 @@ impl Decoder {
         })
     }
 
-    /// Replace the codestream this decoder holds, keeping its
-    /// threads, session, settings, limits, and Metal session. The new input is
-    /// fully inspected before any state is replaced, so a failed feed keeps
-    /// the previous codestream inspectable and decodable.
+    /// The new input is fully inspected before any state is replaced, so a failed
+    /// feed keeps the previous codestream inspectable and decodable.
     pub(crate) fn feed(&mut self, input: &[u8]) -> Result<()> {
         if input.is_empty() {
             return Err(Error::new(J2K_INVALID_INPUT, "encoded input is empty"));
@@ -158,10 +154,7 @@ impl Decoder {
         }
     }
 
-    /// The core path accepts full-resolution raw codestreams with one or three
-    /// unsigned components of equal 8–16 bit precision and no uniform
-    /// subsampling. Use batch planning otherwise. In particular, the core
-    /// decoder expands sub-8-bit samples to the full byte range.
+    /// The core decoder expands sub-8-bit samples to the full byte range.
     pub(crate) fn output_info_native(&self, options: J2kCDecodeOptions) -> Result<J2kCOutputInfo> {
         if options.reserved != 0 {
             return Err(Error::argument("reserved decode options must be zero"));
@@ -236,8 +229,7 @@ impl Decoder {
         Ok(precision)
     }
 
-    /// The common bit depth of unsigned components; the core whole-image
-    /// decoder's interleaved output requires this.
+    /// The core whole-image decoder's interleaved output requires this.
     fn uniform_precision(&self) -> Result<u32> {
         if self.support.has_signed_components() {
             return Err(Error::new(
@@ -271,10 +263,8 @@ impl Decoder {
         Ok(precision)
     }
 
-    /// Decode a full-image, full-resolution request through the core whole-image
-    /// decoder instead of the prepared batch session. The caller may already have
-    /// prepared a plan; this method ignores it. For layouts this route represents,
-    /// the output bytes match `j2k_decoder_decode_into` on the same codestream.
+    /// For layouts this route represents, the output bytes match
+    /// `j2k_decoder_decode_into` on the same codestream.
     pub(crate) fn decode_full_core(
         &mut self,
         options: J2kCDecodeOptions,
@@ -696,7 +686,6 @@ fn inspect_grid(input: &[u8], settings: DecodeSettings) -> Result<J2kReferenceGr
     }
 }
 
-/// JP2/JPH signature box, or the SOC and SIZ markers that open a raw codestream.
 fn is_jpeg2000(input: &[u8]) -> bool {
     j2k::ImageSignature::detect(input) == j2k::ImageSignature::Jpeg2000
 }

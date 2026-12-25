@@ -22,16 +22,8 @@ pub(crate) struct LabParameters {
     pub(crate) b: LabAxis,
 }
 
-/// Converts L, a and b in place, so that the range of the bit depth covers 0 to 100 for L and
-/// -128 to 127 for a and b.
-///
-/// `precisions` are those of the planes, `depth` is the bit depth of the image.
-///
-/// # Errors
-///
-/// [`Error::Precision`] if a precision is not in 4 to 38, [`Error::BitDepth`] if `depth` is not
-/// in 3 to 38, [`Error::LengthMismatch`] if the planes are not equally long. The planes are
-/// unchanged then.
+/// Converts L, a and b in place, so that the range of the bit depth covers
+/// 0 to 100 for L and -128 to 127 for a and b.
 #[inline(always)]
 pub(crate) fn icc_from_lab<S: Simd>(
     simd: S,
@@ -99,7 +91,6 @@ fn steps(parameters: LabParameters, precisions: [u8; 3], depth: u8) -> Result<[S
     ])
 }
 
-/// `2^exponent`, or the largest number if that is too large.
 fn power(exponent: u8) -> u32 {
     1_u32.checked_shl(exponent.into()).unwrap_or(u32::MAX)
 }

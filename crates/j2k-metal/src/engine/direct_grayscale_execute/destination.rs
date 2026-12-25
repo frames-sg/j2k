@@ -18,9 +18,8 @@ pub(super) use self::scrub::FailedDecodeScrub;
 pub(super) use self::submission::commit_direct_destination;
 pub(crate) use self::submission::{DirectDestinationConsumerOrdering, SubmittedDirectDestination};
 
-/// A submission for destination work that already completed on `runtime`'s
-/// queue, reporting `dispatch_report`: an empty command buffer committed
-/// with `consumer_ordering`, so consumers wait on it as on any other.
+/// An empty command buffer committed with `consumer_ordering`, so consumers
+/// wait on it as on any other.
 pub(crate) fn submit_completed_direct_destination(
     runtime: Arc<MetalRuntime>,
     destination: &MetalImageDestination,

@@ -298,13 +298,10 @@ fn cleanup_workloads() -> Vec<CleanupWorkload> {
 
 #[derive(Clone, Copy)]
 enum CleanupRoute {
-    /// One thread per block (`j2k_decode_ht_cleanup_batched_cleanup_only`).
     Legacy,
-    /// The production cleanup-only dispatcher (cooperative VLC + `MagSgn`).
     Production,
 }
 
-/// Returns the output words and the GPU time in seconds.
 fn decode_with(
     runtime: &MetalRuntime,
     route: CleanupRoute,

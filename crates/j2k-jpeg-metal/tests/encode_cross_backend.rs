@@ -76,8 +76,7 @@ fn metal_encodes_the_transcode_fixtures_as_the_cpu_does() {
 }
 
 /// Three 2048x2048 4:4:4 tiles of one buffer have a worst case of 192 MiB
-/// each, over the 512 MiB live host cap together. The batch encodes as a
-/// chunk of two and then one, to the CPU's bytes.
+/// each, over the 512 MiB live host cap together.
 #[test]
 fn metal_batch_over_the_host_cap_encodes_in_chunks_as_the_cpu_does() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {

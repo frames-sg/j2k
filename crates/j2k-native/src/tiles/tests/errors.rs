@@ -108,14 +108,11 @@ fn precinct_outside_the_sub_band() {
     let outside = Err(GeometryError::PrecinctOutsideSubBand);
     assert_eq!(grid((5, 15), (0, 8)), Ok((1, 2)));
     assert_eq!(grid((8, 15), (0, 8)), Ok((0, 2)));
-    // Apart, but not more than up to the next code-block boundary.
     assert_eq!(grid((7, 15), (0, 5)), Ok((0, 2)));
     assert_eq!(grid((8, 15), (0, 5)), Ok((0, 2)));
     assert_eq!(grid((0, 5), (8, 16)), Ok((0, 2)));
-    // A boundary and at least one whole cell between them.
     assert_eq!(grid((12, 15), (0, 8)), outside);
     assert_eq!(grid((0, 4), (8, 16)), outside);
-    // A sub-band without width has no columns wherever the precinct is.
     assert_eq!(grid((3, 3), (8, 16)), Ok((0, 2)));
     assert_eq!(grid((99, 99), (8, 16)), Ok((0, 2)));
 }

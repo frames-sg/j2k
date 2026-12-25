@@ -144,10 +144,10 @@ pub(in crate::engine) fn encode_split_classic_first_groups(
     Ok(Some(decoded))
 }
 
-/// Each group's first CPU job and coefficient. The CPU gets at least one
-/// non-empty member, even past `share`, so both rates can be observed, and
-/// each group's first member stays on the GPU. `None` when a group's jobs are
-/// not in output order (e.g. precinct-partitioned).
+/// The CPU gets at least one non-empty member, even past `share`, so both
+/// rates can be observed, and each group's first member stays on the GPU.
+/// `None` when a group's jobs are not in output order (e.g.
+/// precinct-partitioned).
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -221,10 +221,6 @@ fn coded_bytes(jobs: &[J2kClassicCleanupBatchJob]) -> u64 {
     jobs.iter().map(|job| u64::from(job.coded_len)).sum()
 }
 
-/// Decodes the CPU's jobs into `output` from `gpu_len` to `len` elements:
-/// each group's coefficients from its first CPU one on, in group order,
-/// zeroed first where the group needs it. Returns the decode time without the
-/// zeroing.
 fn decode_cpu_share(
     groups: &[&PreparedClassicSubBandGroup],
     splits: &[(usize, usize)],

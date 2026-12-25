@@ -311,8 +311,6 @@ fn buffers_must_match_the_layout_exactly() {
         }
     }
 
-    // A layout far larger than the input is rejected before anything is
-    // decoded or allocated.
     let huge = layout(u16::MAX, u16::MAX, 1, 8);
     let mut out = zeroed(4);
     assert!(matches!(

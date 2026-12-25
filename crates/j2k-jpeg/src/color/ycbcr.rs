@@ -71,14 +71,11 @@ pub(crate) fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     (clamp_to_u8(r), clamp_to_u8(g), clamp_to_u8(b))
 }
 
-/// Convert one 12-bit YCbCr pixel to RGB samples stored in `Rgb16` output.
-///
 /// Returned values are clamped to the native 12-bit range `[0, 4095]`, not
-/// scaled to the full `u16` range.
-///
-/// libjpeg-turbo has no SIMD converter for 12-bit samples, so this follows the
-/// C tables in `jdcolor.c`: green adds the rounded *negated* chroma terms,
-/// which differs from `ycbcr_to_rgb`'s SIMD-matching form on exact ties.
+/// scaled to the full `u16` range. libjpeg-turbo has no SIMD converter for
+/// 12-bit samples, so this follows the C tables in `jdcolor.c`: green adds
+/// the rounded *negated* chroma terms, which differs from `ycbcr_to_rgb`'s
+/// SIMD-matching form on exact ties.
 pub(crate) fn ycbcr12_to_rgb16(y: u16, cb: u16, cr: u16) -> (u16, u16, u16) {
     let y = i32::from(y);
     let cb_centered = i32::from(cb) - 2048;
@@ -183,7 +180,6 @@ mod tests {
 
     #[test]
     fn bright_red_maps_to_high_r_low_gb() {
-        // libjpeg-turbo: Y=76 Cb=85 Cr=255 ≈ pure red (255, 0, 0).
         let (r, g, b) = ycbcr_to_rgb(76, 85, 255);
         assert!(r > 240 && g < 15 && b < 15, "got ({r}, {g}, {b})");
     }
@@ -201,7 +197,6 @@ mod tests {
     #[test]
     fn matches_libjpeg_turbo_fixed_point_expectations() {
         // Sampled checks against libjpeg-turbo jdcolor.c computed values.
-        // Y=100 Cb=150 Cr=200 → R=201, G=41, B=139 (16-bit fixed point).
         let (r, g, b) = ycbcr_to_rgb(100, 150, 200);
         assert!((i32::from(r) - 201).abs() <= 1, "R={r}, expected ≈201");
         assert!((i32::from(g) - 41).abs() <= 1, "G={g}, expected ≈41");

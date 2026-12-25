@@ -11,10 +11,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{JpegEncodeMatrixCase, JpegEncodeMatrixSampling};
 
-/// Framed SHA-256 of the CPU encoder's entropy segments of
-/// [`jpeg_entropy_stage_cases`], in order.
-///
-/// See [`jpeg_entropy_stage_digest`].
 pub const JPEG_ENTROPY_STAGE_SHA256: &str =
     "9b23e7ce60e3eafa3eeee4370b8075e7e35e28ebbdfe93fe10dd9f6f196bedc8";
 
@@ -24,8 +20,6 @@ const DIGEST_DOMAIN: &[u8] = b"J2K-JPEG-BASELINE-ENTROPY-STAGE\0";
 /// an MCU in both directions.
 pub const JPEG_ENTROPY_STAGE_SIZE: (u32, u32) = (37, 21);
 
-/// The entropy-stage cases: gray and 4:4:4 at [`JPEG_ENTROPY_STAGE_SIZE`].
-///
 /// Each runs at quality 20 and 100, without a restart interval and with
 /// intervals of one and three MCUs, so markers fall inside and at the ends of
 /// MCU rows.
@@ -50,9 +44,6 @@ pub fn jpeg_entropy_stage_cases() -> Vec<JpegEncodeMatrixCase> {
     cases
 }
 
-/// The framed SHA-256 of entropy segments: each segment's length, then its
-/// bytes.
-///
 /// # Panics
 ///
 /// Panics if a segment's length does not fit in a `u64`.
@@ -70,10 +61,8 @@ pub fn jpeg_entropy_stage_digest<'a>(segments: impl IntoIterator<Item = &'a [u8]
     format!("{:x}", digest.finalize())
 }
 
-/// Huffman codes and lengths by symbol, as a baseline encoder looks them up.
 pub type JpegHuffmanBySymbol = ([u16; 256], [u8; 256]);
 
-/// The tables of a standard baseline encode at one quality.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JpegStandardTables {
     /// Luma quantizers in natural order.
@@ -182,15 +171,13 @@ const CHROMA_AC_VALUES: [u8; 162] = [
 /// (grayscale or 4:4:4) frame, in MCU order with one block per component per
 /// MCU, as the GPU entropy stages read them.
 ///
-/// `samples` are tightly packed interleaved Gray8 (`channels == 1`) or Rgb8
-/// (`channels == 3`) pixels. RGB converts with the forward transform of
-/// `j2k_codec_math::jpeg::ycbcr`, and the samples beyond the frame repeat its
-/// last column and row, as the CPU encoder codes them.
+/// The samples beyond the frame repeat its last column and row, as the CPU
+/// encoder codes them.
 ///
 /// # Panics
 ///
-/// Panics if `channels` is not 1 or 3, or `samples` does not hold a
-/// non-empty `width` x `height` frame.
+/// Panics if `channels` is not 1 or 3, or `samples` does not hold a non-empty
+/// `width` x `height` frame.
 pub fn jpeg_entropy_stage_coefficients(
     samples: &[u8],
     (width, height): (u32, u32),
@@ -231,9 +218,6 @@ pub fn jpeg_entropy_stage_coefficients(
     blocks
 }
 
-/// The entropy-coded segment of a baseline JPEG frame: the bytes between its
-/// SOS header and EOI.
-///
 /// # Panics
 ///
 /// Panics if `frame` is not a sequence of marker segments from SOI to an SOS

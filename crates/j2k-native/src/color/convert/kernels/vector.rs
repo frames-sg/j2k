@@ -36,7 +36,7 @@ mod lanes {
         pub(crate) fn times_plus(self, factor: Self, addend: Self) -> Self {
             Self(self.0.mul_add_precise(factor.0, addend.0))
         }
-        /// At most `top`, then at least `bottom`. NaN becomes `top`.
+        /// NaN becomes `top`.
         #[inline(always)]
         pub(crate) fn limited(self, bottom: Self, top: Self) -> Self {
             let below = self.0.min_precise(top.0);
@@ -80,7 +80,7 @@ mod lanes {
         pub(crate) fn times_plus(self, factor: Self, addend: Self) -> Self {
             Self(self.0, self.0.mul_add(self.1, factor.1, addend.1))
         }
-        /// At most `top`, then at least `bottom`. NaN becomes `top`.
+        /// NaN becomes `top`.
         #[inline(always)]
         pub(crate) fn limited(self, bottom: Self, top: Self) -> Self {
             Self(self.0, self.1.min(top.1).max(bottom.1))

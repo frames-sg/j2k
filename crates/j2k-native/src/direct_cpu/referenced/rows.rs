@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-parallel code-block dispatch shared by referenced HT and classic
-//! execution: borrowed jobs are grouped into disjoint rows of one sub-band
-//! and decoded on the Rayon pool, each row with a pooled task workspace.
-
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::{HtOwnedCodeBlockBatchJob, J2kOwnedCodeBlockBatchJob};
 
@@ -55,9 +51,6 @@ impl CodeBlockRowGeometry for J2kOwnedCodeBlockBatchJob {
     }
 }
 
-/// One code block of a parallel sub-band decode with its payload `D` and
-/// output range in the sub-band. HT borrows each payload as one input slice;
-/// classic carries the payload's input fragments for its task to join.
 pub(in crate::direct_cpu) struct RowJob<'p, J, D> {
     pub(in crate::direct_cpu) job: &'p J,
     pub(in crate::direct_cpu) data: D,
@@ -69,8 +62,7 @@ pub(in crate::direct_cpu) struct RowJob<'p, J, D> {
 type CodeBlockRow<'o, 'j, 'p, J, D> = (&'o mut [f32], &'j [RowJob<'p, J, D>], usize);
 
 /// Planning and execution share this helper so the private dispatch types
-/// cannot drift from their accounting. `W` is the pooled per-task workspace
-/// handle.
+/// cannot drift from their accounting.
 pub(in crate::direct_cpu) fn row_dispatch_transient_bytes<J, D, W>(
     entry_capacity: usize,
     row_capacity: usize,
@@ -101,7 +93,6 @@ pub(in crate::direct_cpu) trait RowPayloads {
     fn validate_job(_job: &Self::Job) -> Result<()> {
         Ok(())
     }
-    /// Borrow the next payload, or decline if the serial reader must assemble it.
     fn next_for_row(&mut self, job: &Self::Job) -> Result<Option<Self::Data>>;
 }
 
@@ -181,8 +172,6 @@ fn collect_row_jobs<'p, P: RowPayloads, W>(
     Ok(Some(entries))
 }
 
-/// Split `output` into one slice per row of code blocks, or `None` when the
-/// jobs, sorted by position, do not form disjoint rows of equal-height blocks.
 fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, W>(
     entries: &'j [RowJob<'p, J, D>],
     output: &'o mut [f32],

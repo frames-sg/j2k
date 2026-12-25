@@ -46,9 +46,6 @@ use super::{CONST_BITS, MAX_COLUMN_ABS_SUM_I16, PASS2_ROUNDING_LEVEL_SHIFTED};
 use crate::simd::neon_memory;
 
 fearless_simd::kernel! {
-    /// Inverse DCT of one 8×8 block. Output is level-shifted (+128) and
-    /// saturated to `[0, 255]`, matching the scalar path byte-for-byte on
-    /// every input.
     pub(crate) fn idct_islow(neon: Neon, input: &[i16; 64], output: &mut [u8; 64]) {
         idct_islow_shape::<8, 8>(input, output);
     }
@@ -75,8 +72,6 @@ fearless_simd::kernel! {
 }
 
 fearless_simd::kernel! {
-    /// [`idct_islow`] for blocks with coefficients only in the natural-order
-    /// top-left 4x4 quadrant.
     pub(crate) fn idct_islow_top_left_quadrant(
         neon: Neon,
         input: &[i16; 64],
@@ -99,9 +94,6 @@ fearless_simd::kernel! {
 #[cfg(test)]
 pub(crate) type Kernel = fn(fearless_simd::Neon, &[i16; 64], &mut [u8; 64]);
 
-/// The sparse entry points as `(name, rows, cols, kernel)`: `kernel` accepts
-/// blocks whose coefficients outside natural-order rows `0..rows` and
-/// columns `0..cols` are zero.
 #[cfg(test)]
 pub(crate) const SHAPES: [(&str, usize, usize, Kernel); 4] = [
     ("bottom_half_zero", 4, 8, idct_islow_bottom_half_zero),
@@ -172,9 +164,7 @@ struct Gains {
 }
 
 /// Inverse DCT of a block whose coefficients outside natural-order rows
-/// `0..ROWS` and columns `0..COLS` are zero (`ROWS`, `COLS` in 2, 4, 8). The
-/// 16-bit kernel skips the work those zeros make constant; the 32-bit
-/// fallback handles any block.
+/// `0..ROWS` and columns `0..COLS` are zero (`ROWS`, `COLS` in 2, 4, 8).
 #[inline]
 #[target_feature(enable = "neon")]
 fn idct_islow_shape<const ROWS: usize, const COLS: usize>(
@@ -215,8 +205,7 @@ fn first_pass_fits_i16<const ROWS: usize>(rows: &[int16x8_t; 8]) -> bool {
     vmaxvq_u16(columns) <= MAX_COLUMN_ABS_SUM_I16.unsigned_abs()
 }
 
-/// 16-bit-lane ISLOW IDCT. Exact only for blocks [`first_pass_fits_i16`]
-/// accepts.
+/// Exact only for blocks [`first_pass_fits_i16`] accepts.
 ///
 /// Pass 1 runs on the natural layout: lanes are columns, one register per
 /// input row, processed as columns 0..3 and 4..7 (`COLS` at most 4 skips the
@@ -240,7 +229,6 @@ fn idct_islow_i16<const ROWS: usize, const COLS: usize>(
         odd23: neon_memory::load_i16x8(&odd[1]),
     };
 
-    // Pass 1. `left[k]` holds output rows k | k + 4 of columns 0..3.
     let left = pass1_half::<ROWS>(low_halves(rows), &gains);
     let columns_left = transpose_4x4_pairs(left);
     let columns_right = if COLS > 4 {
@@ -249,7 +237,6 @@ fn idct_islow_i16<const ROWS: usize, const COLS: usize>(
         [vdupq_n_s16(0); 4]
     };
 
-    // Pass 2: `columns[c]` lane `r` is first-pass (row r, col c).
     let columns = [
         columns_left[0],
         columns_left[1],
@@ -339,9 +326,6 @@ fn high_halves(v: &[int16x8_t; 8]) -> [int16x4_t; 8] {
     ]
 }
 
-/// First pass over four columns. Returns `[out0 | out4, out1 | out5,
-/// out2 | out6, out3 | out7]`, each output row rounded, shifted by
-/// [`PASS1_SHIFT`] and narrowed to 16 bits.
 #[inline]
 #[target_feature(enable = "neon")]
 fn pass1_half<const ROWS: usize>(p: [int16x4_t; 8], gains: &Gains) -> [int16x8_t; 4] {
@@ -363,10 +347,8 @@ fn pack_pass1(low: int32x4_t, high: int32x4_t) -> int16x8_t {
     )
 }
 
-/// The even/odd butterfly of both passes over four lanes. `x0` is the `p0`
-/// term (`p0 << CONST_BITS`, plus any rounding); inputs `INPUTS..8` are zero
-/// and skipped. Returns `(even, odd)`: output `j < 4` is
-/// `even[j] + odd[j]` and output `7 - j` is `even[j] - odd[j]`.
+/// `x0` is the `p0` term (`p0 << CONST_BITS`, plus any rounding); inputs
+/// `INPUTS..8` are zero and skipped.
 #[inline]
 #[target_feature(enable = "neon")]
 fn butterfly<const INPUTS: usize>(
@@ -409,8 +391,6 @@ fn butterfly<const INPUTS: usize>(
     (even, odd)
 }
 
-/// `sum(gain * p[k])` over the odd inputs below `INPUTS`, with the gains of
-/// `p1`, `p3`, `p5` and `p7` in lanes `L1`, `L3`, `L5` and `L7`.
 #[inline]
 #[target_feature(enable = "neon")]
 fn odd_term<const INPUTS: usize, const L1: i32, const L3: i32, const L5: i32, const L7: i32>(
@@ -428,9 +408,6 @@ fn odd_term<const INPUTS: usize, const L1: i32, const L3: i32, const L5: i32, co
     sum
 }
 
-/// Two 4x4 16-bit transposes at once. Input register `k` holds rows `k` and
-/// `k + 4` of four columns (columns in lanes); output register `c` holds
-/// column `c` with rows 0..7 in lanes.
 #[inline]
 #[target_feature(enable = "neon")]
 fn transpose_4x4_pairs([b0, b1, b2, b3]: [int16x8_t; 4]) -> [int16x8_t; 4] {
@@ -446,9 +423,6 @@ fn transpose_4x4_pairs([b0, b1, b2, b3]: [int16x8_t; 4]) -> [int16x8_t; 4] {
     ]
 }
 
-/// Shift the eight output columns (already offset by the level shift and
-/// rounding) the rest of the way, saturate them to bytes, transpose them to
-/// rows and store the block.
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_block(output: &mut [u8; 64], columns: [int16x8_t; 8]) {
@@ -490,15 +464,12 @@ fn store_block(output: &mut [u8; 64], columns: [int16x8_t; 8]) {
     neon_memory::store_u8x16(&mut dst[3], vreinterpretq_u8_u32(vuzp2q_u32(s2, s3)));
 }
 
-/// `[low | high]` as bytes: `>> PASS2_FINAL_SHIFT` saturated to `[0, 255]`.
 #[inline]
 #[target_feature(enable = "neon")]
 fn pack_columns(low: int16x8_t, high: int16x8_t) -> uint8x16_t {
     vqshrun_high_n_s16::<PASS2_FINAL_SHIFT>(vqshrun_n_s16::<PASS2_FINAL_SHIFT>(low), high)
 }
 
-/// 32-bit-lane ISLOW IDCT, exact for every input. Only blocks outside the
-/// 16-bit kernel's bound reach it.
 #[cold]
 #[inline(never)]
 #[target_feature(enable = "neon")]
@@ -528,10 +499,6 @@ fn idct_islow_i32(input: &[i16; 64], output: &mut [u8; 64]) {
     let (r6l, r6h) = widen(row6);
     let (r7l, r7h) = widen(row7);
 
-    // Pass 1: column IDCT. `rN*` has lane `c` holding `(row N, col c)`, so
-    // passing them as `p0..p7` makes each SIMD lane process one column's 8
-    // samples. Output `cw_*[k]` has lane `c` holding pass-1 result at
-    // (row k, col c).
     let round1 = vdupq_n_s32(PASS1_ROUNDING);
     let cw_lo = idct_1d_x4::<PASS1_SHIFT>([r0l, r1l, r2l, r3l, r4l, r5l, r6l, r7l], round1);
     let cw_hi = idct_1d_x4::<PASS1_SHIFT>([r0h, r1h, r2h, r3h, r4h, r5h, r6h, r7h], round1);
@@ -590,9 +557,8 @@ fn bottom_half_rows_are_zero(
     vgetq_lane_u64::<0>(bottom) == 0 && vgetq_lane_u64::<1>(bottom) == 0
 }
 
-/// Transpose pass-1 column output into pass-2 row input. `cw_lo`/`cw_hi`
-/// hold columns 0..3/4..7 with one row per vector; the result holds rows
-/// 0..3/4..7 with one column per vector, so lane `l` of `lo[c]` is
+/// `cw_lo`/`cw_hi` hold columns 0..3/4..7 with one row per vector; the result
+/// holds rows 0..3/4..7 with one column per vector, so lane `l` of `lo[c]` is
 /// (row l, col c).
 #[inline]
 #[target_feature(enable = "neon")]
@@ -610,7 +576,6 @@ fn transpose_pass1(
     )
 }
 
-/// Adds the level shift `bias` and returns `rows[r] = (cols 0..3, cols 4..7)`.
 #[inline]
 #[target_feature(enable = "neon")]
 fn pass2_row_major<const SHIFT: i32>(
@@ -621,8 +586,6 @@ fn pass2_row_major<const SHIFT: i32>(
     let round2 = vdupq_n_s32(1 << (SHIFT - 1));
     let rw_lo = idct_1d_x4::<SHIFT>(q_lo, round2);
     let rw_hi = idct_1d_x4::<SHIFT>(q_hi, round2);
-    // `rw_lo[k]` lane `l` = (row l, col k) for rows 0..3; `rw_hi[k]` for
-    // rows 4..7.
     let bias = vdupq_n_s32(bias);
     let [fll0, fll1, fll2, fll3] = transpose_4x4_i32(
         vaddq_s32(rw_lo[0], bias),
@@ -689,11 +652,9 @@ const _: () = {
 };
 
 fearless_simd::kernel! {
-    /// 12-bit ISLOW IDCT of one block into samples level-shifted by +2048 and
-    /// clamped to `[0, 4095]`, bit-exact with the 64-bit
-    /// [`super::scalar::idct_islow_12bit`]. Returns `false`, leaving `output`
-    /// untouched, when the coefficients are large enough that 32-bit lanes
-    /// could overflow; the caller then runs the 64-bit scalar transform.
+    /// Returns `false`, leaving `output` untouched, when the coefficients are
+    /// large enough that 32-bit lanes could overflow; the caller then runs the
+    /// 64-bit scalar transform.
     pub(crate) fn idct_islow_12bit(neon: Neon, input: &[i16; 64], output: &mut [u16; 64]) -> bool {
         idct_islow_12bit_kernel(input, output)
     }
@@ -735,17 +696,15 @@ fn idct_islow_12bit_kernel(input: &[i16; 64], output: &mut [u16; 64]) -> bool {
     let max_sample = vdupq_n_u16(4095);
     let (dst, _) = output.as_chunks_mut::<8>();
     for (dst, (lo, hi)) in dst.iter_mut().zip(rows) {
-        // Saturating narrows clamp below at 0; the min clamps above at 4095.
         let packed = vcombine_u16(vqmovun_s32(lo), vqmovun_s32(hi));
         neon_memory::store_u16x8(dst, vminq_u16(packed, max_sample));
     }
     true
 }
 
-/// Saturating-narrow an (i32x4, i32x4) pair to u8x8 and store at `dst`.
-/// Matches the scalar's `wrapping_add(128).clamp(0, 255)` on finite
-/// 32-bit values: the narrowing cascade `i32 → i16 → u8` with saturation
-/// at each step produces the same u8 as the scalar's explicit clamp.
+/// Matches the scalar's `wrapping_add(128).clamp(0, 255)` on finite 32-bit
+/// values: the narrowing cascade `i32 → i16 → u8` with saturation at each
+/// step produces the same u8 as the scalar's explicit clamp.
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_row(dst: &mut [u8; 8], lo: int32x4_t, hi: int32x4_t) {
@@ -768,7 +727,7 @@ fn idct_1d_x4<const SHIFT: i32>(
     let tmp11 = vaddq_s32(tmp1, tmp2);
     let tmp12 = vsubq_s32(tmp1, tmp2);
 
-    // Odd half. Scalar aliases p7 → tmp0, p5 → tmp1, p3 → tmp2, p1 → tmp3.
+    // Scalar aliases p7 → tmp0, p5 → tmp1, p3 → tmp2, p1 → tmp3.
     let z1o = vaddq_s32(p7, p1);
     let z2o = vaddq_s32(p5, p3);
     let z3o = vaddq_s32(p7, p3);

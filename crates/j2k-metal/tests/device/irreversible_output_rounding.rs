@@ -263,10 +263,9 @@ fn lossy_wide_fixture(components: u16, bit_depth: u8, ht: bool) -> Vec<u8> {
     .unwrap_or_else(|error| panic!("encode {bit_depth}-bit 9/7 fixture: {error}"))
 }
 
-/// `U8` output of a 9- to 16-bit sample `x` is `round(x / max * 255)`, which
-/// lands within `1 / (2 * max)` of a half for some codes; f32 rounding there
-/// must agree with the CPU. A lossless image holding every code value once,
-/// in each component, checks all of them.
+/// `U8` output of a 9- to 16-bit sample `x` is `round(x / max * 255)`,
+/// which lands within `1 / (2 * max)` of a half for some codes; f32
+/// rounding there must agree with the CPU.
 #[test]
 fn metal_u8_output_scales_every_code_value_like_the_cpu() {
     if !should_run_metal_runtime() {
@@ -324,7 +323,6 @@ fn metal_u8_output_scales_every_code_value_like_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Wide output scales to `U8` and keeps native precision in `U16`.
 #[test]
 fn explicit_metal_irreversible_wide_output_matches_cpu() {
     if !should_run_metal_runtime() {
@@ -355,9 +353,8 @@ fn explicit_metal_irreversible_wide_output_matches_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `bytes`, a 9/7 codestream, with its COD marker relabelled to the 5/3
-/// filter. Its step sizes then dequantize the 5/3 coefficients to fractions,
-/// as in T.803 codestreams that pair the 5/3 filter with scalar quantization.
+/// Its step sizes then dequantize the 5/3 coefficients to fractions, as in
+/// T.803 codestreams that pair the 5/3 filter with scalar quantization.
 fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
     let cod = bytes
         .windows(2)

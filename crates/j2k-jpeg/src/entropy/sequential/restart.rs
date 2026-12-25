@@ -14,8 +14,6 @@ use crate::internal::checkpoint::DeviceCheckpoint;
 use crate::parse::markers::{may_follow_last_mcu, next_entropy_marker, EntropyMarker};
 use alloc::vec::Vec;
 
-/// After a scan's last MCU, when `validate_eoi`: what follows it, as
-/// [`scan_end_warnings`] judges it from where `br`'s data ends.
 pub(crate) fn finish_scan(
     br: &mut BitReader<'_>,
     validate_eoi: bool,
@@ -26,8 +24,6 @@ pub(crate) fn finish_scan(
     scan_end_warnings(br.input(), br.data_end())
 }
 
-/// Skips `APPn` and COM segments straight after `from`, allowing `0xFF` fill
-/// before each. A segment that runs past the end of the input isn't skipped.
 fn skip_metadata_segments(bytes: &[u8], from: usize) -> usize {
     let mut end = from;
     while let Some(EntropyMarker::Marker {
@@ -295,7 +291,6 @@ pub(crate) fn skip_mcu<const N: usize>(
 
 #[derive(Clone, Copy)]
 pub(crate) struct McuSkipper<'a, const N: usize> {
-    /// Tables, plane index, and blocks per MCU of each scan component.
     components: [(ResolvedPreparedComponentPlan<'a, N>, usize, u32); 4],
     component_count: usize,
 }
@@ -343,8 +338,6 @@ impl<'a, const N: usize> McuSkipper<'a, N> {
 /// its MCUs, which hold one block of each of the other two components.
 pub(super) type McuSkipTables<'a, const N: usize> = ([BlockTables<'a, N>; 3], u32);
 
-/// Scan bytes per coded block from which the MCUs before a decode's first
-/// are skipped an MCU at a time.
 const MCU_SKIP_MIN_BYTES_PER_BLOCK: u64 = 3;
 
 #[derive(Clone, Copy)]
@@ -456,10 +449,6 @@ impl EntropyCursor<'_> {
         self.skip_mcus(mcus, total_mcus, skip_one_mcu)
     }
 
-    /// [`Self::skip_mcus`] with one [`decode_mcu`] call per MCU of
-    /// `luma_blocks` blocks of the first component and one of each of the
-    /// other two, when it has that shape and the scan is dense enough for it
-    /// (see [`scan_codes_at_least`]); `None` when the MCUs are still to skip.
     #[inline(never)]
     fn skip_mcus_by_mcu<const N: usize>(
         &mut self,
@@ -503,10 +492,6 @@ impl EntropyCursor<'_> {
     }
 }
 
-/// Enter a scan of any component layout at MCU `target.current` of
-/// `target.total`: seek through [`scan_position_before_mcu`] (from
-/// `checkpoint` when it applies), then skip the MCUs left before the target
-/// with an [`McuSkipper`], built only when there is something to skip.
 pub(super) fn enter_scan_at_mcu<'a, const N: usize>(
     plan: &PreparedDecodePlan,
     scan_bytes: &'a [u8],

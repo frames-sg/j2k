@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The arithmetic coder example of T.88 H.2.
-
 use super::support::designs::Design;
 use super::support::reference;
 use crate::j2c::mq::{MqContext, MqDecoder, MqEncoder};

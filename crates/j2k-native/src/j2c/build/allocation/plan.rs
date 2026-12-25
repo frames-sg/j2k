@@ -137,13 +137,11 @@ fn include_scratch_precincts(plan: &mut DecompositionAllocationPlan) -> Result<(
     Ok(())
 }
 
-/// Count one sub-band's precincts, code-blocks, layers and tag-tree nodes.
 /// With `keep`, precincts it excludes are counted as `build` makes them: no
 /// precinct record at all, though one with root-only tag trees is charged.
 /// Precincts parsed in scratch get no code-blocks or tag-tree nodes, but
-/// theirs are charged. With
-/// `region_plan`, only the code-blocks it requires get layers, as `build` makes
-/// them.
+/// theirs are charged. With `region_plan`, only the code-blocks it requires
+/// get layers, as `build` makes them.
 fn include_sub_band_allocations(
     resolution_tile: &ResolutionLevelView,
     sub_band_kind: SubBandKind,
@@ -279,9 +277,8 @@ fn include_scratch_parsed_precinct(
     Ok(())
 }
 
-/// Count `code_block_count` code-blocks, of which `layered_blocks` get one
-/// layer record per quality layer. The others' layer records are charged but
-/// never built.
+/// `layered_blocks` get one layer record per quality layer. The others' layer
+/// records are charged but never built.
 fn include_code_blocks(
     plan: &mut DecompositionAllocationPlan,
     code_block_count: usize,
@@ -369,9 +366,7 @@ fn required_code_block_count(
     columns * rows
 }
 
-/// Skipped resolutions need no coefficient storage. Count LL plus the active
-/// decompositions, or all levels for `None`. Overflow returns `ImageTooLarge`.
-/// A tile without resolutions returns `InvalidPrecinct`.
+/// Skipped resolutions need no coefficient storage.
 fn stored_coefficient_count(
     component_tile: &TileComponentView<'_>,
     active_decompositions: Option<usize>,

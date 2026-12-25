@@ -129,10 +129,6 @@ fn tiled_full_decode_batches_every_tile_into_one_command_buffer() {
     }
 }
 
-/// The tiles of a classic grayscale image decode their code blocks on the
-/// GPU and the CPU pool together, as a colour image's components do, in a
-/// command buffer ahead of the transforms and stores; HTJ2K blocks stay on
-/// the GPU.
 #[test]
 fn tiled_classic_gray_decodes_share_tier1_with_the_cpu_pool() {
     if !should_run_metal_runtime()
@@ -244,9 +240,8 @@ struct BudgetedDecode {
     pixels: Vec<u8>,
     groups: usize,
     peak_bytes: usize,
-    /// The most device bytes one of its groups was charged, which groups
-    /// are split by. It doesn't depend on how much of a classic image's
-    /// Tier-1 the CPU pool took, as the bytes command buffers hold do.
+    /// It doesn't depend on how much of a classic image's Tier-1 the CPU pool
+    /// took, as the bytes command buffers hold do.
     planned_bytes: usize,
 }
 

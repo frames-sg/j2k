@@ -41,8 +41,6 @@ struct PacketWalk<'d> {
     #[cfg(feature = "std")]
     indexed: Option<&'d directory::PacketDirectory>,
     next_packet: usize,
-    /// Component and resolution of the packet being read, until it has been
-    /// read in full: where a walk over a partial codestream stopped.
     in_flight: Option<(u16, u8)>,
     /// For a completeness scan of a partial codestream: each component's
     /// count of leading resolution levels whose packets were all read. The
@@ -156,8 +154,7 @@ pub(crate) fn parse<'a>(
     parse_selected(tile, main_header, records, None).map(|_| ())
 }
 
-/// Per component, the count of resolution levels from the lowest with every
-/// packet present. Reads packet headers only and allocates no coefficients.
+/// Reads packet headers only and allocates no coefficients.
 pub(crate) fn complete_resolution_levels(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -199,9 +196,6 @@ pub(crate) fn complete_resolution_levels(
     Ok(levels)
 }
 
-/// With a `selection`, packets of unused precincts are skipped or parsed only
-/// to reach later packets, and parsing stops once every required packet has
-/// been read.
 pub(crate) fn parse_selected<'a>(
     tile: &TileToDecode<'a>,
     main_header: &MainHeader<'_>,
@@ -434,17 +428,13 @@ fn parse_tile_parts<'a>(
     Ok(())
 }
 
-/// Packets a region decode still needs, read from its precinct selection.
-///
 /// A packet carries one precinct of one component and resolution for one
-/// layer. It matters only if one of that precinct's code-blocks is required by
-/// the ROI plan, independent of the layer, so an unneeded precinct's packets
-/// can be skipped without ever updating its tag trees.
+/// layer. It matters only if one of that precinct's code-blocks is required
+/// by the ROI plan, independent of the layer, so an unneeded precinct's
+/// packets can be skipped without ever updating its tag trees.
 struct PacketRelevance<'s> {
     selection: &'s PrecinctSelection,
     remaining_packets: usize,
-    /// The scratch precincts parsed-only precincts borrow, taken from the
-    /// storage while parsing.
     scratch: Option<ParseScratch>,
 }
 
@@ -515,9 +505,6 @@ impl<'s> PacketRelevance<'s> {
     }
 }
 
-/// Parse packets until the tile-part or the tile's progression ends, or
-/// until `relevance` has seen every packet the ROI plan needs, which returns
-/// `Ok(true)`.
 #[expect(
     clippy::too_many_lines,
     reason = "one ordered pass keeps packet skipping, header parsing, body reads, and length checks together"
@@ -1189,10 +1176,6 @@ mod tests {
             .collect()
     }
 
-    /// A walk that goes on past a tile-part's error, as a non-strict one
-    /// does, parses the next tile-parts from where the progression stands: a
-    /// PLT length left after the first tile-part's packet takes no packet
-    /// from it.
     #[test]
     fn non_strict_walk_keeps_the_progression_past_surplus_packet_lengths() {
         let mut state = 0x2545_f491_u32;

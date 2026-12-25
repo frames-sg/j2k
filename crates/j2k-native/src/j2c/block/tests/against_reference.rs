@@ -163,7 +163,6 @@ fn full_size_blocks_at_every_depth() {
     }
 }
 
-/// D.4.1: segments that end early.
 #[test]
 fn truncated_segments() {
     let mut decoder = BlockDecoder::new();

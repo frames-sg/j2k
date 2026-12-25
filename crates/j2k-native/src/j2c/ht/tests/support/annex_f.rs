@@ -11,7 +11,6 @@ use std::vec;
 
 const MEL_E: [u32; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
 
-/// One sample: magnitude and sign.
 pub(crate) type Sample = (u64, bool);
 
 #[derive(Default)]
@@ -299,8 +298,6 @@ pub(crate) fn cleanup(
     dcup
 }
 
-/// The refinement segment for bit-plane `p - 1`, after a cleanup pass at bit-plane `p`, and how
-/// many of its bytes are from `SigProp`.
 pub(crate) fn refinement(
     w: usize,
     h: usize,

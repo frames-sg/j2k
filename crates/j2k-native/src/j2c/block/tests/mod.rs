@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The block coder against a plain implementation of T.800 Annex D that goes
-//! through it one coefficient at a time, and against the standard's examples.
-
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,

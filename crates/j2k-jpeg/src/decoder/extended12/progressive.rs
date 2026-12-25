@@ -105,8 +105,6 @@ impl Decoder<'_> {
                             .decode_progressive12_color_subsampled_region_into(
                                 out, stride, roi, downscale, sampling, projection,
                             ),
-                        // Reduced scales, narrow replicated chroma, and layouts
-                        // outside 4:4:4/4:2:2/4:2:0 render through planes.
                         Extended12Layout::Direct(_) | Extended12Layout::Planes => self
                             .decode_extended12_scaled_region_into(
                                 out,

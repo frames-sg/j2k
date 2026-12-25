@@ -2,25 +2,15 @@
 
 #[derive(Clone, Copy, Debug)]
 pub struct OpenJphBatchFixture {
-    /// Stable fixture label used in assertion diagnostics.
     pub name: &'static str,
-    /// Raw Part 15 codestream or boxed JPH file bytes.
     pub encoded: &'static [u8],
-    /// OpenJPH-decoded interleaved native sample bytes.
     pub oracle: &'static [u8],
-    /// Decoded image width.
     pub width: u32,
-    /// Decoded image height.
     pub height: u32,
-    /// One for grayscale or three for RGB.
     pub components: usize,
-    /// Uniform component precision.
     pub precision: u8,
-    /// Whether every component uses a signed sample domain.
     pub signed: bool,
-    /// Whether the codestream uses the reversible 5/3 transform.
     pub reversible: bool,
-    /// Whether [`Self::encoded`] is a boxed JPH file.
     pub jph: bool,
 }
 
@@ -274,47 +264,38 @@ static OPENJPH_BATCH_FIXTURES: &[OpenJphBatchFixture] = &[
     ),
 ];
 
-/// Return the independently encoded `OpenJPH` HTJ2K batch fixture matrix.
 pub fn openjph_batch_fixtures() -> &'static [OpenJphBatchFixture] {
     OPENJPH_BATCH_FIXTURES
 }
 
-/// `OpenHTJ2K` refinement fixture with a compact output plane.
 pub fn openhtj2k_refinement_fixture() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_ds0_ht_12_b11.j2k")
 }
 
-/// Expected grayscale pixels for [`openhtj2k_refinement_fixture`].
 pub fn openhtj2k_refinement_pixels() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_ds0_ht_12_b11.gray")
 }
 
-/// `OpenHTJ2K` odd refinement fixture used by CUDA plan tests.
 pub fn openhtj2k_refinement_odd_fixture() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_ds0_ht_09_b11.j2k")
 }
 
-/// Expected grayscale pixels for [`openhtj2k_refinement_odd_fixture`].
 pub fn openhtj2k_refinement_odd_pixels() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_ds0_ht_09_b11.gray")
 }
 
-/// Independent `OpenHTJ2K` RGB12 conformance codestream containing exactly-two-pass jobs.
 pub fn openhtj2k_sigprop_fixture() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_hifi_ht1_02.j2k")
 }
 
-/// OpenJPH-decoded little-endian RGB12 oracle for [`openhtj2k_sigprop_fixture`].
 pub fn openhtj2k_sigprop_pixels_le() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_hifi_ht1_02.oracle.raw")
 }
 
-/// Independent `OpenHTJ2K` stream exercising overlapping SigProp/MagRef refinement bits.
 pub fn openhtj2k_sigprop_overlap_fixture() -> &'static [u8] {
     include_bytes!("../../fixtures/htj2k/openhtj2k_sigprop_refinement_overlap.j2k")
 }
 
-/// OpenHTJ2K-decoded RGB8 oracle for [`openhtj2k_sigprop_overlap_fixture`].
 pub fn openhtj2k_sigprop_overlap_pixels() -> &'static [u8] {
     const PPM_HEADER_LEN: usize = b"P6 512 64 255\n".len();
     &include_bytes!("../../fixtures/htj2k/openhtj2k_sigprop_refinement_overlap.openht.oracle.ppm")

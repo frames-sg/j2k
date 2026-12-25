@@ -15,7 +15,7 @@ use j2k_transcode_test_support::transcode97_matrix::lossy_97_scale_needing_bitpl
 
 type OptionsEdit = fn(&mut JpegToHtj2kOptions);
 
-/// An encode accelerator with the trait defaults: a batch of float bands is
+/// With the trait defaults: a batch of float bands is
 /// offered to the native batch API, which shares Tier-1 across tiles.
 struct SharedTier1Encode;
 
@@ -55,8 +55,6 @@ fn batch(
     )
 }
 
-/// Every explicit CUDA path encodes the CPU bytes. Returns the device HT
-/// code-block dispatches of the resident batch.
 fn assert_cuda_matches_cpu(jpeg: &[u8], options: &JpegToHtj2kOptions, context: &str) -> usize {
     let expected = cpu(jpeg, options).unwrap_or_else(|error| panic!("{context} CPU: {error}"));
     let mut single_accelerator = CudaDctToWaveletStageAccelerator::new_explicit();

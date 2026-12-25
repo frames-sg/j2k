@@ -30,7 +30,6 @@ pub(super) struct PlaneStage {
     pub(super) color_space: NativeColorSpace,
     pub(super) has_alpha: bool,
     pub(super) bit_depths: [u32; 4],
-    /// Bit `c` is set when plane `c` stores signed samples.
     pub(super) signed_mask: u32,
     pub(super) planes: [Option<Buffer>; 4],
 }

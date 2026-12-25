@@ -357,9 +357,7 @@ impl MetalBatchDecoder {
         Ok(results)
     }
 
-    /// Decodes the budgeted groups of `prepared`, a run at a time,
-    /// returning each one's completed submission at its position. A
-    /// session-fatal failure returns `Err`; nothing is left in flight.
+    /// A session-fatal failure returns `Err`; nothing is left in flight.
     fn decode_budgeted_external_groups(
         &self,
         prepared: &[Result<ExternalGroup<'_>, MetalBatchGroupError>],

@@ -39,12 +39,6 @@ pub(super) struct RenderRows {
     pub(super) width: u32,
 }
 
-/// Renders the completed coefficients and writes output rows `rows.rows`.
-///
-/// Each component IDCTs its blocks at its reduced size (8, 4, 2 or 1 samples
-/// per block side, as libjpeg-turbo chooses) one block row at a time, when
-/// the output rows first read it, into a ring of its latest block rows. The
-/// live bytes are those outside the decoder and those with the coefficients.
 pub(super) fn render_progressive<W: OutputWriter>(
     plan: &PreparedProgressivePlan,
     backend: Backend,
@@ -133,7 +127,6 @@ struct ComponentRenderer<'a> {
     block_cols: usize,
     ring_block_rows: usize,
     ring: &'a mut ComponentRing,
-    /// The first block row the output rows read; none before it is rendered.
     first_block_row: usize,
     next_block_row: usize,
 }

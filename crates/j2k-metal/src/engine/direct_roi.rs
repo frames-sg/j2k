@@ -516,10 +516,6 @@ fn job_intersects_required_region<J: RequiredRegionJob>(
     required.intersects(output_x, output_y, job.width(), job.height())
 }
 
-/// Stores a cropped sub-band's coefficients over the bounding box of its
-/// remaining code blocks and its `required` region instead of over the whole
-/// sub-band: moves `origin` and the stored size to the box and rebases the
-/// jobs' outputs to it. Returns whether the jobs cover the box.
 #[cfg(target_os = "macos")]
 pub(super) fn store_over_job_bounds<J: RequiredRegionJob>(
     jobs: &mut [J],

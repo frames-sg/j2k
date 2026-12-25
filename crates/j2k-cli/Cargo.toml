@@ -29,7 +29,5 @@ rayon = { workspace = true }
 [dev-dependencies]
 j2k-test-support = { path = "../j2k-test-support" }
 
-# Cargo reads workspace profiles only from the root `Cargo.toml`.
-
 [lints]
 workspace = true

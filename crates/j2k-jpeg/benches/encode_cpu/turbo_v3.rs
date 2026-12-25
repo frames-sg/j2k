@@ -59,13 +59,13 @@ unsafe extern "C" {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TurboV3Mode {
-    /// Baseline with libjpeg's two-pass optimal Huffman tables.
     Optimized {
         quality: u8,
         subsampling: JpegSubsampling,
     },
-    /// Lossless SOF3 with predictor 1 and no point transform.
-    LosslessSv1 { precision: u8 },
+    LosslessSv1 {
+        precision: u8,
+    },
 }
 
 pub(super) struct TurboV3Encoder {

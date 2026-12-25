@@ -75,8 +75,7 @@ pub(super) fn decode_frame(
     Ok(report)
 }
 
-/// Validate the header against the frame length and the layout's segment
-/// count. Unused offsets are reported, not rejected, so that the caller
+/// Unused offsets are reported, not rejected, so that the caller
 /// decides by conformance.
 fn parse_header(input: &[u8], expected_segments: usize) -> Result<Header, TileCodecError> {
     let Some(header) = input.first_chunk::<HEADER_LEN>() else {
@@ -139,7 +138,6 @@ fn parse_header(input: &[u8], expected_segments: usize) -> Result<Header, TileCo
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SegmentEnd {
-    /// The data ended once the rows were complete, apart from padding.
     Exact,
     Overlong,
 }
@@ -151,7 +149,6 @@ struct Segment<'a> {
 }
 
 impl Segment<'_> {
-    /// Decode the segment into `slots`, one byte per pixel.
     fn decode<'s, I>(
         &self,
         slots: &mut I,

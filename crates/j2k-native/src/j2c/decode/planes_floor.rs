@@ -19,9 +19,7 @@ use crate::math::{PaddedSamples, SIMD_WIDTH};
 use crate::reader::BitCursor;
 use crate::tiles::Rect;
 
-/// Skip detailed planning if the header estimate fits half the budget or a tile
-/// cannot stream. The caller checks main-header eligibility first. Include
-/// retained image bytes in the tile parser's baseline.
+/// The caller checks main-header eligibility first.
 pub(crate) fn full_decode_planes_floor<'a>(
     data: &'a [u8],
     main_header: &MainHeader<'a>,

@@ -21,7 +21,6 @@ pub(crate) enum RouteDecision {
         expect(dead_code, reason = "the Metal route is constructed only on macOS")
     )]
     MetalKernel,
-    /// CPU entropy decode, then Metal IDCT, upsampling, color, and packing.
     #[cfg_attr(
         not(target_os = "macos"),
         expect(dead_code, reason = "the Metal route is constructed only on macOS")

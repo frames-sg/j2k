@@ -13,8 +13,7 @@ use super::MetalBufferPoolDiagnostics;
 /// pool and can retain up to twice the cap until dropped.
 const MIN_RETAINED_BYTES_PER_POOL: usize = 256 * 1024 * 1024;
 const MAX_RETAINED_BYTES_PER_POOL: usize = 1024 * 1024 * 1024;
-/// Share of the device's recommended working set one pool may retain: about
-/// 680 MB on an 8 GB Mac, the 1 GiB ceiling from 16 GB up.
+/// About 680 MB on an 8 GB Mac, the 1 GiB ceiling from 16 GB up.
 const RETAINED_WORKING_SET_DIVISOR: u64 = 8;
 const DEFAULT_PRIVATE_RETAINED_BUFFERS_PER_POOL: usize =
     crate::resident_limits::RESIDENT_PRIVATE_POOL_BUFFER_LIMIT;

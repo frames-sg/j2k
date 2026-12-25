@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Repeated irreversible encodes of one image at different quantization scales.
-//!
-//! Deinterleave, the forward ICT and the 9/7 DWT never read the scale, so they
-//! run once; validation, planning, quantization, Tier-1, packets and the
-//! codestream rerun for every candidate. Later phases run with the retained
-//! coefficients as their session baseline, where an ordinary encode passes them
-//! to Tier-1 as `source_retained_bytes`, so they can only refuse more: any
-//! error drops the coefficients and returns the ordinary encode's result.
+//! Deinterleave, the forward ICT and the 9/7 DWT never read the scale, so
+//! they run once; validation, planning, quantization, Tier-1, packets and
+//! the codestream rerun for every candidate. Later phases run with the
+//! retained coefficients as their session baseline, where an ordinary
+//! encode passes them to Tier-1 as `source_retained_bytes`, so they can
+//! only refuse more: any error drops the coefficients and returns the
+//! ordinary encode's result.
 
 use super::super::multitile::encode_options_retained_bytes;
 use super::super::{
@@ -41,10 +40,8 @@ pub struct IrreversibleScaleEncoder<'a> {
     signed: bool,
     options: EncodeOptions,
     roi_regions: &'a [EncodeRoiRegion],
-    /// Cap of this encoder's own sessions; tests lower it.
     cap: usize,
     transform: Option<RetainedTransform>,
-    /// Cleared once retention is ineligible or was refused.
     reuse: bool,
 }
 
@@ -52,7 +49,6 @@ struct RetainedTransform {
     decompositions: Vec<OwnedDwtComponent>,
     bytes: usize,
     plan_bytes: usize,
-    /// Reported in the first candidate's profile row only.
     timings: TransformStageTimings,
 }
 

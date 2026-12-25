@@ -320,8 +320,6 @@ fn blank_inline_test_modules(code: &str) -> String {
     out
 }
 
-/// Tokens are whole digit/dot runs outside identifiers, without signs, `_`
-/// separators or type suffixes.
 fn numeric_tokens(code: &str) -> Vec<(usize, String)> {
     let bytes = code.as_bytes();
     let mut tokens = Vec::new();

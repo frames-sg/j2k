@@ -14,7 +14,6 @@ pub(crate) trait Lanes: Copy {
     fn reversed(self) -> Self;
     /// The part of [`Lanes::successors`] that can be computed once per vector.
     fn ahead(self) -> Self;
-    /// What [`Lanes::predecessors`] of the next vector needs from this one.
     fn behind(self) -> Self;
     /// Every sample's successor in a vector `x`, where `ahead` is `x.ahead()` and `next`
     /// the vector after `x`.

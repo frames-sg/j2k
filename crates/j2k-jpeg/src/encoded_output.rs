@@ -32,8 +32,6 @@ pub(crate) struct CappedBytes {
     max_len: usize,
 }
 
-/// Exclusive cursor into a fixed amount of already owned vector capacity.
-///
 /// The vector length remains unchanged until `commit`, so speculative bytes
 /// beyond the cursor are never exposed.
 #[cfg(target_arch = "aarch64")]

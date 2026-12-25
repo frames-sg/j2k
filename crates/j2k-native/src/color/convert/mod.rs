@@ -36,13 +36,10 @@ pub(crate) use space::{decide, Definitions, Enumerated, Header, Palette, Space, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum Error {
-    /// The bit depth of the image is out of range.
     BitDepth,
-    /// The precision of a plane is out of range.
     Precision,
     LengthMismatch,
     PlaneCount,
-    /// A row of the window is not within a row of the planes.
     InvalidWindow,
     PlaneTooShort,
     OutputTooShort,

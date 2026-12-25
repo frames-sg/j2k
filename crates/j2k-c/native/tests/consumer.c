@@ -72,7 +72,6 @@ int main(int argc, char **argv) {
     REQUIRE(j2k_decoder_component_info(decoder, 0, &component, &error) == J2K_OK);
     REQUIRE(component.precision == 8 && component.is_signed == 0);
     REQUIRE(component.sampling_x == 1 && component.sampling_y == 1);
-    /* A raw codestream carries no colour specification and so no ICC profile. */
     j2k_color_info color = J2K_COLOR_INFO_INIT;
     REQUIRE(j2k_decoder_color_info(decoder, &color, &error) == J2K_OK);
     REQUIRE(color.specification == J2K_COLOR_NONE && color.specifications == 0);

@@ -47,7 +47,6 @@ fn whole(values: &[f32]) -> Vec<i32> {
     values.iter().map(|&value| value as i32).collect()
 }
 
-/// The `f32` synthesis of one row from its band rows: the reference.
 fn float_row(x0: usize, low: &[f32], high: &[f32]) -> Vec<f32> {
     let width = low.len() + high.len();
     let (first, second) = if x0.is_multiple_of(2) {
@@ -86,11 +85,8 @@ fn float_row(x0: usize, low: &[f32], high: &[f32]) -> Vec<f32> {
     row
 }
 
-/// Rows of every width up to 90 at every column parity, from band rows of
-/// coefficients and from a low band of bits, synthesize in `i32` lanes at
-/// every SIMD level to the integers the `f32` synthesis gives. A row of one
-/// sample at an odd column, which `f32` halves into a fraction, doesn't
-/// lift in lanes.
+/// A row of one sample at an odd column, which `f32` halves into a fraction,
+/// doesn't lift in lanes.
 #[test]
 fn integer_rows_synthesize_as_the_f32_rows_do() {
     for x0 in 0..4_u32 {
@@ -186,8 +182,6 @@ fn high_reference(s: i32, a: i32, b: i32) -> i32 {
     i32::try_from(value).expect("within i32")
 }
 
-/// Vertical steps on rows of every width up to 40 give the exact floor
-/// divisions of (F-5) and (F-6), up to sums at the edge of `i32`.
 #[test]
 fn integer_vertical_steps_are_exact_floor_divisions() {
     for width in 1..=40_u32 {
@@ -262,8 +256,6 @@ fn integer_wavefront_windows_match_single_steps() {
     }
 }
 
-/// Bits become the values the integer paths give them: exact up to 2^24,
-/// rounded once past it, with the level shift added after.
 #[test]
 fn bits_become_values_with_the_level_shift() {
     let samples = [

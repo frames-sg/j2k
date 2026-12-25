@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Minimal grayscale JPEG with caller-provided dimensions and one entropy byte.
-///
 /// This is intentionally not a complete image for large dimensions; tests use
 /// it to exercise header validation and row-streaming paths without allocating
 /// full-image entropy payloads.
@@ -48,8 +46,6 @@ pub fn minimal_baseline_jpeg() -> Vec<u8> {
     out
 }
 
-/// Minimal baseline JPEG with a DRI marker inserted before SOS.
-///
 /// # Panics
 ///
 /// Panics if the generated minimal fixture no longer contains an SOS marker.
@@ -67,7 +63,6 @@ pub fn minimal_baseline_jpeg_with_restart_interval(interval: u16) -> Vec<u8> {
     bytes
 }
 
-/// Restart-coded grayscale JPEG with one zero-DC block per MCU.
 pub fn restart_coded_grayscale_jpeg(width: u16, height: u16) -> Vec<u8> {
     let mut bytes = grayscale_jpeg_prefix(width, height);
     bytes.extend_from_slice(&[0xff, 0xdd, 0x00, 0x04, 0x00, 0x01]);

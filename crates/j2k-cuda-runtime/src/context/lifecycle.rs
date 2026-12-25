@@ -102,13 +102,11 @@ impl ContextResourceLifecycle {
         })
     }
 
-    /// Run a resource-creating driver call, such as a device allocation.
-    ///
-    /// A failure that `is_recoverable_failure` classifies as created-nothing
-    /// (for example allocation out-of-memory) is handled like
-    /// [`Self::run_recoverable`]: completion is re-established and the
-    /// context stays usable unless that completion fails. Every other
-    /// failure quarantines the context exactly like [`Self::run_stateful`].
+    /// A failure that `is_recoverable_failure` classifies as created-nothing (for
+    /// example allocation out-of-memory) is handled like
+    /// [`Self::run_recoverable`]: completion is re-established and the context
+    /// stays usable unless that completion fails. Every other failure quarantines
+    /// the context exactly like [`Self::run_stateful`].
     pub(crate) fn run_allocation<T>(
         &self,
         set_current: impl FnOnce() -> Result<(), CudaError>,

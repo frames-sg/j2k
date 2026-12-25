@@ -355,9 +355,8 @@ struct PreparedLosslessScan {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LosslessColorSampling {
     S444,
-    /// Any other layout whose factors divide the maximum factors; output
-    /// replicates each component by its ratio, as libjpeg-turbo's lossless
-    /// upsampler does.
+    /// Output replicates each component by its ratio, as libjpeg-turbo's
+    /// lossless upsampler does.
     Sampled,
 }
 
@@ -422,12 +421,6 @@ impl<'a> Decoder<'a> {
         DEFAULT_CONTEXT.with(|ctx| Self::from_view_in_context(view, &mut ctx.borrow_mut()))
     }
 
-    /// Build from a parsed view while charging an already-live owner baseline.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the aggregate host budget is exceeded or the view
-    /// describes unsupported or invalid coding state.
     pub(crate) fn from_view_with_external_live(
         view: JpegView<'a>,
         external_live_bytes: usize,
@@ -595,12 +588,9 @@ impl<'a> Decoder<'a> {
         &self.info
     }
 
-    /// Build a restart-marker byte-offset index for the first scan.
-    ///
-    /// Offsets are absolute byte positions in the original JPEG byte slice.
-    /// Returns `Ok(None)` when the stream has no non-zero DRI marker. The
-    /// marker after the scan's entropy-coded data is judged as decoding
-    /// judges it under this decoder's policy.
+    /// Offsets are absolute byte positions in the original JPEG byte slice. The
+    /// marker after the scan's entropy-coded data is judged as decoding judges
+    /// it under this decoder's policy.
     pub(crate) fn restart_index(&self) -> Result<Option<RestartIndex>, JpegError> {
         restart_index_for_stream(
             self.bytes,

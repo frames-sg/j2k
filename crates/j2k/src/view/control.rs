@@ -37,7 +37,6 @@ impl J2kCancellationToken {
         Arc::clone(&self.flag)
     }
 
-    /// Identity of the shared flag: equal exactly for clones of one token.
     pub(crate) fn flag_ptr(&self) -> *const AtomicBool {
         Arc::as_ptr(&self.flag)
     }

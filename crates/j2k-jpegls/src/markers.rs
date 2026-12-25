@@ -39,7 +39,6 @@ pub(crate) struct Scan {
     pub(crate) restart_interval: u32,
     pub(crate) params: CodingParameters,
     pub(crate) data_offset: usize,
-    /// Offset of the marker that ends the scan's data.
     pub(crate) end_offset: usize,
 }
 
@@ -390,7 +389,6 @@ fn parse_scan(payload: &[u8], offset: usize, state: &mut ParseState) -> Result<S
     })
 }
 
-/// Reject an HP color transform (APP8 `mrfx`) other than none.
 fn check_hp_color_transform(payload: &[u8]) -> Result<(), JpegLsError> {
     if payload.len() == 5 && payload.starts_with(b"mrfx") && payload[4] != 0 {
         return Err(UnsupportedFeature::ColorTransform(payload[4]).into());
@@ -462,7 +460,6 @@ pub(crate) fn write_restart_interval(out: &mut Vec<u8>, lines: u16) {
     out.extend_from_slice(&lines.to_be_bytes());
 }
 
-/// Write an SOS segment. `component_ids` are frame component identifiers.
 pub(crate) fn write_scan(
     out: &mut Vec<u8>,
     component_ids: &[u8],

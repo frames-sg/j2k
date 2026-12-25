@@ -43,7 +43,6 @@ pub(crate) fn floor_f32(x: f32) -> f32 {
     std_or!(x.floor(), plain::floor(x))
 }
 
-/// `x` rounded to a whole number, halves away from zero, like `f32::round`.
 #[inline(always)]
 #[must_use]
 pub(crate) fn round_f32(x: f32) -> f32 {
@@ -75,7 +74,6 @@ pub(crate) fn log2_f32(x: f32) -> f32 {
     std_or!(x.log2(), libm::log2f(x))
 }
 
-/// 2^`n`, exactly: 0 if that is too small for an `f32`, and infinity if it is too large.
 #[inline(always)]
 #[must_use]
 pub(crate) fn pow2i(n: i32) -> f32 {

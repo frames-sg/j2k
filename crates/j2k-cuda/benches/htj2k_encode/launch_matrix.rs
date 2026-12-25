@@ -100,8 +100,6 @@ fn encode_batch(
         .collect()
 }
 
-/// Lossless codestreams must decode to the input; lossy ones must decode to
-/// an image of the input's size.
 fn verify(workload: Workload, codestreams: &[Vec<u8>], pixels: &[Vec<u8>]) {
     assert_eq!(codestreams.len(), pixels.len());
     for (codestream, expected) in codestreams.iter().zip(pixels) {

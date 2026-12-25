@@ -11,8 +11,7 @@ const BLOCK_PIXELS: usize = 16 * 1024;
 
 impl Image<'_> {
     /// Packed little-endian samples must match
-    /// [`Self::push_component_native_sample_bytes`]. Block conversion requires
-    /// two to four components of one signedness and at most 16 bits.
+    /// [`Self::push_component_native_sample_bytes`].
     #[expect(
         clippy::cast_possible_truncation,
         reason = "samples are rounded and clamped to the component's 8- or 16-bit range before packing"
@@ -99,8 +98,6 @@ fn interleave_converted<const N: usize>(
     });
 }
 
-/// Write `convert(sample)` of every plane's samples from `first` on to
-/// `destination`, pixel by pixel, at the dispatched SIMD level (see `math`).
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
@@ -130,7 +127,6 @@ mod tests {
     use crate::j2c::DecodedComponentPlane;
     use crate::math::{PaddedSamples, SIMD_WIDTH};
 
-    /// Samples around the bounds and rounding ties of 1 to 16 bits.
     #[expect(clippy::cast_precision_loss, reason = "test values fit f32 exactly")]
     fn samples(count: usize) -> Vec<f32> {
         let mut samples = Vec::from([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0]);

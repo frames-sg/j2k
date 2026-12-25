@@ -29,16 +29,12 @@ use j2k_test_support::malformed::{
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
 const DEFAULT_BATCH_CASES: usize = 800;
-/// Seeds the session check decodes after errors and periodically: the
-/// J2K-owned 4:2:0, 4:2:2, and restart-interval 4:4:4 kernels.
 const HEALTH_SEEDS: &[&str] = &[
     "baseline-420-16x16",
     "baseline-422-16x8",
     "baseline-444-restart-67x45",
 ];
 
-/// Variant name and message prefix with numbers replaced by `N`, so counts
-/// aggregate.
 fn short_label(error: &Error) -> String {
     error_label(&format!("{error:?}"), &error.to_string(), &[])
 }

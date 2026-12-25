@@ -45,8 +45,6 @@ pub(crate) fn parse_reference_grid(input: &[u8]) -> Result<crate::J2kReferenceGr
     })
 }
 
-/// The coding-style defaults of raw codestream `input`'s main-header COD
-/// marker.
 pub(crate) fn parse_coding_style(input: &[u8]) -> Result<crate::J2kCodingStyle, J2kError> {
     let style = j2k_native::inspect_j2k_coding_style(input).map_err(map_header_error)?;
     coding_style(style)
@@ -214,8 +212,6 @@ fn map_header_error(error: J2kCodestreamHeaderError) -> J2kError {
         J2kCodestreamHeaderError::Unsupported { what } => {
             J2kError::Unsupported(Unsupported { what })
         }
-        // Malformed segments other than SIZ and COD, CAP and CPF faults, and
-        // allocation failures keep the native error as their source.
         source => J2kError::CodestreamHeader {
             context: "JPEG 2000 codestream header inspection failed",
             source: crate::NativeBackendError::codestream_header(source),

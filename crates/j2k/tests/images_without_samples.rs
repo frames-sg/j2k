@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! An empty sampling grid must leave the caller's buffer untouched.
-
 use j2k::{
     decode_tiles_into, DecodeSettings, Downscale, J2kDecoder, J2kError, J2kScratchPool, J2kView,
     PixelFormat, Rect, TileBatchOptions, TileDecodeJob,

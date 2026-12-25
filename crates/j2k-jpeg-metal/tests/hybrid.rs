@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Outside the fast kernels, CPU entropy decoding feeds Metal reconstruction.
-//! Results must remain on the device and match CPU bytes.
 #![cfg(target_os = "macos")]
 
 use j2k_core::{BackendRequest, Downscale, PixelFormat, Rect, SurfaceResidency};
@@ -58,9 +56,6 @@ fn first_difference(expected: &[u8], actual: &[u8]) -> Option<String> {
     ))
 }
 
-/// Explicit Metal decode of `request`, checked against CPU decode. Returns
-/// whether CPU decode accepted the request; Metal must then succeed with
-/// identical Metal-resident bytes, and must fail when CPU decode fails.
 fn check_against_cpu(
     name: &str,
     jpeg: &[u8],
@@ -338,8 +333,7 @@ fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
 }
 
 /// A grayscale frame decodes as 1x1 whatever sampling factors its lone
-/// component declares, on the CPU and on Metal alike, including the 12-bit
-/// cases the malformed-input harness found.
+/// component declares.
 #[test]
 fn single_component_frames_with_any_sampling_match_cpu_decode() {
     use j2k_test_support as fx;
@@ -621,8 +615,8 @@ fn malformed_lossless_streams_fail_like_cpu_decode() {
         .filter(|case| case.width > 30 && j2k_jpeg::Decoder::new(case.jpeg).is_ok())
     {
         let fmt = lossless_formats(case.is_gray(), case.precision)[0];
-        // Truncate mid-scan, and flip a byte inside the entropy data so
-        // reconstruction can leave the sample range.
+        // Flip a byte inside the entropy data so reconstruction can leave the sample
+        // range.
         let mut corrupted = case.jpeg.to_vec();
         let middle = corrupted.len() * 3 / 4;
         corrupted[middle] ^= 0x5A;
@@ -662,8 +656,7 @@ fn malformed_lossless_streams_fail_like_cpu_decode() {
     assert!(errors > 30, "only {errors} malformed streams failed");
 }
 
-/// A lossless scan that names one component twice leaves another uncoded;
-/// CPU decode and Metal both reject it when parsing, before any decode.
+/// A lossless scan that names one component twice leaves another uncoded.
 #[test]
 fn lossless_scan_naming_a_component_twice_is_rejected_like_cpu_decode() {
     let case = j2k_test_support::lossless_matrix_cases()
@@ -832,10 +825,6 @@ fn damaged_region_requests((w, h): (u32, u32)) -> Vec<DecodeRequest> {
     requests
 }
 
-/// Region decodes of restart-coded streams damaged outside the MCU rows CPU
-/// region decode reads (renumbered or missing restart markers, from the
-/// malformed-input harness) decode on Metal exactly as on the CPU, and fail
-/// where CPU decode fails: hybrid decode reads the same rows.
 #[test]
 fn hybrid_regions_read_exactly_the_rows_cpu_region_decode_reads() {
     if !should_run_metal_runtime() {
@@ -870,11 +859,8 @@ fn hybrid_regions_read_exactly_the_rows_cpu_region_decode_reads() {
     assert!(decoded > 50, "only {decoded} damaged regions decoded");
 }
 
-/// Fast-packet JPEGs whose entropy data is damaged (61 malformed-input
-/// harness cases, and case 10654 with a bogus marker after the last MCU) have
-/// no packet, so explicit Metal decodes them through hybrid decode: regions
-/// that stop before the damage decode as on the CPU, byte for byte, and
-/// requests that read it fail as CPU decode fails.
+/// Fast-packet JPEGs whose entropy data is damaged have no packet, so
+/// explicit Metal decodes them through hybrid decode.
 #[test]
 fn explicit_metal_decodes_damaged_fast_packet_jpegs_as_cpu_decode_does() {
     if !should_run_metal_runtime() {

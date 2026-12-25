@@ -143,13 +143,10 @@ fn is_not_exact(error: &DecodeError) -> bool {
         && error.classify() == (DecodeErrorClass::Unsupported { what: NOT_EXACT })
 }
 
-/// Streams the image decoder decodes with integers from Tier-1 on, or
-/// checks after Tier-1, made from `source`.
 fn unproven_variants(source: &[u8], bits: u8, components: u16) -> Vec<(String, Vec<u8>)> {
     let guard_bits = qcd_guard_bits(source);
     let mut variants = vec![
         (
-            // 25 coefficient bits in the first band.
             "integers: exponent past 24 bits".to_string(),
             with_qcd_exponents(
                 source,
@@ -243,8 +240,6 @@ fn plan_builders_refuse_streams_whose_f32_transforms_are_not_proven_exact() {
     assert!(refusals > 300, "{refusals} refusals");
 }
 
-/// An unproven transform must be reported as such even when the builder would
-/// also refuse the stream's layout.
 #[test]
 fn plan_builders_refuse_inexact_transforms_before_the_stream_layout() {
     let mut failures = Vec::new();
@@ -263,8 +258,7 @@ fn plan_builders_refuse_inexact_transforms_before_the_stream_layout() {
                         Err(DecodeError::Decoding(DecodingError::DirectPlanUnsupported(_))) => {
                             layout_refusals += 1;
                         }
-                        // Planned, or refused for another reason: the test
-                        // above covers the builders that take the stream.
+                        // The test above covers the builders that take the stream.
                         _ => continue,
                     }
                     for (variant, bytes) in unproven_variants(&source, bits, components) {

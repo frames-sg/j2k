@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The row-streamed region IDWT must match the whole-window IDWT bit for bit.
-//! Images it does not cover must stay on the whole-window path.
-
 use alloc::vec::Vec;
 
 use crate::{
@@ -429,7 +426,6 @@ fn enumerated(colorspace: u32) -> Vec<u8> {
     colorspace.to_be_bytes().to_vec()
 }
 
-/// Channel definitions that keep three colour channels in order.
 fn cdef_box() -> Vec<u8> {
     let mut cdef = 3_u16.to_be_bytes().to_vec();
     for channel in 0_u16..3 {

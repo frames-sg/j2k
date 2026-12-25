@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A serial region decode on the streamed IDWT decodes each band of
-//! code-block rows as the IDWT reaches it. It must match decoding Tier-1 over
-//! whole windows first bit for bit, decode and skip the same code-blocks, and
-//! store less.
-
 use alloc::vec::Vec;
 
 use crate::{
@@ -31,7 +26,6 @@ pub(super) fn noisy_pixels(components: u8) -> Vec<u8> {
 
 struct RegionDecode {
     native: Vec<u8>,
-    /// Bands zeroed before their Tier-1 instead of covered by it.
     zeroed_bands: usize,
     decoded_blocks: usize,
     skipped_blocks: usize,

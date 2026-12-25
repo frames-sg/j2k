@@ -181,8 +181,6 @@ fn compare_interleave(
             decoded_offset: prefix * size_of::<f32>(),
         };
         if index >= 8 {
-            // Exercise the production tile kernels against the separate-pass
-            // references too, including origins, band windows, and guards.
             if index == 8 && batch == 0 {
                 dispatch_irreversible97_single_decomposition_buffers_in_encoder_with_high_pass(
                     &encoder, dispatch, high_pass,

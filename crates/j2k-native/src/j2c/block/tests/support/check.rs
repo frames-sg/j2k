@@ -13,7 +13,6 @@ pub(crate) const ORIENTATIONS: [Orientation; 4] = [
     Orientation::HH,
 ];
 
-/// Bytes and pass count of each segment.
 pub(crate) type Segments = Vec<(Vec<u8>, u32)>;
 
 pub(crate) fn all_passes(bitplanes: u32) -> u32 {

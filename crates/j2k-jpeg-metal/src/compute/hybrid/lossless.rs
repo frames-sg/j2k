@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lossless (SOF3) hybrid decode: the CPU entropy-decodes every difference
-//! into shared Metal storage; Metal reconstructs samples with each
-//! component's predictor, then replicates subsampled components,
-//! color-converts, and packs each rectangle.
-
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_jpeg::adapter::{
     decode_device_lossless_differences_into, device_lossless_layout, JpegDeviceLosslessLayout,
@@ -99,8 +94,6 @@ pub(super) fn decode_lossless_into(
 
 struct StagedDifferences {
     diffs: Buffer,
-    /// Each row's first sample of every predictor-1 component, for
-    /// row-parallel reconstruction.
     columns: Option<Buffer>,
 }
 
@@ -189,9 +182,6 @@ fn first_samples_of_rows(layout: &JpegDeviceLosslessLayout, diffs: &[u16], colum
     }
 }
 
-/// Encode sample reconstruction: row-parallel prefix sums for predictor-1
-/// components (given each row's first sample), then one anti-diagonal
-/// wavefront threadgroup per remaining component.
 fn encode_reconstruction(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,
@@ -273,13 +263,11 @@ fn encode_reconstruction(
     Ok(())
 }
 
-/// The error CPU decode reports for a stream the device stages rejected.
-///
 /// CPU decode reconstructs each MCU row right after entropy-decoding it, so
 /// for a malformed stream it may report an out-of-range sample before an
 /// entropy error later in the scan. Reproducing that order on the device
 /// would serialize both stages; malformed streams instead take CPU decode's
-/// own error. No pixels are produced on this path.
+/// own error.
 fn cpu_decode_error(decoder: &CpuDecoder<'_>, fmt: PixelFormat) -> Error {
     match decoder.decode_request(DecodeRequest::full(fmt)) {
         Err(error) => error.into(),

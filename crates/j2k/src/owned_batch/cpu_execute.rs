@@ -68,8 +68,6 @@ std::thread_local! {
     static STAGE_ENTROPY_FOR_TEST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Test-only: groups decoded on this thread take the staged route where they
-/// otherwise could, while the guard lives.
 #[cfg(test)]
 pub(super) struct StageEntropyForTest;
 
@@ -156,7 +154,7 @@ pub(super) fn decode_cpu_group(
     )?;
     ensure_batch_output_within_cap(group.info, group.images.len())?;
     // A controlled request has its own group, so refuse its output before
-    // allocating it. Actual capacity is reconciled below before decoding.
+    // allocating it.
     if let [image] = group.images {
         if let Err(source) =
             image.check_owned_output(group.info.output_bytes(1).unwrap_or(usize::MAX))
@@ -280,12 +278,6 @@ pub(super) fn decode_cpu_group(
     )))
 }
 
-/// How the images of a group that decode one at a time run: in the stream
-/// pool, and with which inner parallelism otherwise (`None`: the
-/// scheduler's own). With an explicit worker count and several images,
-/// streamed images decode in the pool of that many threads (two or more) and
-/// plans serially, also on the worker itself, where offset-plan executions
-/// read it; a single worker decodes serially.
 pub(super) fn image_policy(
     image_count: usize,
     streamed: bool,
@@ -324,7 +316,6 @@ pub(super) fn shared_ring_bytes(lengths: impl ExactSizeIterator<Item = usize>) -
 /// has fewer images than workers.
 #[derive(Default)]
 pub(super) struct CpuStreamPool {
-    /// The pool and the process that built it.
     pool: Option<(u32, rayon::ThreadPool)>,
 }
 
@@ -377,10 +368,8 @@ type CpuDecodeFn<T> = for<'image> fn(
     (&mut [T], usize),
 ) -> Result<(), J2kError>;
 
-/// Resolve `StreamedRowsOrPlan` once the group size is known. A lone Gray8
-/// image uses its admitted plan so code-block rows can run across cores.
-/// Other images with that choice stream first and can retry the admitted
-/// plan on a resource error in [`decode_image_u8`].
+/// A lone Gray8 image uses its admitted plan so code-block rows can run
+/// across cores.
 fn u8_group_decoder(group: &PreparedBatchGroupRef<'_>) -> CpuDecodeFn<u8> {
     if let [image] = group.images {
         if group.info.color == BatchColor::Gray
@@ -481,8 +470,6 @@ fn run_typed_group<T: Copy + Send>(
                             )
                             .map_err(|error| control.native_error(error))?;
                         context.with_operation_control(native, |context| match stream_pool {
-                            // This thread waits while a pool thread decodes
-                            // the image and idle ones take its bands.
                             Some(pool) => pool.install(|| {
                                 decode(
                                     job.image,

@@ -71,8 +71,8 @@ impl Forward {
         8 * (at + 17)
     }
 
-    /// Appends the bytes of `data` up to `end`, or some more, but none from `stop` on.
-    /// Returns how many. There have to be 32 bytes after `end`.
+    /// Appends the bytes of `data` up to `end`, or some more, but none from
+    /// `stop` on. There have to be 32 bytes after `end`.
     #[inline(always)]
     fn append<L: Lanes>(
         &mut self,
@@ -138,7 +138,6 @@ pub(crate) fn first_ff_byte(bytes: &[u8]) -> usize {
 /// byte has a stuffed bit at the top if its other bits are all 1 and the byte read before it
 /// is greater than 0x8F.
 pub(crate) struct Backward {
-    /// Up to seven bits that do not fill a byte yet, and their number.
     pending: u64,
     count: u32,
     last: u8,
@@ -146,9 +145,8 @@ pub(crate) struct Backward {
 }
 
 impl Backward {
-    /// `start` has the first bits and their number, `last` the byte they come from. After the
-    /// last bit there are zeros: in all of the buffer, or in 16 bytes. Returns the number of bits
-    /// that are right then.
+    /// After the last bit there are zeros: in all of the buffer, or in 16 bytes.
+    /// Returns the number of bits that are right then.
     #[inline(always)]
     pub(crate) fn bits(
         start: (u8, u32),

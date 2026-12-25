@@ -353,7 +353,7 @@ fn scale_encoder_matches_independent_encode_at_every_scale() {
     }
 }
 
-/// Smallest cap at which `succeeds` holds; every check here is monotonic.
+/// Every check here is monotonic.
 fn minimal_cap(succeeds: impl Fn(usize) -> bool) -> usize {
     let (mut failing, mut passing) = (0, DEFAULT_MAX_CODEC_BYTES);
     assert!(succeeds(passing) && !succeeds(failing));

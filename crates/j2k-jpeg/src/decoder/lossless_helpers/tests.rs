@@ -96,8 +96,6 @@ fn restart_index_classifies_marker_failures() {
             ..
         })
     ));
-    // A marker where a restart marker is due is the mismatch decoding
-    // reports at that restart boundary.
     for (bytes, found) in [(&[0xff, 0xd9][..], 0xd9), (&[0xff, 0xc0], 0xc0)] {
         assert_eq!(
             restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
@@ -147,10 +145,6 @@ fn restart_index_classifies_marker_failures() {
     }
 }
 
-/// The scan ends where decoding ends it, under the caller's policy: a
-/// missing EOI, trailing fill bytes, or a COM segment before EOI leave every
-/// segment indexed under both policies; a restart marker past the last MCU
-/// only under the lenient one, as strict decoding refuses it.
 #[test]
 fn restart_index_ends_the_scan_as_decoding_does() {
     let mut info = baseline_info();

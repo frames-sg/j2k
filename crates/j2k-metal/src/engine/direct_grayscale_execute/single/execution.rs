@@ -54,8 +54,6 @@ pub(super) struct SingleGrayscaleExecution<'a> {
     /// rectangle of this surface.
     pub(super) final_gray_output: Option<Buffer>,
     pub(super) destination: Option<&'a MetalImageDestination>,
-    /// Whether a destination receives native-precision samples (batch
-    /// contracts) instead of the surface store's format conversion.
     pub(super) native_destination: bool,
     pub(super) destination_item_index: usize,
     pub(super) destination_written: bool,

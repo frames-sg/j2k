@@ -12,7 +12,6 @@ use j2k_transcode_test_support::transcode97_matrix::{
     fnv1a64, matrix_jpegs, matrix_options, MATRIX_VARIANTS,
 };
 
-/// `(length, FNV-1a 64)` of one matrix codestream at each precision.
 struct Pin {
     jpeg: &'static str,
     variant: &'static str,
@@ -34,7 +33,6 @@ const fn pin(
     }
 }
 
-/// FNV-1a 64 of every matrix JPEG; [`PINS`] belong to these bytes.
 #[rustfmt::skip]
 const FIXTURES: [(&str, u64); 15] = [
     ("conformance_grayscale_8x8", 0x2235_331d_9ead_15bd),
@@ -118,8 +116,6 @@ const PINS: [Pin; 60] = [
     pin("synthetic_420_1100x1030_restart", "levels2_layers2", (1_332_693, 0x984c_9a40_d22e_e32a), (1_332_697, 0x6b5f_f9d8_4ac3_f8fc)),
 ];
 
-/// The whole [`PINS`] table, after checking that fixture `name` encoded to the
-/// bytes pinned in [`FIXTURES`].
 fn pins_for_fixture(name: &str, bytes: &[u8]) -> &'static [Pin] {
     let digest = fnv1a64(bytes);
     assert!(

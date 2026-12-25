@@ -6,7 +6,7 @@ use core::num::NonZeroU32;
 
 use super::SegmentError;
 
-/// A rectangle of grid points or samples. The ends are exclusive.
+/// The ends are exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Rect {
     /// The leftmost column.
@@ -31,16 +31,13 @@ impl Rect {
     }
 }
 
-/// The image area and the tiles in one direction of the reference grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Axis {
-    /// `XOsiz` or `YOsiz`.
     pub(crate) image_start: u32,
     /// `Xsiz` or `Ysiz`, above `image_start`.
     pub(crate) image_end: u32,
     /// `XTOsiz` or `YTOsiz`, below `image_end`.
     pub(crate) tile_start: u32,
-    /// `XTsiz` or `YTsiz`.
     pub(crate) tile_size: NonZeroU32,
 }
 

@@ -151,9 +151,6 @@ impl DicomRleLayout {
         usize::from(self.rows) * usize::from(self.columns)
     }
 
-    /// Where segment `segment` lives in the native frame: the index of its
-    /// first byte and the distance between its consecutive bytes.
-    ///
     /// Segments go by sample, then by byte significance, most significant
     /// first (PS3.5 Annex G.2). Native samples are little-endian, so the most
     /// significant byte is the last byte of each sample.

@@ -2,9 +2,8 @@
 
 use super::codestream::markers;
 
-/// Walks marker segments from `start` to `terminator`. A malformed header
-/// counts as present so that the parser reports its error instead of missing
-/// data.
+/// A malformed header counts as present so that the parser reports its error
+/// instead of missing data.
 pub(crate) fn header_is_present(data: &[u8], start: usize, terminator: u8) -> bool {
     let mut pos = start;
     loop {

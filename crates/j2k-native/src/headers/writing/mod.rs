@@ -18,23 +18,14 @@ pub(crate) use region::{ComponentIndex, Rgn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum WriteError {
-    /// The segment is longer than its 16-bit length field can say.
     TooLong,
-    /// SIZ: more than 16384 components.
     TooManyComponents,
-    /// SIZ: a depth outside 1 to 38 bits.
     Depth,
-    /// CAP: not one word for each bit that is set in `Pcap`.
     CapabilityWords,
-    /// COD: a code-block exponent below 2.
     CodeBlockExponent,
-    /// COD: a precinct exponent above 15.
     PrecinctExponent,
-    /// QCD or QCC: more than 7 guard bits.
     GuardBits,
-    /// QCD or QCC without quantization: an exponent above 31.
     StepExponent,
-    /// QCD or QCC with derived step sizes: not exactly one step size.
     DerivedSteps,
     ComponentIndex,
 }
@@ -44,20 +35,14 @@ pub(crate) trait Segment {
     #[cfg(test)]
     fn size(&self) -> Result<usize, WriteError>;
 
-    /// Passes the bytes to `out` in order, in pieces, from the marker on.
-    ///
-    /// # Errors
-    ///
     /// A [`WriteError`] if the segment cannot be written. `out` is not called
     /// then.
     fn write(&self, out: impl FnMut(&[u8])) -> Result<(), WriteError>;
 }
 
-/// A segment with a length field.
-///
-/// `parameters` is the only description of the contents. It runs once to count
-/// the bytes, which gives the length field and finds every error, and once more
-/// to write them.
+/// `parameters` is the only description of the contents. It runs once to
+/// count the bytes, which gives the length field and finds every error, and
+/// once more to write them.
 trait Contents {
     /// The marker code (Table A.2).
     const MARKER: [u8; 2];
@@ -86,7 +71,6 @@ impl<T: Contents> Segment for T {
     }
 }
 
-/// Passes fields on as long as the length field can count them.
 struct Fields<F> {
     out: F,
     /// The value that the length field needs so far. It counts itself.

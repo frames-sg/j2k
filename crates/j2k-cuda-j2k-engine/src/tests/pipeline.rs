@@ -101,8 +101,6 @@ fn mixed_tail_case(
 ) -> MixedTailCase {
     let low_width = (width + 1 - (x0 & 1)) / 2;
     let low_height = (height + 1 - (y0 & 1)) / 2;
-    // Absolute band rectangles: low bands start at ceil(origin / 2), high
-    // bands at floor(origin / 2).
     let low = (x0.div_ceil(2), y0.div_ceil(2));
     let high = (x0 / 2, y0 / 2);
     let rects = [
@@ -2330,7 +2328,6 @@ fn j2k_quantize_strided_resident_subbands_match_contiguous_when_runtime_required
         stride: 4,
         quantization,
     };
-    // Regions are stored back to back in job order; empty regions take no space.
     let resident = crate::J2kCudaEngine::new(&context)
         .j2k_quantize_subband_regions_resident(
             &sample_buffer,

@@ -120,7 +120,6 @@ fn sampled_color_batch_keeps_one_resident_submission() {
 }
 
 #[cfg(not(debug_assertions))]
-/// Stage timings of one owned batch decode, in milliseconds.
 #[derive(Clone, Copy, Debug)]
 struct OwnedBatchTimings {
     prepare: f64,
@@ -196,8 +195,6 @@ fn time_owned_batch(
     }
 }
 
-/// Submits the one prepared group of `inputs` into a caller-owned destination
-/// and waits, as Python MPS does; returns elapsed ms for submit and wait.
 #[cfg(not(debug_assertions))]
 fn time_external_group(inputs: &[Arc<[u8]>], session: &crate::MetalBackendSession) -> f64 {
     let options = j2k::BatchDecodeOptions::default();
@@ -292,9 +289,7 @@ fn time_per_image(inputs: &[Arc<[u8]>], session: &crate::MetalBackendSession) ->
 
 // This local timing harness requires a release build and an external corpus.
 // The generated-fixture tests above and the owned-batch sampled group tests
-// exercise the same assertions in CI coverage. `J2K_SAMPLED_COUNT` sets the
-// tiles per group (default 8); `J2K_SAMPLED_GROUP_COUNT` uses consecutive,
-// non-overlapping groups (default 1).
+// exercise the same assertions in CI coverage.
 #[cfg(not(debug_assertions))]
 #[test]
 #[ignore = "release sampled DICOM decode characterization; requires J2K_SAMPLED_CORPUS"]

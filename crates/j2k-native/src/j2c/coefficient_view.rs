@@ -128,7 +128,6 @@ impl<'a, T> CoefficientBlockView<'a, T> {
         Some(&self.values[start..start + self.width])
     }
 
-    /// The samples from the first one on, and the distance between rows.
     pub(crate) fn strided(self) -> (&'a [T], usize) {
         (&self.values[self.offset..], self.row_stride)
     }

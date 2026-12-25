@@ -37,9 +37,7 @@ pub(crate) struct BatchTiledTarget<'d> {
     pub(crate) index: usize,
     pub(crate) fmt: PixelFormat,
     pub(crate) layout: BatchLayout,
-    /// The image's index in the caller's batch, which status errors name.
     pub(crate) source_index: usize,
-    /// CPU workers a classic RGB8 group may decode its Tier-1 code blocks on.
     pub(crate) automatic_cpu_workers: Option<NonZeroUsize>,
 }
 
@@ -49,8 +47,6 @@ fn no_tiled_route() -> Error {
     ))
 }
 
-/// Each group completes before the next is planned. A tile that alone exceeds
-/// the budget fails with the allocation-size error.
 pub(crate) fn decode_tiled_batch_image(
     session: &MetalBackendSession,
     image: &BatchTiledImage<'_>,
@@ -99,8 +95,8 @@ pub(crate) fn decode_tiled_batch_image(
     };
     let runtime = session.runtime()?;
     let mut report = MetalDecodeDispatchReport::new();
-    // A stack of the groups left, first on top; a split replaces a group by
-    // its halves, so there are never more groups than tiles.
+    // A split replaces a group by its halves, so there are never more groups
+    // than tiles.
     groups.reverse();
     while let Some(group) = groups.pop() {
         let rect = grid.rect(&group);

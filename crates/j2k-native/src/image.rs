@@ -94,8 +94,8 @@ pub(crate) fn shared_sampling(mut components: impl Iterator<Item = (u8, u8)>) ->
     }
 }
 
-/// The error for input that starts with neither signature. A partial
-/// codestream shorter than a signature it begins is cut off, not foreign.
+/// A partial codestream shorter than a signature it begins is cut off, not
+/// foreign.
 pub(crate) fn unrecognized_signature(data: &[u8], settings: &DecodeSettings) -> crate::DecodeError {
     let prefix_of = |magic: &[u8]| data.len() < magic.len() && magic.starts_with(data);
     if settings.partial_codestream && (prefix_of(JP2_FILE_START) || prefix_of(CODESTREAM_START)) {
@@ -208,26 +208,19 @@ impl Default for DecodeSettings {
 
 /// A JPEG2000 image or codestream.
 pub struct Image<'a> {
-    /// Complete encoded input retained by the caller. Referenced execution
-    /// plans express compressed payload ranges relative to this owner.
+    /// Referenced execution plans express compressed payload ranges relative to
+    /// this owner.
     pub(crate) file_bytes: &'a [u8],
-    /// The codestream from its first tile-part on.
     pub(crate) tile_part_bytes: &'a [u8],
     pub(crate) main_header: MainHeader<'a>,
     /// The main header and original file boxes are fixed after parsing.
     /// Charge the resolved colour profile and operation state separately.
     container_bytes: usize,
-    /// What the boxes of the file say, or what stands in for them if there is
-    /// only a codestream.
     pub(crate) box_contents: Jp2BoxContents,
     pub(crate) caller_settings: DecodeSettings,
-    /// Whether parsing used one of the explicitly documented lenient
-    /// container-metadata recoveries.
     pub(crate) box_fault_ignored: bool,
     pub(crate) last_channel_alpha: bool,
     pub(crate) colour_space: ColorSpace,
-    /// Trailing codestream components that decoded output omits: extra
-    /// channels no channel definition describes (see [`ResolvedColor`]).
     pub(crate) trailing_components_omitted: usize,
     /// Codec-owned bytes already live when this image was parsed, set by
     /// `new_with_retained_baseline`. Only the planning entry points charge it:
@@ -1327,8 +1320,6 @@ impl<'a> Image<'a> {
         ))
     }
 
-    /// Leaves inverse MCT and, where possible, the final IDWT level to the
-    /// 8-bit pack.
     fn decode_image_for_u8<'ctx>(
         &self,
         decoder_context: &'ctx mut DecoderContext<'a>,
@@ -1459,9 +1450,6 @@ impl<'a> Image<'a> {
         decoded
     }
 
-    /// The parallelism a decode with `decoder_context` runs with: an `Auto`
-    /// full-image decode whose estimated serial time is shorter than waking
-    /// the pool's threads costs runs serially.
     pub(crate) fn decode_parallelism(
         &self,
         decoder_context: &DecoderContext<'_>,
@@ -1498,14 +1486,9 @@ impl<'a> Image<'a> {
         }
     }
 
-    /// A full-image decode's estimated serial nanoseconds, and what waking
-    /// `threads` pool threads costs it. The estimate counts the samples and
-    /// the coded bytes, which classic code-blocks take far longer to decode
-    /// than HT ones.
+    /// The estimate counts the samples and the coded bytes, which classic
+    /// code-blocks take far longer to decode than HT ones.
     pub(crate) fn full_decode_cost_ns(&self, threads: usize) -> (u64, u64) {
-        /// Estimated serial nanoseconds per component sample and per coded
-        /// byte of HT and of classic code-blocks, and the fork cost per pool
-        /// thread that a decode must repay.
         const SAMPLE_NS: u64 = 1;
         const HT_BYTE_NS: u64 = 1;
         const CLASSIC_BYTE_NS: u64 = 72;

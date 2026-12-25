@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal lossless (SOF3) JPEG encode.
-//!
-//! Metal classifies every sample, prefix-sums code lengths, and packs the
-//! bit stream (`shaders_lossless_encode.metal`); the host builds the
-//! Huffman table from the device histogram between the two submissions,
-//! then copies the packed stream out with byte stuffing and restart markers.
 //! Output equals CPU lossless encode byte for byte.
 
 use j2k_jpeg::adapter::{

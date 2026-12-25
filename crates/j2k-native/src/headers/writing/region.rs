@@ -6,11 +6,10 @@
 use super::{Contents, Fields, WriteError};
 use crate::headers::segments::IndexSize;
 
-/// A component of an image. `Csiz` decides how many bytes the index takes.
+/// `Csiz` decides how many bytes the index takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ComponentIndex {
     pub(crate) index: u16,
-    /// `Csiz`: the number of components of the image.
     pub(crate) component_count: u16,
 }
 
@@ -31,9 +30,7 @@ impl ComponentIndex {
 /// Table A.25 defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rgn {
-    /// `Crgn`.
     pub(crate) component: ComponentIndex,
-    /// `SPrgn`: how far the region is shifted up.
     pub(crate) shift: u8,
 }
 

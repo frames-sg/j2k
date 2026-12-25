@@ -339,11 +339,8 @@ impl BurnBatchGroupError {
 /// Successful tensor groups plus indexed preparation and homogeneous execution failures.
 #[derive(Debug)]
 pub struct BurnBatchDecode<B: Backend> {
-    /// Successfully decoded homogeneous tensor groups.
     pub(crate) groups: Vec<BurnBatchGroup<B>>,
-    /// Structured preparation or decode failures in original input order.
     pub(crate) errors: Vec<j2k_core::TileBatchError<ImageDecodeError>>,
-    /// Homogeneous groups discarded after adapter submission or completion failed.
     pub(crate) group_errors: Vec<BurnBatchGroupError>,
 }
 

@@ -46,33 +46,24 @@ impl PreparedCodecPlan {
     }
 }
 
-/// CPU route chosen under the receiving session's working-memory bound. Device
-/// decoders ignore it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CpuExecution {
-    /// `bytes` is the planned peak. Malformed or serial-only plans use one
-    /// worst-case claim.
-    OffsetPlan { bytes: usize },
-    /// Reparse and decode whole component planes; no offset plan exists.
+    OffsetPlan {
+        bytes: usize,
+    },
     ComponentPlanes,
-    /// No streamed route is available, so the CPU decoder rejects the image
-    /// before decoding.
     ExceedsDecodeBound,
-    /// Streams rows from the full-output region decode, whose working memory
-    /// does not grow with the image.
     StreamedRows,
-    /// A Gray8/RGB8 image whose offset plan fits the bound (`bytes` is its
-    /// parallel peak) but exceeds the streaming threshold. It streams rows
-    /// like [`Self::StreamedRows`], except as the only image of a Gray8
-    /// group: alone in flight, its plan spreads one component's code-block
-    /// rows over every core, which the streamed route does not match. If a
-    /// preferred stream exceeds its budget, this admitted plan may retry.
-    StreamedRowsOrPlan { bytes: usize },
+    /// It streams rows like [`Self::StreamedRows`], except as the only image of
+    /// a Gray8 group: alone in flight, its plan spreads one component's
+    /// code-block rows over every core, which the streamed route does not match.
+    StreamedRowsOrPlan {
+        bytes: usize,
+    },
 }
 
 impl CpuExecution {
     #[cfg(test)]
-    /// Conservative bytes for staged-window sizing.
     pub(super) const fn claim_bytes(self) -> usize {
         match self {
             Self::OffsetPlan { bytes } => bytes,
@@ -86,7 +77,6 @@ impl CpuExecution {
     }
 
     #[cfg(test)]
-    /// Budget for the staged route, which decodes plans only.
     pub(super) const fn plan_bytes(self) -> Option<usize> {
         match self {
             Self::OffsetPlan { bytes } | Self::StreamedRowsOrPlan { bytes } => Some(bytes),

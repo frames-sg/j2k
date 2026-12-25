@@ -25,8 +25,7 @@ pub(crate) struct PacketDirectoryCache {
 }
 
 impl PacketDirectoryCache {
-    /// Charge a directory during execution, releasing it on an eligible
-    /// capacity retry. Published rows must never be replayed.
+    /// Published rows must never be replayed.
     pub(super) fn decode_with_capacity_retry<'a>(
         &self,
         context: &mut crate::DecoderContext<'a>,

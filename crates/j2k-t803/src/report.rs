@@ -33,169 +33,110 @@ pub use part15::{
     Part15CaseEvidence, Part15CodestreamEvidence, Part15EvidenceClassification,
 };
 
-/// Overall report result.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReportStatus {
-    /// Every selected case passed.
     Pass,
-    /// At least one selected case failed or errored.
     Fail,
 }
 
 const CURRENT_REPORT_SCHEMA_VERSION: u32 = 7;
 
-/// Result of one selected conformance case.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaseStatus {
-    /// Measured errors are within the inclusive bounds.
     Pass,
-    /// Decode completed but exceeded at least one bound.
     Fail,
-    /// Decode or comparison did not complete.
     Error,
 }
 
-/// Identity and claim text for the implementation under test.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IutIdentity {
-    /// Crate or adapter name.
     pub name: String,
-    /// Candidate version.
     pub version: String,
-    /// Exact source revision under test.
     pub candidate_sha: String,
-    /// Precise candidate claim; never a generic Part 1 claim.
+    /// Never a generic Part 1 claim.
     pub claim: String,
 }
 
-/// Operating-system and hardware identity for one run.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlatformIdentity {
-    /// Operating system.
     pub os: String,
-    /// Processor architecture.
     pub arch: String,
-    /// CPU or accelerator hardware description.
     pub hardware: String,
-    /// Accelerator driver, or `not-applicable` for CPU runs.
+    /// `not-applicable` for CPU runs.
     pub driver: String,
 }
 
-/// Independent native-component comparison against `OpenJPEG` before T.803 normalization.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeComponentOracleEvidence {
-    /// Repository-relative official codestream path.
     pub codestream_path: String,
-    /// SHA-256 of the official codestream bytes.
     pub codestream_sha256: String,
-    /// Semantic rule that selected this codestream for the independent audit.
     pub selection: String,
-    /// Independent decoder implementation.
     pub implementation: String,
-    /// Independent decoder version.
     pub version: String,
-    /// Exact library or executable identity.
     pub library: String,
-    /// Number of components compared in codestream order.
     pub component_count: usize,
-    /// Total native samples compared across all components.
     pub compared_sample_count: u64,
-    /// Canonical SHA-256 of production-decoder component metadata and samples.
     pub production_components_sha256: String,
-    /// Canonical SHA-256 of independent-decoder component metadata and samples.
     pub openjpeg_components_sha256: String,
-    /// Whether every component's metadata and samples matched exactly.
     pub exact: bool,
 }
 
-/// Metrics, bounds, and route evidence for one selected case.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaseReport {
-    /// Stable case identifier from the manifest.
     pub id: String,
-    /// T.803 table containing the case.
     pub table: String,
-    /// Case result.
     pub status: CaseStatus,
-    /// Auditable route classification for this case.
     pub route: RouteKind,
-    /// Measured peak error, when comparison completed.
     pub peak: Option<u64>,
-    /// Measured MSE, when required and comparison completed.
     pub mse: Option<f64>,
-    /// Inclusive peak bound.
     pub allowed_peak: u64,
-    /// Inclusive MSE bound, absent for Annex G peak-only comparisons.
+    /// Absent for Annex G peak-only comparisons.
     pub allowed_mse: Option<f64>,
-    /// Diagnostic for an errored case.
     pub error: Option<String>,
-    /// Complete per-stage route disclosure.
     pub stages: Vec<RouteStage>,
-    /// Completed accelerator counters behind a hybrid or device-native route.
     #[serde(default)]
     pub accelerator_execution: Option<AcceleratorExecutionEvidence>,
-    /// Formal Part 15 selection and parsed codestream facts, when applicable.
     #[serde(default)]
     pub part15: Option<Part15CaseEvidence>,
 }
 
-/// Versioned JSON and Markdown evidence for one T.803 run.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct T803Report {
-    /// Report schema version.
     pub schema_version: u32,
-    /// Formal suite selected for this run.
     #[serde(default = "historical_suite")]
     pub suite: T803Suite,
-    /// Standard edition used by the run.
     pub standard: String,
-    /// Official attachment handle.
     pub source_url: String,
-    /// Observed attachment SHA-256.
     pub source_archive_sha256: String,
-    /// Implementation under test.
     pub iut: IutIdentity,
-    /// Platform and hardware identity.
     pub platform: PlatformIdentity,
-    /// Enabled build features in sorted order.
     pub features: Vec<String>,
-    /// Selected corpus hashes in path order.
     pub corpus: Vec<CorpusFile>,
-    /// Independent component-level decoder evidence before T.803 normalization.
     pub native_component_oracles: Vec<NativeComponentOracleEvidence>,
-    /// Aggregate decoder route counts derived from `cases`.
     pub decoder_routes: DecoderRouteSummary,
-    /// Representative native HT Tier-1 coverage for a Part 15 adapter IUT.
     #[serde(default)]
     pub native_ht_coverage: Option<NativeHtCoverageEvidence>,
-    /// Per-case evidence in manifest order.
     pub cases: Vec<CaseReport>,
-    /// Informative Annex D/F encoder evidence.
     pub encoder: EncoderEvidence,
-    /// Overall result derived from `cases`.
     pub status: ReportStatus,
 }
 
-/// Error returned for invalid evidence or report serialization.
 #[derive(Debug, Error)]
 pub enum ReportError {
-    /// Report evidence is incomplete or inconsistent.
     #[error("invalid T.803 report: {0}")]
     Validation(String),
-    /// JSON serialization or parsing failed.
     #[error("invalid T.803 report JSON: {0}")]
     Json(#[from] serde_json::Error),
 }
 
 impl T803Report {
-    /// Build a report and derive its final status from the case results.
     #[expect(
         clippy::too_many_arguments,
         reason = "the constructor mirrors the validated top-level evidence sections"
@@ -252,7 +193,6 @@ impl T803Report {
         Ok(report)
     }
 
-    /// Serialize a validated report as stable pretty-printed JSON.
     pub fn to_json(&self) -> Result<String, ReportError> {
         if self.schema_version != CURRENT_REPORT_SCHEMA_VERSION {
             return report_error("historical report schemas are read-only");
@@ -263,14 +203,12 @@ impl T803Report {
         Ok(json)
     }
 
-    /// Parse and validate report JSON.
     pub fn from_json(json: &str) -> Result<Self, ReportError> {
         let report = serde_json::from_str::<Self>(json)?;
         report.validate()?;
         Ok(report)
     }
 
-    /// Render a validated report as deterministic Markdown.
     pub fn to_markdown(&self) -> Result<String, ReportError> {
         self.validate()?;
         let mut markdown = format!(

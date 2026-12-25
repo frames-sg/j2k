@@ -251,8 +251,6 @@ kernel void jpeg_lossless_encode_clear(
     }
 }
 
-// Stage 5, one thread per chunk: OR its codes into the packed stream, and
-// pad the last byte of an interval with 1-bits.
 kernel void jpeg_lossless_encode_pack(
     device const uint* tokens [[buffer(0)]],
     device atomic_uint* packed [[buffer(1)]],

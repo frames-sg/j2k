@@ -239,8 +239,6 @@ fn emit_metadata(
     }
 }
 
-/// Produces one project's PTX in `out_dir`. Returns whether it is real PTX
-/// rather than a placeholder.
 fn compile_project(
     manifest_dir: &Path,
     out_dir: &Path,

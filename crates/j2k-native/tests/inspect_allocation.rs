@@ -131,9 +131,6 @@ fn main_header_segment(codestream: &[u8], marker: u8) -> &[u8] {
     panic!("missing main-header marker FF{marker:02X}");
 }
 
-/// A 64x64 three-component 9/7 codestream whose one tile-part header holds
-/// `repeats` COC and QCC segments for component 1 that restate the main
-/// header's coding style and quantization.
 fn repeated_coc_and_qcc(repeats: usize) -> Vec<u8> {
     let pixels: Vec<u8> = (0..64 * 64 * 3_u32)
         .map(|index| u8::try_from(index * 7 % 251).expect("sample fits u8"))
@@ -165,8 +162,6 @@ fn repeated_coc_and_qcc(repeats: usize) -> Vec<u8> {
     codestream
 }
 
-/// The most bytes live at once while `operation` runs, beyond those live
-/// before it.
 fn peak_during<R>(operation: impl FnOnce() -> R) -> (R, usize) {
     let before = j2k_alloc_probe::reset_peak();
     let result = operation();

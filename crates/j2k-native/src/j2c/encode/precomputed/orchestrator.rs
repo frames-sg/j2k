@@ -71,8 +71,6 @@ impl Prepared97PacketPlan {
     }
 }
 
-/// Packet input requires one full-image tile, one quality layer and no ROI shift.
-/// The compact route adds further restrictions.
 pub(in crate::j2c::encode) fn validate_legacy_packet_options(
     options: &EncodeOptions,
     image_sampling: impl ExactSizeIterator<Item = (u8, u8)>,

@@ -38,8 +38,6 @@ fn assert_avx2_matches_scalar(input: &[i16; 64]) {
     );
 }
 
-/// Coefficients only in natural-order rows `0..rows` and columns `0..cols`,
-/// the shapes the sparse IDCT entry points accept.
 fn shaped_blocks(
     rows: usize,
     cols: usize,
@@ -59,7 +57,6 @@ fn small_coefficients() -> impl Strategy<Value = [i16; 64]> {
 }
 
 fn large_coefficients() -> impl Strategy<Value = [i16; 64]> {
-    // Full i16 range — exercises wrapping-then-clamp on saturating inputs.
     shaped_blocks(8, 8, any::<i16>())
 }
 
@@ -96,8 +93,6 @@ fn top_left_2x2_blocks() -> impl Strategy<Value = [i16; 64]> {
     })
 }
 
-/// Coefficients small enough that columns of `rows` of them stay within the
-/// x86 16-bit kernel's bound, where it runs instead of the 32-bit fallback.
 #[cfg(target_arch = "x86_64")]
 fn within_16_bit_bound(rows: i16) -> core::ops::RangeInclusive<i16> {
     let max = BenchAvx2Idct::MAX_COLUMN_ABS_SUM / rows;
@@ -117,8 +112,6 @@ fn single_column_blocks() -> impl Strategy<Value = [i16; 64]> {
     })
 }
 
-/// Columns whose absolute values sum to exactly the 16-bit kernel's bound,
-/// with random signs: seven random cut points split each column.
 #[cfg(target_arch = "x86_64")]
 fn columns_at_the_16_bit_bound() -> impl Strategy<Value = [i16; 64]> {
     let bound = BenchAvx2Idct::MAX_COLUMN_ABS_SUM;

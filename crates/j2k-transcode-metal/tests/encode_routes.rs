@@ -17,7 +17,7 @@ fn should_run_metal_runtime() -> bool {
     j2k_test_support::metal_runtime_gate(module_path!())
 }
 
-/// An encode accelerator with the trait defaults: a batch of float bands is
+/// With the trait defaults: a batch of float bands is
 /// offered to the native batch API, which shares Tier-1 across tiles.
 struct SharedTier1Encode;
 
@@ -30,8 +30,6 @@ fn cpu(jpeg: &[u8], options: &JpegToHtj2kOptions) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Explicit Metal single and batch codestreams, and the Metal 9/7 work it
-/// attempted.
 fn metal(jpeg: &[u8], options: &JpegToHtj2kOptions) -> (Result<Vec<Vec<u8>>, String>, usize) {
     let mut transcoder = JpegToHtj2kTranscoder::default();
     let mut single_accelerator = MetalDctToWaveletStageAccelerator::new_explicit();

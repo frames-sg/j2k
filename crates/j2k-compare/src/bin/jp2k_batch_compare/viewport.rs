@@ -46,11 +46,10 @@ impl ViewportSpec {
         })
     }
 
-    /// The source-coordinate regions. Like a viewer at zoom level `reduce`,
-    /// each window is placed on that level's pixel grid and scaled up, so its
-    /// origin is a multiple of `2^reduce`: every decoder's rounding convention
-    /// for reduced coordinates then gives the same output rectangle. Windows
-    /// are clipped to the image.
+    /// Like a viewer at zoom level `reduce`, each window is placed on that
+    /// level's pixel grid and scaled up, so its origin is a multiple of
+    /// `2^reduce`: every decoder's rounding convention for reduced coordinates
+    /// then gives the same output rectangle.
     pub(crate) fn requests(self, dimensions: (u32, u32)) -> Vec<Rect> {
         let scale = 1_u32 << self.reduce;
         let level = (dimensions.0.div_ceil(scale), dimensions.1.div_ceil(scale));

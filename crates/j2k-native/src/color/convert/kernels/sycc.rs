@@ -1,24 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! From sYCC to RGB.
-//!
-//! Luminance and the two colour differences are unsigned samples (Rec. ITU-T T.800, Table I.10),
-//! so the differences are relative to the middle of their range.
+//! Luminance and the two colour differences are unsigned samples (Rec.
+//! ITU-T T.800, Table I.10), so the differences are relative to the middle
+//! of their range.
 
 use crate::color::convert::kernels::planes::{largest, real, replace};
 use crate::color::convert::kernels::vector::Reals;
 use crate::color::convert::Error;
 use crate::math::Simd;
 
-/// Converts Y, Cb and Cr to red, green and blue in place.
-///
-/// `depth` is the bit depth of the image. The result is limited to its range. If a colour is not
-/// a number, it becomes the largest value.
-///
-/// # Errors
-///
-/// [`Error::BitDepth`] if `depth` is not in 1 to 38, [`Error::LengthMismatch`] if the planes are
-/// not equally long. The planes are unchanged then.
 #[inline(always)]
 pub(crate) fn rgb_from_sycc<S: Simd>(
     simd: S,

@@ -28,31 +28,19 @@ pub(crate) const I32_LIFTING_LIMIT: u64 = (1 << 31) - 1;
 
 const F32_EXACT_COEFFICIENT_BITS: u32 = 24;
 
-/// The error a decode plan's builder returns for a tile whose `f32`
-/// reversible transforms [`tile_reversible_route`] doesn't prove exact.
 /// Plans have no data check and no integer transforms, so their executors
-/// would return other samples than the image decoder; the image decoder
-/// takes such streams instead.
+/// would return other samples than the image decoder; the image decoder takes
+/// such streams instead.
 pub(crate) const PLAN_TRANSFORMS_NOT_EXACT: &str =
     "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReversibleRoute {
     ProvenF32,
-    /// `f32`, after a check of the decoded coefficients that switches a
-    /// component's IDWT, or the tile's colour transform, to integers where
-    /// it fails (see `decode::reversible_exact`).
     DataChecked,
-    /// Integers from Tier-1 on: a component's samples are too deep, or its
-    /// coefficients may be integers `f32` doesn't hold (see
-    /// `ComponentParameters::needs_integer_decoding`).
     Integer,
 }
 
-/// How the image decoder runs the reversible transforms of `tile`. Decode
-/// plans, which run them in `f32` with no check, take only
-/// [`ReversibleRoute::ProvenF32`] tiles (see
-/// [`tile_transforms_proven_f32_exact`]).
 pub(crate) fn tile_reversible_route(tile: &TileToDecode<'_>) -> ReversibleRoute {
     if tile
         .components
@@ -76,9 +64,6 @@ pub(crate) fn tiles_transforms_proven_f32_exact(tiles: &[TileToDecode<'_>]) -> b
     tiles.iter().all(tile_transforms_proven_f32_exact)
 }
 
-/// Whether every tile of the codestream passes
-/// [`tile_transforms_proven_f32_exact`], with tile-part coding and
-/// quantization overrides applied.
 pub(crate) fn reversible_transforms_fit_f32(
     data: &[u8],
     main_header: &MainHeader<'_>,
@@ -92,9 +77,8 @@ pub(crate) fn reversible_transforms_fit_f32(
     Ok(tiles_transforms_proven_f32_exact(&tiles))
 }
 
-/// Whether the header bounds prove every reversible transform value of
-/// `tile` within [`F32_EXACT_INTEGER_LIMIT`]. A header whose step sizes
-/// don't cover the bands proves nothing; its decode fails on them.
+/// A header whose step sizes don't cover the bands proves nothing; its decode
+/// fails on them.
 pub(crate) fn tile_header_fits_f32(tile: &TileToDecode<'_>) -> bool {
     let mut sample_bounds = [0_u64; 3];
     for (index, info) in tile.components.iter().enumerate() {
@@ -114,17 +98,13 @@ pub(crate) fn tile_applies_rct(tile: &TileToDecode<'_>) -> bool {
         && tile.components[..3].iter().all(is_reversible)
 }
 
-/// Whether `info` is coded with the reversible 5/3 wavelet and no
-/// quantization, so that its transform values are integers.
 pub(crate) fn is_reversible(info: &ComponentParameters) -> bool {
     info.transformation() == Transformation::Reversible53
         && info.quantization.style == QuantizationStyle::None
 }
 
-/// Whether every decoded coefficient of reversible `info` is an integer
-/// `f32` holds exactly, whatever its code blocks hold. Components coded
-/// otherwise, and headers whose step sizes don't cover the bands, whose
-/// decode fails on them, count as fitting.
+/// Components coded otherwise, and headers whose step sizes don't cover the
+/// bands, whose decode fails on them, count as fitting.
 pub(crate) fn coefficients_fit_f32(info: &ComponentParameters) -> bool {
     if !is_reversible(info) {
         return true;
@@ -142,8 +122,7 @@ pub(crate) fn coefficients_fit_f32(info: &ComponentParameters) -> bool {
 }
 
 /// `None` means a value of the inverse 5/3 transform may exceed
-/// [`F32_EXACT_INTEGER_LIMIT`]. Components not coded reversibly bound nothing
-/// and return `Some(0)`.
+/// [`F32_EXACT_INTEGER_LIMIT`].
 pub(crate) fn header_sample_bound(info: &ComponentParameters) -> Result<Option<u64>> {
     if !is_reversible(info) {
         return Ok(Some(0));
@@ -196,8 +175,8 @@ pub(crate) struct HeaderLevels {
     pub(crate) bands: [Option<[u64; 3]>; 32],
 }
 
-/// [`HeaderLevels`] of `info`. Components coded otherwise, and headers
-/// whose step sizes don't cover the bands, prove nothing.
+/// Components coded otherwise, and headers whose step sizes don't cover the
+/// bands, prove nothing.
 pub(crate) fn header_levels(info: &ComponentParameters) -> HeaderLevels {
     let mut levels = HeaderLevels {
         proven: 0,
@@ -235,8 +214,6 @@ pub(crate) fn header_levels(info: &ComponentParameters) -> HeaderLevels {
     levels
 }
 
-/// The header bounds on the HL, LH and HH coefficients of `resolution`, or
-/// `None` when one exceeds what `f32` holds exactly.
 pub(crate) fn header_band_bounds(
     info: &ComponentParameters,
     resolution: u8,
@@ -254,10 +231,6 @@ pub(crate) fn header_band_bounds(
     )
 }
 
-/// A bound on the reconstructed samples of `levels` levels of the inverse
-/// 5/3 transform, from a bound `low` on the lowest LL band and `bands`
-/// giving the HL, LH and HH bounds of each resolution from 1 up, or `None`
-/// when a value of the transform may exceed [`F32_EXACT_INTEGER_LIMIT`].
 pub(crate) fn sample_bound(
     low: u64,
     levels: u8,

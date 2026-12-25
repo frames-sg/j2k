@@ -7,7 +7,6 @@ use j2k_jpegls::{
 
 use super::support::decoded_samples;
 
-/// Deterministic content with flat runs, edges, and noise.
 fn content(width: u32, height: u32, components: u8, max_value: u16) -> Vec<u16> {
     let mut state = 0x9E37_79B9_u32 ^ (width * 31 + height * 17 + u32::from(components));
     let span = u32::from(max_value) + 1;

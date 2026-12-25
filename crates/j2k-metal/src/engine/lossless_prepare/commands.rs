@@ -316,7 +316,6 @@ impl DwtTargets<'_> {
     }
 }
 
-// A profiled pass commits one command buffer per axis; otherwise every pass uses the caller's command buffer.
 fn dispatch_dwt_levels(
     runtime: &MetalRuntime,
     shared_command: Option<&CommandBufferRef>,

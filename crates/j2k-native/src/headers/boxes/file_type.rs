@@ -6,11 +6,6 @@
 use super::BoxError;
 use crate::headers::reader::Reader;
 
-/// Checks the contents of a JPEG 2000 Signature box: CR, LF, 87, LF.
-///
-/// # Errors
-///
-/// [`BoxError::Signature`] for anything else.
 pub(crate) fn check_signature(contents: &[u8]) -> Result<(), BoxError> {
     if contents == [0x0D, 0x0A, 0x87, 0x0A] {
         Ok(())
@@ -23,16 +18,10 @@ pub(crate) fn check_signature(contents: &[u8]) -> Result<(), BoxError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FileFormat {
     Jp2,
-    /// A JPH file: the brand or an entry of the compatibility list is `jph `.
     Jph,
 }
 
 impl FileFormat {
-    /// Reads the contents of a File Type box.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::FileType`] if the brand or the minor version is not there.
     /// Bytes after the last whole entry of the compatibility list are ignored.
     pub(crate) fn parse(contents: &[u8]) -> Result<Self, BoxError> {
         let mut reader = Reader::new(contents);

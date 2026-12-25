@@ -83,8 +83,7 @@ impl PreparedDirectGrayscalePlan {
 }
 
 impl PreparedDirectGrayscalePlan {
-    /// Device bytes held by one execution until its command buffer completes,
-    /// excluding the output surface.
+    /// Excluding the output surface.
     pub(crate) fn execution_device_bytes(&self) -> Result<usize, &'static str> {
         let mut bytes = ExecutionBytes::default();
         let mut step_idx = 0;
@@ -129,9 +128,6 @@ impl PreparedDirectGrayscalePlan {
 }
 
 impl PreparedDirectColorPlan {
-    /// [`PreparedDirectGrayscalePlan::execution_device_bytes`] over every
-    /// component, with the full-size float plane each component's stores
-    /// assemble before the colour transform and pack.
     pub(crate) fn execution_device_bytes(&self) -> Result<usize, &'static str> {
         let plane = area(self.dimensions.0, self.dimensions.1)?;
         self.component_plans

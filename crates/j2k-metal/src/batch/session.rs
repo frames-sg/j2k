@@ -15,10 +15,7 @@ use super::execute::process_batch;
 use super::heuristics::group_metal_requests;
 use super::request::{batch_scheduler_invariant, BatchOp, QueuedRequest};
 
-/// How long a Rayon worker waits, with no other work to run, for another
-/// thread's flush to store its request before decoding it on its own.
 const WORKER_FLUSH_WAIT: Duration = Duration::from_millis(100);
-/// How long such a worker blocks before looking for other work again.
 const WORKER_WAIT_SLICE: Duration = Duration::from_millis(1);
 /// Most waits on one worker thread that run other Rayon work while they
 /// wait. Each can start further tasks on top of itself, so deeper waits only
@@ -26,16 +23,13 @@ const WORKER_WAIT_SLICE: Duration = Duration::from_millis(1);
 const MAX_YIELDING_WAITS: usize = 4;
 
 thread_local! {
-    /// Flushes running on this thread, as (session, flush number).
     static RUNNING_FLUSHES: RefCell<Vec<(usize, u64)>> = const { RefCell::new(Vec::new()) };
     static YIELDING_WAITS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Queued requests and their results.
-///
 /// A flush decodes requests without holding the session lock: it marks the
-/// queued requests it takes with its number, decodes copies of them, and
-/// then stores the results and removes them from the queue under the lock.
+/// queued requests it takes with its number, decodes copies of them, and then
+/// stores the results and removes them from the queue under the lock.
 #[derive(Default)]
 pub(crate) struct SessionState {
     pub(crate) submissions: u64,
@@ -163,9 +157,6 @@ impl DeviceSubmission for MetalSubmission {
     }
 }
 
-/// A Rayon worker's wait for another thread's flush: it runs other pool
-/// work while there is some and otherwise blocks briefly, adding up the time
-/// it spent blocked.
 #[derive(Default)]
 struct WorkerWait {
     blocked: Duration,
@@ -798,10 +789,6 @@ mod tests {
         );
     }
 
-    /// Runs `work` on a one-thread Rayon pool whose worker waits up to
-    /// `flush_wait` for another thread's flush, with `beneath` marked as a
-    /// flush running beneath `work` on that worker. Returns the outcome and
-    /// how often the worker gave up waiting.
     fn on_worker<T: Send>(
         shared: &SharedSession,
         beneath: Option<u64>,

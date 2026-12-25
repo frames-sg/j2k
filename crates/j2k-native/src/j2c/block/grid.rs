@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The state of all coefficients of a block, in words of 16 columns by one
-//! stripe.
-
 use alloc::vec::Vec;
 
 use crate::j2c::block::contexts::{Around, Signs};
@@ -18,7 +15,6 @@ pub(crate) const ROWS: usize = 4;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Cell {
     pub(crate) signs: Signs,
-    /// Coded in the significance propagation pass of the current bit-plane.
     pub(crate) visited: u64,
     pub(crate) refined: u64,
 }
@@ -58,7 +54,6 @@ impl Shape {
         }
     }
 
-    /// Words in a stripe.
     pub(crate) fn columns(self) -> usize {
         self.width.div_ceil(COLUMNS)
     }
@@ -82,7 +77,6 @@ impl Shape {
     pub(crate) fn valid(self, stripe: usize, column: usize) -> u64 {
         let columns = (self.width - column * COLUMNS).min(COLUMNS);
         let rows = (self.height - stripe * ROWS).min(ROWS);
-        // One set bit for each row, repeated for each column.
         let row_bits = 0x1111_1111_1111_1111 * ((1 << rows) - 1);
         row_bits & (u64::MAX >> (64 - 4 * columns))
     }
@@ -98,7 +92,6 @@ pub(crate) struct Grid {
 pub(crate) struct Position<'a> {
     pub(crate) cell: &'a mut Cell,
     pub(crate) around: Around,
-    /// The bits that belong to the block.
     pub(crate) valid: u64,
     pub(crate) index: usize,
 }

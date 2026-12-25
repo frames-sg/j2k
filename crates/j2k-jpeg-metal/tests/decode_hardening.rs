@@ -398,7 +398,7 @@ fn reusable_buffer_with_too_few_slots_is_rejected_before_any_tile_is_copied() {
     let color_444 = solid_jpeg(dimensions, EARLIER, JpegSubsampling::Ybr444);
     // Grayscale has no fast packet and mixed sampling families share no batch
     // kernel: both decode tile by tile and copy each tile into its slot. The
-    // third batch is the fast-packet batch, which already rejected this.
+    // third batch is the fast-packet batch.
     let batches: [(&str, [&[u8]; 4]); 3] = [
         ("grayscale", [&gray, &gray, &gray, &gray]),
         (

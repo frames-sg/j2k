@@ -65,9 +65,6 @@ pub(crate) fn build(
     Ok(())
 }
 
-/// Build each component's sub-bands, precincts and code-blocks in decode
-/// order, and return the end of the furthest coefficient range. With
-/// `roi_plan`, only the code-blocks it requires get layer records.
 fn build_components(
     tile: &TileToDecode<'_>,
     records: &mut TileRecords<'_>,
@@ -126,8 +123,6 @@ struct SubBandBuilder<'a> {
     tile: &'a TileToDecode<'a>,
     selection: Option<&'a PrecinctSelection>,
     roi_plan: Option<&'a RoiPlan>,
-    /// Index into the precinct selection, counting resolutions across all
-    /// components.
     resolution_run: usize,
     next_coefficient: usize,
     coefficient_extent: usize,
@@ -375,7 +370,6 @@ fn build_code_blocks(
 pub(crate) struct DecompositionLevelRecord {
     /// HL, LH and HH.
     pub(crate) sub_bands: [usize; 3],
-    /// What these three and the LL of this level give together.
     pub(crate) combined_area: Rect,
 }
 
@@ -431,7 +425,6 @@ pub(crate) struct CodeBlockRecord {
     /// Passes that packet headers announced, for HT with those of skipped sets
     /// and with placeholders.
     pub(crate) passes_announced: u8,
-    /// HT: the first pass whose cleanup segment is not empty.
     pub(crate) first_filled_cleanup: Option<u8>,
     /// HT: number of the set that is decoded, from 0.
     pub(crate) decoded_set: Option<u8>,
@@ -473,8 +466,6 @@ pub(crate) struct ParseScratch {
     node_start: [usize; SCRATCH_PRECINCTS],
     /// Tag-tree nodes per scratch precinct, for both of its trees.
     nodes: [usize; SCRATCH_PRECINCTS],
-    /// The precinct, as an index into the storage's precincts, that borrows
-    /// each scratch precinct.
     borrowers: [Option<usize>; SCRATCH_PRECINCTS],
 }
 
@@ -519,8 +510,6 @@ impl ParseScratch {
         let blocks = code_blocks.get_mut(start..start.checked_add(count)?)?;
         // A rectangle that meets no window: no scratch code-block is read.
         let unread = Rect::default();
-        // Row-major over the grid: code-block `index` sits at
-        // (`index % columns`, `index / columns`).
         if columns != 0 {
             for (row, y_idx) in blocks.chunks_exact_mut(columns as usize).zip(0u32..) {
                 for (block, x_idx) in row.iter_mut().zip(0u32..) {
@@ -607,7 +596,6 @@ fn build_scratch_precincts(
     Ok(())
 }
 
-/// What one packet adds to one codeword segment of a code-block.
 pub(crate) struct SegmentShareRecord<'a> {
     pub(crate) segment_index: u8,
     pub(crate) pass_count: u8,

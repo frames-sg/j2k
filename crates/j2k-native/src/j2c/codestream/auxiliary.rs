@@ -61,7 +61,6 @@ pub(crate) fn declared_segment<'a>(
     Ok(reader.over_other_bytes(segment))
 }
 
-/// The contents of the segment whose length field `reader` stands on.
 pub(crate) fn marker_segment_payload<'a>(reader: &mut BitCursor<'a>) -> Option<&'a [u8]> {
     read_segment(reader, Uninterpreted::parse)
         .ok()

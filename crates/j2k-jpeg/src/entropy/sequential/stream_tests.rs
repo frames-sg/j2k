@@ -68,7 +68,6 @@ enum Shape {
     Ycbcr420,
     Ycbcr422,
     Ycbcr444,
-    /// 4:4:4 whose three components are decoded as identity RGB.
     Rgb444,
 }
 
@@ -115,7 +114,6 @@ fn decoder(bytes: &[u8], shape: Shape) -> Decoder<'_> {
     dec
 }
 
-/// Stripe-at-a-time reference: the generic baseline route.
 fn generic_rgb(dec: &Decoder<'_>) -> Vec<u8> {
     let (width, height) = dec.info.dimensions;
     let stride = width as usize * 3;

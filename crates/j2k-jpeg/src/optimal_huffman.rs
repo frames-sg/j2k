@@ -44,8 +44,6 @@ impl Default for HuffmanFrequencies {
     }
 }
 
-/// A Huffman table as a DHT segment carries it: code counts per length and
-/// the symbols in code order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HuffmanSpec {
     pub(crate) bits: [u8; MAX_CODE_LEN],
@@ -81,11 +79,6 @@ impl HuffmanSpec {
     }
 }
 
-/// Build the optimal length-limited table for `frequencies`.
-///
-/// # Errors
-/// Returns an invariant error when no symbol occurs: a JPEG table must code
-/// at least one symbol.
 pub(crate) fn optimal_huffman_spec(
     frequencies: &HuffmanFrequencies,
 ) -> Result<HuffmanSpec, JpegEncodeError> {

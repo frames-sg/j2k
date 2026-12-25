@@ -183,8 +183,6 @@ fn cases(fixtures: &[Fixture]) -> Vec<Case> {
     cases
 }
 
-/// What the planes route writes at an unlimited planes budget, serially:
-/// every packed format and scale a case reads, and the native planes.
 #[derive(Default)]
 struct References {
     packed: HashMap<(usize, PixelFormat, Downscale), Result<Vec<u8>, String>>,
@@ -358,8 +356,6 @@ fn run(case: &Case, fixtures: &[Fixture], pools: &Pools) -> Measured {
     pools.get(case.threads).install(|| decode.run())
 }
 
-/// `case`'s outcome and highest peak over its repeats, with the spread of
-/// the peaks; a repeat that writes other bytes is a mismatch.
 fn measure(
     case: &Case,
     fixtures: &[Fixture],

@@ -58,8 +58,6 @@ where
     Ok(HostPhaseBudget::new(what).try_collect_exact(iter)?)
 }
 
-/// Enforces the host cap on the whole vector capacity before and after
-/// allocation.
 #[cfg(any(feature = "cuda-runtime", test))]
 pub(crate) fn try_vec_reserve<T>(
     values: &mut Vec<T>,

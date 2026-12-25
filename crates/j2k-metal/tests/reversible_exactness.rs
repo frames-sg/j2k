@@ -246,9 +246,6 @@ fn explicit_metal_routes_reject_streams_whose_transforms_are_not_proven_exact() 
     assert!(routes > 30, "{routes}");
 }
 
-/// The constructed stream: before the gate, every Metal route above
-/// returned 32772 where the CPU returns 32771. A wide error must not hide
-/// that the error is this one.
 #[test]
 fn metal_rejects_the_lifting_mismatch_construction_the_cpu_decodes_exactly() {
     if !metal_runtime_gate(module_path!()) {
@@ -341,9 +338,9 @@ fn the_metal_hook_route_rejects_streams_whose_transforms_are_not_proven_exact() 
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Exact operations on prepared images: `j2k` prepares no offset plan for a
-/// stream whose transforms the header doesn't prove, and the Metal batch
-/// decoder rejects the operation as such rather than for the missing plan.
+/// `j2k` prepares no offset plan for a stream whose transforms the header
+/// doesn't prove, and the Metal batch decoder rejects the operation as such
+/// rather than for the missing plan.
 #[test]
 fn exact_metal_operations_reject_streams_whose_transforms_are_not_proven_exact() {
     use j2k::PreparedImageOperation;
@@ -421,10 +418,8 @@ fn rgba_jp2(codestream: &[u8], high_throughput: bool) -> Vec<u8> {
     .expect("wrap RGBA")
 }
 
-/// Automatic selection takes Metal for large grey HTJ2K and RGB images; for
-/// these, whose transforms the header doesn't prove, it returns the CPU's
-/// bytes. 8-bit, so that the sample the `f32` transforms get wrong, 131 on
-/// the CPU, shows in the output.
+/// 8-bit, so that the sample the `f32` transforms get wrong, 131 on the
+/// CPU, shows in the output.
 #[test]
 fn automatic_selection_returns_the_cpu_decode_of_streams_whose_transforms_are_not_proven_exact() {
     if !metal_runtime_gate(module_path!()) {

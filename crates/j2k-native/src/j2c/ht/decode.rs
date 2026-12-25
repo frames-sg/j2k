@@ -13,7 +13,6 @@ use crate::j2c::ht::refine::{self, Outside};
 use crate::j2c::ht::unstuff::BackwardBuffer;
 use crate::j2c::ht::Error;
 
-/// A coded block: the passes of one HT set (B.1), and what is needed to interpret them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Block<'a> {
     /// 1 to 1024.
@@ -26,37 +25,22 @@ pub(crate) struct Block<'a> {
     /// Bit-planes above the one that the cleanup pass codes, `S_blk` of B.3: 0 to 30. It may be
     /// more than there are in the sub-band.
     pub(crate) missing: u8,
-    /// Coding passes in the set: 1 is the cleanup pass, 2 adds `SigProp`, 3 adds `MagRef`. A block
-    /// with 0 passes is zero.
     pub(crate) passes: u8,
     pub(crate) cleanup: &'a [u8],
-    /// The HT refinement segment. If it is empty, or 29 or more bit-planes are missing, only the
-    /// cleanup pass is decoded.
     pub(crate) refinement: &'a [u8],
     /// Bit 3 of the code-block style (Table A.3).
     pub(crate) vertically_causal: bool,
 }
 
-/// Decodes blocks, and keeps its memory from one to the next.
-///
-/// Memory is allocated when a block needs it for the first time. For a block of 64 by 64 samples
-/// that is 16 KiB, or 24 KiB if its cleanup segment is longer than 8 KiB. Without vectors it is
-/// 9 KiB more.
 #[derive(Default)]
 pub(crate) struct Decoder {
-    /// VLC bits, and those of `MagRef`.
     vlc: Vec<u8>,
-    /// `MagSgn` bits, and those of `SigProp`.
     mag_sgn: Vec<u8>,
     adjacent: Vec<u32>,
-    /// Only for odd widths.
     right: Vec<u8>,
-    /// Only without vectors.
     row: Vec<u64>,
-    /// Only for odd heights.
     spare: Vec<u32>,
     spare_f32: Vec<f32>,
-    /// Only for `f32` samples that can not be written in one step.
     words: Vec<u32>,
 }
 
@@ -75,16 +59,6 @@ impl Decoder {
         }
     }
 
-    /// Allocates all memory for any blocks of up to this width and height, with any number of
-    /// bit-planes, and of up to `passes` coding passes. No such block allocates more afterwards,
-    /// whatever its segments contain.
-    ///
-    /// There is no need to call this. Most blocks use only a part of this memory.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Size`] if no block can have this size, [`Error::Passes`] for more than three
-    /// passes, and [`Error::OutOfMemory`].
     #[cfg(test)]
     pub(crate) fn prepare(&mut self, width: usize, height: usize, passes: u8) -> Result<(), Error> {
         let lengths = Lengths::new(width, height, passes)?;
@@ -98,14 +72,8 @@ impl Decoder {
         extend(&mut self.words, lengths.words, 0)
     }
 
-    /// What [`Decoder::allocated_bytes`] gives after `Decoder::prepare` with these arguments on a
-    /// new decoder. It is an upper bound for a decoder that has only decoded blocks within these
-    /// limits. Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Size`] if no block can have this size, and [`Error::Passes`] for more than three
-    /// passes.
+    /// It is an upper bound for a decoder that has only decoded blocks within
+    /// these limits.
     pub(crate) fn needed_bytes(width: usize, height: usize, passes: u8) -> Result<usize, Error> {
         let lengths = Lengths::new(width, height, passes)?;
         let bytes = lengths.vlc + lengths.mag_sgn + lengths.right;
@@ -158,16 +126,6 @@ impl Decoder {
         )
     }
 
-    /// Decodes a block to numbers.
-    ///
-    /// A sample is the magnitude in the word that `Decoder::decode` gives, moved down by
-    /// `31 - bitplanes` bits, with the sign, times `step`. With `midpoint`, no bits are lost: the
-    /// half below the lowest bit-plane counts as well. Otherwise the magnitude is the whole
-    /// number that is left, and 0 has no sign.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `Decoder::decode`.
     #[cfg(any(test, not(feature = "simd")))]
     pub(crate) fn decode_f32(
         &mut self,
@@ -183,12 +141,8 @@ impl Decoder {
         )
     }
 
-    /// `Decoder::decode` with the instructions `simd` stands for. For use in a function
-    /// that `fearless_simd` dispatches to, into which it is inlined.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `Decoder::decode`.
+    /// For use in a function that `fearless_simd` dispatches to, into which it is
+    /// inlined.
     #[cfg(feature = "simd")]
     #[inline(always)]
     pub(crate) fn decode_with<S: fearless_simd::Simd>(
@@ -265,7 +219,7 @@ impl Decoder {
         self.words(crate::j2c::ht::lanes::Halves, block, out, stride)
     }
 
-    /// All passes. Everything has been checked.
+    /// Everything has been checked.
     #[inline(always)]
     fn words<L: Lanes>(
         &mut self,
@@ -343,8 +297,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// Allocates what every block of this size needs, and room for so many bytes of `MagSgn` bits.
-    /// Nothing changes if that has been done before.
     #[inline(always)]
     fn extend<L: Lanes>(&mut self, block: &Block<'_>, mag_sgn: usize) -> Result<(), Error> {
         extend(&mut self.vlc, size_of::<BackwardBuffer>(), 0)?;
@@ -367,7 +319,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// The cleanup pass. With `fill` the result is always `Ok(true)` or an error, see
+    /// With `fill` the result is always `Ok(true)` or an error, see
     /// `cleanup::decode`.
     #[inline(always)]
     fn cleanup_words<L: Lanes>(
@@ -485,8 +437,8 @@ impl Decoder {
         result
     }
 
-    /// The cleanup pass for `more` and `factor` from `scale`. If the result is not `Ok(true)`,
-    /// there may still be nothing wrong with the block.
+    /// If the result is not `Ok(true)`, there may still be nothing wrong with the
+    /// block.
     #[inline(always)]
     fn cleanup_f32<L: Lanes>(
         &mut self,
@@ -558,7 +510,6 @@ struct Lengths {
     mag_sgn: usize,
     adjacent: usize,
     right: usize,
-    /// Of `spare` and `spare_f32`, and of `row` after `ROW_Y`.
     line: usize,
     words: usize,
 }
@@ -649,12 +600,10 @@ fn area(block: &Block<'_>, fill: bool) -> Area {
 
 pub(crate) const NOT_REFINED: u8 = 29;
 
-/// The bit-plane of the cleanup pass, if the first one of the block is number 30.
 fn plane(block: &Block<'_>) -> u32 {
     30 - u32::from(block.missing)
 }
 
-/// The number of passes to decode, `Z_blk` of B.3, with at least one.
 fn passes(block: &Block<'_>) -> u8 {
     if block.refinement.is_empty() || block.missing >= NOT_REFINED {
         1
@@ -730,7 +679,6 @@ fn to_f32(bitplanes: u8, from: &[u32], step: f32, midpoint: bool, to: &mut [f32]
     const SIGN: u32 = 1 << 31;
     let shift = 31 - u32::from(bitplanes);
     if midpoint {
-        // 2^-shift
         let unit = f32::from_bits((127 - shift) << 23);
         for (&word, to) in from.iter().zip(to) {
             let value = (word & !SIGN).cast_signed() as f32 * unit;

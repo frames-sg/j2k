@@ -51,9 +51,7 @@ pub(crate) struct BufferRowsCopy {
     pub(crate) rows: usize,
 }
 
-/// Makes each of `copies` from `source` into `destination` in one command
-/// buffer on `runtime`'s queue, and waits for it. The copies' destination
-/// rows must not overlap.
+/// The copies' destination rows must not overlap.
 pub(crate) fn copy_buffer_rows(
     runtime: &MetalRuntime,
     source: &BufferRef,

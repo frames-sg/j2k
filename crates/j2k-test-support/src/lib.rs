@@ -110,8 +110,6 @@ pub use jpeg_entropy_stage::{
     jpeg_entropy_stage_digest, jpeg_standard_tables, JpegHuffmanBySymbol, JpegStandardTables,
     JPEG_ENTROPY_STAGE_SHA256, JPEG_ENTROPY_STAGE_SIZE,
 };
-/// Convenience prelude for the intentionally broad JPEG fixture catalog.
-///
 /// Keeping this facade synchronized by hand would duplicate the catalog in
 /// `jpeg_fixtures::builders`; the export-policy test below confines wildcard
 /// re-exports to the fixture catalog.
@@ -149,7 +147,6 @@ pub use reversible_streams::{
 };
 pub use scaled_matrix::{scaled_matrix_cases, ScaledMatrixCase, SCALED_MATRIX_DENOMINATORS};
 
-/// Generates deterministic RGB8 pixels for tests and benches.
 pub fn patterned_rgb8(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
     for y in 0..height {
@@ -162,7 +159,6 @@ pub fn patterned_rgb8(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
-/// Generates deterministic grayscale pixels for tests and benches.
 pub fn patterned_gray8(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
@@ -173,13 +169,10 @@ pub fn patterned_gray8(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
-/// Generates a simple deterministic gradient for reference codec parity cases.
 pub fn gradient_u8(width: u32, height: u32, channels: usize) -> Vec<u8> {
     gradient_variant_u8(width, height, channels, 0)
 }
 
-/// Generates a deterministic gradient variant keyed by `seed`.
-///
 /// # Panics
 ///
 /// Panics if `channels` exceeds the generator's `u32` channel-index domain.
@@ -196,7 +189,6 @@ pub fn gradient_variant_u8(width: u32, height: u32, channels: usize, seed: u32) 
     out
 }
 
-/// Generates deterministic RGB8 pixels used by GPU upload/decode benches.
 pub fn gpu_bench_rgb8(width: u32, height: u32) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
     for y in 0..height {
@@ -209,8 +201,6 @@ pub fn gpu_bench_rgb8(width: u32, height: u32) -> Vec<u8> {
     rgb
 }
 
-/// Generates contiguous RGB8 tiles for JPEG baseline encode benches.
-///
 /// # Panics
 ///
 /// Panics if `tile_count` exceeds the generator's `u32` tile-index domain.
@@ -229,7 +219,6 @@ pub fn patterned_rgb8_tiles(width: u32, height: u32, tile_count: usize) -> Vec<u
     rgb
 }
 
-/// Alias for [`wrap_jp2_codestream`].
 #[must_use]
 pub fn wrap_codestream_jp2(
     codestream: &[u8],
@@ -249,8 +238,6 @@ pub fn wrap_codestream_jp2(
     )
 }
 
-/// Builds a binary PGM (`P5`) or PPM (`P6`) fixture from raw 8-bit pixels.
-///
 /// # Errors
 ///
 /// Returns an error when `channels` is not `1` or `3`, when the dimensions
@@ -285,12 +272,10 @@ pub fn pnm_bytes(pixels: &[u8], width: u32, height: u32, channels: usize) -> io:
     Ok(bytes)
 }
 
-/// Writes a binary PGM (`P5`) or PPM (`P6`) fixture.
-///
 /// # Errors
 ///
-/// Returns an error when [`pnm_bytes`] rejects the image shape or when the file
-/// cannot be written.
+/// Returns an error when [`pnm_bytes`] rejects the image shape or when the
+/// file cannot be written.
 pub fn write_pnm(
     path: impl AsRef<Path>,
     pixels: &[u8],
@@ -301,21 +286,14 @@ pub fn write_pnm(
     fs::write(path, pnm_bytes(pixels, width, height, channels)?)
 }
 
-/// Binary PGM/PPM image decoded from a staged PNM fixture.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PnmImage {
-    /// Raw 8-bit pixel payload.
     pub pixels: Vec<u8>,
-    /// Image width in pixels.
     pub width: u32,
-    /// Image height in pixels.
     pub height: u32,
-    /// Component count, currently `1` for PGM or `3` for PPM.
     pub channels: usize,
 }
 
-/// Reads pixel payload bytes from a binary PGM (`P5`) or PPM (`P6`) fixture.
-///
 /// # Errors
 ///
 /// Returns an error when the file cannot be read or the PNM header is missing
@@ -324,8 +302,6 @@ pub fn read_pnm_pixels(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     read_pnm_image(path).map(|image| image.pixels)
 }
 
-/// Reads a binary PGM (`P5`) or PPM (`P6`) fixture with shape metadata.
-///
 /// # Errors
 ///
 /// Returns an error when the file cannot be read, the PNM header is malformed,
@@ -388,13 +364,11 @@ pub fn read_pnm_image(path: impl AsRef<Path>) -> io::Result<PnmImage> {
     })
 }
 
-/// Computes the FNV-1a 64-bit digest used by benchmark manifests.
 #[must_use]
 pub fn fnv1a64_hex(bytes: &[u8]) -> String {
     fnv1a64_hex_slices(&[bytes])
 }
 
-/// Computes the FNV-1a 64-bit digest of concatenated slices.
 #[must_use]
 pub fn fnv1a64_hex_slices(slices: &[&[u8]]) -> String {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;

@@ -83,9 +83,8 @@ const IDWT53_2D_TILE_H: u32 = 60;
 pub(super) const IDWT53_2D_LANES: u64 = 32;
 pub(super) const IDWT53_2D_ROWS: u64 = 8;
 
-/// Whether a single-pass tile kernel can run this level: both dimensions at
-/// least 2, which the kernels' boundary handling assumes, and a pipeline that
-/// fits its threadgroup.
+/// Both dimensions at least 2, which the kernels' boundary handling assumes,
+/// and a pipeline that fits its threadgroup.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn supports_fused_2d_idwt(
     kernels: &crate::engine::runtime::DecodeKernels,
@@ -818,8 +817,6 @@ pub(in crate::engine) fn fused_idwt_gray_store_supported(
     )
 }
 
-/// Encodes the level of `source` with each sample in the store window written
-/// to `output` as the `kind` grayscale store would write it.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn dispatch_fused_idwt_gray_store(
     encoder: &ComputeCommandEncoderRef,
@@ -963,7 +960,6 @@ fn dispatch_fused_idwt_grid(
     );
 }
 
-/// Returns `None` for a kind stacked groups do not produce.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn fused_idwt_stacked_gray_store_pipeline(
     kernels: &crate::engine::runtime::DecodeKernels,

@@ -30,8 +30,8 @@ const REQUIRED_SUPPORT_IDS: &[&str] = &[
     "external-speed-comparisons",
 ];
 
-/// Tests that back the support matrix. Each must exist as a function under
-/// [`SOURCE_ROOTS`]; the gate does not run them.
+/// Each must exist as a function under [`SOURCE_ROOTS`]; the gate does not
+/// run them.
 const REQUIRED_TEST_REFERENCES: &[&str] = &[
     "inspect_spec_valid_component_count_above_u8_is_reported_exactly",
     "native_parse_accepts_spec_component_count_above_u8",

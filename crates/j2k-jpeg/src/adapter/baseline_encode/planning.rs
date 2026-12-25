@@ -18,7 +18,6 @@ use super::validation::{
 use crate::encoded_output::checked_jpeg_baseline_frame_capacity;
 use crate::encoder::{JpegBackend, JpegEncodeError, JpegEncodeOptions};
 
-/// Conservative upper bound for entropy bytes produced by the CPU encoder.
 pub(crate) fn jpeg_baseline_entropy_capacity_bytes(
     width: u32,
     height: u32,
@@ -80,7 +79,6 @@ fn entropy_capacity_overflow() -> JpegEncodeError {
     }
 }
 
-/// Return a GPU ABI-safe entropy capacity for resident baseline encode.
 fn jpeg_baseline_gpu_entropy_capacity_bytes(
     width: u32,
     height: u32,

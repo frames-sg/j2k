@@ -159,9 +159,8 @@ pub(super) fn output_rows(
         .map(move |row| &mut row[..row_bytes])
 }
 
-/// Rows `rows` of `plane`, `width` samples each, written from the first row
-/// of `out` on, at the CPU's SIMD level, as the conversion rounds every
-/// sample (see [`j2k_native::at_simd_level`]).
+/// At the CPU's SIMD level, as the conversion rounds every sample (see
+/// [`j2k_native::at_simd_level`]).
 fn write_component_rows_u8(
     plane: &j2k_native::ComponentPlane<'_>,
     out: &mut [u8],

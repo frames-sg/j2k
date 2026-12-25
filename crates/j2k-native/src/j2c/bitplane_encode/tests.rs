@@ -339,9 +339,6 @@ fn str011a_classic_tier1_byte_baseline() {
 
 #[test]
 fn worst_case_blocks_stay_within_the_worker_payload_plan() {
-    // Rows: width, height and the total bitplanes to try. Small blocks try
-    // every count up to 64, the widest u64 magnitude; large ones the widest,
-    // tallest and largest shapes at 1, 16 and 31 bitplanes.
     let every: Vec<u8> = (1..=64).collect();
     let few = [1_u8, 16, 31];
     let shapes: [(usize, usize, &[u8]); 8] = [
@@ -446,8 +443,7 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
     reason = "one matrix of shapes, styles and contents"
 )]
 fn every_style_encodes_as_in_the_reference() {
-    // Rows: width, height and total bitplanes; partial stripes, single rows
-    // and columns, and 31 bitplanes.
+    // Partial stripes, single rows and columns, and 31 bitplanes.
     let shapes = [
         (1, 1, 8),
         (1, 4, 8),

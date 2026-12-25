@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Peak decode workspace, sampled at stage boundaries for tests and profiling.
-
 use core::mem::size_of;
 
 use super::{TileRecords, TileWorkspace};
@@ -87,8 +85,6 @@ impl WorkspacePeak {
     }
 }
 
-/// Samples the context and storage, adding `extra_structure_bytes` held
-/// outside them, into the decode's peak.
 pub(crate) fn record_workspace(
     workspace: &mut TileWorkspace,
     records: &TileRecords<'_>,

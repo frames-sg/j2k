@@ -88,8 +88,6 @@ struct Decoded {
         expect(dead_code, reason = "only the pool band tests compare the counters")
     )]
     parted_bands: usize,
-    /// The deepest finest-level and coarser-level rings of the pool bands
-    /// that held no whole window.
     #[cfg(feature = "parallel")]
     ring_slots: (usize, usize),
 }
@@ -292,9 +290,6 @@ fn row_sink_matches_component_planes_bit_for_bit() {
                     rows.peak_bytes,
                     planes.peak_bytes
                 );
-                // A parallel decode streams its rows when its bands can
-                // decode on the pool, and otherwise hands over its planes at
-                // the end (see `pool_band_rows_match_component_planes_bit_for_bit`).
                 let parallel = decode_rows(&image, roi, CpuDecodeParallelism::Auto);
                 assert_eq!(parallel.planes, planes.planes, "{label}: parallel");
             }
@@ -527,9 +522,6 @@ fn pool_band_rows_fit_every_components_clipped_blocks() {
     }
 }
 
-/// A sink with an RGB8 destination, which [`ComponentRowSink::write_rows`]
-/// fills the way the destination's contract says: each 8-bit sample rounded
-/// and saturated.
 pub(super) struct Rgb8Sink {
     pub(super) width: usize,
     pub(super) rgb: Vec<u8>,
@@ -906,7 +898,6 @@ fn reused_context_streams_rows_from_a_fresh_budget() {
     );
 }
 
-/// Rings for every component and one scratch row each must fit the IDWT charge.
 #[test]
 fn streamed_rows_charge_every_components_rings() {
     for case in row_sink_cases() {
@@ -1001,10 +992,8 @@ fn classic_streamed_rows_charge_the_batches_of_their_readers() {
     }
 }
 
-/// The fixture's noise repeated `across` times side by side and `down`
-/// times one under the other, with `components` components, encoded with
-/// four levels and 16-row code-blocks: every component has more rows of
-/// blocks than the pool threads, so its bands decode on the pool.
+/// Every component has more rows of blocks than the pool threads, so its
+/// bands decode on the pool.
 #[cfg(feature = "parallel")]
 fn pool_band_fixture(components: u8, across: usize, down: usize) -> Vec<u8> {
     let row = usize::from(components) * WIDTH as usize;

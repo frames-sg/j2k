@@ -71,8 +71,6 @@ pub(crate) enum PreparedPlanCacheInsert {
     Cached,
     SkippedDisabled,
     SkippedOversized,
-    /// The cache already holds the most entries a lookup compares for this
-    /// key's digest and input length.
     SkippedCollision,
 }
 
@@ -89,8 +87,6 @@ struct ReplacementKey<'a> {
     shared: Option<OwnedPreparedPlanCacheKey>,
 }
 
-/// The owned key for `key` that shares `value`'s own copy of the key's
-/// bytes instead of copying them, when `value` holds one.
 fn key_sharing_value_contents<V: PreparedPlanCacheValue>(
     key: PreparedPlanCacheKey<'_>,
     value: &V,
@@ -100,9 +96,6 @@ fn key_sharing_value_contents<V: PreparedPlanCacheValue>(
     OwnedPreparedPlanCacheKey::sharing_value_contents(key, candidate)
 }
 
-/// Host capacity covers the entry vector, keys and nested owners. A key
-/// sharing the value's input counts once. Each retained Metal buffer is
-/// charged by its reported length.
 pub(crate) struct PreparedPlanCache<V, S = RandomState> {
     entries: Vec<PreparedPlanCacheEntry<V>>,
     digest_builder: S,

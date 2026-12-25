@@ -379,8 +379,6 @@ fn cuda_encode_htj2k_resident_components_body(
     }))
 }
 
-/// Sub-band regions of one component's DWT output: LL, then each level's HL,
-/// LH and HH from the coarsest level.
 #[cfg(feature = "cuda-runtime")]
 fn cuda_dwt_component_regions(
     job: J2kResidentHtj2kTileEncodeJob<'_>,

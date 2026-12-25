@@ -210,8 +210,6 @@ pub(crate) fn reset_retained_zeroed_samples() {
     RETAINED_ZEROED_SAMPLES.set(0);
 }
 
-/// Samples of retained (reset, not freshly allocated) buffers zeroed on this
-/// thread since the last reset.
 #[cfg(test)]
 pub(crate) fn retained_zeroed_samples() -> usize {
     RETAINED_ZEROED_SAMPLES.get()
@@ -255,9 +253,6 @@ impl<const N: usize> PaddedSamples<N> {
         })
     }
 
-    /// Create a zeroed buffer of `original_len` samples whose allocation also
-    /// holds `capacity_len` samples, for callers that later fill it through
-    /// [`Self::padded_scratch`].
     pub(crate) fn try_zeros_with_capacity(
         original_len: usize,
         capacity_len: usize,
@@ -275,11 +270,9 @@ impl<const N: usize> PaddedSamples<N> {
         })
     }
 
-    /// The first `len` samples of the allocation, which may extend past the
-    /// logical length into retained capacity. Returns `None` when the
-    /// allocation is smaller. Never reallocates. The logical samples keep their
-    /// values; samples past them are zero the first time they are exposed.
-    /// Callers must restore the layout with [`Self::compact_from_padding`].
+    /// The logical samples keep their values; samples past them are zero the
+    /// first time they are exposed. Callers must restore the layout with
+    /// [`Self::compact_from_padding`].
     pub(crate) fn padded_scratch(&mut self, len: usize) -> Option<&mut [f32]> {
         if len > self.padded.capacity() {
             return None;
@@ -290,10 +283,6 @@ impl<const N: usize> PaddedSamples<N> {
         Some(&mut self.padded[..len])
     }
 
-    /// Move a `width` x `height` window at (`x`, `y`) of a row-major image
-    /// `stride` samples wide, written through [`Self::padded_scratch`], to the
-    /// front as the buffer's `width`-wide samples, passing each moved row to
-    /// `finish_row`. Restores the logical length with zeroed SIMD padding.
     pub(crate) fn compact_from_padding(
         &mut self,
         stride: usize,
@@ -323,9 +312,7 @@ impl<const N: usize> PaddedSamples<N> {
         Ok(())
     }
 
-    /// Reset the logical length and zero every accessible sample in the
-    /// existing allocation. Fails instead of reallocating when the capacity is
-    /// too small.
+    /// Fails instead of reallocating when the capacity is too small.
     pub(crate) fn try_reset_zeros(
         &mut self,
         original_len: usize,
@@ -377,9 +364,6 @@ impl<const N: usize> PaddedSamples<N> {
         true
     }
 
-    /// Take `samples` as the logical samples of an unallocated buffer, when
-    /// they have room for the SIMD padding; `samples` is left empty. Returns
-    /// `false`, changing nothing, otherwise.
     pub(crate) fn adopt_samples(&mut self, samples: &mut Vec<f32>) -> bool {
         let Some(padded_len) = Self::padded_len(samples.len()) else {
             return false;

@@ -35,9 +35,8 @@ inline bool ht_vlc_job_index(
     return lane < dispatch.lanes_per_simd && job_index < dispatch.job_count;
 }
 
-// Appends the next 128 raw MagSgn bytes, destuffed, to the window. Bytes past
-// `len` read as 0xFF, and a byte following 0xFF contributes only its low seven
-// bits, as in `ht_unstuff_forward`.
+// Bytes past `len` read as 0xFF, and a byte following 0xFF contributes
+// only its low seven bits, as in `ht_unstuff_forward`.
 inline void ht_simd_window_refill(
     device const uchar *data,
     uint len,

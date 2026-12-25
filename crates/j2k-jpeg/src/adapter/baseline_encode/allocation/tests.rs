@@ -86,8 +86,6 @@ fn gpu_batch_carries_retained_frames_across_source_groups() {
     assert!(second_peak > first_peak);
 }
 
-/// A chunk is the longest run whose worst case fits beside the live bytes,
-/// down to one tile; only a tile that cannot fit beside them fails.
 #[test]
 fn gpu_chunk_takes_the_longest_run_that_fits_beside_the_live_bytes() {
     let options = JpegEncodeOptions {

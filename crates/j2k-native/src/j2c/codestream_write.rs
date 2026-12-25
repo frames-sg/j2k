@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Puts a codestream together: the main header, then each tile-part with its
-//! own header (T.800 Annex A).
-
 use alloc::vec::Vec;
 
 use super::codestream::markers;
@@ -181,8 +178,6 @@ pub(crate) fn single_tile_codestream(
     .map(|written| written.codestream)
 }
 
-/// Write any number of tile-parts under one pre-allocation and
-/// allocator-returned writer peak contract.
 pub(crate) fn write_codestream_tiles_accounted_with_peak_check(
     header_values: &CodestreamHeaderValues,
     tiles: &[TilePartData<'_>],

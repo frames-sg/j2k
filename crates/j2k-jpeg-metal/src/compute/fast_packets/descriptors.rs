@@ -9,9 +9,6 @@ use super::super::{
 use super::super::{Buffer, CommandBufferRef, JpegFast420TextureBatchParams};
 use crate::abi::{CHROMA_FANCY, CHROMA_REPLICATE, CHROMA_UNSAMPLED};
 
-/// libjpeg-turbo's chroma geometry for a luma extent at one decode scale:
-/// the chroma plane extent the decode kernels write and the pack-kernel chroma
-/// mode that maps it onto output pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::compute) struct ScaledChroma {
     pub(in crate::compute) width: u32,
@@ -31,19 +28,14 @@ impl ScaledChroma {
 pub(in crate::compute) trait FastSubsampledPacket {
     const FAMILY_NAME: &'static str;
     const MCU_WIDTH: u32;
-    /// Luma MCU height in pixels (4:2:0 MCUs are 16 rows, 4:2:2 are 8).
     const MCU_HEIGHT: u32;
     const FULL_RGB_BATCH_SUPPORTS_RESTART: bool;
-    /// Whether region windows need a neighbouring pixel on each side for
-    /// chroma smoothing (the subsampled families).
     const REGION_CHROMA_CONTEXT: bool;
     const ENTROPY_PAYLOAD_CTX: &'static str;
     const REGION_SCALED_BATCH_OUT_STRIDE_CTX: &'static str;
     const OUTPUT_STRIDE_CTX: &'static str;
     const REGION_OUTPUT_STRIDE_CTX: &'static str;
     const SCALED_ENTROPY_PAYLOAD_CTX: &'static str;
-    /// Blocks per MCU when the full-RGB batch path needs block-count
-    /// validation for the split coeff/IDCT debug mode (4:2:0 only).
     #[cfg_attr(
         not(test),
         expect(
@@ -76,11 +68,10 @@ pub(in crate::compute) trait FastSubsampledPacket {
     /// wide decoded at `scale_shift` (0 full size, 3 = 1/8), following
     /// libjpeg-turbo's per-component IDCT size and upsampler choice.
     fn scaled_chroma(image_width: u32, extent: (u32, u32), scale_shift: u32) -> ScaledChroma;
-    /// Vertical dispatch extent for the full-frame pack kernels: 4:2:0 packs
-    /// 2x2 pixel quads per thread, 4:2:2 packs 2x1 pairs (full-height rows).
+    /// 4:2:0 packs 2x2 pixel quads per thread, 4:2:2 packs 2x1 pairs (full-height
+    /// rows).
     fn packed_height_extent(height: u32) -> u32;
-    /// Horizontal dispatch extent for the full-frame pack kernels: the
-    /// subsampled families pack horizontal pairs, 4:4:4 one pixel per thread.
+    /// The subsampled families pack horizontal pairs, 4:4:4 one pixel per thread.
     fn packed_width_extent(width: u32) -> u32 {
         width.div_ceil(2).max(1)
     }
@@ -334,8 +325,7 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     fn region_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
     fn scaled_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
     fn scaled_region_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
-    /// Full-frame pack pipeline for the requested output format, or `None`
-    /// when the family has no kernel for that format (4:2:2 packs only RGB
+    /// `None` when the family has no kernel for that format (4:2:2 packs only RGB
     /// and RGBA; 4:2:0 falls back to its generic pack kernel).
     fn pack_pipeline_for_format(
         runtime: &MetalRuntime,
@@ -378,7 +368,6 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     fn split_coeff_idct_pipelines(
         runtime: &MetalRuntime,
     ) -> Option<(&ComputePipelineState, &ComputePipelineState)>;
-    /// `(coefficient blocks, DC-only flags)`
     #[cfg(test)]
     const SPLIT_TEXTURE_SCRATCH_KEYS: (&'static str, &'static str);
 }

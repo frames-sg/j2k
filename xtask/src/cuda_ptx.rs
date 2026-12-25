@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `cargo xtask cuda-ptx`: regenerate or check the prebuilt CUDA-Oxide PTX
-//! kept in each CUDA engine crate's `ptx/` directory.
-
 use std::{
     collections::BTreeMap,
     fs,

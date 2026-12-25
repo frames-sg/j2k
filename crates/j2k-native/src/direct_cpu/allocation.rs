@@ -434,8 +434,6 @@ fn reserve_ht_task_workspaces(
     Ok(())
 }
 
-/// Extra HT workspaces parallel referenced execution keeps beside the main
-/// one: one per additional Rayon worker, or none when serial.
 fn parallel_ht_task_workspace_count(
     parallel: bool,
     ht_workspace_dimensions: Option<(u32, u32)>,
@@ -448,10 +446,8 @@ fn parallel_ht_task_workspace_count(
     0
 }
 
-/// Largest code block and most code-block rows of any sub-band a parallel
-/// referenced classic execution decodes, and its largest payload split over
-/// several input fragments. One dispatch decodes at most one row per Rayon
-/// worker, so it never needs more workspaces than rows.
+/// One dispatch decodes at most one row per Rayon worker, so it never needs
+/// more workspaces than rows.
 #[derive(Debug, Clone, Copy)]
 struct ClassicTaskShape {
     dimensions: (u32, u32),
@@ -464,8 +460,6 @@ struct ClassicTaskShape {
     fragmented_payload_bytes: usize,
 }
 
-/// Extra classic workspaces beside the main one: one per additional Rayon
-/// worker that a dispatch can occupy, or none when serial.
 fn classic_task_workspace_count(parallel: bool, classic_tasks: Option<ClassicTaskShape>) -> usize {
     #[cfg(feature = "parallel")]
     if let (true, Some(shape)) = (parallel, classic_tasks) {
@@ -477,9 +471,6 @@ fn classic_task_workspace_count(parallel: bool, classic_tasks: Option<ClassicTas
     0
 }
 
-/// Charge the extra classic workspaces of parallel referenced classic
-/// execution and their payload buffers. `classic_tasks` is `None` for every
-/// other route.
 fn include_classic_task_workspaces(
     budget: &mut DirectAllocationBudget,
     classic_tasks: Option<ClassicTaskShape>,

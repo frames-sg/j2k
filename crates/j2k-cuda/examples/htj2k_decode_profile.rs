@@ -532,7 +532,6 @@ fn write_single_fixture_if_requested(fixtures: &[ProfileFixture]) {
     }
 }
 
-/// Parse a per-sample tolerance, where zero (the default) requires exact output.
 fn env_tolerance(name: &str) -> usize {
     std::env::var_os(name).map_or(0, |value| {
         let value = value.to_string_lossy();

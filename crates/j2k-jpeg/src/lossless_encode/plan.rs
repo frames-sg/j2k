@@ -51,7 +51,6 @@ impl JpegLosslessEncodePlan {
         if self.restart_rows == 0 {
             return None;
         }
-        // The plan proved the product fits the 16-bit DRI field.
         #[expect(
             clippy::cast_possible_truncation,
             reason = "validated against u16::MAX when the plan was built"

@@ -31,9 +31,6 @@ enum Sum {
 
 const SUMS: [Sum; 2] = [Sum::Predict, Sum::Update];
 
-/// The signs of the inputs that drive three values of a 1-D 5/3 analysis
-/// highest at decomposition level `level`, each taken near the middle of a
-/// signal of `len` samples.
 struct WorstCaseSigns {
     high: Vec<i64>,
     predict_sum: Vec<i64>,
@@ -121,8 +118,6 @@ impl WorstCaseSigns {
     }
 }
 
-/// Maximizes `sum` in one direction over the high-pass output of the other.
-/// `transposed` swaps the directions.
 fn worst_case_sign_grid(
     width: u32,
     height: u32,
@@ -227,15 +222,12 @@ struct Source {
     depth: u8,
     signed: bool,
     components: u16,
-    /// Interleaved samples.
     samples: Vec<i64>,
 }
 
 impl Source {
-    /// Samples at the extremes of the `depth`-bit range under the worst-case
-    /// signs of `sum` at `level`. With three components, green opposes red and blue,
-    /// which puts both chroma planes of the reversible colour transform at
-    /// their extremes.
+    /// With three components, green opposes red and blue, which puts both
+    /// chroma planes of the reversible colour transform at their extremes.
     fn worst_case(depth: u8, signed: bool, components: u16, level: u8, sum: Sum) -> Self {
         let (low, high) = if signed {
             (-(1_i64 << (depth - 1)), (1_i64 << (depth - 1)) - 1)

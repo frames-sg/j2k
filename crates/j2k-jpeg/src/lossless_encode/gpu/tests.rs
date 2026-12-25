@@ -72,8 +72,6 @@ fn chunk_tokens(params: &JpegLosslessGpuEncodeParams, chunk: u32) -> core::ops::
     (base + x0 * params.components) as usize..(base + x1 * params.components) as usize
 }
 
-/// Returns the packed words in memory byte order and the byte length of each
-/// restart interval.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "stream words are the low 32 bits of the bit accumulator, as on the device"

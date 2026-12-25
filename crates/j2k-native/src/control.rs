@@ -105,7 +105,6 @@ impl DecodeOperationControl {
         self.cancellation.clone()
     }
 
-    /// For helpers that stop together when one of them sets `flag`.
     #[cfg(feature = "parallel")]
     pub(crate) fn with_stop_flag(&self, flag: Arc<AtomicBool>) -> Option<Self> {
         if self.cancellation.is_some() {

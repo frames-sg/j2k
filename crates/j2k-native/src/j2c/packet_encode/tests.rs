@@ -8,8 +8,8 @@ use crate::measures::{BlockCoder, HtSegmentLengths};
 use crate::reader::BitCursor;
 use crate::{EncodeError, J2kPacketizationProgressionOrder};
 
-/// Reads the number of coding passes of a block from a packet header (T.800 Table B.4).
-/// `None` if the header ends before that, or if the number does not fit.
+/// Reads the number of coding passes of a block from a packet header (T.800
+/// Table B.4).
 fn read_pass_count(reader: &mut BitCursor<'_>) -> Option<u8> {
     for (first, bits) in [(1, 1), (2, 1), (3, 2), (6, 5)] {
         let field = reader.take_header_bits(bits)?;

@@ -111,7 +111,6 @@ fn classic_rgb_decodes_split_tier1_when_eligible_and_match_host() {
         return;
     }
     let device = j2k_metal_support::system_default_device().expect("Metal device");
-    // (row, size, reversible, precincts, share, batch, split)
     let rows = [
         ("5/3 low share", LARGE, true, false, 0.05, false, true),
         ("5/3 even share", LARGE, true, false, 0.5, false, true),
@@ -213,7 +212,6 @@ fn colour_region_decodes_run_metal_tier1_and_match_host() {
         w: 256,
         h: 256,
     };
-    // (row, image, roi, scale, split)
     let rows = [
         (
             "classic 5/3 region",

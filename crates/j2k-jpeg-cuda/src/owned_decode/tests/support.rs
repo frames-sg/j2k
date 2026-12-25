@@ -72,8 +72,6 @@ fn magnitude_size(value: i32) -> u8 {
     u8::try_from(32 - value.unsigned_abs().leading_zeros()).expect("size fits u8")
 }
 
-/// MSB-first entropy writer that stuffs a zero after each `0xFF` and pads
-/// the last byte with one bits.
 #[derive(Default)]
 struct BitWriter {
     bytes: Vec<u8>,

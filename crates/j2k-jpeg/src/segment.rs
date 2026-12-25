@@ -404,7 +404,6 @@ fn repair_tile_dimensions(
     validate_tile_scan(bytes, first_scan_header(bytes)?, opts)
 }
 
-/// Check restart order up to the first non-restart marker.
 // On x86-64, keeping this loop out of the header parser helps scans
 // with frequent restart markers.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
@@ -526,8 +525,6 @@ impl<'a> Iterator for JpegSegmentIter<'a> {
                         return Some(self.read_standalone_marker());
                     }
                 }
-                // The input ends after the scan's data, inside fill bytes or
-                // not: it has no EOI, as decoding reads it.
                 ScanDataEnd::EndOfInput { .. } => {
                     self.finished = true;
                     return None;

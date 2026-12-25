@@ -70,7 +70,6 @@ const fn allocation_failed(bytes: usize, what: &'static str) -> TileCodecError {
     TileCodecError::Buffer(BufferError::HostAllocationFailed { bytes, what })
 }
 
-/// A group of 128·k + 1 equal bytes ends with a one-byte literal run.
 fn encode_row(row: &[u8], out: &mut Vec<u8>) {
     let mut literal_start = 0;
     let mut position = 0;

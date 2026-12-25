@@ -55,7 +55,7 @@ struct SubbandSlot {
 
 /// Prepare every component's packets, dropping each source once its code
 /// blocks are prepared: they own their samples, so a source taken by value
-/// frees its coefficients there. Returns the bytes those drops freed.
+/// frees its coefficients there.
 pub(super) fn prepare_component_packets<S: DwtComponentSource>(
     request: &ComponentPacketRequest<'_, '_>,
     plan: &mut SingleTilePlan,

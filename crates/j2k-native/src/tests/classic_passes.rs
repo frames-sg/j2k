@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Code-blocks of every style, raw segments included, must decode to the
-//! samples of the plain reference decoder bit for bit, and have the same
-//! outcome on corrupt data, strict or not.
-
 use alloc::vec::Vec;
 
 use crate::j2c::block::tests::support::reference;

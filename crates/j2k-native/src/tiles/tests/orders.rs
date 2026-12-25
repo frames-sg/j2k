@@ -21,19 +21,15 @@ const ORDERS: [Progression; 5] = [
 ];
 
 struct Level {
-    /// The denominators in the conditions: subsampling * 2^(PP + NL - r).
     distance: (u32, u32),
-    /// trx0 and try0 are not divisible by 2^PPx and 2^PPy.
     begins_inside: (bool, bool),
     wide: u32,
     precincts: u64,
-    /// For (B-20): subsampling * 2^(NL - r), `PPx`, `PPy` and the first cells.
     spacing: (u32, u32),
     exponents: (u8, u8),
     first: (u32, u32),
 }
 
-/// The loops of B.12 for one tile, with the packets found so far.
 struct Loops<'a> {
     tile: &'a OwnedTile,
     levels: Vec<Vec<Level>>,
@@ -269,8 +265,6 @@ fn parts_of_tiles() {
     assert!((1000..14_000).contains(&empty), "both cases occur: {empty}");
 }
 
-/// After each packet, `layers_left` layers of its precinct follow, and any
-/// number of them can be skipped.
 #[test]
 fn skipping_layers() {
     let mut random = Random(4);

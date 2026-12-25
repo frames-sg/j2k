@@ -8,7 +8,6 @@ use crate::headers::segments::{QuantizationStyle, StepSize};
 /// Quantization default (Table A.27).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Qcd<I> {
-    /// `Sqcd` and `SPqcd`.
     pub(crate) quantization: Quantization<I>,
 }
 
@@ -23,9 +22,7 @@ impl<I: IntoIterator<Item = Step> + Clone> Contents for Qcd<I> {
 /// Quantization of one component (Table A.31).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Qcc<I> {
-    /// `Cqcc`.
     pub(crate) component: ComponentIndex,
-    /// `Sqcc` and `SPqcc`.
     pub(crate) quantization: Quantization<I>,
 }
 
@@ -81,8 +78,7 @@ pub(crate) struct Step {
     /// At most 31 without quantization. Otherwise only the low five bits are
     /// written.
     pub(crate) exponent: u16,
-    /// The mantissa. Only the low eleven bits are written, and nothing without
-    /// quantization.
+    /// Only the low eleven bits are written, and nothing without quantization.
     pub(crate) mantissa: u16,
 }
 

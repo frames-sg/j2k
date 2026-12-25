@@ -276,9 +276,6 @@ python3 scaled_matrix.py
 
 python3 lossless_matrix.py
 
-# DICOM interoperability matrix: DCMTK-written codestreams with DCMTK's own
-# decode as reference. Needs DCMTK; skipped (keeping the committed files)
-# when it is not installed.
 if command -v dcmcjpeg >/dev/null && command -v dcmdjpeg >/dev/null; then
     python3 dicom_matrix.py
 else

@@ -3,7 +3,7 @@
 use crate::tiles::component::Component;
 use crate::tiles::rect::Rect;
 
-/// The largest number of components, Csiz (Table A.9).
+/// Csiz (Table A.9).
 pub(crate) const MAX_COMPONENTS: u16 = 16_384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,10 +26,6 @@ pub(crate) struct Tile<'a> {
 impl<'a> Tile<'a> {
     /// A tile with the rectangle `area` on the reference grid, already clipped
     /// to the image area, Equations (B-7) to (B-10).
-    ///
-    /// # Errors
-    ///
-    /// See [`TileError`].
     pub(crate) fn new(
         area: Rect,
         components: &'a [Component],
@@ -59,7 +55,6 @@ impl<'a> Tile<'a> {
         })
     }
 
-    /// The rectangle on the reference grid.
     #[must_use]
     pub(crate) const fn area(&self) -> Rect {
         self.area
@@ -75,16 +70,12 @@ impl<'a> Tile<'a> {
         self.layers
     }
 
-    /// The largest number of resolution levels of any component, Nmax + 1 in
-    /// B.12.1.1.
+    /// Nmax + 1 in B.12.1.1.
     #[must_use]
     pub(crate) const fn resolutions(&self) -> u8 {
         self.resolutions
     }
 
-    /// The number of precincts of all components and resolution levels, one
-    /// step for each pair of them. Times the layers it is the number of packets
-    /// of the tile. Both products fit in 128 bits by far.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn precinct_count(&self) -> u128 {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Use `scalar::idct_islow` as the reference. Randomized cases live in
-//! `tests/idct_parity.rs`.
+//! Randomized cases live in `tests/idct_parity.rs`.
 
 use super::{
     first_pass_fits_i16, idct_islow, idct_islow_i16, idct_islow_i32, ISLOW_GAINS,

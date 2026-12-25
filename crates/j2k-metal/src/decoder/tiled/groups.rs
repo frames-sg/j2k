@@ -8,13 +8,11 @@ use crate::Error;
 /// `j2k_native::Image::output_tile_rects` reports it.
 pub(super) type TileRect = (u32, u32, u32, u32);
 
-/// The image's tiles by row, in raster order.
 pub(super) struct TileGrid<'t> {
     rows: Vec<&'t [TileRect]>,
 }
 
-/// A rectangle of whole tiles that one plan and one command buffer decode:
-/// either whole tile rows, or a run of tiles within one row.
+/// Either whole tile rows, or a run of tiles within one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TileGroup {
     rows: Range<usize>,

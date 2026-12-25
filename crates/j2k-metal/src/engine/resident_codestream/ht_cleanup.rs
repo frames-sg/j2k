@@ -64,8 +64,6 @@ fn ht_vlc_lanes_per_simd(total_jobs: usize) -> usize {
         .clamp(1, HT_SIMD_LANES)
 }
 
-/// Cleanup-only decode split into a thread-per-block MEL/VLC kernel and a
-/// SIMD-group-per-block `MagSgn` kernel.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 struct CooperativeHtCleanup<'a> {
@@ -76,7 +74,6 @@ struct CooperativeHtCleanup<'a> {
 
 #[cfg(target_os = "macos")]
 impl<'a> CooperativeHtCleanup<'a> {
-    /// `None` when the device's SIMD width is not the one the kernels assume.
     fn new(
         vlc: &'a crate::metal_types::ComputePipelineState,
         magsgn: &'a crate::metal_types::ComputePipelineState,
@@ -97,9 +94,8 @@ impl<'a> CooperativeHtCleanup<'a> {
         })
     }
 
-    /// Encodes both kernels over buffers the caller has already bound. The
-    /// `MagSgn` kernel reads the per-quad VLC words the first kernel leaves in
-    /// `decoded`, and may overwrite `status` with a `MagSgn` failure.
+    /// The `MagSgn` kernel reads the per-quad VLC words the first kernel leaves
+    /// in `decoded`, and may overwrite `status` with a `MagSgn` failure.
     fn encode(
         self,
         encoder: &ComputeCommandEncoderRef,

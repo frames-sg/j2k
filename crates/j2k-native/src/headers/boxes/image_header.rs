@@ -27,13 +27,7 @@ pub(crate) struct ImageHeader {
 }
 
 impl ImageHeader {
-    /// Reads the contents of the box. `UnkC`, `IPR` and further bytes are
-    /// ignored.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::ImageHeader`] if there are less than 14 bytes, the
-    /// compression type is not 7 or the depth is above 38 bits.
+    /// `UnkC`, `IPR` and further bytes are ignored.
     pub(crate) fn parse(contents: &[u8]) -> Result<Self, BoxError> {
         Self::read(&mut Reader::new(contents)).ok_or(BoxError::ImageHeader)
     }
@@ -62,17 +56,11 @@ impl ImageHeader {
 /// Bits Per Component box (Table I.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BitsPerComponent<'a> {
-    /// `BPC` of each component. There is at least one.
+    /// There is at least one.
     pub(crate) depths: BitDepths<'a>,
 }
 
 impl<'a> BitsPerComponent<'a> {
-    /// Reads the contents of the box.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::BitsPerComponent`] if the box is empty or a depth is above
-    /// 38 bits.
     pub(crate) fn parse(contents: &'a [u8]) -> Result<Self, BoxError> {
         if contents.is_empty() {
             return Err(BoxError::BitsPerComponent);

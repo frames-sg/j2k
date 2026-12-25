@@ -29,12 +29,10 @@ pub(crate) fn retained_worker_count(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RetainedInner {
-    /// Never: the jobs don't decode, as in preparation. A lone worker stays
+    /// The jobs don't decode, as in preparation. A lone worker stays
     /// on the caller's thread.
     Never,
     Planned,
-    /// With the plan's parallelism, and the batch's last claims in parallel
-    /// once workers start to go idle (see [`super::claim_parallelism`]).
     PlannedWithTail,
 }
 

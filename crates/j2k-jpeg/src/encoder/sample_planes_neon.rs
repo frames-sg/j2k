@@ -24,7 +24,6 @@ const RGB_Y_BLUE: i16 = lane_weight(ycbcr::FIX_0_11400);
 const RGB_CB_RED: i16 = lane_weight(ycbcr::FIX_0_16874);
 const RGB_CR_BLUE: i16 = lane_weight(ycbcr::FIX_0_08131);
 
-/// A forward weight below `2^15` as the `i16` lane scalar NEON multiplies by.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the factored forward weights are below 2^15"

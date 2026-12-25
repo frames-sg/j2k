@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Crate-private spellings for owned and borrowed objc2 Metal objects.
-//!
 //! These aliases keep the host implementation readable; public expert APIs
 //! spell out the corresponding objc2 protocol-object types directly.
 
@@ -34,12 +32,10 @@ pub(crate) type DeviceRef = ProtocolObject<dyn MTLDevice>;
 pub(crate) type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 pub(crate) type TextureRef = ProtocolObject<dyn MTLTexture>;
 
-/// Checked host-side binding vocabulary for J2K's fixed JPEG shader ABI.
-///
 /// objc2 correctly marks resource binding calls unsafe because arbitrary
-/// buffer offsets, binding slots, pointers, and unretained command buffers are
-/// not generally sound. J2K creates only retaining command buffers and limits
-/// this trait to its private, statically matched shader layouts.
+/// buffer offsets, binding slots, pointers, and unretained command buffers
+/// are not generally sound. J2K creates only retaining command buffers and
+/// limits this trait to its private, statically matched shader layouts.
 pub(crate) trait JpegComputeEncoderExt {
     fn bind_buffer(&self, index: u64, buffer: Option<&ProtocolObject<dyn MTLBuffer>>, offset: u64);
 

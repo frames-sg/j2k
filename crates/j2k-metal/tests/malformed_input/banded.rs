@@ -115,8 +115,6 @@ fn op_for_dims(dims: (u32, u32)) -> Op {
     }
 }
 
-/// If the CPU cannot fit the full image in its memory budget, use region decodes
-/// as the reference. A single failed band rejects the entire image.
 fn cpu_full(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let label = |error: &j2k::J2kError| short_label(&format!("{error:?}"), &error.to_string());
     let mut cpu =

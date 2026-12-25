@@ -177,7 +177,6 @@ impl ColorEntropyOwner {
     }
 }
 
-/// Entropy owners for every enqueued group; a non-pipelined batch is one group.
 pub(super) struct ColorEntropyOwners(Vec<ColorEntropyOwner>);
 
 impl ColorEntropyOwners {
@@ -335,10 +334,8 @@ impl ColorEntropyPipeline {
         self.append_group(group)
     }
 
-    /// Enqueues groups of [`COLOR_ENTROPY_PIPELINE_GROUP_IMAGES`] in input
-    /// order, planning the next group while the current one enqueues. After
-    /// the first host planning limit, the remaining groups run without overlap
-    /// so each planner gets the whole remaining budget.
+    /// After the first host planning limit, the remaining groups run without
+    /// overlap so each planner gets the whole remaining budget.
     fn enqueue_groups(
         &mut self,
         session: &mut CudaSession,

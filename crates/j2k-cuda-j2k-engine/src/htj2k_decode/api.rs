@@ -18,7 +18,7 @@ use super::{
     },
 };
 
-/// Threads per coefficient-clear block; the kernel strides by `blockDim`.
+/// The kernel strides by `blockDim`.
 const COEFFICIENT_CLEAR_THREADS: u32 = 256;
 const MAX_COEFFICIENT_CLEAR_BLOCKS_PER_TARGET: u32 = 32;
 

@@ -156,10 +156,7 @@ struct Fixture {
     name: &'static str,
     bytes: Vec<u8>,
     components: u16,
-    /// Whether 16-bit rows are compared too.
     wide: bool,
-    /// Whether the rows decode in one streamed region decode, rather than
-    /// a stripe at a time.
     streams: bool,
 }
 
@@ -209,7 +206,6 @@ fn fixtures() -> Vec<Fixture> {
             wide: true,
             streams: true,
         },
-        // Tiles as wide as the image: one region decode, a tile after another.
         Fixture {
             name: "rgb tiles spanning the width",
             bytes: codestream(

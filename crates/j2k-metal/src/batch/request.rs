@@ -29,11 +29,7 @@ pub(super) struct QueuedRequest {
     pub(super) op: BatchOp,
     pub(super) output_slot: usize,
     pub(super) input_fingerprint: OnceCell<u64>,
-    /// The flush decoding this request outside the session lock, if any.
-    /// The request stays queued until that flush stores its result.
     pub(super) flush: Option<u64>,
-    /// Whether its submission no longer wants the result, so the flush
-    /// releases the output slot instead of storing it.
     pub(super) abandoned: bool,
 }
 

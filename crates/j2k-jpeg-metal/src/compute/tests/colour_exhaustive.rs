@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The shaders' colour conversions match the CPU's scalar reference for every
-//! 8-bit colour, all 2^24.
-
 use crate::compute::pipeline_registry::SHADER_SOURCE;
 use crate::metal_types::prelude::*;
 use j2k_codec_math::jpeg::ycbcr;

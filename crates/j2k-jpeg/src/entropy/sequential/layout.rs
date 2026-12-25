@@ -44,7 +44,6 @@ pub(super) fn scan_codes_at_least(scan_bytes: usize, coded_mcus: u64, bytes_per_
     scan_bytes >= coded_mcus.saturating_mul(bytes_per_mcu)
 }
 
-/// MCU columns outside the stripe are entropy-skipped.
 #[derive(Clone, Copy)]
 pub(super) struct McuColumns {
     pub(super) mcus_per_row: u32,
@@ -54,8 +53,6 @@ pub(super) struct McuColumns {
 }
 
 impl McuColumns {
-    /// `count` MCU columns from column `first` in a scan of
-    /// `(mcus_per_row, mcu_rows)` MCUs.
     pub(super) const fn new((mcus_per_row, mcu_rows): (u32, u32), first: u32, count: u32) -> Self {
         Self {
             mcus_per_row,
@@ -91,12 +88,8 @@ impl McuColumns {
         }
     }
 
-    /// Whether a scan of `scan_bytes` holds at least `bytes_per_mcu` for each
-    /// MCU of the grid. The row kernels that decode an MCU at a time take the
-    /// scans this holds for; sparser scans use the coefficient loop shared
-    /// between blocks. Like the wide lookup, the estimate counts
-    /// restart stuffing and any trailer, and changes only the strategy, never
-    /// a decoded value.
+    /// Like the wide lookup, the estimate counts restart stuffing and any
+    /// trailer, and changes only the strategy, never a decoded value.
     #[inline]
     pub(super) fn codes_at_least(self, scan_bytes: usize, bytes_per_mcu: u64) -> bool {
         let coded_mcus = u64::from(self.mcus_per_row) * u64::from(self.mcu_rows);
@@ -225,9 +218,6 @@ pub(super) fn mcu_row_intersects_rect(stripe_index: u32, mcu_height_px: u32, rec
     y0 < rect_y1 && y1 > rect.y
 }
 
-/// Whether the dedicated 4:2:0 smoothing emitters produce this decode: coded
-/// 4:2:0 YCbCr at a scale where libjpeg-turbo still upsamples its chroma with
-/// `h2v2_fancy_upsample`.
 pub(super) fn uses_fancy_420_emit(plan: &PreparedDecodePlan, scaled: &ScaledSampling) -> bool {
     is_ycbcr_420(plan) && scaled.is_fancy_420()
 }

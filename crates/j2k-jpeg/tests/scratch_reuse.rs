@@ -102,8 +102,6 @@ fn shared_pool_matches_fresh_pool_output() {
 
 #[test]
 fn shared_pool_matches_fresh_pool_after_reuse() {
-    // Stale buffers from a different-shape image must not leak into the next
-    // decode.
     let dec_gray = Decoder::new(GRAYSCALE_8X8).unwrap();
     let (gw, gh) = dec_gray.info().dimensions;
     let g_len = (gw as usize) * (gh as usize);

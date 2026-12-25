@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Derived offsets for repeated single-tile-part RPCL region decoding.
 //! Offsets never impersonate signalled PLT metadata.
 
 use alloc::vec::Vec;

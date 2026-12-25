@@ -39,10 +39,6 @@ pub(in crate::decode) fn rows_match_native_u16(image: &Image<'_>, fmt: PixelForm
         )
 }
 
-/// The bytes the planes route charges at least when it packs `image`'s
-/// native samples for a 16-bit `fmt` (see [`super::planes_pack_floor`]),
-/// when a region decode of `image` may stream its rows to `fmt` instead
-/// (see [`rows_match_native_u16`]).
 pub(in crate::decode) fn u16_rows_pack_floor(image: &Image<'_>, fmt: PixelFormat) -> Option<usize> {
     let precision = image.streamed_rows_native_precision()?;
     rows_match_native_u16(image, fmt)
@@ -125,9 +121,6 @@ pub(in crate::decode) fn write_plane_rows_u16(
     }
 }
 
-/// Rows `rows` of `plane`, `width` samples each, written from the first row
-/// of `out` on, at the CPU's SIMD level, as the conversion rounds every
-/// sample (see [`j2k_native::at_simd_level`]).
 fn write_component_rows_u16(
     plane: &j2k_native::ComponentPlane<'_>,
     out: &mut [u8],
@@ -235,17 +228,14 @@ fn write_color_component_rows_u16(
     );
 }
 
-/// How [`U16Conversion`] turns a rounded sample into its output. Every kind
-/// rounds and clamps through [`j2k_native::round_clamped_native`], whose low
-/// bits hold the clamped value's two's complement, so a signed component
-/// differs from an unsigned one of the same kind only in its bounds.
+/// Every kind rounds and clamps through [`j2k_native::round_clamped_native`],
+/// whose low bits hold the clamped value's two's complement, so a signed
+/// component differs from an unsigned one of the same kind only in its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum U16Kind {
     /// Unsigned 8 bits: the byte times 257, which is its widened value.
     Byte,
     Table,
-    /// Signed components, unsigned ones of 9 to 16 bits, and deeper
-    /// components clamped to 16: the low 16 bits.
     Wide,
 }
 
@@ -350,8 +340,6 @@ impl U16Conversion {
     }
 }
 
-/// The `f32` bounds of a [`U16Conversion`], integers of at most 16 bits,
-/// as integers.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the bounds are integers of at most 16 bits"
@@ -709,11 +697,7 @@ fn output_u16_sample(
     }
 }
 
-/// The 16-bit output of a native sample of more than two little-endian
-/// bytes, from an image deeper than 16 bits: its value clamped to the
-/// 16-bit range, as two's complement when `signed`. This is what
-/// [`U16Conversion`] writes for the sample's decoded value, and what scaled
-/// decodes, which convert component planes, always wrote.
+/// This is what [`U16Conversion`] writes for the sample's decoded value.
 fn clamped_wide_sample(bytes: &[u8], signed: bool) -> u16 {
     let len = bytes.len().min(8);
     let mut le = [0_u8; 8];
@@ -727,10 +711,8 @@ fn clamped_wide_sample(bytes: &[u8], signed: bool) -> u16 {
     u16::try_from(u64::from_le_bytes(le)).unwrap_or(u16::MAX)
 }
 
-/// The 16-bit output of a one-byte native sample: a signed sample's value
-/// as 16-bit two's complement, as [`U16Conversion`] writes it, and an
-/// unsigned one widened across the 16-bit range by `widened` (see
-/// [`widened_u8_samples`]).
+/// A signed sample's value as 16-bit two's complement, as [`U16Conversion`]
+/// writes it.
 fn byte_sample_as_u16(sample: u8, signed: bool, widened: &[u16; 256]) -> u16 {
     if signed {
         return u16::from_le_bytes(i16::from(i8::from_le_bytes([sample])).to_le_bytes());
@@ -937,9 +919,6 @@ mod tests {
         }
     }
 
-    /// One-byte native samples, as `decode_native` packs components of at
-    /// most 8 bits (two's complement when signed), convert as their decoded
-    /// values do: a signed one keeps its value as 16-bit two's complement.
     #[test]
     fn narrow_native_samples_convert_as_their_decoded_values_do() {
         for bit_depth in 1..=8_u8 {

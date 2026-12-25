@@ -427,8 +427,6 @@ fn final_420_stripe_replicates_last_real_chroma_row_instead_of_padding() {
     }
 }
 
-/// Chroma rows below the last real one hold `padding`, or repeat the last real
-/// row when it is `None`.
 fn emit_final_420_stripe(
     color_space: ColorSpace,
     downscale: DownscaleFactor,
@@ -532,10 +530,6 @@ fn emit_final_420_stripe(
     out.split_off(width * 2 * block * 3)
 }
 
-/// One-MCU-wide 4:2:0 stripe of patterned samples, with chroma decoded at
-/// `chroma_block` samples per block. With `Some((real_rows, padding))`, chroma
-/// rows from `real_rows` on hold `padding`, or repeat the last real row when
-/// `padding` is `None`.
 fn synthetic_420_stripe(
     block: usize,
     chroma_block: usize,

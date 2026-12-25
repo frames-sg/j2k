@@ -129,8 +129,7 @@ fn bit_vector_capacity_is_counted_in_storage_bytes() {
     ));
 }
 
-/// Five components force the planes route. The budget must cover the working
-/// `f32` planes. Packed native planes count as output.
+/// Five components force the planes route.
 #[test]
 fn native_component_planes_are_output_beside_the_decode_budget() {
     let (width, height, components) = (256_u32, 256_u32, 5_u16);

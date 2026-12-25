@@ -594,8 +594,6 @@ const T803_SHARED_SAMPLING: &[&str] = &[
     "files/htj2k_bsets_profile1/p1_01_bset/ds1_ht_01_b11.j2k",
 ];
 
-/// The single-image decode of `roi` of T.803 file `name` at `levels` of
-/// reduction, as 8-bit gray or RGB: the rectangle it covers and its samples.
 fn single_image_region(name: &str, bytes: &[u8], roi: Rect, levels: u8) -> (Rect, Vec<u8>) {
     let mut single = j2k::J2kDecoder::new(bytes).expect("decoder");
     let format = if single.info().components == 1 {

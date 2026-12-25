@@ -211,7 +211,6 @@ pub(crate) fn buffer_is_cpu_visible(buffer: &BufferRef) -> bool {
     )
 }
 
-/// Copy caller-owned GPU ABI input into Metal-owned shared storage.
 pub(super) fn copied_slice_buffer<T: GpuAbi>(device: &Device, data: &[T]) -> Result<Buffer, Error> {
     new_shared_buffer_with_slice(device, data)
 }

@@ -607,9 +607,6 @@ pub(crate) fn encode_classic_tier1_prepared_device_code_blocks_resident(
     })
 }
 
-/// With `host_readback` the output is a pooled shared buffer the CPU reads in
-/// place; [`recycle_resident_ht_tier1_buffers`] returns the result's pooled
-/// buffers to the runtime. Otherwise the output is private.
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_lines,
@@ -1022,8 +1019,6 @@ fn ht_encoded_block(
     })
 }
 
-/// Waits for `tier1`'s host-readable Tier-1 encode and returns each code
-/// block's encoded bytes borrowed in place from its output.
 #[cfg(target_os = "macos")]
 pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
     tier1: &J2kResidentLosslessHtCodeBlocks,

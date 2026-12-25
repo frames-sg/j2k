@@ -30,8 +30,6 @@ impl From<J2kError> for DirectDecodeAttemptError {
     }
 }
 
-/// Shared repeated-region plan retained only through the worker execution phase.
-///
 /// Its actual retained capacity is the admission budget's baseline. Each
 /// worker initially claims the remainder of one authoritative native decode
 /// cap, then reconciles that lease to its actual scratch plus maximum temporary

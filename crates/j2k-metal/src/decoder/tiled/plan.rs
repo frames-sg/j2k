@@ -18,18 +18,15 @@ use crate::Error;
 
 #[derive(Clone, Copy)]
 pub(super) enum TiledPlanScope<'s> {
-    /// The whole image, planned while a pool worker copies the codestream.
     Image,
-    /// `input` is a codestream copy shared by every rectangle's plan.
     Tiles {
         rect: TileRect,
         input: Option<&'s Arc<[u8]>>,
     },
 }
 
-/// `None` means the image cannot take the multi-tile route. A stream whose
-/// header does not prove its `f32` reversible transforms exact takes no Metal
-/// route, so that refusal is returned as an error.
+/// A stream whose header does not prove its `f32` reversible transforms exact
+/// takes no Metal route, so that refusal is returned as an error.
 fn planned<T>(plan: j2k_native::Result<T>) -> Result<Option<T>, Error> {
     match plan {
         Ok(plan) => Ok(Some(plan)),

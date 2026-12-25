@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! TIFF `PackBits` (compression 32773) tile decompression.
-
 use j2k_core::{BufferError, CodecError, ScratchPool, TileDecompress};
 use j2k_tilecodec::{NoPool, PackBitsCodec, TileCodecError};
 

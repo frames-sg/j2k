@@ -194,9 +194,6 @@ fn cod_precinct_exponents_are_zero_only_at_the_lowest_resolution() {
 
 #[test]
 fn fuzzed_precinct_and_code_block_sizes_fail_to_parse() {
-    // From region_scaled_fuzz. PPx = 0 at resolution 1 underflowed PPx - 1,
-    // and an out-of-range code-block exponent then made decode planning divide
-    // by zero.
     let options = crate::EncodeOptions {
         num_decomposition_levels: 1,
         precinct_exponents: vec![(15, 15), (15, 15)],

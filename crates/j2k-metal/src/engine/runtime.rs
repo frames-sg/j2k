@@ -291,8 +291,6 @@ pub(crate) fn default_session() -> Result<crate::MetalBackendSession, Error> {
     with_default_session(|session| Ok(session.clone()))
 }
 
-/// Use the same runtime as [`with_runtime`]. Without a thread-local override,
-/// initialize the default session on first use.
 pub(crate) fn current_runtime() -> Result<Arc<MetalRuntime>, Error> {
     let override_runtime = METAL_RUNTIME_OVERRIDE.with(|slot| slot.borrow().clone());
     if let Some(runtime) = override_runtime {
@@ -320,10 +318,8 @@ pub(super) fn wait_for_completion_metal(command_buffer: &CommandBufferRef) -> Re
         .map_err(|error| metal_kernel_support_error(error.to_string(), error))
 }
 
-/// Surface a failed or unfinished command buffer that a completed one read from.
-///
-/// This reads the status without waiting: the caller has already synchronized a
-/// command buffer committed later on the same queue.
+/// This reads the status without waiting: the caller has already synchronized
+/// a command buffer committed later on the same queue.
 pub(super) fn ensure_completed_metal(command_buffer: &CommandBufferRef) -> Result<(), Error> {
     ensure_completed(command_buffer)
         .map_err(|error| metal_kernel_support_error(error.to_string(), error))
@@ -350,10 +346,8 @@ pub(crate) fn with_runtime_for_session<R>(
     with_runtime_arc(&runtime, f)
 }
 
-/// Run `f` with `runtime` as this thread's runtime, as
-/// [`with_runtime_for_session`] does for a session's runtime. Pool workers
-/// use it to run on the runtime of the thread that handed them the work
-/// instead of initializing a default session of their own.
+/// Pool workers use it to run on the runtime of the thread that handed them
+/// the work instead of initializing a default session of their own.
 pub(crate) fn with_runtime_arc<R>(
     runtime: &Arc<MetalRuntime>,
     f: impl FnOnce(&MetalRuntime) -> Result<R, Error>,

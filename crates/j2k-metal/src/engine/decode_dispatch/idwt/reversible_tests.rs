@@ -62,7 +62,6 @@ fn repeated_params(window: Dwt53Window, batch: usize) -> J2kRepeatedIdwtSingleDe
     }
 }
 
-/// A buffer of `values`, or of one unread sample when a band is empty.
 fn buffer_of(runtime: &MetalRuntime, values: &[f32]) -> Buffer {
     let values = if values.is_empty() {
         &[0.0][..]

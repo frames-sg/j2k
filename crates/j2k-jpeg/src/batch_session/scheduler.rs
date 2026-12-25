@@ -43,8 +43,6 @@ pub(super) struct BatchThreads {
 }
 
 impl BatchThreads {
-    /// The caller alone for one worker; else a batch pool, or spawned
-    /// threads when the caller is a Rayon worker or every pool is in use.
     pub(super) fn for_batch(worker_count: usize) -> Self {
         Self::for_batch_from(&BATCH_POOLS, worker_count)
     }
@@ -95,14 +93,9 @@ fn on_rayon_worker() -> bool {
     rayon::current_thread_index().is_some()
 }
 
-/// Decode `jobs` with worker `i` holding `workers[i]` for the whole batch.
-/// Workers claim the next run of unclaimed jobs as they finish earlier ones:
-/// a quarter of an even share of what remains, at least one job. Claims
-/// follow input order, so the failure reported is the one with the smallest
-/// input index on every run, except that a panic outranks every other
-/// failure. A failure stops further claims; a panic is
-/// [`BatchInfrastructureError::WorkerPanicked`] and leaves its worker's slot
-/// reset rather than poisoned.
+/// Claims follow input order, so the failure reported is the one with the
+/// smallest input index on every run, except that a panic outranks every
+/// other failure.
 pub(super) fn run_chunks<T, R, F>(
     workers: &[Mutex<WorkerSlot>],
     jobs: &mut [T],
@@ -163,11 +156,9 @@ where
     Ok(results)
 }
 
-/// Run the first of `workers` here after waking the next one on the pool,
-/// which wakes the one after it the same way. Each woken worker wakes the
-/// next before it claims a job, so one pool thread signals each wake-up
-/// instead of the caller signalling them all in turn, and no worker wakes
-/// once the running ones have claimed every job.
+/// Each woken worker wakes the next before it claims a job, so one pool
+/// thread signals each wake-up instead of the caller signalling them all in
+/// turn, and no worker wakes once the running ones have claimed every job.
 fn start_workers<'s, T, R>(
     scope: &rayon::Scope<'s>,
     workers: Range<usize>,
@@ -538,8 +529,6 @@ mod tests {
         }
     }
 
-    /// A one-thread pool whose thread stays busy until the returned flag is
-    /// set, or for 10 seconds.
     fn busy_pool() -> (rayon::ThreadPool, std::sync::Arc<AtomicBool>) {
         use std::sync::Arc;
         use std::time::{Duration, Instant};

@@ -9,10 +9,10 @@ const HEIGHT: u32 = 67;
 
 #[derive(Debug, Clone, Copy)]
 enum Route {
-    /// `submit_lossless_batch` with padded input: the single-tile resident
-    /// encode, which fuses the colour transform into the 5/3 kernel.
+    /// The single-tile resident encode, which fuses the colour transform into the
+    /// 5/3 kernel.
     SubmitPadded,
-    /// `submit_lossless_batch` with copied input: the batched resident encode.
+    /// The batched resident encode.
     SubmitCopyAndPad,
     EncodeBatchWithReport,
     SubmitToMetal,
@@ -47,8 +47,6 @@ fn pixel_format(components: u16) -> PixelFormat {
     }
 }
 
-/// COD's multiple component transform flag and QCD's guard bits, read from
-/// the main-header marker segments.
 fn mct_and_guard_bits(codestream: &[u8]) -> (bool, u8) {
     assert_eq!(codestream.get(..2), Some(&[0xFF, 0x4F][..]), "SOC");
     let (mut mct, mut guard_bits) = (None, None);
@@ -130,8 +128,6 @@ fn cpu_encode(pixels: &[u8], components: u16, options: J2kLosslessEncodeOptions)
     .codestream
 }
 
-/// The CPU encoder's codestream with the resident route's 32x32 code blocks,
-/// and the colour transform the CPU encoder chose for `options`.
 fn resident_cpu_reference(
     pixels: &[u8],
     components: u16,
@@ -182,11 +178,8 @@ fn assert_same_codestream(actual: &[u8], expected: &[u8], label: &str) {
     );
 }
 
-/// Encodes `components` 8-bit samples on `route` and checks each codestream
-/// against the CPU encoder: the same colour transform and guard bits,
-/// lossless decoding, and the same bytes as the CPU encoder with the resident
-/// code-block size. The batched classic route codes with selective arithmetic
-/// coding bypass, which the CPU encoder does not, so its bytes always differ.
+/// The batched classic route codes with selective arithmetic coding bypass,
+/// which the CPU encoder does not, so its bytes always differ.
 fn assert_route_matches_cpu(
     route: Route,
     components: u16,
@@ -276,9 +269,6 @@ const TRANSFORMS: [ReversibleTransform; 2] =
 /// the single-tile route.
 const MAX_LEVELS: [Option<u8>; 2] = [Some(0), Some(2)];
 
-/// With the device required, Gray and RGB tiles carry the colour transform
-/// and guard bits the CPU encoder writes for the same options, on every route
-/// to the resident encoder; RGBA tiles are refused.
 #[test]
 fn require_device_lossless_transform_matches_cpu_on_every_resident_route() {
     if !should_run_metal_runtime() {

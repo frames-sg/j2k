@@ -290,9 +290,8 @@ fn tile_part_header_is_present(reader: &BitCursor<'_>) -> bool {
 }
 
 /// Psot=0 extends the final tile part up to, but excludes, EOC (T.800 A.4.2).
-/// Start after SOD so marker-like bytes in header segments are never examined.
-/// Returns the data length and whether EOC was found; without `strict`, data
-/// with no EOC runs to the end of the input.
+/// Start after SOD so marker-like bytes in header segments are never
+/// examined.
 fn open_ended_packet_length(reader: &BitCursor<'_>, strict: bool) -> Result<(usize, bool)> {
     let data = reader.remaining_bytes().ok_or(TileError::Invalid)?;
     let mut offset = 0;

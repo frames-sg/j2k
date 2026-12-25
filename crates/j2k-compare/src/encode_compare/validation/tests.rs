@@ -239,13 +239,11 @@ fn codestream_parser_handles_known_unknown_and_malformed_segments() {
 
 #[test]
 fn cod_profile_reads_the_cod_the_decoder_uses() {
-    // The last main-header COD replaces earlier ones.
     let codestream = main_header(&[&cod_segment(0, 2), &cod_segment(0x02, 5)]);
     let profile = cod_profile(&codestream).expect("two CODs");
     assert_eq!(profile.decomposition_levels, 5);
     assert_eq!(profile.scod, 0x02);
 
-    // FF30 to FF3F are markers without a segment.
     let codestream = main_header(&[&[0xFF, 0x30], &cod_segment(0, 2)]);
     let profile = cod_profile(&codestream).expect("FF30 before COD");
     assert_eq!(profile.decomposition_levels, 2);

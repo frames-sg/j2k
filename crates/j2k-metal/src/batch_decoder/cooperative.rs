@@ -116,7 +116,6 @@ impl MetalBatchDecoder {
         })
     }
 
-    /// The GPU cohort and the other groups share one classic Tier-1 dispatch.
     fn submit_cooperative(
         &mut self,
         prepared: &PreparedBatch,

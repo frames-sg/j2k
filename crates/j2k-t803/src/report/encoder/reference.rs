@@ -9,35 +9,23 @@ use crate::{manifest::validate_sha256, EncoderReferenceDecoder};
 use super::EncoderCaseReport;
 use crate::report::{markdown_cell, report_error, ReportError};
 
-/// Exact T.804 reference implementation used for supported Annex D cases.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderReferenceIdentity {
-    /// Reference-software standard.
     pub standard: String,
-    /// Reference decoder implementation.
     pub implementation: String,
-    /// Exact implementation version.
     pub version: String,
 }
 
-/// Executable provenance for a supplemental encoder interoperability decoder.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderSupplementalReferenceIdentity {
-    /// Matrix decoder selection represented by this identity.
     pub decoder: EncoderReferenceDecoder,
-    /// Exact evidence scope, including exclusions from formal reference-software evidence.
     pub scope: String,
-    /// Decoder implementation.
     pub implementation: String,
-    /// Exact implementation version.
     pub version: String,
-    /// Upstream source repository.
     pub source_url: String,
-    /// Exact source revision used to build the executable.
     pub source_commit: String,
-    /// SHA-256 of the executable used by this run.
     pub executable_sha256: String,
 }
 

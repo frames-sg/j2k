@@ -68,10 +68,9 @@ impl PreparedDecodePlan {
         u128::from(columns) * u128::from(rows) * u128::from(blocks_per_mcu)
     }
 
-    /// Whether header preparation must request full Huffman lookups for this
-    /// coded geometry. Below 512 blocks, a narrow request bounds cold
-    /// construction for custom tables; static standard tables and stronger
-    /// cached tables still retain their full capability.
+    /// Below 512 blocks, a narrow request bounds cold construction for custom
+    /// tables; static standard tables and stronger cached tables still retain
+    /// their full capability.
     pub(crate) fn can_select_wide_huffman(
         dimensions: (u32, u32),
         sampling: SamplingFactors,
@@ -143,7 +142,6 @@ impl PreparedDecodePlan {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast422)
     }
 
-    /// Three full-resolution components coded as YCbCr or as identity RGB.
     pub(crate) fn matches_fast_444_shape(&self) -> bool {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast444)
     }

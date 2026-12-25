@@ -83,7 +83,6 @@ impl J2kDecoder<'_> {
         let info = self.inner.info();
         let (dimensions, components, bit_depth) =
             (info.dimensions, info.components, info.bit_depth);
-        // The store below also checks the destination's device.
         destination
             .validate_image(dimensions, fmt)
             // The store kernels index samples with 32 bits and would wrap on a

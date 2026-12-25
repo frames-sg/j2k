@@ -241,10 +241,9 @@ fn crafted_siz_with_absurd_tile_grid_is_rejected_without_allocating() {
     let mut codestream = encode(&pixels, 16, 16, 1, 8, false, &EncodeOptions::default())
         .expect("lossless fixture encode");
 
-    // Rewrite SIZ to a 15,300,000² reference grid of 1×1 tiles. The component
-    // resolutions go to 255 so image_width stays at the 60,000 dimension cap,
-    // but the tile grid implies ~2.3e14 tiles — overflowing num_tiles() and
-    // driving the eager per-tile allocation in tile parsing.
+    // The component resolutions go to 255 so image_width stays at the 60,000
+    // dimension cap, but the tile grid implies ~2.3e14 tiles — overflowing
+    // num_tiles() and driving the eager per-tile allocation in tile parsing.
     let siz = codestream
         .windows(2)
         .position(|w| w == [0xFF, 0x51])
@@ -377,11 +376,10 @@ fn read_pgx(path: &Path) -> PgxImage {
     }
 }
 
-// Coding style and quantization set in tile-part headers. A tile-part COC
-// takes precedence over a tile-part COD, which takes precedence over a
-// main-header COC, then the main-header COD; QCC and QCD likewise (T.800
-// Annex A). Each test edits encoder output so that the precedence alone
-// decides whether a decode reproduces the original image.
+// A tile-part COC takes precedence over a tile-part COD, which takes
+// precedence over a main-header COC, then the main-header COD; QCC and QCD
+// likewise (T.800 Annex A). Each test edits encoder output so that the
+// precedence alone decides whether a decode reproduces the original image.
 
 const COD: u8 = 0x52;
 const COC: u8 = 0x53;
@@ -527,9 +525,8 @@ fn coc_from_cod(cod: &[u8], component: u8) -> Vec<u8> {
     coc
 }
 
-/// `qcd`, a scalar expounded QCD, with the top mantissa bit of every step
-/// flipped. The exponents, and so the code-blocks' bit-planes, stay as they
-/// were, so the codestream still decodes, to other samples.
+/// The exponents, and so the code-blocks' bit-planes, stay as they were, so
+/// the codestream still decodes, to other samples.
 fn with_other_mantissas(qcd: &[u8]) -> Vec<u8> {
     assert_eq!(qcd[4] & 0x1F, 2, "scalar expounded quantization");
     let mut other = qcd.to_vec();
@@ -558,8 +555,6 @@ struct DecodeMode {
     jp2: bool,
 }
 
-/// The regions cross the vertical midline, lie right of it, then span the
-/// image width.
 fn decode_modes(width: u32, height: u32) -> Vec<DecodeMode> {
     let mut modes = Vec::new();
     for parallelism in [CpuDecodeParallelism::Serial, CpuDecodeParallelism::Auto] {
@@ -1130,9 +1125,6 @@ fn the_last_of_repeated_tile_part_coding_segments_wins() {
     }
 }
 
-/// Tile-part COC and QCC segments are read by their lengths, as COD and QCD
-/// are: bytes after the fields are skipped, even when they look like a
-/// marker.
 #[test]
 fn tile_part_coc_and_qcc_longer_than_their_fields_decode() {
     let style = Style {
@@ -1243,8 +1235,6 @@ fn tile_part_qcc_takes_precedence_over_tile_part_qcd_in_either_order() {
 const TWO_TILES: (u32, u32) = (256, 64);
 const TILE: (u32, u32) = (128, 64);
 
-/// Tile 1 carries `right`'s main-header coding style and quantization in its
-/// tile-part header.
 fn splice_second_tile(left: &[u8], right: &[u8]) -> Vec<u8> {
     assert_eq!(
         main_header_segment(left, 0x51),

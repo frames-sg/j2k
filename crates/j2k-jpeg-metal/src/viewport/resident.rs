@@ -16,11 +16,6 @@ use crate::{
     Surface,
 };
 
-/// Compose a viewport workload into a reusable caller-owned Metal buffer.
-///
-/// This path supports sparse and non-contiguous workloads. It decodes component
-/// rows into reusable Metal plane buffers, resizes `output` to one RGB8 viewport
-/// slot, and packs the composed viewport directly into that caller-owned buffer.
 pub(crate) fn compose_viewport_to_resizable_metal_buffer_with_session(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -97,11 +92,6 @@ fn compose_viewport_to_resizable_metal_textures_with_external_live(
     )
 }
 
-/// Decode any viewport workload into a reusable caller-owned Metal buffer.
-///
-/// Contiguous workloads use the direct resident region-scaled batch path when
-/// eligible. Sparse or unsupported direct shapes use resident component-row
-/// composition into the same caller-owned RGB8 buffer.
 pub(crate) fn decode_viewport_to_resizable_metal_buffer_with_session(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -126,8 +116,6 @@ pub(crate) fn decode_viewport_to_resizable_metal_buffer_with_session(
     }
 }
 
-/// Sparse or unsupported direct layouts use resident row composition into the
-/// same RGBA8 texture.
 pub(crate) fn decode_viewport_to_resizable_metal_textures_with_session(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -152,8 +140,6 @@ pub(crate) fn decode_viewport_to_resizable_metal_textures_with_session(
     }
 }
 
-/// Contiguous workloads can reuse cached fast packets. Other shapes compose
-/// rows through the wrapper's CPU decoder.
 pub(crate) fn decode_viewport_to_resizable_metal_buffer_with_decoder_session(
     decoder: &crate::Decoder<'_>,
     pool: &mut ScratchPool,
@@ -284,12 +270,6 @@ fn decode_viewport_region_to_resizable_metal_textures_with_decoder_session(
     tile
 }
 
-/// Decode a contiguous viewport workload into a reusable caller-owned Metal buffer.
-///
-/// This is the resident-output counterpart to `decode_viewport_region_hybrid`:
-/// it rejects non-contiguous workloads instead of compositing, resizes `output`
-/// to one RGB8 viewport slot, and returns a `MetalResidentDecode` surface
-/// backed by that caller-owned allocation.
 pub(crate) fn decode_viewport_region_to_resizable_metal_buffer_with_session(
     input: &[u8],
     workload: &ViewportWorkload,
@@ -302,12 +282,6 @@ pub(crate) fn decode_viewport_region_to_resizable_metal_buffer_with_session(
     )
 }
 
-/// Decode a contiguous viewport workload into reusable caller-owned Metal textures.
-///
-/// This is the texture-output counterpart to
-/// `decode_viewport_region_to_resizable_metal_buffer_with_session`: it rejects
-/// non-contiguous workloads, resizes `output` to one RGBA8 viewport slot, and
-/// returns a tile backed by that caller-owned texture.
 pub(crate) fn decode_viewport_region_to_resizable_metal_textures_with_session(
     input: &[u8],
     workload: &ViewportWorkload,

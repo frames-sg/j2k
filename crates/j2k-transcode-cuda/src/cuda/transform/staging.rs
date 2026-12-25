@@ -25,8 +25,6 @@ pub(super) fn bands_to_first_level(
     }
 }
 
-/// Append the job's `[[f64; 8]; 8]` natural-order DCT blocks to a contiguous
-/// `f32` coefficient buffer (row-major within block) the runtime kernels consume.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the CUDA kernel ABI intentionally consumes f32 DCT coefficients"

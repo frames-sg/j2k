@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Damage to skipped packets and data beyond the last packet must not affect
-//! samples. Damage to required packets, headers or PLT lengths must produce the
-//! CPU's error.
-
 #![cfg(feature = "cuda-runtime")]
 
 use std::ops::Range;
@@ -95,8 +91,7 @@ impl Kind {
         self.encode_pixels(&pixels, width, height, options)
     }
 
-    /// A codestream of this kind whose every pixel is (200, 50, 120), or 200
-    /// in gray: its detail sub-bands are empty.
+    /// Its detail sub-bands are empty.
     fn encode_flat(self, options: &EncodeOptions) -> Vec<u8> {
         let pixel = &[200, 50, 120][..self.channels()];
         let pixels = pixel.repeat((WIDTH * HEIGHT) as usize);
@@ -452,8 +447,7 @@ fn sod(codestream: &[u8]) -> usize {
         .expect("SOD marker")
 }
 
-/// The packet ranges of `plain`, the codestream `with_plt` encodes without its
-/// PLT marker: the packets are the same bytes, after a shorter header.
+/// The packets are the same bytes, after a shorter header.
 fn packet_ranges_without_plt(with_plt: &[u8], plain: &[u8]) -> Vec<Range<usize>> {
     let shift = sod(with_plt) - sod(plain);
     packet_ranges(with_plt)
@@ -656,9 +650,7 @@ fn cuda_reduced_decodes_read_only_the_packets_cpu_decodes_read() {
 
 /// A tile of one sample at an image corner has empty detail sub-bands, so its
 /// full-resolution precinct holds no code-block, and its packet, the tile's
-/// last, nothing a decode uses. With that packet's EPH marker damaged, the
-/// image decodes as the clean one on the prepared batch, of tiled images, as
-/// on the CPU.
+/// last, nothing a decode uses.
 #[test]
 fn cuda_decodes_leave_packets_of_precincts_without_code_blocks_unread_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -1013,11 +1005,8 @@ fn with_guard_bits_lowered(codestream: &[u8]) -> Vec<u8> {
     edited
 }
 
-/// A strict decode rejects a code-block whose packet headers claim more
-/// coding passes than its bit-planes allow. With the guard bits lowered by
-/// one, every coded block of a lossless codestream has one bit-plane's
-/// passes too many, a codestream error: the CUDA decodes of classic
-/// code-blocks fail with the CPU decode's native error, at both resolutions.
+/// With the guard bits lowered by one, every coded block of a lossless
+/// codestream has one bit-plane's passes too many.
 #[test]
 fn cuda_classic_decodes_reject_more_coding_passes_than_bit_planes_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {

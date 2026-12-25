@@ -21,35 +21,26 @@ pub(super) struct MatrixInventory {
     pub(super) case_sha256: String,
 }
 
-/// Versioned, tamper-evident Annex D encoder case matrix.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderMatrix {
-    /// Matrix schema version.
     pub schema_version: u32,
-    /// T.803 edition used to define the procedure.
     pub standard: String,
     inventories: Vec<MatrixInventory>,
-    /// Cases in stable execution order.
     pub cases: Vec<EncoderCase>,
 }
 
-/// Error returned for malformed encoder matrices or ICS files.
 #[derive(Debug, Error)]
 pub enum EncoderMatrixError {
-    /// TOML syntax or schema error.
     #[error("invalid encoder evidence TOML: {0}")]
     Toml(#[from] toml::de::Error),
-    /// Semantic or inventory error.
     #[error("invalid encoder evidence: {0}")]
     Validation(String),
-    /// Canonical case serialization failed.
     #[error("serialize encoder case inventory: {0}")]
     Json(#[from] serde_json::Error),
 }
 
 impl EncoderMatrix {
-    /// Parse and validate a complete encoder matrix.
     pub fn parse(text: &str) -> Result<Self, EncoderMatrixError> {
         let matrix = toml::from_str::<Self>(text)?;
         matrix.validate()?;

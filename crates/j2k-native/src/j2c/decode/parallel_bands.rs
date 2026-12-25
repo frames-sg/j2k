@@ -62,7 +62,6 @@ pub(super) fn applies(
     bands
 }
 
-/// Returns `false` when the component must use whole-window reconstruction.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -183,8 +182,6 @@ pub(super) fn decode_component<'a>(
     }
 }
 
-/// Returns `None` when the executor does not fit and `Some(false)` when a
-/// running band is stranded.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -223,8 +220,6 @@ fn decode_route(
             |band, parts| route.strip_parts(band.strip, parts),
         )?;
     }
-    // So do the executor's records and each thread's scratch, the route's
-    // workers' and this thread's.
     if declines(budget.include_bytes(executor_bytes(&rings, &bands, (route.workers(), 1))?))? {
         return Ok(None);
     }
@@ -314,9 +309,7 @@ fn declines(result: Result<()>) -> Result<bool> {
     }
 }
 
-/// Component bands run concurrently while this thread advances the IDWT in
-/// lockstep. A serial retry is possible only before the sink receives its
-/// first row.
+/// A serial retry is possible only before the sink receives its first row.
 #[expect(
     clippy::too_many_lines,
     reason = "the streamed tile keeps its plans, executor, rings, and failure handling together"
@@ -332,8 +325,7 @@ pub(super) fn decode_tile_rows<'a>(
 ) -> Result<bool> {
     let stage_start = profile::profile_now(profile_enabled);
     let components = tile.components.len();
-    // All component plans stay live together. Charge each against the remaining
-    // budget.
+    // All component plans stay live together.
     let mut live = DecodeAllocationBudget::for_storage(records)?;
     let mut routes = Vec::new();
     if declines(live.reserve_new(&mut routes, components))? {
@@ -386,8 +378,6 @@ pub(super) fn decode_tile_rows<'a>(
     }
     let (rings, mut bands, strip_starts, active_levels) =
         plan_tile_rings(&routes, records, main_header)?;
-    // So do the streamed IDWT's plans, its rings' lengths and its
-    // reconstructions, one of each per component.
     let line_lists = components
         .checked_mul(
             size_of::<LinePlan>() + size_of::<usize>() + size_of::<LineReconstruction<'_>>(),
@@ -411,7 +401,6 @@ pub(super) fn decode_tile_rows<'a>(
     let coding = routes
         .first()
         .map_or(BlockCoder::Part1, |route| route.coding());
-    // Each reader needs its own workspace from the bank.
     let bank = match coding {
         BlockCoder::Part1 => tile_workspace.classic_task_workspaces.len(),
         BlockCoder::HighThroughput => tile_workspace.ht_task_workspaces.len(),
@@ -443,13 +432,9 @@ pub(super) fn decode_tile_rows<'a>(
             },
         )?;
     }
-    // The executor's records live beside every route's plan and scratch
-    // while the bands decode.
     if declines(live.include_bytes(executor_bytes(&rings, &bands, (workers, readers))?))? {
         return Ok(false);
     }
-    // Each thread's scratch serves every component, so it is sized for the
-    // largest route.
     let threads = workers + readers;
     #[cfg(test)]
     let unscratched = live.live_bytes();
@@ -647,8 +632,7 @@ pub(super) fn decode_tile_rows<'a>(
     }
 }
 
-/// Classic multi-component tiles use deeper rings when each component has a
-/// reader. HTJ2K benefits more from keeping a second row batch.
+/// HTJ2K benefits more from keeping a second row batch.
 pub(super) fn deep_rings(tile: &TileToDecode<'_>) -> bool {
     tile.components.len() > 1
         && rayon::current_num_threads() >= MIN_CLASSIC_SYNTHESIS_THREADS
@@ -777,8 +761,6 @@ fn route_strip<'r, 'a>(
     Ok((route, strip - strip_starts[component]))
 }
 
-/// Rings and bands in component order, each component's first strip index, and
-/// each component's reconstructed level count.
 type TileRings = (Vec<Ring>, Vec<Band>, Vec<usize>, Vec<usize>);
 
 fn plan_tile_rings(
@@ -869,8 +851,6 @@ fn executor_bytes(
         workers
             .checked_add(rayon::current_num_threads())
             .and_then(|jobs| jobs.checked_mul(SENT_WORKER_BYTES)),
-        // Called from outside the pool, its workers queue on the pool's
-        // shared queue, and this thread waits for them to finish.
         Some(pool_entry_bytes()),
         bands
             .iter()
@@ -884,7 +864,6 @@ fn executor_bytes(
     .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Read order, work and band index, soonest first and then largest.
 type QueueEntry = Reverse<(i64, Reverse<usize>, usize)>;
 
 /// A reader can start a band without consuming its queued entry. Allow one
@@ -899,8 +878,6 @@ fn queue_entries(bands: &[Band]) -> usize {
 /// and the job context.
 const SENT_WORKER_BYTES: usize = 4 * size_of::<usize>();
 
-/// Returns the retained ring and band bytes, then the temporary row-scale
-/// bytes.
 fn ring_plan_bytes(
     route: &BandRoute<'_>,
     records: &TileRecords<'_>,
@@ -919,10 +896,6 @@ fn ring_plan_bytes(
     Ok((planned, scales))
 }
 
-/// The bytes every route's rings and bands hold once [`plan_tile_rings`]
-/// planned them, with each component's first strip and levels, and the
-/// most it holds beside them while it plans one component: that one's own
-/// rings, bands and row scales.
 fn tile_ring_plan_bytes(
     routes: &[Box<BandRoute<'_>>],
     records: &TileRecords<'_>,
@@ -973,7 +946,6 @@ fn active_levels(
         .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// A sub-band's ring of band slots and its bands, in row order.
 struct Ring {
     sub_band: usize,
     stored: Rect,
@@ -994,11 +966,9 @@ struct Band {
     order: i64,
     work: usize,
     parts: usize,
-    /// Requested part count, which yields `parts` block runs.
     split: usize,
 }
 
-/// Bands are grouped by ring and sorted by row.
 fn plan_rings(
     route: &BandRoute<'_>,
     records: &TileRecords<'_>,
@@ -1132,9 +1102,8 @@ fn split_bands(
     Ok(())
 }
 
-/// Split only when available finest-level bands cannot occupy the pool. Match
-/// coarser parts to the work per finest-level part. Tests can force a fixed
-/// count.
+/// Split only when available finest-level bands cannot occupy the pool.
+/// Match coarser parts to the work per finest-level part.
 fn plan_parts(
     rings: &[Ring],
     bands: &mut [Band],
@@ -1179,7 +1148,6 @@ fn plan_parts(
     Ok(())
 }
 
-/// Free slots by ring, then whole-window slots by band.
 type Slots<'c> = (Vec<Vec<&'c mut [f32]>>, Vec<Option<&'c mut [f32]>>);
 
 fn split_slots<'c>(
@@ -1263,23 +1231,18 @@ fn split_slots<'c>(
 enum Status {
     Waiting,
     Running,
-    /// Decoded, holding its slot until the IDWT has read it.
     Done,
     Freed,
 }
 
 struct State<'c, 'w, W> {
     status: Vec<Status>,
-    /// The slot of each band that holds one and isn't in a thread's hands.
     held: Vec<Option<&'c mut [f32]>>,
     free_slots: Vec<Vec<&'c mut [f32]>>,
-    /// Whole-window band slots, taken when the band starts.
     owned: Vec<Option<&'c mut [f32]>>,
     /// May hold stale entries for bands with nothing left to hand out.
     ready: BinaryHeap<QueueEntry>,
     next_ready: Vec<usize>,
-    /// Parts of each band handed out, and parts still decoding or to hand
-    /// out.
     next_part: Vec<usize>,
     parts_left: Vec<usize>,
     freed_prefix: Vec<usize>,
@@ -1290,22 +1253,17 @@ struct State<'c, 'w, W> {
     workspaces: Vec<(&'w mut W, &'w mut BlockScratch)>,
     active: usize,
     error: Option<DecodeError>,
-    /// Whether a wait found a running band with no worker active.
     stranded: bool,
 }
 
 struct Shared<'p, 'c, 'w, W> {
     rings: &'p [Ring],
     bands: &'p [Band],
-    /// Slots shared by the parts of split bands.
     outputs: Vec<Mutex<&'c mut [f32]>>,
     max_workers: usize,
-    /// The band task after this many is abandoned. A negative count disables
-    /// this.
     #[cfg(test)]
     strand_after: core::sync::atomic::AtomicIsize,
     state: Mutex<State<'c, 'w, W>>,
-    /// Signalled when a band is decoded or a decode fails.
     decoded: Condvar,
 }
 
@@ -1385,8 +1343,6 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
             .map_err(|_| DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// Record a part of band `index`, decoded outside the lock; the last
-    /// part to finish leaves the band decoded.
     fn finish_part(&self, index: usize, result: Result<()>) -> Result<()> {
         let mut state = self.lock()?;
         match result {
@@ -1447,16 +1403,13 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
     }
 }
 
-/// A thread's next decode: a band of one part, straight into its slot, or
-/// part `.1` of band `.0`, into the slot its parts share.
 enum Task<'c> {
     Whole(usize, &'c mut [f32]),
     Part(usize, usize),
 }
 
 /// Each reader view decodes unstarted bands with its own workspace and
-/// scratch, so views may run on different threads. Views that `help` decode
-/// other bands while they wait. Returns `false` when a band was stranded.
+/// scratch, so views may run on different threads.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1701,7 +1654,6 @@ fn work<W: TaskScratch>(
         drop(state);
         #[cfg(test)]
         if test_countdown_ends(&shared.strand_after) {
-            // Leave the band running, as the stranding bug would.
             if let Ok(mut state) = shared.lock() {
                 state.active -= 1;
             }
@@ -1729,8 +1681,6 @@ struct PoolRows<'s, 'p, 'c, 'w, W, D> {
     scratch: &'w mut BlockScratch,
     current: Vec<Option<(usize, &'c mut [f32])>>,
     next: Vec<usize>,
-    /// Whether a wait for a running band first decodes the next band
-    /// nobody has started.
     helps: bool,
     profile_enabled: bool,
     tier1_us: u128,
@@ -1862,8 +1812,6 @@ where
         Ok(())
     }
 
-    /// After the IDWT, free its bands and decode every band it didn't read,
-    /// here and on the pool.
     fn drain(&mut self) -> Result<()> {
         self.release_all()?;
         loop {
@@ -2027,10 +1975,6 @@ mod tests {
         }
     }
 
-    /// Every live component plan and the scratch of the threads that serve
-    /// them must fit beside the executor, including the shared executor that
-    /// streams RGB rows. Simulated retained memory leaves room for either
-    /// owner, but not both.
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -2115,9 +2059,6 @@ mod tests {
                             live = Some(route.budget());
                             routes.push(route);
                         }
-                        // Reuse the existing peak accounting for the routes'
-                        // owned tables and their threads' scratch, excluding
-                        // the retained bank: the workers and one reader.
                         let threads = routes
                             .iter()
                             .map(|route| route.workers() + 1)
@@ -2304,8 +2245,6 @@ mod tests {
         plans: usize,
         rings: usize,
         planning: usize,
-        /// The streamed IDWT's plan, ring length and reconstruction of each
-        /// component.
         lines: usize,
         executor: usize,
         scratch: usize,
@@ -2317,9 +2256,6 @@ mod tests {
         rows: Result<Collected>,
     }
 
-    /// The warm decode measures retained storage and supplies reference rows.
-    /// Charge all but `headroom` of the remaining budget to exercise both pool
-    /// admission and serial retry.
     #[expect(
         clippy::too_many_lines,
         reason = "the warm pass measures the steps the budgeted pass is then checked against, on one context"
@@ -2593,20 +2529,13 @@ mod tests {
             + locks * LOCK_BYTES
     }
 
-    /// What the band executor allocated for a tile, measured under the
-    /// counting allocator, beside what the decode charges for it.
     #[derive(Debug)]
     struct Measured {
         /// Peak and retained bytes.
         routing: (usize, usize),
         routing_charge: usize,
-        /// The most planning the rings and bands held at once, and what it
-        /// kept, against the bytes charged for them and for the most beside
-        /// them.
         planning: (usize, usize),
         planning_charge: (usize, usize),
-        /// The most the executor held at once while the bands decoded,
-        /// against its charge.
         running: usize,
         running_charge: usize,
         readers: usize,
@@ -2615,8 +2544,6 @@ mod tests {
         deep: bool,
         shallow: bool,
         shared: bool,
-        /// The deepest finest-level and coarser-level rings that hold no
-        /// whole window.
         slots: (usize, usize),
     }
 
@@ -2654,8 +2581,6 @@ mod tests {
         mine.and(theirs)
     }
 
-    /// The first decode warms the bank before the counting allocator measures
-    /// planning and the band executor.
     #[expect(
         clippy::too_many_lines,
         reason = "the planning and executor phases are measured in order under the counting allocator, on one warm bank"
@@ -2884,7 +2809,7 @@ mod tests {
     }
 
     /// The allocator's high-water mark is process-wide, so each measurement
-    /// runs alone in a child process. Returns `true` in the child.
+    /// runs alone in a child process.
     fn measures_alone(name: &str) -> bool {
         const PROBE: &str = "J2K_NATIVE_BAND_EXECUTOR_PROBE";
         if std::env::var_os(PROBE).is_some() {

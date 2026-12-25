@@ -346,7 +346,7 @@ impl OutputFormat {
     }
 }
 
-/// IDCT-level downscale factor; applies only to DCT-based SOFs.
+/// Applies only to DCT-based SOFs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DownscaleFactor {
     Full,

@@ -14,8 +14,6 @@ pub(super) struct Row {
     pub(super) expected: Outcome,
 }
 
-/// Peak increases accepted into the baseline, and why each stays bounded,
-/// as the table's header states them.
 const ACCEPTED_CHANGES: &[&str] = &[
     "Accepted pool-scratch change: two RGB16 row cases add at most 74 KiB and six TERMALL full-image cases",
     "add at most 105 KiB because pool routes reserve one bounded Tier-1 scratch owner per worker up front.",
@@ -97,13 +95,12 @@ const fn profile() -> &'static str {
 #[derive(Debug)]
 struct Baseline {
     target: String,
-    /// Outcome, peak and peak spread by case.
     rows: HashMap<String, (String, usize, usize)>,
 }
 
 impl Baseline {
-    /// This target's baseline: peaks differ between targets (SIMD widths
-    /// pad buffers differently), bytes do not.
+    /// Peaks differ between targets (SIMD widths pad buffers differently),
+    /// bytes do not.
     fn path() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/decode_plan_guard")
@@ -325,9 +322,6 @@ pub(super) fn compare_with_baseline(rows: &[Row], findings: &mut Findings) -> St
     }
 }
 
-/// Per fixture: the planes floor the native decoder plans before a
-/// full-image decode, and the measured peaks of the 8-bit full-image decode
-/// on the planes and with the planes budget at zero.
 fn estimates(fixtures: &[Fixture], rows: &[Row], cases: &[Case]) -> String {
     let mut out = String::from(
         "fixture                                       planes floor   planes serial/pool4   budget-0 serial/pool4\n",

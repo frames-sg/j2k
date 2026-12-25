@@ -37,9 +37,6 @@ pub type PreparedImageGeometry<'a> = j2k_types::J2kReferencedImageGeometry<'a>;
 #[derive(Debug, Clone)]
 pub struct PreparedClassicPlan {
     plan: Arc<ClassicPreparedGeometry>,
-    /// The geometry the CPU executors run: for a region, a copy whose bands
-    /// hold only what the region reads instead of whole levels; otherwise
-    /// the shared plan.
     cpu: Arc<ClassicPreparedGeometry>,
 }
 
@@ -205,9 +202,6 @@ impl PreparedClassicPlan {
 #[derive(Debug, Clone)]
 pub struct PreparedHtj2kPlan {
     plan: Arc<Htj2kPreparedGeometry>,
-    /// The geometry the CPU executors run: for a region, a copy whose bands
-    /// hold only what the region reads instead of whole levels; otherwise
-    /// the shared plan.
     cpu: Arc<Htj2kPreparedGeometry>,
 }
 

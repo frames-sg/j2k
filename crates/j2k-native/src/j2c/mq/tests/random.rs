@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The MQ coder against transcriptions of the flowcharts in Annex C and J.1, on
-//! random and adversarial data.
-
 use super::support::designs::Design;
 use super::support::{reference, Rng};
 use crate::j2c::mq::{Error, MqContext, MqDecoder, MqEncoder};
@@ -21,8 +18,6 @@ fn run<'a, D: Design<'a>>(
     (decisions, contexts.into_iter().map(D::state).collect())
 }
 
-/// The decoder must decode like the software-conventions flowcharts of J.1, on
-/// valid and invalid data alike.
 fn assert_all_match_reference(data: &[u8], states: &[(u8, u8)], sequence: &[u8]) {
     let expected = run::<reference::SoftwareDecoder>(data, states, sequence);
     let check = |name: &str, actual: (Vec<u8>, Vec<(u8, u8)>)| {
@@ -196,7 +191,6 @@ fn invalid_carries_decode_like_annex_j1() {
     assert!(references_differ > 300, "only {references_differ} cases");
 }
 
-/// A decision belongs to the run if it only subtracts Qe from A.
 #[test]
 fn mps_runs_match_single_decisions() {
     let mut rng = Rng::new(13);

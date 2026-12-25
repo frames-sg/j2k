@@ -191,11 +191,10 @@ impl QuantizationDivisors {
     }
 }
 
-/// Prepare the ordinary standard-table entropy path's private AC view.
-///
-/// `fdct_quantize` always returns raw coefficients and a raw bitmap. Only this
-/// explicit post-correction step may replace the coefficient prefix with
-/// packed-Huffman-slot tokens and return the corresponding tagged state.
+/// `fdct_quantize` always returns raw coefficients and a raw bitmap. Only
+/// this explicit post-correction step may replace the coefficient prefix
+/// with packed-Huffman-slot tokens and return the corresponding tagged
+/// state.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub(super) fn prepare_entropy_ac(
@@ -570,9 +569,6 @@ fn fdct_8(input: [f64; 8]) -> [f64; 8] {
     ]
 }
 
-/// Quantize level-shifted samples up to 12 bits in natural order, rounding
-/// ties away from zero. Recompute values within 1e-9 of a half-integer with a
-/// direct `f64` DCT.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "12-bit DCT coefficients are bounded by 8 * 2048 and fit i16"

@@ -20,8 +20,6 @@ fn bands(rect: Rect, fill: impl Fn(usize, usize) -> f32) -> [Vec<f32>; 4] {
     })
 }
 
-/// The `f32` path: the level reconstructed as planes, then the inverse RCT
-/// and the standard RGB8 pack, with the level shifts `shifts`.
 fn reference(rect: Rect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Vec<u8> {
     let samples = rect.width() as usize * rect.height() as usize;
     let mut planes = components.each_ref().map(|bands| {
@@ -87,9 +85,6 @@ fn noise(seed: u32, limit: i16) -> impl Fn(usize, usize) -> f32 {
     }
 }
 
-/// The level, its inverse RCT and the pack in 16-bit integers write the
-/// bytes of the `f32` path, for random coefficients up to the limit and for
-/// the patterns that grow the most, at even and odd sizes.
 #[test]
 fn narrow_last_level_matches_the_f32_level_rct_and_pack() {
     type Pattern = fn(usize, usize) -> f32;

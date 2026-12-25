@@ -14,8 +14,7 @@ constant uint J2K_CODESTREAM_FAIL_EOC_CAPACITY = 3u;
 constant uint J2K_PACKET_FAIL_HEADER_CAPACITY = 3u;
 constant uint J2K_PACKET_FAIL_STUFFING_CAPACITY = 4u;
 constant uint J2K_PACKET_FAIL_BODY_CAPACITY = 5u;
-// A packet whose code-block failed Tier-1; the Tier-1 detail rides in the
-// status's data length.
+// The Tier-1 detail rides in the status's data length.
 constant uint J2K_PACKET_FAIL_TIER1 = 7u;
 constant uint J2K_PACKET_PAYLOAD_COPY_SMALL_JOB_BYTES = 64u;
 constant uint J2K_PACKET_PAYLOAD_COPY_MEDIUM_JOB_BYTES = 512u;

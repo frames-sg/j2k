@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The order of the packets of a tile (B.12).
-//!
-//! - `bounds`: progression order volumes and the checks on them (B.12.2),
-//! - `by_index`: LRCP and RLCP, which count through the indices,
-//! - `by_position`: RPCL, PCRL and CPRL, which merge the precincts of several
-//!   components and resolution levels by their position,
-//! - `position`: where the precincts are on the reference grid,
-//! - `heap`: the priority queue for the merge,
-//! - `changes`: progression order changes (A.6.6).
-
 mod bounds;
 mod by_index;
 mod by_position;
@@ -31,19 +21,13 @@ use core::iter::FusedIterator;
 /// Progression orders (Table A.16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Progression {
-    /// B.12.1.1
     Lrcp,
-    /// B.12.1.2
     Rlcp,
-    /// B.12.1.3
     Rpcl,
-    /// B.12.1.4
     Pcrl,
-    /// B.12.1.5
     Cprl,
 }
 
-/// The place of a packet: the four indices that B.12 loops over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Packet {
     pub(crate) layer: u8,
@@ -61,13 +45,6 @@ pub(crate) struct PacketOrder<'t, 'm> {
 }
 
 impl<'t, 'm> PacketOrder<'t, 'm> {
-    /// How many [`Cursor`]s an order needs: none for LRCP and RLCP; for the
-    /// others at most one for each pair of a component and a resolution level
-    /// in `volume`. Takes constant time.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::EmptyVolume`].
     pub(crate) fn cursors_needed(
         tile: &Tile,
         progression: Progression,
@@ -76,12 +53,6 @@ impl<'t, 'm> PacketOrder<'t, 'm> {
         Ok(volume.within(tile)?.cursors_needed(progression))
     }
 
-    /// At most how many steps the order takes that give no packet, because a
-    /// component has no precincts at a resolution level.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::EmptyVolume`].
     pub(crate) fn empty_steps(
         tile: &Tile,
         progression: Progression,
@@ -90,12 +61,8 @@ impl<'t, 'm> PacketOrder<'t, 'm> {
         Ok(volume.within(tile)?.empty_steps(progression))
     }
 
-    /// The packets of `volume` in the given order. `cursors` may be longer than
-    /// needed, and what it contains does not matter.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::EmptyVolume`] or [`OrderError::TooFewCursors`].
+    /// `cursors` may be longer than needed, and what it contains does not
+    /// matter.
     pub(crate) fn new(
         tile: &Tile<'t>,
         progression: Progression,
@@ -113,8 +80,7 @@ impl<'t, 'm> PacketOrder<'t, 'm> {
         })
     }
 
-    /// Remaining consecutive layers of the last packet's precinct. Always 0
-    /// for LRCP and RLCP, whose layers are not consecutive.
+    /// Always 0 for LRCP and RLCP, whose layers are not consecutive.
     #[must_use]
     pub(crate) fn layers_left(&self) -> u8 {
         self.walk.layers_left()

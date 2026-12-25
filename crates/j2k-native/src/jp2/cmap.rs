@@ -15,7 +15,6 @@ pub(crate) struct ComponentMappingTable {
     pub(crate) mappings: Vec<ChannelMapping>,
 }
 
-/// Keep the mappings of the box, in place of those of an earlier one.
 pub(super) fn parse(
     boxes: &mut Jp2BoxContents,
     contents: &[u8],

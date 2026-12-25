@@ -182,12 +182,8 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
         Some([tables(self.y)?, tables(self.cb)?, tables(self.cr)?])
     }
 
-    /// Resolve the tables of a fast route's `scan_bytes` and enter the scan
-    /// at `target` (from `checkpoint` when it applies), skipping the MCUs
-    /// before it, each `LUMA_BLOCKS` luma blocks and one block per chroma
-    /// component, with [`Self::skip_mcu`]. The three DC predictors come back
-    /// as the array the row kernels decode against; the cursor's own
-    /// `prev_dc` is not kept up to date after this.
+    /// The three DC predictors come back as the array the row kernels decode
+    /// against; the cursor's own `prev_dc` is not kept up to date after this.
     pub(super) fn enter_scan<'s, const LUMA_BLOCKS: u32>(
         plan: &'a PreparedDecodePlan,
         scan_bytes: &'s [u8],
@@ -209,9 +205,7 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
         Ok((components, cursor, [y_dc, cb_dc, cr_dc]))
     }
 
-    /// Entropy-skip one MCU of `LUMA_BLOCKS` luma blocks and one block of each
-    /// chroma component, for the seek to a route's first decoded MCU. The row
-    /// kernels skip MCUs outside their column window with direct
+    /// The row kernels skip MCUs outside their column window with direct
     /// [`skip_block`] calls instead, preserving their register-resident DC
     /// predictors and reader.
     #[expect(
@@ -299,8 +293,6 @@ impl<'b> FastRowState<'_, 'b> {
 #[derive(Clone, Copy)]
 pub(super) struct FastTile420Window {
     pub(super) columns: McuColumns,
-    /// Whether the final coded MCU's right luma blocks intersect the image.
     pub(super) right_luma: bool,
-    /// Whether this row's bottom luma blocks intersect the image.
     pub(super) bottom_luma: bool,
 }

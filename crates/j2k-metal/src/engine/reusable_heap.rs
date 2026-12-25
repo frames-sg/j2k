@@ -13,14 +13,11 @@ use crate::Error;
 
 use super::new_shared_buffer;
 
-/// A Metal heap that hands out shared buffers and keeps their memory mapped
-/// after they are released.
-///
 /// Writing into a new buffer faults in fresh pages on the CPU and maps them
 /// for the GPU. Heap memory stays mapped after its buffers are released, and
-/// Metal reuses a buffer's memory only
-/// after every reference to it, including a command buffer's or a caller's,
-/// is gone, so reuse needs no completion tracking here.
+/// Metal reuses a buffer's memory only after every reference to it, including
+/// a command buffer's or a caller's, is gone, so reuse needs no completion
+/// tracking here.
 pub(in crate::engine) struct ReusableHeap {
     heap: Mutex<Option<Retained<ProtocolObject<dyn MTLHeap>>>>,
     min_bytes: usize,
@@ -28,9 +25,6 @@ pub(in crate::engine) struct ReusableHeap {
 }
 
 impl ReusableHeap {
-    /// A heap that grows to between `min_bytes` and `max_bytes`, and never
-    /// past the device or host allocation limit; requests larger than that
-    /// get their own buffers.
     pub(in crate::engine) const fn new(min_bytes: usize, max_bytes: usize) -> Self {
         Self {
             heap: Mutex::new(None),

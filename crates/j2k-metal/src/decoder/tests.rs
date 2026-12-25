@@ -593,8 +593,6 @@ fn auto_full_decode_keeps_tiled_ht_rgb8_on_cpu() {
         return;
     }
 
-    // Single-tile RGB8 qualifies from 1024x1024 lossless and 2048x2048 lossy;
-    // Gray8 qualifies at 2048x2048 whatever its tiling.
     for (width, height, format, tile_size, reversible, auto_resident) in [
         (1023, 1024, Rgb8, None, true, false),
         (1024, 1024, Rgb8, None, true, true),

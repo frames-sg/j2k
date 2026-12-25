@@ -157,7 +157,6 @@ fn staged_dwt97_supported(width: usize, height: usize) -> bool {
 
 enum Dwt97Workspace {
     Staged(Dwt97StagedRowBuffers),
-    /// One interleaved plane per item for the global-memory kernels.
     Plane(Buffer),
 }
 
@@ -180,9 +179,6 @@ impl Dwt97Workspace {
         private_f32_buffer(&runtime.device, total).map(Self::Plane)
     }
 
-    /// Encode the canonical IDCT and both lifting passes into `bands`.
-    /// Returns the encode times of the IDCT-plus-row stage and the column
-    /// stage.
     fn encode(
         &self,
         command_buffer: &CommandBufferRef,

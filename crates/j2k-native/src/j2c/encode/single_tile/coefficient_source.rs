@@ -68,7 +68,6 @@ pub(super) trait DwtComponentSource {
         Ok((width, height))
     }
 
-    /// Bytes an encode frees by dropping this source once it has read it.
     /// A borrowed source frees nothing.
     fn owned_bytes(&self) -> NativeEncodePipelineResult<usize> {
         Ok(0)

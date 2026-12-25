@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//
-// Exact parity: the CUDA irreversible 9/7 DCT->wavelet transcode must produce
-// the canonical binary32 bands of `j2k_codec_math::transcode97` bit for bit,
-// the same bands the CPU and Metal backends produce.
-//
-// Compiled only with `cuda-runtime`; asserts only on the CUDA runner.
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_test_support::cuda_runtime_gate;

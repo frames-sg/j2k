@@ -137,7 +137,6 @@ pub(crate) fn try_reserve_for_len<T>(values: &mut Vec<T>, new_len: usize) -> Res
         .map_err(map_allocation_budget_error)
 }
 
-/// Reserve one vector while maintaining an actual-capacity live-byte total.
 /// The preflight counts retained plus replacement storage for a growth, and
 /// the postflight feeds the allocator's reported capacity into the next
 /// reservation in the sequence.

@@ -75,9 +75,6 @@ fn worker_scratch_elements(width: usize) -> Result<usize> {
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Banded scratch one execution needs for this level. Serial reconstruction
-/// keeps only the two ghosted horizontal bands; parallel reconstruction keeps
-/// one complete worker slab for every strip that can run concurrently.
 pub(crate) fn banded_scratch_elements_for_execution(
     width: usize,
     height: usize,
@@ -99,11 +96,6 @@ pub(crate) fn planned_band_scratch_elements(width: usize, height: usize) -> Resu
     banded_scratch_elements_for_execution(width, height, true)
 }
 
-/// Band scratch the build plan reserves for a component whose two finest
-/// active levels `inner` and `outer`, whose LL band `inner` reconstructs,
-/// `idwt::apply` runs as one pass on the pool: what [`filter_levels_pair`]
-/// grows its scratch to. `None` when the levels do not pair. Planned for
-/// parallel execution, as [`planned_band_scratch_elements`] is.
 pub(crate) fn planned_pair_band_scratch_elements(
     inner: Rect,
     outer: Rect,
@@ -194,15 +186,12 @@ pub(super) fn use_banded(width: usize, height: usize) -> bool {
         && width.saturating_mul(height) >= MIN_BANDED_SAMPLES
 }
 
-/// Where the rows of one parity come from: the two sub-bands interleaved
-/// along the row, and the first output row they fill.
 #[derive(Clone, Copy)]
 struct RowSource<'a> {
     first: &'a [f32],
     second: &'a [f32],
     first_width: usize,
     second_width: usize,
-    /// Band rows missing from the front of `first` and `second`.
     first_skip: usize,
     second_skip: usize,
     start_row: usize,
@@ -450,9 +439,7 @@ fn filter_2d_banded_from_bands_with_shift(
     filter_level_banded(level, target, band_scratch, parallel, final_shift)
 }
 
-/// [`filter_2d_banded_from_bands`] of a 5/3 level that lifts in `i32`
-/// lanes (see [`super::integer`]), its LL band holding bits when `ll_bits`
-/// and decoded coefficients otherwise. The level is written as bits.
+/// The level is written as bits.
 pub(super) fn filter_2d_banded_lanes(
     rect: Rect,
     bands: [&[f32]; 4],
@@ -653,11 +640,9 @@ pub(super) fn filter_2d_banded_pair_from_bands(
     filter_levels_pair(levels, target, band_scratch, final_shift)
 }
 
-/// [`filter_2d_banded_pair`] of 5/3 levels that lift in `i32` lanes (see
-/// [`super::integer`]), the inner level's LL band holding bits when
-/// `ll_bits` and decoded coefficients otherwise. `outer` is written as
-/// values with `final_shift` applied: each worker converts its strip while it
-/// is still in cache, so the store can take the buffer without a pass over it.
+/// `outer` is written as values with `final_shift` applied: each worker
+/// converts its strip while it is still in cache, so the store can take the
+/// buffer without a pass over it.
 #[cfg(feature = "parallel")]
 pub(super) fn filter_2d_banded_pair_lanes(
     input: SubBandSamples<'_>,
@@ -720,9 +705,6 @@ fn filter_levels_pair(
     }
 }
 
-/// [`filter_levels_pair`] of levels whose rows lift in `i32` lanes when
-/// `INTEGER` (see [`stream_level_banded`]). Either way `target` ends up holding
-/// values with `final_shift` applied.
 #[cfg(feature = "parallel")]
 fn stream_levels_pair<const INTEGER: bool>(
     [inner_level, outer_level]: [Level2d<'_>; 2],
@@ -772,8 +754,6 @@ fn stream_levels_pair<const INTEGER: bool>(
 #[derive(Clone, Copy)]
 struct PairScratch {
     per_worker: usize,
-    /// Each worker's scratch starts with the LL rows needed by its outer
-    /// strip.
     rows_len: usize,
     len: usize,
 }
@@ -812,8 +792,6 @@ const fn pair_ll_rows(strip_rows: usize, count: usize) -> usize {
     strip_rows.div_ceil(2) + count + 3
 }
 
-/// Reconstruct rows `first_row..` of `outer` into `output`, after the rows
-/// of `inner` they read.
 #[cfg(feature = "parallel")]
 #[expect(
     clippy::inline_always,
@@ -895,8 +873,6 @@ const fn lifting_steps(transform: Transformation) -> usize {
     }
 }
 
-/// Synthesize level row `index` horizontally into `row`, and for 9-7I apply
-/// its whole-row scaling (steps 1 and 2).
 #[expect(
     clippy::inline_always,
     reason = "specialized with the streaming kernels"
@@ -1061,12 +1037,10 @@ fn stream_strip<S: Simd, const INTEGER: bool>(
     }
 }
 
-/// Rows `lo..` of one parallel strip: its own rows `first_row..end` in
-/// `output`, and its halo rows in `halo`. The rows above and below the strip
-/// share halo slots: every strip with rows below it spans at least
-/// [`MIN_STRIP_ROWS`] rows, more than [`WAVEFRONT_ARRIVALS`] plus the halo,
-/// so the rows above have taken their last step before the batch that
-/// synthesizes the first row below.
+/// The rows above and below the strip share halo slots: every strip with rows
+/// below it spans at least [`MIN_STRIP_ROWS`] rows, more than
+/// [`WAVEFRONT_ARRIVALS`] plus the halo, so the rows above have taken their
+/// last step before the batch that synthesizes the first row below.
 #[cfg(feature = "parallel")]
 struct StripRows<'a> {
     output: &'a mut [f32],
@@ -1168,8 +1142,6 @@ impl LevelRows for StripRows<'_> {
     }
 }
 
-/// Level row `n` occupies slot `n % slots`. An in-place level uses its height
-/// as `slots`.
 struct RingRows<'a> {
     rows: &'a mut [f32],
     width: usize,
@@ -1236,7 +1208,6 @@ trait LevelRows {
     fn three(&mut self, current: usize, above: usize, below: usize)
         -> (&mut [f32], &[f32], &[f32]);
 
-    /// `None` when the rows cannot all be borrowed at once.
     fn window<const ROWS: usize>(&mut self, first: usize) -> Option<[&mut [f32]; ROWS]>;
 }
 
@@ -1342,7 +1313,6 @@ fn lift_arrivals<S: Simd, const INTEGER: bool>(
     }
 }
 
-/// Skips steps whose row or mirrored neighbors fall outside `live`.
 #[expect(
     clippy::inline_always,
     reason = "the vertical schedule is specialized with the streaming kernels"
@@ -1458,8 +1428,6 @@ fn at_level<S: Simd, R>(simd: S, kernel: impl FnOnce() -> R) -> R {
     }
 }
 
-/// [`lift_wavefronts`] of `wavefronts` wavefronts of a 5/3 level whose rows
-/// hold `i32` bits, out of line (see [`at_level`]).
 #[inline(never)]
 fn lift_integer_wavefronts<S: Simd>(
     simd: S,
@@ -1497,8 +1465,6 @@ fn lift_integer_window<S: Simd, const ROWS: usize>(
     true
 }
 
-/// One 5/3 vertical step in `i32` lanes over rows of bits, out of line (see
-/// [`at_level`]).
 #[inline(never)]
 fn lift_integer_rows<S: Simd>(
     simd: S,
@@ -1514,9 +1480,6 @@ fn lift_integer_rows<S: Simd>(
     );
 }
 
-/// The `i32` lanes' [`synthesize_row`], out of line (see [`at_level`]):
-/// one 5/3 row from band rows `first` and `second`, in that order from
-/// column `x0`, the low band holding bits when `low_bits`.
 #[inline(never)]
 fn synthesize_integer_row<S: Simd>(
     simd: S,
@@ -1560,9 +1523,8 @@ fn synthesize_integer_row<S: Simd>(
     );
 }
 
-/// [`lift_wavefronts`] on rows of equal width, `step(k, current, above,
-/// below)` being step `k`. Every loop over rows has a constant trip count,
-/// so the window and the row pointers stay in registers.
+/// Every loop over rows has a constant trip count, so the window and the row
+/// pointers stay in registers.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernel is specialized inside each SIMD dispatch target"
@@ -1682,9 +1644,8 @@ fn apply_vertical_step<S: Simd, const INTEGER: bool>(
     }
 }
 
-/// One vertical step in `f32` lanes, out of line (see [`at_level`]). Only the
-/// rows near the edges of a level or strip need it, and each kernel that
-/// streams rows would have its own copy.
+/// Only the rows near the edges of a level or strip need it, and each kernel
+/// that streams rows would have its own copy.
 #[inline(never)]
 fn lift_edge_row<S: Simd>(
     simd: S,
@@ -1710,7 +1671,7 @@ fn lift_edge_row<S: Simd>(
     ));
 }
 
-/// Equation (F-5) on one sample from its two neighbors: the SIMD form.
+/// Equation (F-5)
 #[expect(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
@@ -1720,7 +1681,7 @@ fn lift_53_low_simd<S: Simd>(s1: f32x8<S>, s2: f32x8<S>, s3: f32x8<S>) -> f32x8<
     s1 - ((s2 + s3 + 2.0) * 0.25).floor()
 }
 
-/// Equation (F-6) on one sample from its two neighbors: the SIMD form.
+/// Equation (F-6)
 #[expect(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
@@ -1755,11 +1716,7 @@ fn lift_97(s1: f32, s2: f32, s3: f32, coefficient: f32) -> f32 {
 
 pub(super) const MIN_SIMD_ROW_WIDTH: usize = 2 * SIMD_WIDTH;
 
-/// [`synthesize_row`] at the CPU's SIMD level, for callers outside a
-/// dispatch: the horizontal synthesis of one row of `geometry` from its two
-/// band rows, `first` holding the samples of column `x0`'s parity, written
-/// interleaved into `row` and, for 9-7I, scaled by `row_scale`. `scratch`
-/// holds at least [`horizontal_scratch_elements`] samples.
+/// `scratch` holds at least [`horizontal_scratch_elements`] samples.
 pub(super) fn synthesize_band_row(
     geometry: RowGeometry,
     first: &[f32],
@@ -2026,7 +1983,7 @@ fn lift_row_53_window<S: Simd>(
 
 /// Equation (F-5) on a block of low samples from the high block before them
 /// (`previous`) and their own: low sample `k` lies between high samples
-/// `k - 1` and `k`. `[quarter, half]` are splats of 0.25 and 0.5.
+/// `k - 1` and `k`.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
@@ -2128,9 +2085,6 @@ fn synthesize_97_tail<S: Simd>(
     );
 }
 
-/// Columns `columns` of [`synthesize_row`] of an even-origin row that
-/// [`column_strips`] split, into `out`: the window blocks the columns cover
-/// and, for the row's last strip, its multi-pass tail.
 #[expect(
     clippy::too_many_arguments,
     reason = "the strip synthesis keeps its geometry, two sources, output, and exact scratch explicit"
@@ -2236,10 +2190,6 @@ fn lift_row_window<S: Simd>(
 /// that small images have several.
 const STRIP_COLUMNS: usize = if cfg!(test) { 64 } else { 1024 };
 
-/// The column ranges a level's rows are synthesized and lifted in: strips
-/// of [`STRIP_COLUMNS`] for wide even-origin levels, whose last strip
-/// takes the remaining columns and the row's multi-pass tail, or else the
-/// whole row.
 fn column_strips(level: Level2d<'_>) -> (usize, usize) {
     let width = level.width;
     let strips = width / STRIP_COLUMNS;
@@ -2315,9 +2265,6 @@ fn lift_row_97_window<S: Simd>(
     let alpha = f32x8::splat(simd, dwt::IDWT97_NEG_ALPHA_F32);
     let bands = (low, high);
     let scales = (kappa, high_pass);
-    // The pipeline before the first output block: its doubly lifted low
-    // samples, its once lifted high samples, the next block's once lifted
-    // low samples and the next block's scaled high samples.
     let (mut low2, mut high1, mut next_low1, mut next_high0) = if first_block == 0 {
         let (low0, high0) = scaled_blocks(simd, bands, scales, 0);
         let (next_low0, next_high0) = scaled_blocks(simd, bands, scales, 1);
@@ -2357,8 +2304,7 @@ fn lift_row_97_window<S: Simd>(
     }
 }
 
-/// Block `block` of the low and high bands, each times its scale. A
-/// function rather than a closure in [`lift_row_97_window`]: called several
+/// A function rather than a closure in [`lift_row_97_window`]: called several
 /// times, a closure is outlined, and an outlined closure does not inherit the
 /// dispatch's target features.
 #[expect(
@@ -2606,7 +2552,6 @@ mod tests {
                     let (steps, count) = vertical_steps(level.lifting());
                     let height = height as usize;
                     let width = width as usize;
-                    // The whole level, and strip-like windows with halos.
                     for live in [0..height, 0..height.min(11), 2..height, 3..height - 2] {
                         for batch in [1, 2, 3, 5, 16, 37] {
                             seed += 1;

@@ -47,11 +47,10 @@ pub(super) fn upsample_extended12_h2v1_at(row: &[u16], output_x: usize) -> u16 {
     u16::try_from(value).expect("weighted mean of 12-bit samples fits u16")
 }
 
-/// Fancy 4:2:0 sample at full-resolution (`source_x`, `source_y`).
-///
-/// `chroma_height` is the plane's real sample height, `ceil(image_height / 2)`.
-/// The plane itself is padded to whole MCUs; like libjpeg-turbo, the last real
-/// row is replicated instead of blending in that padding.
+/// `chroma_height` is the plane's real sample height,
+/// `ceil(image_height / 2)`. The plane itself is padded to whole MCUs; like
+/// libjpeg-turbo, the last real row is replicated instead of blending in
+/// that padding.
 pub(super) fn upsample_extended12_plane_h2v2_at(
     plane: &Extended12Plane,
     chroma_height: usize,

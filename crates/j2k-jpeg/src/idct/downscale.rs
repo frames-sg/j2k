@@ -30,11 +30,9 @@ pub(crate) fn idct_islow_1x1(input: &[i16; 64]) -> u8 {
     dc_only_pixel(input[0])
 }
 
-/// Reduced 4x4 IDCT of a 12-bit block (`jpeg_idct_4x4`).
-///
 /// 12-bit `jidctred.c`: `BITS_IN_JSAMPLE == 12` keeps `PASS1_BITS = 1` for
-/// headroom and computes in 64-bit `JLONG`. The C code's zero-AC shortcuts give
-/// the same results as the full computation and are omitted, as in
+/// headroom and computes in 64-bit `JLONG`. The C code's zero-AC shortcuts
+/// give the same results as the full computation and are omitted, as in
 /// [`super::scalar::idct_islow_12bit`].
 pub(crate) fn idct_islow_12bit_4x4(input: &[i16; 64], output: &mut [u16; 16]) {
     idct::islow_block_12bit_4x4(input, output);

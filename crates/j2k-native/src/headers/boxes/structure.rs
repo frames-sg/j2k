@@ -5,14 +5,12 @@
 use super::{BoxError, BoxPart};
 use crate::headers::reader::Reader;
 
-/// `TBox`, four characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct BoxType(pub [u8; 4]);
 
 impl BoxType {
     pub(crate) const SIGNATURE: Self = Self(*b"jP  ");
     pub(crate) const FILE_TYPE: Self = Self(*b"ftyp");
-    /// JP2 Header box, a superbox.
     pub(crate) const JP2_HEADER: Self = Self(*b"jp2h");
     pub(crate) const IMAGE_HEADER: Self = Self(*b"ihdr");
     pub(crate) const BITS_PER_COMPONENT: Self = Self(*b"bpcc");
@@ -23,12 +21,10 @@ impl BoxType {
     pub(crate) const CODESTREAM: Self = Self(*b"jp2c");
 }
 
-/// A box. Offsets count from the start of the data of the [`BoxReader`].
+/// Offsets count from the start of the data of the [`BoxReader`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Jp2Box<'a> {
-    /// `TBox`.
     pub(crate) kind: BoxType,
-    /// `DBox`.
     pub(crate) contents: &'a [u8],
     pub(crate) contents_offset: usize,
     pub(crate) end: usize,
@@ -75,15 +71,7 @@ impl<'a> BoxReader<'a> {
         self.position >= self.data.len()
     }
 
-    /// Reads the box at the position and goes to the next one.
-    ///
-    /// # Errors
-    ///
-    /// [`CutOff`](BoxError::CutOff), [`ReservedLength`](BoxError::ReservedLength),
-    /// [`ExtendedLength`](BoxError::ExtendedLength) or
-    /// [`LengthTooLarge`](BoxError::LengthTooLarge); the position then stays at
-    /// the start of the box. At the end of the data `LBox` is cut off, so ask
-    /// `is_at_end` first.
+    /// At the end of the data `LBox` is cut off, so ask `is_at_end` first.
     pub(crate) fn next_box(&mut self) -> Result<Jp2Box<'a>, BoxError> {
         let header = self.header()?;
         let Some(length) = header.length else {
@@ -149,7 +137,6 @@ impl<'a> BoxReader<'a> {
         self.data.len().saturating_sub(tail.len())
     }
 
-    /// Moves behind `contents`, which come right after `header`.
     fn finish(&mut self, header: Header<'a>, contents: &'a [u8]) -> Jp2Box<'a> {
         let contents_offset = self.offset_of(header.after);
         self.position = contents_offset.saturating_add(contents.len());

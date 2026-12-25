@@ -19,15 +19,12 @@ const MAX_CODE_BLOCK_EXPONENT_SUM: u8 = 12;
 /// Coding style default (Table A.12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cod<'a> {
-    /// `Scod`.
     pub(crate) style: CodingStyle,
-    /// The progression order of `SGcod`.
     pub(crate) progression: ProgressionOrder,
     /// The number of layers of `SGcod`, 1 to 255.
     pub(crate) layers: u8,
     /// Applies to components 0 to 2 (Table A.17). Only the value 1 enables it.
     pub(crate) component_transformation: bool,
-    /// `SPcod`.
     pub(crate) parameters: CodingParameters<'a>,
 }
 
@@ -54,17 +51,10 @@ pub(crate) struct Coc<'a> {
     pub(crate) component: u16,
     /// `Scoc`. Only [`precincts`](CodingStyle::precincts) has a meaning here.
     pub(crate) style: CodingStyle,
-    /// `SPcoc`.
     pub(crate) parameters: CodingParameters<'a>,
 }
 
 impl<'a> Coc<'a> {
-    /// Reads the segment of an image with `component_count` (`Csiz`)
-    /// components. `Lcoc` is not looked at.
-    ///
-    /// # Errors
-    ///
-    /// [`SegmentError::Coc`] if the data end early or a field is not valid.
     pub(crate) fn parse(
         bytes: &'a [u8],
         component_count: u16,
@@ -92,7 +82,6 @@ impl CodingStyle {
         self.0 & 1 != 0
     }
 
-    /// Bit 1: SOP marker segments may be used.
     #[must_use]
     pub(crate) const fn start_of_packet(self) -> bool {
         self.0 & 2 != 0
@@ -169,13 +158,11 @@ impl CodeBlockStyle {
         self.0 & (1 << number) != 0
     }
 
-    /// Bit 0: selective arithmetic coding bypass.
     #[must_use]
     pub(crate) const fn bypass(self) -> bool {
         self.bit(0)
     }
 
-    /// Bit 1: context probabilities are reset after each coding pass.
     #[must_use]
     pub(crate) const fn reset(self) -> bool {
         self.bit(1)
@@ -207,7 +194,6 @@ impl CodeBlockStyle {
         self.bit(6)
     }
 
-    /// Bit 7: high-throughput and other code-blocks are mixed.
     #[must_use]
     pub(crate) const fn mixed(self) -> bool {
         self.bit(7)
@@ -242,9 +228,7 @@ impl Transformation {
 /// The size of the precincts of one resolution level (Table A.21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Precinct {
-    /// `PPx`: a precinct is 2^`PPx` samples wide.
     pub(crate) width_exponent: u8,
-    /// `PPy`: a precinct is 2^`PPy` samples high.
     pub(crate) height_exponent: u8,
 }
 

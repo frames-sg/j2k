@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The encoder (Annex F).
-
 use alloc::vec::Vec;
 use core::hint::black_box;
 
@@ -43,17 +41,15 @@ pub(crate) struct Encoded<'a> {
     /// The bit-planes above the one that the cleanup pass codes, `S_blk` of B.3. For a block with
     /// this set of passes only, it is the number of zero bit-planes in the packet header.
     pub(crate) missing: u8,
-    /// Coding passes. These are the ones asked for, but only one if the refinement segment
-    /// would be empty or if `missing` is 29 or more, because the decoder leaves out refinement
-    /// passes then.
+    /// These are the ones asked for, but only one if the refinement segment would
+    /// be empty or if `missing` is 29 or more, because the decoder leaves out
+    /// refinement passes then.
     pub(crate) passes: u8,
     pub(crate) cleanup: &'a [u8],
     pub(crate) refinement: &'a [u8],
     /// How many bytes of the refinement segment are from `SigProp`. Alone they are a segment for
     /// two passes. The others are from `MagRef`.
     pub(crate) sig_prop: usize,
-    /// Whether all samples are 0 in the bit-planes that were coded. Then the block can be left
-    /// out of the codestream.
     pub(crate) is_zero: bool,
 }
 
@@ -63,8 +59,6 @@ mod sealed {
     impl Sealed for u32 {}
 }
 
-/// Samples the encoder takes: `i32`, or `u32` with the sign in the top bit and the magnitude
-/// below it, as the decoder writes them.
 pub(crate) trait Sample: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
     const ZEROS: &'static [Self; 1024];
@@ -109,20 +103,12 @@ impl Sample for u32 {
     }
 }
 
-/// Encodes blocks, and keeps its memory from one to the next.
-///
-/// Memory is allocated when a block needs it for the first time. For a block of 64 by 64 samples
-/// with one pass that is 24 or 30 KiB, depending on the length of its segment, and up to 47 KiB if
-/// it has more than 15 bit-planes and magnitudes of more than 13 bits.
 #[derive(Default)]
 pub(crate) struct Encoder {
-    /// `MagSgn` bits without stuffing, and those of `SigProp`.
     first: Vec<u8>,
-    /// VLC bits without stuffing, and those of `MagRef`.
     second: Vec<u8>,
     adjacent: Vec<u32>,
     mel: Vec<u8>,
-    /// The VLC and `MagRef` byte-streams, in the order in which they are read.
     backward: Vec<u8>,
     cleanup: Vec<u8>,
     refinement: Vec<u8>,
@@ -158,12 +144,9 @@ impl Lengths {
 struct State<V> {
     mag_sgn: Writer,
     vlc: Writer,
-    /// MEL symbols that have not been encoded yet, the first one lowest.
     symbols: u64,
     count: u32,
-    /// Bits under the mask `ENCODE_LEFT` tell the next quad what is to its left.
     left: u32,
-    /// `y` for the last four columns, see `cleanup::Adjacent`.
     before: V,
     any: V,
     any_coded: V,
@@ -195,7 +178,6 @@ struct Buffers<'a, B: ?Sized> {
 
 struct Line<V> {
     all: V,
-    /// `2 * magnitude - 1` for significant samples, 0 for others.
     y: V,
     /// The `MagSgn` value `v_n` of 7.3.2 for significant samples, 0 for others.
     v: V,
@@ -219,7 +201,6 @@ fn line<L: Lanes, T: Sample>(l: L, bits: L::V, plane: L::V) -> Line<L::V> {
     }
 }
 
-/// Codes a pair of quads and returns `y` of the bottom line.
 #[inline(always)]
 fn pair<L: Lanes, T: Sample, B: Bits + ?Sized, const FIRST: bool, const LOADS: u8>(
     l: L,
@@ -298,18 +279,13 @@ fn pair<L: Lanes, T: Sample, B: Bits + ?Sized, const FIRST: bool, const LOADS: u
 
 #[derive(Clone, Copy)]
 struct Quad {
-    /// `v_n` for the four samples, 32 bits each.
     v: [u64; 2],
     largest: u32,
-    /// `rho_q`, and in the next four bits the samples with the largest exponent.
     flags: u32,
-    /// The neighbours above, combined with OR.
     near: u32,
-    /// `c_q`, at the place it has in an index.
     context: u32,
 }
 
-/// Returns the table entry with the codeword, and `u_q`.
 #[inline(always)]
 fn quad<const LOADS: u8, V, B: Bits + ?Sized>(
     s: &mut State<V>,
@@ -403,8 +379,6 @@ fn last_pair<L: Lanes, T: Sample, B: Bits + ?Sized, const LOADS: u8>(
     y
 }
 
-/// Makes a cleanup segment of the three bit-streams (F.4). `bits` are the numbers of bits for
-/// `MagSgn` and VLC. Returns the length.
 #[inline(always)]
 fn join<L: Lanes, B: Bits + ?Sized>(
     l: L,
@@ -464,8 +438,6 @@ fn join<L: Lanes, B: Bits + ?Sized>(
     length
 }
 
-/// Whether all magnitudes fit into `loads::ONE_LOAD` bit-planes from `plane` on. Large ones are
-/// usually found in the first lines.
 #[inline(always)]
 fn are_small<T: Sample>(parameters: &Parameters, samples: &[T], stride: usize) -> bool {
     let Parameters {
@@ -516,14 +488,8 @@ impl Encoder {
         }
     }
 
-    /// What `Encoder::allocated_bytes` gives after `Encoder::prepare` with these arguments on a
-    /// new encoder. It is an upper bound for an encoder that has only encoded blocks within these
-    /// limits. Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Size`] if no block can have this size, and [`Error::Passes`] for more than three
-    /// passes.
+    /// It is an upper bound for an encoder that has only encoded blocks within
+    /// these limits.
     pub(crate) fn needed_bytes(width: usize, height: usize, passes: u8) -> Result<usize, Error> {
         let (first, lengths) = Self::lengths(width, height, passes)?;
         let Lengths {
@@ -535,11 +501,6 @@ impl Encoder {
         Ok(first + fixed + backward + cleanup + refinement)
     }
 
-    /// Allocates all that blocks up to this size and number of passes can need.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::needed_bytes`], and [`Error::OutOfMemory`].
     pub(crate) fn prepare(&mut self, width: usize, height: usize, passes: u8) -> Result<(), Error> {
         let (first, lengths) = Self::lengths(width, height, passes)?;
         self.extend(first, &lengths)?;
@@ -569,13 +530,6 @@ impl Encoder {
         extend(&mut self.backward, lengths.backward, 0)
     }
 
-    /// Encodes a block. Line `y` of it is `samples[y * stride..][..width]`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Size`], [`Error::Buffer`], [`Error::Bitplanes`] and [`Error::Passes`] if the
-    /// arguments do not go together, [`Error::Exponent`] if a magnitude does not fit into the
-    /// bit-planes, and [`Error::OutOfMemory`].
     #[cfg(any(test, not(feature = "simd")))]
     pub(crate) fn encode<T: Sample>(
         &mut self,
@@ -589,12 +543,8 @@ impl Encoder {
         )
     }
 
-    /// `Encoder::encode` with the instructions `simd` stands for. For use in a function that
-    /// `fearless_simd` dispatches to, into which it is inlined.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `Encoder::encode`.
+    /// For use in a function that `fearless_simd` dispatches to, into which it is
+    /// inlined.
     #[cfg(feature = "simd")]
     #[inline(always)]
     pub(crate) fn encode_with<S: fearless_simd::Simd, T: Sample>(
@@ -681,8 +631,6 @@ impl Encoder {
         })
     }
 
-    /// Fills `self.cleanup` and returns its length, and whether there was nothing to code. `most` is
-    /// the length that a segment of such a block can have.
     #[expect(
         clippy::too_many_lines,
         reason = "the rows of a block share its three bit-streams"
@@ -833,7 +781,6 @@ impl Encoder {
         Ok((length, any(s.any_coded) == 0))
     }
 
-    /// Fills `self.refinement` and returns the length of the `SigProp` part and of all.
     #[inline(always)]
     fn refine<L: Lanes, T: Sample>(
         &mut self,

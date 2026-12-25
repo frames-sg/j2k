@@ -45,11 +45,8 @@ impl JoinedSegments {
         (self.bytes.as_ptr(), self.bytes.capacity())
     }
 
-    /// Join the pieces that `records` holds for `code_block`. With
-    /// `single_segment` the coder is never terminated inside the block, so all
-    /// pieces belong together, however they are numbered. `None` if the pieces
-    /// are out of order, don't add up to the block's coding passes, or don't
-    /// fit in the prepared buffers.
+    /// With `single_segment` the coder is never terminated inside the block, so
+    /// all pieces belong together, however they are numbered.
     pub(super) fn join(
         &mut self,
         code_block: &CodeBlockRecord,

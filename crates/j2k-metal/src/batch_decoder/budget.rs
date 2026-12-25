@@ -22,9 +22,10 @@ use crate::engine::{
 use crate::MetalDecodeDispatchReport;
 
 pub(super) enum BudgetedRun<P> {
-    /// Consecutive images from position `start` whose plans fit the budget
-    /// together, in one command buffer.
-    Whole { start: usize, plans: Vec<Arc<P>> },
+    Whole {
+        start: usize,
+        plans: Vec<Arc<P>>,
+    },
     /// Position of an over-budget image decoded in tile groups.
     Tiles(usize),
 }
@@ -86,8 +87,6 @@ pub(super) fn tiled_group_budget(
         .then(|| crate::decoder::tile_group_budget(session.device_handle()))
 }
 
-/// A tiled image builds its whole-image `plan` only when its estimate fits
-/// `budget`.
 pub(super) fn budgeted_image<P: PlanDeviceBytes>(
     info: &BatchGroupInfo,
     image: GroupImage<'_>,
@@ -235,8 +234,6 @@ pub(super) struct BudgetedTarget<'d> {
 }
 
 impl MetalBatchDecoder {
-    /// Waits for every run and returns an already complete submission that
-    /// orders the group's consumers after it.
     pub(super) fn decode_budgeted_group(
         &self,
         group: ResidentGroupView<'_>,

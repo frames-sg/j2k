@@ -152,9 +152,8 @@ pub(super) fn checked_phase_capacity(
     Ok(requested)
 }
 
-/// Admission charges whole component images, which the rings never exceed, to
-/// keep memory limits and their errors stable. Returns the rings and those
-/// planned whole-image bytes.
+/// Admission charges whole component images, which the rings never exceed,
+/// to keep memory limits and their errors stable.
 pub(super) fn allocate_component_rings(
     plan: &PreparedProgressivePlan,
     scaled: &ScaledSampling,

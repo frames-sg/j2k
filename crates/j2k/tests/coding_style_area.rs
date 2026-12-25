@@ -65,8 +65,6 @@ fn coding_style_rejects_inputs_that_are_not_jpeg_2000() {
     assert!(matches!(error, J2kError::Unsupported(_)), "{error:?}");
 }
 
-/// `[ceil((origin + start) / s), ceil((origin + end) / s))`, relative to the
-/// reduced image's first sample `ceil(origin / s)`.
 fn t800_area_axis(start: u32, length: u32, origin: u32, levels: u8) -> (u32, u32) {
     let s = 1_u32 << levels;
     let low = (origin + start).div_ceil(s);
@@ -222,7 +220,6 @@ fn a_recovered_header_of_a_shared_sampling_image_reports_the_image_area() {
         Some(Rect::full((11, 9)))
     );
 
-    // Columns 3..13 and rows 2..10 hold samples 2..7 and 1..5 of the grid.
     let roi = Rect {
         x: 3,
         y: 2,

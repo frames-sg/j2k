@@ -86,9 +86,7 @@ impl SubmissionContext<'_, '_, '_> {
         Ok(([ll, hl, lh, hh], params))
     }
 
-    /// Fuses the last level with its store so neither the level's float plane
-    /// nor the store's final plane is written. `false` means nothing was
-    /// encoded.
+    /// `false` means nothing was encoded.
     pub(super) fn submit_idwt_into_gray_output(
         &mut self,
         step_idx: usize,

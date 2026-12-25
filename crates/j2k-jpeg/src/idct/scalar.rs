@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The CPU ISLOW entry points use `j2k_codec_math::jpeg::idct`. Input
-//! coefficients are dequantized and in row-major order. Arithmetic wraps
-//! modulo 2^32 even for malformed inputs, matching libjpeg-turbo's
-//! `jidctint.c` in release builds. Output samples are level-shifted by 128 and
-//! clamped to `[0, 255]`.
+//! Input coefficients are dequantized and in row-major order. Arithmetic
+//! wraps modulo 2^32 even for malformed inputs, matching libjpeg-turbo's
+//! `jidctint.c` in release builds.
 
 use j2k_codec_math::jpeg::idct;
 
@@ -24,8 +22,6 @@ pub(crate) fn idct_islow_bottom_half_zero(input: &[i16; 64], output: &mut [u8; 6
     idct::islow_block_top_half(input, output);
 }
 
-/// Bit-exact DC-only ISLOW path. Equivalent to `idct_islow` when every AC
-/// coefficient is zero.
 pub(crate) fn idct_islow_dc_only(dc_coeff: i16, output: &mut [u8; 64]) {
     output.fill(idct_islow_dc_only_pixel(dc_coeff));
 }
@@ -34,8 +30,6 @@ pub(crate) fn idct_islow_dc_only_pixel(dc_coeff: i16) -> u8 {
     idct::sample_u8(idct::islow_dc(i32::from(dc_coeff)))
 }
 
-/// Inverse DCT of a 12-bit JPEG block, returning native 0..4095 sample values.
-///
 /// Mirrors `jidctint.c` built with `BITS_IN_JSAMPLE == 12`: `PASS1_BITS = 1`
 /// and `JLONG` (64-bit on LP64 targets) intermediates, so nothing wraps. The
 /// zero-AC shortcuts of the C code give the same result as the full
@@ -75,8 +69,6 @@ mod tests {
 
     // ISLOW meets the IEEE-1180 peak-error bound, so a 1-LSB tolerance is the correct gate.
 
-    /// Orthonormal DCT-III before the +128 level shift. `coeffs[v * 8 + u]`
-    /// has horizontal frequency `u` and vertical frequency `v`.
     fn exact_idct_pixel(coeffs: &[i16; 64], x: usize, y: usize) -> f64 {
         use core::f64::consts::PI;
         let alpha = |k: usize| {
@@ -104,7 +96,6 @@ mod tests {
         acc
     }
 
-    /// The exact IDCT pixels with JPEG's +128 level shift and `[0, 255]` clamp.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

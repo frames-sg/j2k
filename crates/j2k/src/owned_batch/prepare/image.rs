@@ -10,8 +10,6 @@ use super::super::{
 };
 use crate::J2kDecodeControl;
 
-/// With a control, parsing and plan builds share its working allowance with
-/// the `live_bytes` of plans this call already retains.
 pub(super) fn prepare_image(
     input: EncodedImage,
     source_index: usize,
@@ -51,7 +49,6 @@ pub(super) fn prepare_image(
     info.dimensions = plan.output_dims();
     check_planned_output(&info, control)?;
     let used_lenient_metadata_recovery = native_image.used_lenient_metadata_recovery();
-    // The planned alpha must be the alpha the native decode writes.
     if (info.alpha != BatchAlpha::None) != native_image.has_alpha() {
         return Err(nonrepresentable(NonRepresentableReason::UnsupportedColor));
     }
@@ -188,8 +185,6 @@ pub(in crate::owned_batch) fn choose_cpu_execution(
         }
     };
     let streams_rows = region_streams_rows && has_streamed_output(info);
-    // Only 8-bit outputs stream by policy. 16-bit outputs stream only in place
-    // of a plan the bound refuses.
     let prefers_streaming = streams_rows && info.sample_type == NativeSampleType::U8;
     let exceeds_bound = if streams_rows {
         CpuExecution::StreamedRows
@@ -222,9 +217,8 @@ fn has_streamed_output(info: &BatchGroupInfo) -> bool {
     ) && matches!(info.color, BatchColor::Gray | BatchColor::Rgb)
 }
 
-/// Planned offset-plan execution above which Gray8/RGB8 images stream
-/// their rows (see [`choose_cpu_execution`]). Smaller images keep their
-/// parse-free plan, whose working memory is negligible at that size.
+/// Smaller images keep their parse-free plan, whose working memory is
+/// negligible at that size.
 pub(super) const STREAM_ABOVE_PLANNED_BYTES: usize = 4 << 20;
 
 #[cfg(test)]
@@ -363,8 +357,6 @@ pub(in crate::owned_batch) fn prepare_htj2k_offset_plan(
     }
 }
 
-/// The native image of a scaled request, parsed within a control's working
-/// allowance beside `live_bytes` when there is one.
 fn native_image_at_scale<'a>(
     input: &'a EncodedImage,
     options: BatchDecodeOptions,
@@ -386,8 +378,6 @@ fn native_image_at_scale<'a>(
     )
 }
 
-/// Returns the plan build's native policy and the baseline for checking its
-/// region copy.
 fn plan_controls(
     control: Option<&J2kDecodeControl>,
     retained_bytes: usize,

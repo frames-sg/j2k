@@ -376,11 +376,10 @@ const PAIRED_IDWT_IMAGES: [(u32, u32, u8, bool); 4] = [
     (777, 1100, 3, false),
 ];
 
-/// The paired pass writes only the finer level, and each worker streams
-/// the coarser level's rows it reads into its band scratch: what the IDWT
-/// holds is the finest level's output, that band scratch, and a ping-pong
-/// buffer for the level below the pair alone. The plan must charge all of
-/// it, and the output is the serial level-by-level decode's.
+/// The paired pass writes only the finer level, and each worker streams the
+/// coarser level's rows it reads into its band scratch: what the IDWT holds
+/// is the finest level's output, that band scratch, and a ping-pong buffer
+/// for the level below the pair alone.
 #[cfg(feature = "parallel")]
 #[test]
 fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
@@ -460,9 +459,6 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
     }
 }
 
-/// The baseline leaves exactly the tile's charge, so one more byte must fail
-/// before any storage is reserved. The IDWT part of the charge equals the most
-/// the admitted decode's IDWT holds.
 #[cfg(feature = "parallel")]
 #[test]
 fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
@@ -723,9 +719,6 @@ fn region_decode_scratch_preserves_the_allocation_boundary() {
     }
 }
 
-/// A layer record keeps its segment range in 8 bytes, tells a layer whose
-/// packet is unread from one that contributed no segments, and refuses a
-/// range it can't hold rather than truncating it.
 #[test]
 fn layer_records_keep_their_segment_ranges() {
     use crate::j2c::build::LayerRecord;

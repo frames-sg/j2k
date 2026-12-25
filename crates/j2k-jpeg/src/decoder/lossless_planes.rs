@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Plane-rendered lossless color: subsampled layouts, split (multi-scan)
-//! frames, and YCbCr at precisions other than 8 and 16 bits. Every scan
-//! reconstructs its components into full-size planes in frame order. Output
-//! then replicates each component by its sampling ratio, as libjpeg-turbo's
-//! lossless upsampler (`int_upsample`) does, and converts YCbCr at the frame
-//! precision.
+//! Every scan reconstructs its components into full-size planes in frame
+//! order. Output then replicates each component by its sampling ratio, as
+//! libjpeg-turbo's lossless upsampler (`int_upsample`) does, and converts
+//! YCbCr at the frame precision.
 
 use super::{
     checked_scratch_len, checked_usize_product, lossless_color_sampling, merged_warnings,
@@ -24,12 +22,10 @@ pub(super) struct LosslessPlane {
     pub(super) offset: usize,
     pub(super) width: usize,
     pub(super) height: usize,
-    /// Output pixels each sample covers: `Hmax / h` by `Vmax / v`.
     pub(super) h_expand: usize,
     pub(super) v_expand: usize,
 }
 
-/// Frame-order component planes stored back to back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LosslessPlaneLayout {
     pub(super) planes: [LosslessPlane; 3],

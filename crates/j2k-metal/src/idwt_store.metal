@@ -21,8 +21,6 @@ struct J2kStoreGrayI16 {
     }
 };
 
-// Signed sources of at most eight bits written to Gray16, as
-// `j2k_store_component_gray_i8_widened_u16` does.
 struct J2kStoreGrayI8WidenedU16 {
     static ushort pack(float value, float max_value, float, float) {
         return j2k_pack_signed_narrow_u16(value, max_value);

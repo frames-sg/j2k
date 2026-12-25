@@ -12,9 +12,6 @@ use crate::{
     output::{InterleavedRgbWriter, OutputWriter},
 };
 
-/// Converts MCU rows of a full-size 4:4:4 (YCbCr or identity RGB) or 4:2:2
-/// stripe to the writer, for the rows of `roi` (the writer's row 0 is
-/// `roi.y`) and the `crop` columns of the decoded window.
 #[derive(Clone, Copy)]
 pub(in crate::entropy::sequential) struct FastRgbRowsEmitter<'p> {
     pub(in crate::entropy::sequential) plan: &'p PreparedDecodePlan,

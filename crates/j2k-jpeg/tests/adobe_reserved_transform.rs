@@ -63,7 +63,6 @@ fn format(case: &ScaledMatrixCase) -> PixelFormat {
     }
 }
 
-/// Decoder output as sample values (16-bit output is little-endian).
 fn samples(case: &ScaledMatrixCase, bytes: &[u8]) -> Vec<u16> {
     if case.precision > 8 {
         bytes
@@ -77,8 +76,6 @@ fn samples(case: &ScaledMatrixCase, bytes: &[u8]) -> Vec<u16> {
     }
 }
 
-/// The samples libjpeg-turbo produces for `case` rewritten with a reserved
-/// transform, at `1/denominator`.
 fn turbo_reading(case: &ScaledMatrixCase, denominator: u32) -> Vec<u16> {
     if case.layout.starts_with("cmyk") {
         // CMYK samples read as YCCK: j2k's transform-2 decode of the same
@@ -271,8 +268,6 @@ fn three_component_hints_resolve_and_four_component_frames_ignore_them() {
                         .contains(&Warning::AdobeApp14Ambiguous { raw_transform: 7 }),
                     "{label}"
                 );
-                // ForceYCbCr reads the samples as lenient decode does; ForceRgb
-                // as Adobe transform 0 declares them.
                 let expected = if hint == ColorTransform::ForceYCbCr {
                     automatic.clone()
                 } else {
@@ -397,8 +392,7 @@ fn tile_and_tensor_batches_apply_the_same_policy() {
     }
 }
 
-/// Reserved transforms route as YCbCr for three components and YCCK for four.
-/// YCCK requires CPU or hybrid Metal decoding. `inspect` stays strict.
+/// YCCK requires CPU or hybrid Metal decoding.
 #[test]
 fn gpu_routing_sees_the_lenient_reading() {
     let request = JpegCapabilityRequest {

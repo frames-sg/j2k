@@ -262,7 +262,6 @@ pub(crate) struct JpegLosslessEncodeTable {
 pub(crate) struct JpegLosslessEncodeStatus {
     /// Index of the first out-of-range sample, or `u32::MAX`.
     pub(crate) bad_index: u32,
-    /// Its value, written by the sample-read kernel.
     pub(crate) bad_value: u32,
     pub(crate) packed_bytes: u32,
     pub(crate) reserved: u32,

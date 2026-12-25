@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Single-image planning. The CPU decoder lends a matching, strict image.
-//! Reduced, separately budgeted and batch images keep their own parse.
-
 use crate::Error;
 use j2k_core::{Downscale, Rect};
 use j2k_native::{DecoderContext, Image};

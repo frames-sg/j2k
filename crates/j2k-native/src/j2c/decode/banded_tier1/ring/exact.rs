@@ -32,8 +32,6 @@ impl BatchIntegers {
     }
 }
 
-/// `held` receives the line's bound and marks the rows written to `out` as
-/// integer bits.
 #[cfg(feature = "parallel")]
 pub(super) fn reconstruct_rows_into(
     line: &mut LineReconstruction<'_>,

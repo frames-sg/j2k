@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The last level of a lossless 8-bit RGB decode, its inverse RCT and the
-//! RGB8 pack, in 16-bit integers.
-//!
 //! Reversible 5/3 coefficients coded without quantization are integers, and
 //! the `f32` lifting and RCT of [`super::pack_last_level`] compute them
 //! exactly, so integer arithmetic gives the same samples wherever it doesn't
@@ -12,11 +9,6 @@
 //! 128-bit vector holds eight samples instead of four. The bands are checked
 //! as they are read; a level with a larger coefficient is left to the `f32`
 //! path, which writes every output byte again.
-//!
-//! Each component's rows are synthesized horizontally one at a time into a
-//! ring of [`RING_ROWS`], lifted vertically as soon as their neighbors have
-//! arrived (T.800 F.3.8 with the symmetric extension of F.3.7), and packed
-//! once all three components have them, so the rows stay in the L1 cache.
 
 use alloc::vec::Vec;
 
@@ -83,8 +75,6 @@ struct Extremes {
     max: i16,
 }
 
-/// [`pack_narrow`] at the dispatched SIMD level (see `math`): its loops are
-/// plain integer loops, which LLVM vectorizes for the level's target.
 #[expect(
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
@@ -146,8 +136,7 @@ fn pack_narrow_at<S: Simd>(
     -INPUT_LIMIT <= extremes.min && extremes.max <= INPUT_LIMIT
 }
 
-/// T.800 F.3.8 for an even origin. Returns `false` when the band rows are too
-/// short for the level width.
+/// T.800 F.3.8 for an even origin.
 #[expect(
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
@@ -193,7 +182,6 @@ fn synthesize_row(
     {
         *sample = update(*sample, left, right);
     }
-    // The low-pass sample after the last high-pass one of an even row.
     low[low_len + 1] = low[low_len];
     for ((sample, &left), &right) in high[1..=high_len]
         .iter_mut()
@@ -245,9 +233,6 @@ fn predict(sample: i16, left: i16, right: i16) -> i16 {
     sample.wrapping_add(left.wrapping_add(right) >> 1)
 }
 
-/// Run a vertical lifting step, [`update`] when `UPDATE` and else
-/// [`predict`], on level row `row` of `ring` from the rows above and below
-/// it, mirrored at the level's edges (F.3.7).
 #[expect(
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"

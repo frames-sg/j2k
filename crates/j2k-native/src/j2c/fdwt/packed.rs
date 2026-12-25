@@ -246,9 +246,6 @@ impl PackedDwtGeometry {
     }
 }
 
-/// One level of the packed transform: the `width` x `height` region in the
-/// top-left corner of a plane with row stride `stride`, its low-pass size, and
-/// whether its first column and row sit at odd coordinates.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LevelRegion {
     pub(super) stride: usize,
@@ -431,12 +428,9 @@ pub(crate) fn try_forward_dwt_packed_f32(
     Ok(shape)
 }
 
-/// [`try_forward_dwt_packed_f32`] for a single grayscale component of `1..=16`
-/// bits per sample in packed little-endian `pixels`, directly into `output`.
-/// The first DWT level reads the raw pixels in one pass of cache-sized bands,
-/// applying the bit mask, sign extension / unsigned level shift, and level-0
-/// lifting without writing a deinterleaved plane or allocating a spare plane;
-/// later levels run in place in `output`.
+/// [`try_forward_dwt_packed_f32`] for a single grayscale component of
+/// `1..=16` bits per sample in packed little-endian `pixels`, directly into
+/// `output`.
 #[expect(
     clippy::too_many_arguments,
     clippy::cast_precision_loss,
@@ -582,9 +576,9 @@ fn forward_gray(
     )
 }
 
-/// Fuse RGB8 deinterleaving, level shift and RCT or ICT into the first wavelet
-/// level to avoid storing three intermediate planes. Later levels run in place.
-/// Reserve `packed_rgb8_dwt_scratch_len(width, height)` samples per worker.
+/// Fuse RGB8 deinterleaving, level shift and RCT or ICT into the first
+/// wavelet level to avoid storing three intermediate planes. Reserve
+/// `packed_rgb8_dwt_scratch_len(width, height)` samples per worker.
 #[expect(
     clippy::too_many_arguments,
     clippy::redundant_closure,

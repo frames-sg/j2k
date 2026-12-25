@@ -92,7 +92,6 @@ struct Decoded {
     parted_bands: usize,
     uncharged_line_samples: usize,
     channel_bytes: usize,
-    /// The bytes the decode's budget held after `reset`.
     baseline_bytes: usize,
     /// Bytes charged, then bytes held once the bands decoded.
     thread_scratch: (usize, usize),
@@ -232,9 +231,6 @@ fn multi_segment_blocks_decode_on_a_pool_as_on_one_thread() {
     }
 }
 
-/// On a pool, these tiles decode on the pool's own routes: the tile route
-/// for the planes, and pool bands for streamed rows, which then hold no
-/// planes and leave no line-buffer samples uncharged.
 #[test]
 fn multi_segment_tiles_take_the_pool_routes() {
     let mut parted = 0;
@@ -276,8 +272,6 @@ fn multi_segment_tiles_take_the_pool_routes() {
     assert!(parted > 0, "some pool bands decode in parts");
 }
 
-/// When the planes would exceed the decode budget, tiles that only serial
-/// bands can stream must stream instead of failing.
 #[test]
 fn rows_stream_from_serial_bands_when_the_planes_pass_the_budget() {
     for (label, bytes) in FIXTURES {
@@ -323,17 +317,13 @@ fn rows_stream_from_serial_bands_when_the_planes_pass_the_budget() {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Segments {
-    /// Blocks of several segments.
     segmented: usize,
     raw: usize,
     raw_then_arithmetic: usize,
-    /// Segments that hold coding passes and no bytes.
     empty: usize,
 }
 
 std::thread_local! {
-    /// Whether the image [`segments`] reads codes with selective bypass, and
-    /// in one codeword segment per block, and what it found in its tile.
     static STYLE: Cell<(bool, bool)> = const { Cell::new((false, true)) };
     static FOUND: Cell<Option<Segments>> = const { Cell::new(None) };
 }
@@ -431,8 +421,6 @@ fn fixtures_hold_every_kind_of_codeword_segment() {
 struct Outcome {
     planes: Result<Vec<u8>, String>,
     rows: Result<Vec<Vec<u32>>, String>,
-    /// Tiles whose failed pool bands decoded again over whole windows, and
-    /// the pool threads' scratches still held when they did.
     reruns: usize,
     live_scratches: usize,
 }
@@ -543,9 +531,6 @@ fn corrupt_multi_segment_blocks_decode_on_a_pool_as_on_one_thread() {
     );
 }
 
-/// A tile streaming its rows from pool bands holds the scratch of every
-/// thread, its workers' and its readers', as charged before they start,
-/// though its components' blocks may differ in size.
 #[test]
 fn streamed_pool_band_threads_hold_the_scratch_charged_for_them() {
     for threads in [4, 12] {

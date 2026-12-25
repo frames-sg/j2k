@@ -30,8 +30,6 @@ fn explicit_metal_matches_cpu_bytes_for_the_matrix() {
     let mut transcoder = JpegToHtj2kTranscoder::default();
     for jpeg in matrix_jpegs() {
         for variant in MATRIX_VARIANTS.into_iter().chain(ROUTE_VARIANTS) {
-            // Route variants the encoder takes for no JPEG of this kind (an
-            // explicit tile with subsampled components) are skipped.
             let Some(options) = matrix_options_for(variant, &jpeg.bytes) else {
                 continue;
             };

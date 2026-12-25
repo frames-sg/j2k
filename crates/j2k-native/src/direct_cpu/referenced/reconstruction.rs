@@ -209,8 +209,6 @@ pub(in crate::direct_cpu) fn finish_tile_components(
     )
 }
 
-/// Consume steps in plan order. Staged tiles supply bands from the preceding
-/// entropy stage. Native-output tiles hand those bands to the fused writer.
 fn execute_components(
     components: &[J2kDirectGrayscalePlan],
     transform: Option<([u8; 3], bool, J2kWaveletTransform)>,

@@ -30,7 +30,7 @@ fn native_color_metadata_errors_precede_precision_when_runtime_required() {
     let bad_layout = "layout must be NHWC or NCHW";
     let bad_metadata = "transform or reserved field is invalid";
     let bad_precision = "precision must fit in 8-bit storage";
-    // Remove one invalid field at a time. Only alpha exceeds the RGBA precision limit.
+    // Only alpha exceeds the RGBA precision limit.
     for (layout, transform, reserved, rgb_reason, alpha_reason) in [
         (2, 4, 1, bad_layout, bad_layout),
         (0, 4, 1, "transform selector is invalid", bad_metadata),

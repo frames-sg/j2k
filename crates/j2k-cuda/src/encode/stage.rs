@@ -141,7 +141,6 @@ pub struct CudaEncodeStageAccelerator {
     context: Option<CudaContext>,
     #[cfg(feature = "cuda-runtime")]
     encode_resources: Option<Arc<CudaHtj2kEncodeResources>>,
-    /// Device buffers reused across this accelerator's encodes.
     #[cfg(feature = "cuda-runtime")]
     encode_pool: Option<CudaBufferPool>,
     #[cfg(feature = "cuda-runtime")]

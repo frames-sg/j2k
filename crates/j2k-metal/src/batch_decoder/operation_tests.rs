@@ -435,9 +435,7 @@ fn operation_group_requests<'a>(
 }
 
 /// Eight distinct sampled classic RGB8 sources cross the automatic CPU Tier-1
-/// threshold. Whole-image operations at full resolution take that route and
-/// still match the CPU; sampled regions keep failing per group with a
-/// capability error rather than decoding the wrong samples.
+/// threshold.
 #[test]
 fn sampled_classic_operations_use_automatic_cpu_tier1_and_match_the_cpu() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {

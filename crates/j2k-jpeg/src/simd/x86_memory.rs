@@ -8,11 +8,10 @@ const U8_LANES: usize = 32;
 
 pub(crate) type U8x32Triple = (__m256i, __m256i, __m256i);
 
-/// A capability- and lifetime-carrying cursor over three equally stepped rows.
-///
 /// The constructor fixes the readable extent to the shortest row. Private
 /// fields ensure that `offset` and `chunks_remaining` can only advance
-/// together, which lets the hot load leaf avoid repeating slice bounds checks.
+/// together, which lets the hot load leaf avoid repeating slice bounds
+/// checks.
 pub(crate) struct U8x32TripleCursor<'a> {
     _avx2: ExactAvx2,
     y: &'a [u8],

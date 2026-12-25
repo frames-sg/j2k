@@ -34,8 +34,6 @@ fn case(context: &CudaContext, window: Dwt53Window) -> Case {
     let bands = dwt53_bands(window, 0);
     let mut plane = dwt53_interleave(window, &bands);
     inverse_dwt53(window, &mut plane, true, true);
-    // Absolute band rectangles: low bands start at ceil(origin / 2), high
-    // bands at floor(origin / 2).
     let low = (window.x0.div_ceil(2), window.y0.div_ceil(2));
     let high = (window.x0 / 2, window.y0 / 2);
     let origins = [low, (high.0, low.1), (low.0, high.1), high];

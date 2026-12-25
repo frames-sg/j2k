@@ -27,7 +27,7 @@ const fn context_at(slot: usize) -> MqContext {
     )
 }
 
-/// All contexts by slot. A masked slot is always in range.
+/// A masked slot is always in range.
 #[cfg(test)]
 static CONTEXTS: [MqContext; 128] = {
     let mut contexts = [MqContext::INITIAL; 128];
@@ -39,8 +39,6 @@ static CONTEXTS: [MqContext; 128] = {
     contexts
 };
 
-/// The contexts that follow each slot after a renormalizing MPS and after an
-/// LPS, with SWITCH applied.
 static SUCCESSORS: [[MqContext; 2]; 128] = {
     let mut successors = [[MqContext::INITIAL; 2]; 128];
     let mut slot = 0;
@@ -57,8 +55,7 @@ static SUCCESSORS: [[MqContext; 2]; 128] = {
     successors
 };
 
-/// The adaptive state I(CX) and MPS(CX). Carrying the derived values in 8
-/// bytes saves a table lookup per decision.
+/// Carrying the derived values in 8 bytes saves a table lookup per decision.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct MqContext(u64);
@@ -73,8 +70,6 @@ impl MqContext {
     /// Table D.7, every other context: index 0, MPS 0. Also the default.
     pub(crate) const INITIAL: Self = context_at(0);
 
-    /// Creates a context at row `index` of Table C.2 with the given more
-    /// probable symbol. Returns `None` if `index > 46` or `mps > 1`.
     #[inline]
     #[must_use]
     #[cfg(test)]
@@ -85,7 +80,6 @@ impl MqContext {
         Some(CONTEXTS[(index << 1 | mps) as usize & (CONTEXTS.len() - 1)])
     }
 
-    /// The current row of Table C.2, I(CX).
     #[inline]
     #[must_use]
     pub(crate) const fn index(self) -> u8 {
@@ -113,7 +107,6 @@ impl MqContext {
         (self.0 >> 48) as u32
     }
 
-    /// Shifts that bring an interval of Qe back to at least 0x8000.
     #[inline(always)]
     pub(super) const fn lower_shift(self) -> u32 {
         (self.0 >> LOWER_SHIFT_SHIFT) as u32 & 15

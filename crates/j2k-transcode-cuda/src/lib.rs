@@ -28,8 +28,7 @@ use j2k_transcode::{
     TranscodeStageDispatchMode, TranscodeStageError,
 };
 
-/// Default minimum component sample count before Auto mode offers a single
-/// transform job to CUDA. Batch thresholds below intentionally match Metal's
+/// Batch thresholds below intentionally match Metal's
 /// same-geometry batch gates so WSI tile-component queues are offered
 /// consistently across GPU adapters.
 const DEFAULT_AUTO_MIN_SAMPLES: usize = 224 * 224;
@@ -900,9 +899,6 @@ mod tests {
         .is_some_and(|most| most >= bitplanes)
     }
 
-    /// Every resident hook declines 31-bitplane options before any device
-    /// work, even on an explicit accelerator, so the transcoder offers the
-    /// device quantize hook instead.
     #[test]
     fn resident_hooks_decline_options_past_the_kernel_bitplane_limit() {
         let beyond = options_needing(RESIDENT_HT_MAX_CODED_BITPLANES + 1);

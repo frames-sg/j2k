@@ -54,7 +54,6 @@ pub(in crate::compute) fn wait_for_completion_jpeg(
     result
 }
 
-/// Test-only GPU execution time of the command buffers this thread waited on.
 #[cfg(test)]
 pub(in crate::compute) mod gpu_time {
     use std::cell::Cell;
@@ -83,8 +82,6 @@ pub(in crate::compute) mod gpu_time {
         GPU_SECONDS.with(|total| total.replace(0.0))
     }
 
-    /// Returns `(kernel start to kernel end, kernel end to GPU start)` in
-    /// seconds.
     pub(in crate::compute) fn take_submit_seconds() -> (f64, f64) {
         SUBMIT_SECONDS.with(|total| total.replace((0.0, 0.0)))
     }

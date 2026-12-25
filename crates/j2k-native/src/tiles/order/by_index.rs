@@ -11,10 +11,7 @@ use crate::tiles::tile::Tile;
 pub(super) struct IndexWalk {
     limits: Limits,
     layer_first: bool,
-    /// The next packet, if its precinct is less than `precincts`.
     at: Packet,
-    /// Precincts of the present component and resolution level; `None` before
-    /// they have been counted.
     precincts: Option<u64>,
 }
 
@@ -49,8 +46,6 @@ impl IndexWalk {
         }
     }
 
-    /// How many packets the innermost loop gives: none if this layer has been
-    /// sent before.
     fn count(&self, tile: &Tile, sent: Sent) -> u64 {
         let Packet {
             layer,

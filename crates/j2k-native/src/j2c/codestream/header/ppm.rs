@@ -99,8 +99,6 @@ impl<'markers, 'data> PpmPayloadCursor<'markers, 'data> {
         Ok(())
     }
 
-    /// The `Lppm` offset of the segment the cursor is in, or of the last
-    /// segment once it has read them all.
     fn length_offset(&self) -> usize {
         self.markers
             .get(self.marker)

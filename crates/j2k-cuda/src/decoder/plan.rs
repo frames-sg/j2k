@@ -290,7 +290,6 @@ fn cached_budget(
     )?)
 }
 
-/// Preserve an exact reduction across native planning, including its live owners.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "Downscale denominators are 1, 2, 4 or 8"

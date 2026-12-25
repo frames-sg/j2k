@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! COD and COC: Tables A.12 to A.23.
-
 use crate::headers::segments::{
     Coc, Cod, CodeBlockStyle, CodingStyle, Precinct, ProgressionOrder, SegmentError, Transformation,
 };
@@ -98,7 +96,6 @@ fn coding_style_bits() {
     assert_eq!(bits(0x01), (true, (false, false)));
     assert_eq!(bits(0x02), (false, (true, false)));
     assert_eq!(bits(0x04), (false, (false, true)));
-    // Reserved bits are kept.
     assert_eq!(changed(STYLE, 0xFE, |cod| cod.style.0), Some(0xFE));
 }
 

@@ -39,8 +39,6 @@ const HEALTH_SEEDS: &[&str] = &[
     "gen-classic-gray8-53",
 ];
 
-/// Host-side rejections run before any kernel sees the malformed bytes; the
-/// rest come from, or after, device work.
 fn error_stage(error: &Error) -> ErrorStage {
     match error {
         Error::Decode(_)
@@ -68,8 +66,6 @@ fn error_kind(error: &Error) -> String {
     short_label(&format!("{error:?}"), &detail)
 }
 
-/// The session's kernel-launch counter distinguishes host rejection from
-/// device failure.
 fn error_report(error: &Error, launched: bool) -> CaseReport {
     let report = CaseReport::error(
         error_kind(error),

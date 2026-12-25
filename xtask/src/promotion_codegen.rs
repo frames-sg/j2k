@@ -278,7 +278,6 @@ fn render_cuda(manifest: &Manifest) -> Result<String, String> {
     Ok(out)
 }
 
-/// Render `HOST_OUTPUT_CELLS` as rustfmt formats it, empty or not.
 fn render_host_output_cells(out: &mut String, cells: &[HostOutputCell]) {
     const DECLARATION: &str = "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =";
     let items = cells

@@ -105,7 +105,6 @@ fn auto_full_decode_thresholds_match_verified_cells() {
         ((1024, 1024), 3, Rgb8, HtLossless, Jp2, false),
         ((1024, 1023), 3, Rgb8, ClassicLossless, Raw, false),
         ((1024, 1024), 3, Rgb8, ClassicLossless, Raw, true),
-        // Lossy RGB8 and every Gray8 HTJ2K kind qualify only at 2048x2048.
         ((1024, 1024), 3, Rgb8, HtLossy, Raw, false),
         ((2048, 2048), 3, Rgb8, HtLossy, Raw, true),
         ((1024, 1024), 3, Rgb8, ClassicLossy, Raw, false),

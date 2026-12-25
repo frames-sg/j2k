@@ -32,7 +32,6 @@ pub(super) enum Stall {
 
 pub(super) struct Worker {
     requests: Option<Sender<Request>>,
-    /// `Err` carries a panic message or a failed target build.
     replies: Receiver<Result<Reply, String>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -87,8 +86,8 @@ impl Worker {
         }
     }
 
-    /// Detach the thread without waiting. A stuck call keeps running until it
-    /// returns, when its reply has nowhere to go and the thread exits.
+    /// A stuck call keeps running until it returns, when its reply has nowhere to
+    /// go and the thread exits.
     pub(super) fn abandon(mut self) {
         self.requests = None;
         drop(self.thread.take());

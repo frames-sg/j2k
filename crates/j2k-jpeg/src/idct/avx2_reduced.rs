@@ -50,22 +50,18 @@ const PASS2_SHIFT_2: i32 = PASS2_SHIFT + 2;
 // Gain pairs of the 4-point transform ([`idct::islow_1d_4`]). Index 0 applies
 // to the `(p0, p2)` or `(p1, p3)` input pair and index 1 to `(p4, p6)` or
 // `(p5, p7)`; `p4` is unused.
-/// Even term `tmp10` of outputs 0 and 3.
 const EVEN4_OUTER: [i32; 2] = [
     madd_pair(1 << (CONST_BITS + 1), FIX_1_847759065),
     madd_pair(0, -FIX_0_765366865),
 ];
-/// Even term `tmp12` of outputs 1 and 2.
 const EVEN4_INNER: [i32; 2] = [
     madd_pair(1 << (CONST_BITS + 1), -FIX_1_847759065),
     madd_pair(0, FIX_0_765366865),
 ];
-/// Odd term of outputs 0 (added) and 3 (subtracted).
 const ODD4_OUTER: [i32; 2] = [
     madd_pair(FIX_2_562915447, FIX_0_899976223),
     madd_pair(-FIX_0_601344887, -FIX_0_509795579),
 ];
-/// Odd term of outputs 1 (added) and 2 (subtracted).
 const ODD4_INNER: [i32; 2] = [
     madd_pair(FIX_1_061594337, -FIX_2_172734803),
     madd_pair(FIX_1_451774981, -FIX_0_211164243),
@@ -131,9 +127,6 @@ const _: () = {
 };
 
 exact_avx2_kernel! {
-    /// Reduced 4x4 inverse DCT of one block. Output is level-shifted (+128)
-    /// and saturated to `[0, 255]`, matching the scalar path byte for byte on
-    /// every input.
     pub(crate) fn idct_islow_4x4(avx2: ExactAvx2, input: &[i16; 64], output: &mut [u8; 16]) {
         if !idct_4x4_i16(input, output) {
             idct_4x4_scalar(input, output);
@@ -142,9 +135,6 @@ exact_avx2_kernel! {
 }
 
 exact_avx2_kernel! {
-    /// Reduced 2x2 inverse DCT of one block. Output is level-shifted (+128)
-    /// and saturated to `[0, 255]`, matching the scalar path byte for byte on
-    /// every input.
     pub(crate) fn idct_islow_2x2(avx2: ExactAvx2, input: &[i16; 64], output: &mut [u8; 4]) {
         if !idct_2x2_i16(input, output) {
             idct_2x2_scalar(input, output);
@@ -190,15 +180,12 @@ fn fit_i16<const COUNT: usize>(values: [__m256i; COUNT]) -> bool {
     _mm256_testz_si256(biased, _mm256_set1_epi32(!0xffff)) == 1
 }
 
-/// Reduced 4x4 IDCT in 16-bit lanes. Returns `false`, leaving `output`
-/// untouched, when a first-pass output does not fit in `i16`.
-///
-/// Pass 1: lanes are columns. Unpacking row pairs `(0, 1)` with `(2, 3)` and
-/// `(4, 5)` with `(6, 7)` puts the `(p0, p2)` and `(p4, p6)` input pairs in
-/// the low 128-bit lane and `(p1, p3)` and `(p5, p7)` in the high lane, so
-/// lane-specific gains give a column's even term in one lane and its odd
-/// term in the other. Pass 2 packs each row's eight values the same way into
-/// two neighbouring 32-bit lanes.
+/// Pass 1: lanes are columns. Unpacking row pairs `(0, 1)` with `(2, 3)`
+/// and `(4, 5)` with `(6, 7)` puts the `(p0, p2)` and `(p4, p6)` input
+/// pairs in the low 128-bit lane and `(p1, p3)` and `(p5, p7)` in the high
+/// lane, so lane-specific gains give a column's even term in one lane and
+/// its odd term in the other. Pass 2 packs each row's eight values the same
+/// way into two neighbouring 32-bit lanes.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn idct_4x4_i16(input: &[i16; 64], output: &mut [u8; 16]) -> bool {
@@ -316,8 +303,6 @@ fn pair_terms(pairs: [__m256i; 2], gains: [__m256i; 2]) -> __m256i {
     )
 }
 
-/// For each `(even, odd)` pair of neighbouring 32-bit lanes, `(even + odd,
-/// even - odd)`.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn sum_and_difference(terms: __m256i) -> __m256i {
@@ -328,8 +313,7 @@ fn sum_and_difference(terms: __m256i) -> __m256i {
     )
 }
 
-/// Returns `false`, leaving `output` untouched, when a first-pass output does
-/// not fit in `i16`. The 2-point transform reads only inputs 0, 1, 3, 5 and 7.
+/// The 2-point transform reads only inputs 0, 1, 3, 5 and 7.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn idct_2x2_i16(input: &[i16; 64], output: &mut [u8; 4]) -> bool {

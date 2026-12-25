@@ -14,8 +14,7 @@ use crate::j2c::block::grid::{Grid, Scan};
 use crate::j2c::block::style::PassKind;
 use crate::j2c::block::Orientation;
 
-/// Where symbols come from or go to. `at` is the bit of a coefficient within the
-/// current word.
+/// `at` is the bit of a coefficient within the current word.
 pub(crate) trait Symbols {
     const USES_CONTEXTS: bool;
 
@@ -41,7 +40,6 @@ pub(crate) trait RunSymbols: Symbols {
     fn zero_columns(&mut self, columns: u32, at: u32) -> (u32, Option<u32>);
 }
 
-/// The coefficients after `at` in scan order.
 #[inline(always)]
 fn after(at: u32) -> u64 {
     (u64::MAX - 1) << at
@@ -77,7 +75,7 @@ impl<B: Band> Word<B> {
     }
 }
 
-/// D.3.1. Stores the bits found to be 1 in `plane`.
+/// D.3.1.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn significance_pass<B: Band, S: Symbols>(
@@ -119,7 +117,7 @@ pub(crate) fn significance_pass<B: Band, S: Symbols>(
     symbols
 }
 
-/// D.3.3. Adds the bits found to be 1 to `plane`.
+/// D.3.3.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn refinement_pass<S: Symbols>(
@@ -151,7 +149,7 @@ pub(crate) fn refinement_pass<S: Symbols>(
     symbols
 }
 
-/// D.3.4 and Table D.5. Adds the bits found to be 1 to `plane`.
+/// D.3.4 and Table D.5.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn cleanup_pass<B: Band, S: RunSymbols>(
@@ -175,7 +173,6 @@ pub(crate) fn cleanup_pass<B: Band, S: RunSymbols>(
         while todo != 0 {
             let mut at = todo.trailing_zeros();
             if runs >> at & 1 != 0 {
-                // Fill the columns up to count how many follow each other.
                 let columns = (!((runs >> at) * 0xF)).trailing_zeros() / 4;
                 let (zero, first) = symbols.zero_columns(columns, at);
                 at += 4 * zero;

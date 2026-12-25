@@ -289,8 +289,6 @@ fn resume_after(
     Ok(end_step)
 }
 
-/// Whether a last wavelet level may write the final store directly: always,
-/// except when `single_image_step_profile` repeats or disables steps.
 #[cfg(target_os = "macos")]
 fn fuse_last_level_into_store() -> bool {
     #[cfg(test)]

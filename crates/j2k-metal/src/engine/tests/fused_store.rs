@@ -101,8 +101,6 @@ fn fused_last_level_stores_match_the_cpu_for_every_gray_output() {
     }
 }
 
-/// Signed sources of at most eight bits written to Gray16 keep their values
-/// as 16-bit two's complement on Metal, byte for byte as on the CPU.
 #[test]
 fn signed_narrow_gray16_stores_match_the_cpu() {
     if !should_run_metal_runtime() {
@@ -110,7 +108,6 @@ fn signed_narrow_gray16_stores_match_the_cpu() {
     }
     let (width, height) = (65_u32, 49_u32);
     for bit_depth in [1_u8, 4, 7, 8] {
-        // Every value of the precision, one two's-complement byte each.
         let span = 1_i32 << bit_depth;
         let samples: Vec<u8> = (0..i32::try_from(width * height).expect("fits i32"))
             .map(|index| ((index * 7 + 3) % span - span / 2).to_le_bytes()[0])

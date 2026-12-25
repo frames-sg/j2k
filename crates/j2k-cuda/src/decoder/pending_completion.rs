@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared lifetime state for asynchronous resident and external batch completion.
-
 use j2k_cuda_j2k_engine::{CudaHtj2kDecodeResources, CudaQueuedJ2kStoreBatch};
 
 use super::resident::{ChunkedHtj2kCleanup, QueuedComponentClassicDecode};

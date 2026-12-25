@@ -276,8 +276,7 @@ fn decode_region(
     (decoded.map(|()| sink.rgb), run)
 }
 
-/// `decode`, with the worker of `tile`, once it has packed the tile's rows,
-/// overwriting them and failing. Call it on the thread that decodes.
+/// Call it on the thread that decodes.
 fn with_failing_worker_tile<T>(tile: usize, decode: impl FnOnce() -> T) -> T {
     super::FAILING_WORKER_TILE.with(|failing| failing.set(Some(tile)));
     let decoded = decode();

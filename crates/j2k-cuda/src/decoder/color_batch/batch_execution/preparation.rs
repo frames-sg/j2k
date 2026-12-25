@@ -76,9 +76,9 @@ impl PreparedColorCudaResidentBatch<'_> {
     }
 }
 
-/// Plans one color batch. Each image keeps its own payload; block offsets are
-/// rebased onto the batch layout, so the payloads upload back to back in input
-/// order without a host-side concatenation.
+/// Each image keeps its own payload; block offsets are rebased onto the batch
+/// layout, so the payloads upload back to back in input order without a
+/// host-side concatenation.
 pub(super) fn prepare_color_cuda_resident_batch<'a>(
     inputs: &[&'a [u8]],
     fmt: PixelFormat,
@@ -175,11 +175,10 @@ fn build_color_plans_with_cap<'a>(
     )
 }
 
-/// Plans a single-tile RGB input from codestream ranges. `Ok(None)` means the
-/// input is not eligible for this route (not RGB, has alpha, has more than one
-/// tile, needs an added alpha channel, or uses a feature the referenced
-/// planner does not support), and the caller plans it from owned coefficients
-/// instead.
+/// `Ok(None)` means the input is not eligible for this route (not RGB, has
+/// alpha, has more than one tile, needs an added alpha channel, or uses a
+/// feature the referenced planner does not support), and the caller plans it
+/// from owned coefficients instead.
 fn build_referenced_color_plans_with_cap<'a>(
     input: &'a [u8],
     fmt: PixelFormat,

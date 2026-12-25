@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Conversion between coefficients and bit-planes.
-//!
-//! A bit-plane is stored as one word for each 16 columns of a stripe, like the
-//! state in `grid`. Coding a symbol then costs one bit operation, whatever the
-//! size of the samples.
+//! A bit-plane is stored as one word for each 16 columns of a stripe, like
+//! the state in `grid`. Coding a symbol then costs one bit operation,
+//! whatever the size of the samples.
 
 use alloc::vec::Vec;
 
@@ -17,7 +15,6 @@ mod sealed {
         #[must_use]
         fn with_bits(self, bits: u8, shift: u32) -> Self;
 
-        /// Bits `8 * index` to `8 * index + 7`.
         #[must_use]
         fn byte(self, index: u32) -> u8;
 
@@ -28,7 +25,6 @@ mod sealed {
     pub(crate) trait Signed {
         type Magnitude: Bits;
 
-        /// The magnitude, and whether the value is below zero.
         #[must_use]
         fn split(self) -> (Self::Magnitude, bool);
     }
@@ -92,8 +88,6 @@ macro_rules! implement {
 implement!(u32, i32);
 implement!(u64, i64);
 
-/// A coefficient to encode: a plain signed number (`i32`, `i64`), of which the
-/// whole range can be used, or a [`Sample`] (`u32`, `u64`).
 pub(crate) trait Coefficient: Signed + Copy + Default {}
 
 /// Storage for one coefficient: the sign in the top bit, 1 for negative, and the
@@ -110,11 +104,8 @@ pub(crate) trait Sample: Bits + Coefficient {
 const GROUP: usize = 8;
 const LOW_NIBBLES: u64 = 0x0F0F_0F0F_0F0F_0F0F;
 
-/// Turns 8 bit-planes of a word, lowest first, into one byte for each
-/// coefficient of a row.
 #[inline(always)]
 fn row_bytes(planes: &[u64; GROUP], row: usize) -> [u8; COLUMNS] {
-    // Each nibble of these collects four planes of one column.
     let mut nibbles = [0; 2];
     for (step, word) in planes.iter().enumerate() {
         nibbles[step / 4] |= (word >> row & TOP_ROW) << (step % 4);
@@ -130,8 +121,6 @@ fn row_bytes(planes: &[u64; GROUP], row: usize) -> [u8; COLUMNS] {
     bytes
 }
 
-/// The reverse of [`row_bytes`]: the bits of one row, in the place of row 0, for 8
-/// bit-planes, lowest first.
 #[inline(always)]
 fn row_words(bytes: [u8; COLUMNS]) -> [u64; GROUP] {
     let (mut even, mut odd) = ([0; COLUMNS / 2], [0; COLUMNS / 2]);
@@ -145,9 +134,8 @@ fn row_words(bytes: [u8; COLUMNS]) -> [u64; GROUP] {
     core::array::from_fn(|step| (if step < 4 { low } else { high }) >> (step % 4) & TOP_ROW)
 }
 
-/// Writes the coefficients of one stripe of a block, whose signs are in `grid`,
-/// to the start of `out`. `planes` holds all words of the highest bit-plane, then
-/// those of the next one, and so on down to number `lowest`.
+/// `planes` holds all words of the highest bit-plane, then those of the next
+/// one, and so on down to number `lowest`.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn assemble<T: Sample>(
@@ -197,8 +185,7 @@ pub(crate) fn assemble<T: Sample>(
     }
 }
 
-/// The reverse of [`assemble`] for the `count` lowest bit-planes. Zeros count
-/// as positive.
+/// Zeros count as positive.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn disassemble<T: Coefficient>(
     shape: Shape,
@@ -218,7 +205,6 @@ pub(crate) fn disassemble<T: Coefficient>(
     for (index, negative) in negative.iter_mut().enumerate() {
         let (stripe, column) = (index / shape.columns(), index % shape.columns());
         let width = COLUMNS.min(shape.width - column * COLUMNS);
-        // The word in all bit-planes, lowest first.
         let mut groups = [[0; GROUP]; 64 / GROUP];
         for row in 0..ROWS.min(shape.height - stripe * ROWS) {
             let start = (stripe * ROWS + row) * stride + column * COLUMNS;

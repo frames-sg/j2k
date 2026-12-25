@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared safe slice normalization before architecture-specific 4:2:0 kernels.
-
 use super::{Rgb420ChromaRows, Rgb420Crop, Rgb420CroppedRowPair, Rgb420RowPair};
 
 pub(super) struct NormalizedCropped420<'a> {

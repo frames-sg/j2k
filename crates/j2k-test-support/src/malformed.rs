@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Compare GPU output and errors with CPU decoding via [`Parity::classify`].
-//! Count documented unsupported inputs separately.
-//!
 //! A case ID seeds [`SplitMix64`]. Reusing the ID with the same seed bytes and
 //! mutation family reproduces the input. See `contributor-book/testing.md`
 //! under GPU malformed input for replay and watchdog settings.
@@ -54,13 +51,11 @@ pub struct SplitMix64 {
 }
 
 impl SplitMix64 {
-    /// A generator starting at `seed`.
     #[must_use]
     pub const fn new(seed: u64) -> Self {
         Self { state: seed }
     }
 
-    /// A generator seeded from the FNV-1a hash of `id`.
     #[must_use]
     pub fn from_id(id: &str) -> Self {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -71,7 +66,6 @@ impl SplitMix64 {
         Self::new(hash)
     }
 
-    /// The next 64 random bits.
     pub fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.state;
@@ -80,7 +74,6 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    /// A value in `0..bound`, or 0 when `bound` is 0.
     pub fn below(&mut self, bound: usize) -> usize {
         if bound == 0 {
             return 0;
@@ -91,7 +84,6 @@ impl SplitMix64 {
         usize::try_from(value).unwrap_or(bound - 1)
     }
 
-    /// A value in `low..=high`.
     pub fn range_inclusive(&mut self, low: usize, high: usize) -> usize {
         if high <= low {
             return low;
@@ -99,17 +91,14 @@ impl SplitMix64 {
         low + self.below(high - low + 1)
     }
 
-    /// One random byte.
     pub fn byte(&mut self) -> u8 {
         self.next_u64().to_le_bytes()[0]
     }
 
-    /// True with probability `numerator / denominator`.
     pub fn chance(&mut self, numerator: usize, denominator: usize) -> bool {
         self.below(denominator) < numerator
     }
 
-    /// A uniformly chosen element, or `None` for an empty slice.
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
         if items.is_empty() {
             None
@@ -119,48 +108,31 @@ impl SplitMix64 {
     }
 }
 
-/// One malformed input and the id that regenerates it.
 #[derive(Clone, Debug)]
 pub struct MalformedCase {
-    /// Stable id: `<codec>/<seed>/<mutation>/<index>`.
     pub id: String,
-    /// Seed fixture name the case was derived from.
     pub seed: String,
-    /// Mutation family name.
     pub mutation: &'static str,
-    /// Bytes handed to the decoder.
     pub bytes: Vec<u8>,
 }
 
-/// Run settings read from the environment.
 #[derive(Clone, Debug)]
 pub struct MalformedConfig {
-    /// Number of generated cases per entry point.
     pub cases: usize,
-    /// Explicit case ids to run instead of the generated schedule.
     pub only: Vec<String>,
-    /// Per-call watchdog limit.
     pub timeout: Duration,
-    /// GPU calls that return but take longer than this are findings.
     pub slow: Duration,
-    /// Device bytes a session may hold, and host resident-set growth the run
-    /// may show, before either is a finding.
     pub memory_limit_bytes: u64,
-    /// Known-good session check interval when no error occurs.
     pub health_every: usize,
-    /// Directory receiving the bytes of cases with findings.
     pub dump_dir: Option<std::path::PathBuf>,
-    /// Print each case id before its call.
     pub trace: bool,
 }
 
 impl MalformedConfig {
-    /// Read the configuration, defaulting to `default_cases` cases.
-    ///
     /// # Panics
     ///
-    /// Panics with the variable name when a variable is set but malformed, so
-    /// a typo never silently runs a different suite.
+    /// Panics with the variable name when a variable is set but malformed, so a
+    /// typo never silently runs a different suite.
     #[must_use]
     pub fn from_env(default_cases: usize) -> Self {
         let only = std::env::var(CASE_ENV)
@@ -187,8 +159,6 @@ impl MalformedConfig {
         }
     }
 
-    /// Scale the generated case count by `numerator / denominator`, keeping
-    /// at least one case, for entry points with heavier per-case work.
     #[must_use]
     pub fn scaled(&self, numerator: usize, denominator: usize) -> Self {
         let mut scaled = self.clone();
@@ -217,9 +187,6 @@ fn env_u64(name: &str) -> Option<u64> {
     )
 }
 
-/// Pick cases for a run: the explicit ids when `J2K_MALFORMED_CASE` is set,
-/// otherwise `config.cases` generated cases.
-///
 /// # Panics
 ///
 /// Panics when an explicit id does not name a case `generate_one` can

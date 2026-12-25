@@ -39,8 +39,7 @@ pub(in crate::engine) fn encode_distinct_classic_batches_in_command_buffer<'a>(
     result
 }
 
-/// Code blocks of one sub-band or sub-band group whose coefficients start at
-/// `output_base` elements in the dispatch output.
+/// Coefficients start at `output_base` elements in the dispatch output.
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct DistinctClassicBatch<'a> {
     pub(in crate::engine) coded_data: &'a [u8],
@@ -123,9 +122,7 @@ fn classic_dense_job_cost(job: &J2kClassicCleanupBatchJob) -> u64 {
         + 113_860
 }
 
-/// Number of jobs per SIMD group and their summed `slowdown * heaviest cost`
-/// when every job may stretch to at most `target_x100 / 100` times the
-/// heaviest job's cost. Costs must be sorted in decreasing order.
+/// Costs must be sorted in decreasing order.
 fn dense_lane_groups(costs: &[u64], target_x100: u64, mut emit: impl FnMut(usize)) -> u128 {
     let target = u128::from(target_x100) * u128::from(costs.first().copied().unwrap_or(0));
     let mut occupancy = 0u128;
@@ -145,8 +142,8 @@ fn dense_lane_groups(costs: &[u64], target_x100: u64, mut emit: impl FnMut(usize
     occupancy
 }
 
-/// Return each group's first job and count. If no target fits, use the
-/// widest groups available, including a partial final group.
+/// If no target fits, use the widest groups available, including a partial
+/// final group.
 fn pack_distinct_classic_jobs_for_dense_dispatch(
     jobs: &mut [J2kClassicCleanupBatchJob],
     source_indices: &mut [usize],
@@ -216,8 +213,6 @@ fn dense_lane_group_buffer(
     Ok((copied_slice_buffer(&runtime.device, &groups)?, groups.len()))
 }
 
-/// Concatenates the batches' Tier-1 inputs and returns them with the number of
-/// leading output words to zero before decoding.
 fn gather_distinct_classic_batches<'a>(
     batches: impl Iterator<Item = DistinctClassicBatch<'a>> + Clone,
 ) -> Result<(DistinctClassicMetadata, usize), Error> {

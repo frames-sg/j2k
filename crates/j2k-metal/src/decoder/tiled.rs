@@ -39,8 +39,6 @@ use crate::{Error, MetalBackendSession, Surface};
 /// Allow four bytes for Tier-1 coefficients and six for inverse levels, each a
 /// quarter the size of the next. Coded input is separate.
 const COMPUTE_BYTES_PER_SAMPLE: usize = 10;
-/// The full-size float plane each colour component's tile stores assemble
-/// before the colour transform and pack.
 const COLOR_PLANE_BYTES_PER_SAMPLE: usize = 4;
 /// The padded 66 x 66 coefficient and state block each classic code block
 /// decodes in: about 5.3 bytes per sample of a 64 x 64 block, and more for
@@ -87,7 +85,6 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Count groups from zero on the current thread since the last reset.
 #[cfg(test)]
 pub(crate) fn set_rejected_tile_group_for_test(index: Option<usize>) {
     REJECTED_GROUP_FOR_TEST.with(|cell| cell.set(index));
@@ -126,7 +123,6 @@ pub(crate) fn reset_tile_groups_for_test() {
     GROUP_ATTEMPTS_FOR_TEST.with(|count| count.set(0));
 }
 
-/// An upper bound on the bytes a decoded group's command buffer holds.
 #[cfg(test)]
 pub(crate) fn planned_group_bytes_for_test() -> usize {
     PLANNED_GROUP_BYTES_FOR_TEST.with(std::cell::Cell::get)
@@ -206,8 +202,6 @@ impl TiledGroupPlan {
             .ok_or_else(|| accounting_error("group bytes overflow usize"))
     }
 
-    /// Decodes the plan into a new surface, or `None` when the Metal kernels
-    /// reject its code blocks before any command is committed.
     fn execute(
         &self,
         fmt: PixelFormat,
@@ -250,7 +244,7 @@ impl TiledGroupPlan {
 pub(super) struct TiledRequest {
     pub(super) fmt: PixelFormat,
     pub(super) scale: Downscale,
-    /// The output rectangle on the reduced image, or `None` for all of it.
+    /// The output rectangle on the reduced image.
     pub(super) region: Option<j2k_core::Rect>,
 }
 
@@ -278,9 +272,6 @@ fn clip(tile: TileRect, region: TileRect) -> Option<TileRect> {
     (x0 < x1 && y0 < y1).then(|| (x0, y0, x1 - x0, y1 - y0))
 }
 
-/// An estimate of the device bytes per output pixel of a plan of tiles
-/// with `components` (one, or three for colour) decoded into `fmt`, besides
-/// their coded input.
 pub(crate) fn working_bytes_per_pixel(components: usize, ht: bool, fmt: PixelFormat) -> usize {
     let classic_scratch = if ht {
         0
@@ -295,8 +286,6 @@ pub(crate) fn working_bytes_per_pixel(components: usize, ht: bool, fmt: PixelFor
     components * (COMPUTE_BYTES_PER_SAMPLE + color_plane + classic_scratch) + fmt.bytes_per_pixel()
 }
 
-/// An estimate of the device bytes per output pixel of a group of `image`'s
-/// tiles decoded into `fmt`, from `coded_bytes` of codestream.
 fn group_bytes_per_pixel(
     image: &PlanSource<'_, '_>,
     coded_bytes: usize,
@@ -320,22 +309,15 @@ struct GroupPlanner<'s, 'a> {
     bytes: &'a [u8],
     session: Option<&'s MetalBackendSession>,
     color: bool,
-    /// Whether the plans store a region that doesn't cover whole tiles, and
-    /// so drop the coefficients and transform rows outside it.
     prune: bool,
-    /// The codestream copy every HTJ2K group's payload ranges point into.
     shared_input: Option<Arc<[u8]>>,
-    /// Whether a group whose code blocks the Metal kernels reject decodes
-    /// through the native decoder's hooks; not into a caller's destination,
-    /// which takes only the direct route.
+    /// Not into a caller's destination, which takes only the direct route.
     hooks_fallback: bool,
 }
 
 impl GroupPlanner<'_, '_> {
-    /// Decodes `rect` of the image in `fmt` through the native decoder's
-    /// hooks, as the image would decode without this route, for a group
-    /// whose code blocks the Metal kernels reject. Only the group's tiles
-    /// decode, so the host holds its components and not the whole image's.
+    /// Only the group's tiles decode, so the host holds its components and not
+    /// the whole image's.
     fn decode_through_hooks(&mut self, rect: TileRect, fmt: PixelFormat) -> Result<Surface, Error> {
         let roi = j2k_core::Rect {
             x: rect.0,
@@ -390,7 +372,6 @@ impl J2kDecoder<'_> {
             .is_some_and(|layout| layout.tiles_x > 1 || layout.tiles_y > 1)
     }
 
-    /// `None` sends the image to the per-tile route.
     pub(super) fn decode_tiled_direct_to_surface(
         &mut self,
         request: TiledRequest,
@@ -402,9 +383,7 @@ impl J2kDecoder<'_> {
         })
     }
 
-    /// Decodes a multi-tile image into the caller's `destination`, already
-    /// validated for the image in its format. Returns whether it did; see
-    /// [`Self::decode_tiled_direct_to_surface`] for when it doesn't.
+    /// `destination`, already validated for the image in its format.
     pub(super) fn decode_tiled_direct_into(
         &mut self,
         destination: &MetalImageDestination,
@@ -516,8 +495,6 @@ enum TiledDecode {
     Written,
 }
 
-/// The tiles of `image` (whose rectangle is `full`) inside `region`, each
-/// clipped to it, or none when `region` isn't inside the image.
 fn region_tiles(
     image: &PlanSource<'_, '_>,
     full: TileRect,
@@ -538,7 +515,6 @@ fn region_tiles(
     Ok(tiles)
 }
 
-/// The device a tiled decode runs on, which a destination must belong to.
 fn target_device(
     session: Option<&MetalBackendSession>,
     destination: Option<&MetalImageDestination>,
@@ -647,8 +623,7 @@ fn cached_whole_image_plan(
 }
 
 /// Finish copying each group before planning the next to bound live memory.
-/// Coded data may force a further split. Return `false` when a group cannot
-/// use this route.
+/// Coded data may force a further split.
 #[expect(
     clippy::too_many_arguments,
     reason = "the groups, their planner and their output are one decode's state"
@@ -663,9 +638,8 @@ fn decode_tile_groups(
     origin: (u32, u32),
     output: &TiledOutput<'_>,
 ) -> Result<bool, Error> {
-    // A stack of the groups left, first on top. A split replaces one group
-    // by two of its tiles, so there are never more groups than tiles, the
-    // vector's capacity.
+    // A split replaces one group by two of its tiles, so there are never more
+    // groups than tiles, the vector's capacity.
     groups.reverse();
     while let Some(group) = groups.pop() {
         let rect = grid.rect(&group);

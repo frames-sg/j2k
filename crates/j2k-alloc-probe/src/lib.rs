@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Process-wide allocation measurement for serial codec regression probes.
-//!
-//! The meter is process-global because codec work may allocate on Rayon worker
-//! threads. A measurement must join all work it starts before returning.
-//! Measurements are serialized and cannot be nested. Epoch checks prevent a
-//! delayed allocator call from reporting into a later measurement, and each
-//! measurement waits for already-admitted reporters before taking its
-//! snapshot.
-//!
-//! The allocator also keeps the bytes live at any moment and their high
-//! water, always on and independent of measurements, for probes that bound
-//! working memory rather than allocation calls (see [`reset_peak`]).
+//! The meter is process-global because codec work may allocate on Rayon
+//! worker threads. A measurement must join all work it starts before
+//! returning. Measurements are serialized and cannot be nested. Epoch checks
+//! prevent a delayed allocator call from reporting into a later measurement,
+//! and each measurement waits for already-admitted reporters before taking
+//! its snapshot.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -108,38 +102,27 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
-/// Successful allocator activity observed during one measurement window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AllocationStats {
-    /// Successful allocation calls, including zeroed allocations.
     pub allocations: u64,
-    /// Successful reallocation calls.
     pub reallocations: u64,
-    /// Deallocation calls observed during the window.
-    ///
-    /// This count is diagnostic only: it may include allocations created
-    /// before the window and never reduces a budget.
+    /// This count is diagnostic only: it may include allocations created before
+    /// the window and never reduces a budget.
     pub deallocations: u64,
-    /// Sum of requested bytes for successful allocations and reallocations.
-    ///
     /// Reallocations contribute their full new requested size. Deallocations
     /// never reduce this value, so freeing pre-existing storage cannot conceal
     /// later allocation work.
     pub requested_bytes: u64,
-    /// The largest single allocation or reallocation size requested, for
-    /// probes that check buffers are reused rather than allocated again.
     pub largest_request_bytes: u64,
 }
 
 impl AllocationStats {
-    /// Sum of successful allocation and reallocation calls.
     #[must_use]
     pub const fn allocation_calls(self) -> u64 {
         self.allocations.saturating_add(self.reallocations)
     }
 }
 
-/// Upper bounds for successful allocation work in one measured operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     allocation_calls: u64,
@@ -147,7 +130,6 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// Require no successful allocation or reallocation calls.
     #[must_use]
     pub const fn zero() -> Self {
         Self {
@@ -156,7 +138,6 @@ impl Budget {
         }
     }
 
-    /// Bound total requested bytes while allowing any number of calls.
     #[must_use]
     pub const fn total_bytes(max_requested_bytes: u64) -> Self {
         Self {
@@ -165,7 +146,6 @@ impl Budget {
         }
     }
 
-    /// Also bound the sum of successful allocation and reallocation calls.
     #[must_use]
     pub const fn with_max_calls(mut self, max_allocation_calls: u64) -> Self {
         self.allocation_calls = max_allocation_calls;
@@ -178,8 +158,6 @@ impl Budget {
     }
 }
 
-/// Measure one operation with process-global counters.
-///
 /// The operation must join every worker task it starts before returning.
 /// Activity from unrelated threads in the same process is intentionally part
 /// of the measurement.
@@ -194,9 +172,6 @@ pub fn measure<R>(operation: impl FnOnce() -> R) -> (R, AllocationStats) {
     (result, stats)
 }
 
-/// Run an operation and panic after metering is disabled if it exceeds a
-/// budget.
-///
 /// # Panics
 ///
 /// Panics if the budget is exceeded or another measurement is active.
@@ -209,17 +184,14 @@ pub fn assert_allocations<R>(label: &str, budget: Budget, operation: impl FnOnce
     result
 }
 
-/// Bytes held through the global allocator right now, by every thread.
 #[must_use]
 pub fn live_bytes() -> usize {
     LIVE_BYTES.load(Ordering::Relaxed)
 }
 
-/// Start a new high-water window at the bytes live now and return them.
-///
-/// The window is process-wide like a measurement: allocations on every
-/// thread raise [`peak_bytes`], so unrelated threads must stay idle while it
-/// is open. Windows need no guard and never block the allocator.
+/// The window is process-wide like a measurement: allocations on every thread
+/// raise [`peak_bytes`], so unrelated threads must stay idle while it is
+/// open. Windows need no guard and never block the allocator.
 pub fn reset_peak() -> usize {
     let live = LIVE_BYTES.load(Ordering::Relaxed);
     PEAK_BYTES.store(live, Ordering::Relaxed);
@@ -229,8 +201,6 @@ pub fn reset_peak() -> usize {
     live
 }
 
-/// The most bytes live at once since the last [`reset_peak`] (or since the
-/// process started).
 #[must_use]
 pub fn peak_bytes() -> usize {
     PEAK_BYTES.load(Ordering::Relaxed)

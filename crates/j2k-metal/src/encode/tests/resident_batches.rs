@@ -648,8 +648,7 @@ fn perf_shape_ht_private_batch_has_no_warm_pool_misses_or_evictions() {
     .expect("isolated 16x512 RGB8 HTJ2K resident batch");
 }
 
-/// The CAP marker's `Bp` field (Part 15 Table A.4 magnitude bound), or `None`
-/// when the codestream has no CAP marker.
+/// The CAP marker's `Bp` field (Part 15 Table A.4 magnitude bound).
 #[cfg(target_os = "macos")]
 fn cap_magnitude_bound_field(codestream: &[u8]) -> Option<u16> {
     let cap = codestream

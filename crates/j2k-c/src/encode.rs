@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Encoding of interleaved samples: lossless, or lossy to rate and quality
-//! targets. This module only translates ABI fields into `j2k` encode options;
-//! the codec validates and applies every coding rule.
+//! This module only translates ABI fields into `j2k` encode options; the
+//! codec validates and applies every coding rule.
 
 #![forbid(unsafe_code)]
 
@@ -66,7 +65,6 @@ impl Geometry {
     }
 
     fn bits_per_pixel(&self, bytes: usize) -> f64 {
-        // Exact for any codestream below 2^53 bytes and image below 2^53 pixels.
         #[expect(
             clippy::cast_precision_loss,
             reason = "a rate is a ratio of byte and pixel counts far below 2^53"

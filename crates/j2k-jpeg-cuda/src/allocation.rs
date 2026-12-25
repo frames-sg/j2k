@@ -4,7 +4,6 @@
 use crate::Error;
 pub(crate) use j2k_core::HostPhaseBudget;
 
-/// Check the adapter phase that temporarily retains both parameter ABI vectors.
 #[cfg(feature = "cuda-runtime")]
 pub(crate) fn checked_cuda_parameter_conversion_bytes<NeutralParams, CudaParams>(
     neutral_param_capacity: usize,

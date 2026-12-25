@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A parallel region decode on the streamed IDWT decodes its bands on the
-//! worker pool ahead of the IDWT. It must match decoding Tier-1 over whole
-//! windows bit for bit, decode and skip the same code-blocks, fail the same
-//! way, store less, and finish when no pool thread is free to help.
-
 use alloc::vec::Vec;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -34,8 +29,6 @@ fn decode_in_parts(
     decode_with(image, roi, whole_windows, parts, 0)
 }
 
-/// [`decode`] with bands averaging less than `band_work_cutoff` decoding over
-/// whole windows instead of on the pool.
 fn decode_with_cutoff(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),
@@ -161,8 +154,7 @@ fn pool_bands_match_whole_window_tier1_bit_for_bit() {
 
 /// Threads may decode a classic band in parts, runs of its blocks, at once:
 /// each part zeroes its own columns of the band's slot and copies its blocks
-/// in under the slot's lock. Every split must match whole-window Tier-1 bit
-/// for bit and decode and skip the same code-blocks.
+/// in under the slot's lock.
 #[test]
 fn pool_band_parts_match_whole_window_tier1_bit_for_bit() {
     let mut parted = 0;
@@ -571,8 +563,6 @@ fn pool_bands_tall_region_timing_report() {
     }
 }
 
-/// Bands too cheap to schedule one by one, such as rows of 16x4 HT blocks,
-/// decode over whole windows on the route instead, with the same output.
 #[test]
 fn cheap_bands_decode_over_whole_windows() {
     let (width, height) = (32, 4096);

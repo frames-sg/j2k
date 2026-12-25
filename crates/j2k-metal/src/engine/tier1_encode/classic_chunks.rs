@@ -23,12 +23,10 @@ const CLASSIC_TIER1_BUFFERS: usize = 5;
 
 type ClassicTier1JobBytes = [usize; CLASSIC_TIER1_BUFFERS];
 
-/// Encodes `jobs` in as few runs as keep every batch buffer within the
-/// largest allocation Metal and this crate allow, returning blocks in job
-/// order. A single job too large on its own runs alone and fails at its
-/// allocation with the usual typed `BufferAllocationTooLarge` error, as the
-/// resident classic chunk plan and the single-block encode do. A code block
-/// holds at most 4096 samples, so that takes a limit under 8 MiB.
+/// A single job too large on its own runs alone and fails at its allocation
+/// with the usual typed `BufferAllocationTooLarge` error, as the resident
+/// classic chunk plan and the single-block encode do. A code block holds at
+/// most 4096 samples, so that takes a limit under 8 MiB.
 pub(crate) fn encode_classic_tier1_code_blocks(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
 ) -> Result<Vec<EncodedJ2kCodeBlock>, Error> {

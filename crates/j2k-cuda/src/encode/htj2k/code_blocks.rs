@@ -317,9 +317,8 @@ fn cuda_ht_subband_region_jobs(
     )
 }
 
-/// Quantizes the sub-band `regions` of one resident tile component back to back
-/// into one buffer and codes their blocks in bounded dispatches. Sub-bands share
-/// dispatches when their combined jobs fit the scratch budget.
+/// Sub-bands share dispatches when their combined jobs fit the scratch
+/// budget.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn cuda_encode_tile_subband_regions(
     runtime: CudaHtj2kEncodeRuntime<'_>,
@@ -431,8 +430,6 @@ pub(super) fn cuda_encode_tile_region_jobs(
     Ok(encoded)
 }
 
-/// Quantize and code-block jobs of tile sub-band regions whose coefficients
-/// are stored back to back, and each region's code-block count.
 #[cfg(feature = "cuda-runtime")]
 pub(super) struct CudaTileRegionJobs {
     host_budget: HostPhaseBudget,
@@ -667,9 +664,8 @@ pub(in crate::encode) fn encoded_ht_code_block_sets_from_cuda(
     )
 }
 
-/// `convert` also gets the index of the block. All bit-planes of a block
-/// without passes are empty: those of its job, but the kernel counts the ones
-/// that [`kernel_shift`] added as well.
+/// All bit-planes of a block without passes are empty: those of its job, but
+/// the kernel counts the ones that [`kernel_shift`] added as well.
 #[cfg(feature = "cuda-runtime")]
 fn convert_encoded_ht_blocks<T>(
     encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,

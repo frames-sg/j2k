@@ -7,7 +7,6 @@ use j2k_native::{
     EncodeTypedComponentPlane, Image, IrreversibleQuantizationSubbandScales,
 };
 
-// Read length-delimited main-header segments independently of the codec parser.
 fn marker(bytes: &[u8], wanted: u8) -> &[u8] {
     assert_eq!(&bytes[..2], &[0xff, 0x4f]);
     let mut offset = 2;
@@ -185,8 +184,6 @@ fn sampled_signed_high_bit_tiles_match_openjpeg_source_samples() {
                 .decode_native_components()
                 .unwrap();
             let plane = &ours.planes()[0];
-            // This single sampled component is exposed on its own grid.
-            // Both sides use signed i32 values; native bytes are little-endian.
             assert_eq!(plane.dimensions(), (component_width, component_height));
             let actual: Vec<_> = plane
                 .data()

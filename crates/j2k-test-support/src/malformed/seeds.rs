@@ -2,12 +2,6 @@
 
 use std::path::Path;
 
-/// Checked-in JPEG 2000 and HTJ2K fixtures used as seeds.
-///
-/// They cover classic and HT, lossless and lossy, gray and RGB, single- and
-/// multi-tile, code-block style variants (bypass, termall, reset, segmark),
-/// quality layers, PLT, and HT refinement passes.
-///
 /// # Panics
 ///
 /// Panics when a listed fixture cannot be read, so a moved file fails loudly.
@@ -73,9 +67,7 @@ struct GeneratedSpec {
     options: j2k_native::EncodeOptions,
 }
 
-/// The generated seeds: classic and HT, gray and RGB, 5/3 and 9/7, deeper
-/// samples, tiles, layers, SOP/EPH, PLT, and ROI shifts, all with 4 x 4
-/// code blocks so each band holds several code blocks.
+/// All with 4 x 4 code blocks so each band holds several code blocks.
 #[cfg(feature = "j2k-native-fixtures")]
 fn generated_specs() -> Vec<GeneratedSpec> {
     use j2k_native::{EncodeOptions, EncodeProgressionOrder};
@@ -152,9 +144,7 @@ fn generated_specs() -> Vec<GeneratedSpec> {
     ]
 }
 
-/// JPEG 2000 and HTJ2K codestreams generated with the native encoder: larger
-/// than most fixtures, with several code blocks per band so payload
-/// mutations land in many kernel jobs.
+/// Several code blocks per band so payload mutations land in many kernel jobs.
 ///
 /// # Panics
 ///
@@ -211,8 +201,6 @@ fn noisy_samples(width: u32, height: u32, components: u16, bit_depth: u8) -> Vec
     out
 }
 
-/// Checked-in JPEG fixtures: baseline 4:2:0, 4:2:2, 4:4:4, gray, restart
-/// intervals, progressive, 12-bit extended, lossless, CMYK, and YCCK.
 #[must_use]
 pub fn jpeg_fixture_seed_bytes() -> Vec<(String, Vec<u8>)> {
     let fixtures: Vec<(&str, Vec<u8>)> = vec![

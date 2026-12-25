@@ -178,7 +178,6 @@ fn decode_areas_use_reference_grid_coordinates_and_t800_reduction() {
             "-r {levels}"
         );
     }
-    // Coordinates before the origin or past the extent are clamped with a warning.
     let output = dir.join("clamped.bmp");
     let result = j2k(&[
         "-i",
@@ -707,7 +706,6 @@ fn failures_exit_nonzero_with_opj_decompress_messages() {
         assert!(result.stdout.is_empty(), "{args:?}");
     }
     assert!(!Path::new(out).exists(), "no output after failures");
-    // j2k decode keeps j2k's contract: 2 for arguments, 1 at run time.
     assert_eq!(
         j2k(&["-i", input, "-o", out, "-t", "0"]).status.code(),
         Some(2)

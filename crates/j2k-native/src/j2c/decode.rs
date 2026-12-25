@@ -675,7 +675,6 @@ fn choose_region_idwt(
     Ok((structural_workspace_bytes, reused_baseline, parallelism))
 }
 
-/// Run the execution route decision on parsed headers and a fresh context.
 /// No sample, code-block or transform storage is allocated by this query.
 pub(crate) fn region_rows_plan(
     data: &[u8],
@@ -710,8 +709,6 @@ pub(crate) fn region_rows_plan(
     Ok(context.tile_decode_context.stream_rows)
 }
 
-/// True when the planes exceed the decode budget even without the context's
-/// retained capacity, or are too large to count.
 fn planes_pass_budget(
     main_header: &MainHeader<'_>,
     workspace: &TileWorkspace,
@@ -803,59 +800,36 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) decoded_code_blocks: usize,
     pub(crate) skipped_code_blocks: usize,
     pub(crate) idwt_output_samples: usize,
-    /// Tile-components whose whole-window IDWT lifted in `i32` lanes.
     #[cfg(test)]
     pub(crate) lane_idwt_components: usize,
-    /// Planes that took their IDWT output's buffer instead of a copy of it.
     #[cfg(test)]
     pub(crate) swapped_planes: usize,
-    /// Levels of streamed reconstructions that lifted in `i32` lanes.
     #[cfg(test)]
     pub(crate) lane_line_levels: usize,
     pub(crate) stored_coefficients: usize,
-    /// Of those, the coefficients zeroed beside packet parsing.
     #[cfg(test)]
     pub(crate) deferred_zeroed_coefficients: usize,
-    /// Serial bands zeroed before their Tier-1 decode, because a code-block
-    /// of theirs did not span all their rows.
     #[cfg(test)]
     pub(crate) zeroed_tier1_bands: usize,
-    /// Code-blocks built, and the layer records built for them, summed over
-    /// decoded tiles. Region decodes give layers only to code-blocks they read.
     pub(crate) built_code_blocks: usize,
     pub(crate) built_layer_records: usize,
-    /// Region decodes build none for precincts they never parse.
     pub(crate) built_precincts: usize,
-    /// Progression positions scanned during precinct selection across tiles.
     pub(crate) selection_scanned_packets: usize,
-    /// Capacity released before precinct selection.
     pub(crate) selection_released_storage_bytes: usize,
     pub(crate) pool_band_components: usize,
-    /// Components that gave up the pool for whole windows because a band
-    /// was left running with no worker to finish it.
     pub(crate) pool_band_fallbacks: usize,
-    /// Pool bands planned in parts, summed over decoded tiles.
     pub(crate) pool_band_parts: usize,
-    /// Tile-components whose decoded coefficients took the IDWT to
-    /// integers, and tiles whose inverse RCT ran in integers for them (see
-    /// `reversible_exact`).
     #[cfg(test)]
     pub(crate) integer_idwt_components: usize,
     #[cfg(test)]
     pub(crate) integer_rct_tiles: usize,
-    /// Levels of the streamed IDWT that switched to integers, and of those,
-    /// the levels that had already reconstructed rows in `f32`, summed over
-    /// components (see `idwt::lines_exact`); and rows streamed to a sink
-    /// whose inverse RCT ran in integers.
     #[cfg(test)]
     pub(crate) integer_line_levels: usize,
     #[cfg(test)]
     pub(crate) integer_line_levels_mid_image: usize,
     #[cfg(test)]
     pub(crate) integer_rct_rows: usize,
-    /// Budget baseline after `reset`, including retained capacity.
     pub(crate) decode_baseline_bytes: usize,
-    /// The largest decode workspace sampled at stage boundaries, by owner.
     pub(crate) workspace_peak: WorkspacePeak,
     pub(crate) ht_phase_stats: ht_block_decode::HtBlockDecodeStats,
     #[cfg(all(test, feature = "parallel"))]
@@ -866,22 +840,14 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) ht_task_workspace_growths: usize,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) classic_task_workspace_growths: usize,
-    /// The most readers a tile streaming its rows from pool bands
-    /// reconstructed them on.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) pool_band_readers: usize,
-    /// The most band slots a ring of pool bands held that did not hold its
-    /// whole window, at the finest active level and at the others.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) pool_band_finest_slots: usize,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) pool_band_other_slots: usize,
-    /// The most line-buffer samples a tile streaming its rows from pool
-    /// bands held beyond the IDWT samples its ROI plan charged.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) uncharged_line_samples: usize,
-    /// The most samples of row batches a tile streaming from pool bands held
-    /// beside its IDWT rings.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) line_batch_samples: usize,
     #[cfg(all(test, feature = "parallel"))]
@@ -891,11 +857,8 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) thread_scratch_charged: usize,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) thread_scratch_held: usize,
-    /// The most block-scratch samples a thread of such a tile held.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) thread_block_samples: usize,
-    /// Tiles whose failed bands decoded again over whole windows, and the
-    /// pool threads' scratches still held when they did, summed.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) whole_window_reruns: usize,
     #[cfg(all(test, feature = "parallel"))]
@@ -1188,9 +1151,8 @@ fn clips_to_idwt_windows(workspace: &TileWorkspace, hooked: bool) -> bool {
     }
 }
 
-/// Whether `tile` decodes its Tier-1 in bands on this decode's row-streamed
-/// IDWT (see [`banded_tier1::applies`]). The tile's layout and
-/// [`streams_rows`], which needs every tile to band, share this check.
+/// The tile's layout and [`streams_rows`], which needs every tile to band,
+/// share this check.
 fn tile_bands(
     main_header: &MainHeader<'_>,
     tile: &TileToDecode<'_>,
@@ -1480,7 +1442,6 @@ fn decode_components<'a>(
     Ok(())
 }
 
-/// Returns `false` when the component takes the whole-window path instead.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -1756,8 +1717,6 @@ mod tests {
     use crate::tiles::Rect;
     use alloc::vec;
 
-    /// Coefficients `build` only reserved are zeroed, without allocating,
-    /// by the time packet parsing returns, also when parsing fails.
     #[test]
     fn coefficients_reserved_for_parsing_are_zeroed_when_it_returns() {
         for fails in [false, true] {

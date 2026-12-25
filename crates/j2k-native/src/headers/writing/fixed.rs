@@ -13,17 +13,13 @@ use crate::headers::segments::{Component, Rect, MAX_COMPONENTS};
 pub(crate) struct Siz<I> {
     /// `Rsiz` (Table A.10).
     pub(crate) capabilities: u16,
-    /// The image area on the reference grid: `XOsiz`, `YOsiz`, `Xsiz`, `Ysiz`.
     pub(crate) image_area: Rect,
-    /// Width and height of a whole tile: `XTsiz`, `YTsiz`.
     pub(crate) tile_size: (NonZeroU32, NonZeroU32),
-    /// The corner of the first tile: `XTOsiz`, `YTOsiz`.
     pub(crate) tile_origin: (u32, u32),
     pub(crate) components: I,
 }
 
 impl<I: IntoIterator<Item = Component> + Clone> Siz<I> {
-    /// `Csiz`.
     fn component_count(&self) -> Result<u16, WriteError> {
         let limit = usize::from(MAX_COMPONENTS) + 1;
         let count = self.components.clone().into_iter().take(limit).count();

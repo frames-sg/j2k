@@ -124,10 +124,6 @@ fn prefix_lengths(len: usize) -> Vec<usize> {
     lengths
 }
 
-/// Decode every prefix of `file` and check that each reports a reduction
-/// that decodes to the complete codestream's samples, that one level less
-/// is refused, and that the usable reduction only improves as bytes arrive.
-/// Returns the distinct reductions seen before the input was complete.
 fn check_prefixes(file: &[u8], source: &Source, references: &[Vec<u8>]) -> Vec<u8> {
     let mut previous: Option<u8> = None;
     let mut opened = false;
@@ -234,9 +230,7 @@ fn htj2k_rpcl_with_packet_markers_and_lengths() {
 
 /// A cut that falls exactly between two packets of a codestream with PLT
 /// markers leaves the next packet missing. Every prefix length is tried so
-/// that each packet boundary is one of the cuts. The first prefix to report
-/// a reduction must decode to the complete file's samples at it, and the
-/// first to report the image complete must decode in full.
+/// that each packet boundary is one of the cuts.
 #[test]
 fn cuts_between_packets_with_lengths_count_the_next_packet_as_missing() {
     let source = gray12();

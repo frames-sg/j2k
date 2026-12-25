@@ -135,7 +135,6 @@ pub(crate) fn decode_tiles_into_with_control(
 /// decode is charged the other workers' shares and its own tile buffer
 /// beside its decode.
 struct TileShares {
-    /// The budget the workers other than one hold together.
     others: usize,
 }
 
@@ -144,7 +143,6 @@ pub(crate) static REFUSED_TILES: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only share of each worker on this thread's decodes, in bytes.
     pub(crate) static TILE_SHARE_OVERRIDE: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
 }
@@ -197,8 +195,8 @@ fn decode_and_copy<'a>(
     Ok(())
 }
 
-/// Returns the tile stride. The decode overwrites every byte it covers, so
-/// stale data in `buffer` is harmless.
+/// The decode overwrites every byte it covers, so stale data in `buffer` is
+/// harmless.
 fn decode_tile<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,

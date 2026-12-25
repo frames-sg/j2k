@@ -287,7 +287,6 @@ fn a_group_cancelled_after_preparation_is_never_submitted_when_runtime_required(
         "{error}"
     );
     assert_eq!(launches(), before);
-    // Resident decoding observes the cancelled token while preparing.
     let result = decoder
         .decode_operations(&operations)
         .expect("CUDA operations");
@@ -296,7 +295,7 @@ fn a_group_cancelled_after_preparation_is_never_submitted_when_runtime_required(
     assert_eq!(launches(), before);
 }
 
-/// 4:2:0 classic RGB: offset plans need unit-sampled components.
+/// Offset plans need unit-sampled components.
 fn subsampled_rgb() -> Arc<[u8]> {
     let (width, height) = (64_u32, 48_u32);
     let plane = |w: u32, h: u32, seed: u32| -> Vec<u8> {
@@ -359,7 +358,6 @@ fn subsampled_operations_fail_their_group_instead_of_decoding_wrong_samples_when
                 .map(|roi| PreparedImageOperation::new(image, roi, levels))
         })
         .collect();
-    // The CPU decodes every shape; CUDA must not return different samples.
     let expected = cpu_operations(&operations, BatchLayout::Nhwc);
     let result = decoder
         .decode_operations(&operations)
@@ -414,8 +412,6 @@ fn subsampled_operations_fail_their_group_instead_of_decoding_wrong_samples_when
     );
 }
 
-/// Components that share one sampling prepare on their component grid. A shape
-/// the prepared CUDA routes don't cover is an error, never a CPU decode.
 #[test]
 fn shared_sampling_groups_decode_on_cuda_or_are_errors_when_runtime_required() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {

@@ -9,11 +9,8 @@ use crate::{ProfileError, ProfileLimits, ProfileResult};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ProfileFieldKind {
-    /// Field is intended to identify/group rows.
     Label,
-    Metric {
-        summarize: bool,
-    },
+    Metric { summarize: bool },
 }
 
 /// A typed profiling field that still formats as `key=value` for compatibility.

@@ -215,7 +215,6 @@ fn planar_srgb8_output_keeps_both_copies_within_the_working_limit() {
     );
 }
 
-/// A signed ramp over every value of `precision` bits, one byte per sample.
 fn signed_narrow_fixture(precision: u8) -> Arc<[u8]> {
     let span = 1_i32 << precision;
     let count = i32::try_from(SIZE.0 * SIZE.1).unwrap();

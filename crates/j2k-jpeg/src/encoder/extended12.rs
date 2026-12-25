@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! 12-bit extended sequential (SOF1) JPEG encode, DICOM's 12-bit lossy
-//! transfer syntax (JPEG Extended, process 4).
-//!
-//! The pipeline mirrors the 8-bit encoder at 12-bit range: RGB converts to
-//! YCbCr with chroma centered on 2048, chroma subsampling takes floor
-//! averages, edge blocks replicate the last row and column, and the forward
-//! DCT is the 8-bit path's transform. Standard tables cannot code 12-bit
-//! coefficients, so every frame carries Huffman tables built from its own
-//! statistics, as libjpeg does at 12 bits.
+//! Standard tables cannot code 12-bit coefficients, so every frame carries
+//! Huffman tables built from its own statistics, as libjpeg does at 12
+//! bits.
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
@@ -25,7 +19,6 @@ use crate::adapter::{
 use crate::encoded_frame::{DctFrame, FrameKind, FrameWriter};
 
 const MAX_SAMPLE: u16 = 4095;
-/// Level shift and chroma center of 12-bit samples.
 const CENTER: i32 = 2048;
 const MAX_DC_CATEGORY_12BIT: u8 = 15;
 
@@ -237,8 +230,6 @@ fn component_planes<'a>(
         let covered = u32::from(sampling.max_h) * u32::from(sampling.max_v);
         for y in 0..chroma_height {
             for x in 0..chroma_width {
-                // Floor average of the covered samples, replicating the last
-                // row and column at odd sizes.
                 let mut sum = 0_u32;
                 for dy in 0..v_ratio {
                     for dx in 0..h_ratio {

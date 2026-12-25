@@ -211,8 +211,7 @@ fn deep_scaled_decode_rejects_ladder_and_shift_overflow() {
 
 #[test]
 fn downscale_deeper_than_the_ladder_is_rejected_instead_of_cropped() {
-    // Two decomposition levels reach Quarter but not Eighth. A clamped decode
-    // would have returned the top-left crop of the quarter-resolution image.
+    // Two decomposition levels reach Quarter but not Eighth.
     let (width, height) = (64_u32, 48_u32);
     let full = Rect {
         x: 0,
@@ -479,9 +478,6 @@ fn assert_reduced_decodes_match(
     }
 }
 
-/// The reduced samples, in reduced image coordinates, whose reference-grid
-/// footprint `[k * s, (k + 1) * s)` overlaps image region `roi` of an image
-/// of `size` at `origin`.
 fn reference_grid_covering(roi: Rect, origin: (u32, u32), size: (u32, u32), levels: u8) -> Rect {
     let scale = 1_u32 << levels;
     let axis = |start: u32, length: u32, origin: u32, size: u32| {
@@ -1431,8 +1427,6 @@ fn check_half_resolution_region(decoder: &mut J2kDecoder<'_>, case: &SharedRegio
     assert_eq!(tile, expected, "{label} batch at half");
 }
 
-/// A column between two sampled columns holds no component sample: its
-/// region decodes and plans are unsupported and leave the output as it was.
 #[test]
 fn regions_without_component_samples_are_unsupported() {
     let (bytes, _, _) = shared_sampling_fixture(1, (2, 1));

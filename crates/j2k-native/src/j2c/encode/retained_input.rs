@@ -8,11 +8,10 @@ use crate::{EncodeError, EncodeResult, DEFAULT_MAX_CODEC_BYTES};
 
 mod child_session;
 
-/// Opaque accounting token for caller-owned allocations retained during encode.
-///
-/// The token borrows every owner used to build it, so those owners cannot be
-/// mutated or reallocated while the encode session is live. It is deliberately
-/// move-only: copying a byte count would sever that ownership contract.
+/// The token borrows every owner used to build it, so those owners cannot
+/// be mutated or reallocated while the encode session is live. It is
+/// deliberately move-only: copying a byte count would sever that ownership
+/// contract.
 #[derive(Debug)]
 pub(crate) struct NativeEncodeRetainedInput<'a> {
     bytes: usize,

@@ -106,7 +106,6 @@ fn auto_metal_reversible_53_declines_tiny_jobs() {
         })
         .expect("auto accelerator can decline tiny reversible 5/3 job");
 
-    // `None` hands the job to the caller's scalar fallback.
     assert!(output.is_none());
     assert_eq!(accelerator.reversible_dwt53_attempts(), 1);
     assert_eq!(accelerator.reversible_dwt53_dispatches(), 0);

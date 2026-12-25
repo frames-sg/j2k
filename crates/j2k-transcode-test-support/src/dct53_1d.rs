@@ -1,36 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Constrained 1D DCT to 5/3 wavelet experiments.
-//!
-//! This module intentionally works on one synthetic 8-coefficient DCT block and
-//! one single-level 5/3 transform. The float path is a linear composition of
-//! the inverse DCT basis with a linearized 5/3 analysis step. The reversible
-//! path is bit-exact against the rounded-IDCT reference, but it is piecewise
-//! integer arithmetic rather than a single linear matrix.
-
 use core::fmt;
 
 use j2k_transcode::dev_support::{high_len, idct8_basis, low_len, reversible_lift_53_i32};
 
-/// One single-level 5/3 transform result for an 8-sample 1D signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dwt53OneLevel<T> {
-    /// Low-pass samples, corresponding to even positions after lifting.
     pub low: [T; 4],
-    /// High-pass samples, corresponding to odd positions after lifting.
     pub high: [T; 4],
 }
 
-/// One single-level 5/3 transform result for an arbitrary-length 1D row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dwt53Row<T> {
-    /// Low-pass samples, corresponding to even positions after lifting.
     pub low: Vec<T>,
-    /// High-pass samples, corresponding to odd positions after lifting.
     pub high: Vec<T>,
 }
 
-/// Error returned when a logical row length cannot be covered by DCT blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dct53RowLengthError {
     sample_len: usize,
@@ -38,13 +23,11 @@ pub struct Dct53RowLengthError {
 }
 
 impl Dct53RowLengthError {
-    /// Requested logical sample length.
     #[must_use]
     pub const fn sample_len(self) -> usize {
         self.sample_len
     }
 
-    /// Number of samples covered by the provided 8-point DCT blocks.
     #[must_use]
     pub const fn capacity(self) -> usize {
         self.capacity
@@ -63,12 +46,6 @@ impl fmt::Display for Dct53RowLengthError {
 
 impl std::error::Error for Dct53RowLengthError {}
 
-/// Map one 8-point DCT coefficient vector directly into a linearized one-level
-/// 5/3 wavelet result.
-///
-/// This proves the linear composition:
-///
-/// `DWT53_linear * IDCT8 * dct_coefficients`
 #[must_use]
 pub fn dct8_to_dwt53_float_linear(coefficients: [f64; 8]) -> Dwt53OneLevel<f64> {
     let rows = linearized_53_rows();
@@ -85,8 +62,6 @@ pub fn dct8_to_dwt53_float_linear(coefficients: [f64; 8]) -> Dwt53OneLevel<f64> 
     Dwt53OneLevel { low, high }
 }
 
-/// Reference path for the linearized 1D experiment:
-/// DCT coefficients -> float IDCT samples -> linearized 5/3.
 #[must_use]
 pub fn idct8_then_dwt53_float(coefficients: [f64; 8]) -> Dwt53OneLevel<f64> {
     let mut samples = [0.0; 8];
@@ -96,12 +71,6 @@ pub fn idct8_then_dwt53_float(coefficients: [f64; 8]) -> Dwt53OneLevel<f64> {
     linearized_53_from_samples(samples)
 }
 
-/// Map adjacent 8-point DCT blocks directly into a linearized one-level 5/3
-/// wavelet row.
-///
-/// Like the production path, output coefficients are projected from the DCT
-/// basis without first creating a row of spatial samples.
-///
 /// # Panics
 ///
 /// Never in practice: the full row length is always covered by `blocks`.
@@ -111,9 +80,6 @@ pub fn dct8_blocks_to_dwt53_float_linear(blocks: &[[f64; 8]]) -> Dwt53Row<f64> {
         .expect("full row length is always covered by the provided blocks")
 }
 
-/// Map adjacent 8-point DCT blocks directly into a linearized one-level 5/3
-/// wavelet row using a logical sample length.
-///
 /// Use this for image component rows whose JPEG block storage includes padded
 /// samples beyond the real component width.
 pub fn dct8_blocks_to_dwt53_float_linear_with_len(
@@ -141,9 +107,6 @@ pub fn dct8_blocks_to_dwt53_float_linear_with_len(
     Ok(Dwt53Row { low, high })
 }
 
-/// Reference path for an arbitrary-length row:
-/// DCT coefficients -> float IDCT samples -> linearized 5/3.
-///
 /// # Panics
 ///
 /// Never in practice: the full row length is always covered by `blocks`.
@@ -153,8 +116,6 @@ pub fn idct8_blocks_then_dwt53_float(blocks: &[[f64; 8]]) -> Dwt53Row<f64> {
         .expect("full row length is always covered by the provided blocks")
 }
 
-/// Reference path for a logical row length:
-/// DCT coefficients -> float IDCT samples -> linearized 5/3.
 pub fn idct8_blocks_then_dwt53_float_with_len(
     blocks: &[[f64; 8]],
     sample_len: usize,
@@ -170,9 +131,6 @@ pub fn idct8_blocks_then_dwt53_float_with_len(
     Ok(linearized_53_from_sample_slice(&samples))
 }
 
-/// Map one 8-point integer DCT coefficient vector into one reversible 5/3
-/// wavelet result after rounded IDCT sample evaluation.
-///
 /// This path is not a linear matrix. It keeps the integer rounding points that
 /// the reversible 5/3 path requires, while avoiding a reusable spatial-domain
 /// image buffer.
@@ -185,11 +143,7 @@ pub fn dct8_to_dwt53_reversible_i16(coefficients: [i16; 8]) -> Dwt53OneLevel<i32
     reversible_53_from_samples(samples)
 }
 
-/// Reference path for the reversible 1D experiment:
-/// DCT coefficients -> rounded IDCT samples -> reversible 5/3.
-///
-/// The 5/3 step is the lifting of T.800 Annex F written out here, with
-/// whole-sample symmetric extension at both ends, and shares no code with the
+/// The 5/3 step is the lifting of T.800 Annex F and shares no code with the
 /// production lift that [`dct8_to_dwt53_reversible_i16`] runs, so comparing
 /// the two checks that lift.
 #[must_use]

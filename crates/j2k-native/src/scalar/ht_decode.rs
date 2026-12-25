@@ -48,7 +48,6 @@ pub fn decode_ht_code_block_scalar_until_phase(
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct HtCodeBlockDecodeWorkspace {
-    /// The decoded words of blocks that don't decode straight to samples.
     coefficients: Vec<u32>,
     decoder: HtBlockDecoder,
 }
@@ -191,8 +190,7 @@ fn decode_job(
     )
 }
 
-/// Decode a block straight to samples, unless an ROI shift has to be undone
-/// first. After an error `output` can have parts of the block.
+/// After an error `output` can have parts of the block.
 #[cfg(any(feature = "parallel", test))]
 pub(crate) fn decode_ht_code_block_to_f32(
     job: &HtCodeBlockDecodeJob<'_>,

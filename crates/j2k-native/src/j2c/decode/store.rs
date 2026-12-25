@@ -277,9 +277,7 @@ pub(super) fn transform_streamed_rows_exact(
 
 /// [`transform_streamed_rows`] for one row of each component of a checked
 /// tile's batch, where the rows `held` marks hold their integers as bits
-/// (see `reversible_exact::store_integer_bits`). With `exact`, the inverse
-/// RCT runs in integers from them; otherwise, and for components after the
-/// first three, they are rounded to `f32` first.
+/// (see `reversible_exact::store_integer_bits`).
 #[cfg(feature = "parallel")]
 pub(super) fn transform_streamed_rows_held(
     tile: &TileToDecode<'_>,
@@ -602,10 +600,6 @@ pub(super) fn store<'a>(
     Ok(())
 }
 
-/// The last IDWT level a single-component decode can leave to the native
-/// sample pack, or `None` to store samples. The tile must cover the whole
-/// image with one component of at most 16 bits at full resolution, ending in
-/// a banded level of at least two whose sub-bands are packed as built.
 fn fused_gray_last_level(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -648,8 +642,7 @@ fn fused_gray_last_level(
     LastLevel::new(last.combined_area, bands, transform)
 }
 
-/// Fusing the final level defers reconstruction to the RGB8 or single-component
-/// native packer. Coefficient buffers need SIMD tail capacity because
+/// Coefficient buffers need SIMD tail capacity because
 /// [`store_last_level_bands`] swaps them.
 pub(super) fn fused_last_level(
     tile: &TileToDecode<'_>,
@@ -811,9 +804,6 @@ pub(super) struct TileRows<'p> {
     pub(super) rows: Vec<&'p mut [f32]>,
 }
 
-/// The plane rectangle the 1x1 fast path of [`store`] writes for one
-/// component of `tile`, or `None` when the decode skips more resolution
-/// levels than the component has.
 #[cfg(feature = "parallel")]
 pub(super) fn store_rect(
     tile: &TileToDecode<'_>,

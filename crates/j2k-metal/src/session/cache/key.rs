@@ -297,7 +297,6 @@ impl OwnedPreparedPlanCacheKey {
         }
     }
 
-    /// Host bytes the key retains beyond its cached value's weight.
     pub(super) fn input_capacity(&self) -> usize {
         match &self.input {
             OwnedPreparedPlanInput::Contents(input) => input.capacity(),

@@ -35,7 +35,7 @@ fn thread_choices(workers: usize) -> Vec<(&'static str, BatchThreads)> {
     ]
 }
 
-/// A job's simulated cost: uneven, so static chunks would finish unevenly.
+/// Uneven, so static chunks would finish unevenly.
 fn spin(job: usize) {
     let micros = [5_u64, 400, 20, 1_500, 60][job % 5];
     let until = Instant::now() + Duration::from_micros(micros);

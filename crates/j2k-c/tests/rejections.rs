@@ -885,7 +885,6 @@ fn valid_high_precision_input_is_inspectable_but_not_silently_narrowed() {
             J2K_OK
         );
         assert_eq!(component.precision, 18);
-        // ICC-tagged input is inspectable and flagged, but pixel decode rejects it.
         let mut info = J2kCImageInfo::default();
         let icc = j2k::wrap_j2k_codestream(
             &support::gray_fixture(false).0,

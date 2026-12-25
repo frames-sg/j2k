@@ -11,17 +11,11 @@ use super::position::Steps;
 use super::{heap, Packet, Progression};
 use crate::tiles::tile::Tile;
 
-/// Memory for [`PacketOrder`](super::PacketOrder) and
-/// [`ChangedOrder`](super::ChangedOrder), 24 bytes. The caller lends a slice of
-/// default values.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Cursor {
-    // The next precinct and its position on the reference grid.
     precinct: u64,
     y: u32,
     x: u32,
-    // It is the next one of `component`, and behind that of all others up to
-    // `run_end`. Those from `run_start` on have had it.
     component: u16,
     run_start: u16,
     run_end: u16,
@@ -54,8 +48,6 @@ impl Cursor {
         fits
     }
 
-    /// The same precinct of the next component, or the next precinct in raster
-    /// order of the first one. `None` at the end.
     fn next(self, tile: &Tile) -> Option<Self> {
         if self.component + 1 < self.run_end {
             return Some(Self {
@@ -80,9 +72,8 @@ impl Cursor {
         })
     }
 
-    /// What decides the order, from the highest bits down: y, x, component and
-    /// resolution level. RPCL merges one resolution level at a time and CPRL one
-    /// component, so the same key is right for all three.
+    /// RPCL merges one resolution level at a time and CPRL one component, so
+    /// the same key is right for all three.
     fn key(&self) -> u128 {
         (u128::from(self.y) << 56)
             | (u128::from(self.x) << 24)
@@ -97,8 +88,6 @@ pub(super) struct PositionWalk {
     progression: Progression,
     waiting: Limits,
     live: usize,
-    /// The next packet of the present precinct, unless its layer is the end of
-    /// the layers.
     at: Packet,
 }
 

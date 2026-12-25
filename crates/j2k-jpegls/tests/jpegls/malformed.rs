@@ -28,9 +28,8 @@ fn sos_offset(codestream: &[u8]) -> usize {
         .expect("SOS")
 }
 
-/// Every proper prefix is an error. With an EOI appended, a prefix cut in
-/// the entropy-coded data either fails or, when only padding was cut,
-/// decodes to the reference.
+/// With an EOI appended, a prefix cut in the entropy-coded data either fails
+/// or, when only padding was cut, decodes to the reference.
 #[test]
 fn every_truncation_is_an_error() {
     for name in TRUNCATION_CASES {

@@ -106,8 +106,7 @@ pub(super) fn encode_cpu_lossy_with_roi_regions(
     })
 }
 
-/// CPU lossy encode at the target's selected scale; `roi_regions` selects the
-/// ROI encoder. Rate and PSNR searches share one colour transform and DWT
+/// Rate and PSNR searches share one colour transform and DWT
 /// across candidates, each byte-identical to an independent encode.
 pub(super) fn encode_cpu_lossy_targeted(
     samples: J2kLossySamples<'_>,

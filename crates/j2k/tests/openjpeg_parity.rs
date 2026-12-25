@@ -244,7 +244,6 @@ fn read_pgx(path: &Path, depth: u8, signed: bool) -> Vec<i64> {
         .collect()
 }
 
-/// The samples `OpenJPEG` decodes `codestream` to, interleaved.
 fn decode_deep_with_openjpeg(
     paths: &OpenJpegPaths,
     stem: &str,

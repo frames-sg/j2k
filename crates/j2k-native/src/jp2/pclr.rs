@@ -21,7 +21,6 @@ impl PaletteTable {
     }
 }
 
-/// Keep the palette of the box, in place of that of an earlier one.
 pub(super) fn parse(
     boxes: &mut Jp2BoxContents,
     contents: &[u8],

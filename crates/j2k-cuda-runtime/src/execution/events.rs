@@ -87,13 +87,11 @@ impl CudaContext {
         })
     }
 
-    /// Time work submitted to the default CUDA stream and return elapsed microseconds.
-    ///
     /// `FnMut` keeps the closure environment owned by this frame until error
-    /// synchronization completes, so captured CUDA resources cannot be
-    /// dropped while submitted work may still reference them. Resources
-    /// created inside `work` must still be returned or protected by the
-    /// asynchronous operation's own completion guard.
+    /// synchronization completes, so captured CUDA resources cannot be dropped
+    /// while submitted work may still reference them. Resources created inside
+    /// `work` must still be returned or protected by the asynchronous operation's
+    /// own completion guard.
     pub(crate) fn time_default_stream_us<T>(
         &self,
         mut work: impl FnMut() -> Result<T, CudaError>,

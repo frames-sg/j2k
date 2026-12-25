@@ -32,7 +32,7 @@ impl Drop for FullStagesOnDrop {
     }
 }
 
-/// Distinct 9/7 HT RGB codestreams, as `metal_idwt97_geometry_distinct` builds them.
+/// As `metal_idwt97_geometry_distinct` builds them.
 fn distinct_batch(width: u32, height: u32, count: u8) -> Vec<EncodedImage> {
     let options = EncodeOptions {
         reversible: false,

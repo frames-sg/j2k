@@ -34,9 +34,9 @@ pub(super) fn ensure_batch_output_within_cap(
     Ok(())
 }
 
-/// A group's output samples, zeroed by the allocator: fresh memory comes
-/// zeroed from the system, so the workers that write each image take its
-/// page faults instead of the calling thread zeroing the whole group first.
+/// Fresh memory comes zeroed from the system, so the workers that write
+/// each image take its page faults instead of the calling thread zeroing
+/// the whole group first.
 pub(super) fn try_zeroed_vec<T: bytemuck::Zeroable>(
     len: usize,
 ) -> Result<Vec<T>, BatchInfrastructureError> {
@@ -199,11 +199,8 @@ pub(super) fn decode_image_16<'image, T: BatchSample16>(
     write_decoded_samples(&components, info, out, T::from_sample)
 }
 
-/// Decode `image` through the bounded region decode, which hands over its
-/// rows as they are finished, writing each sample exactly as
-/// [`write_batch_samples`] writes whole planes, a row at a time through
-/// `convert_row` (see [`convert_u8_row`]). Working memory stays bounded by
-/// the streamed decode instead of growing with the image.
+/// Working memory stays bounded by the streamed decode instead of growing
+/// with the image.
 fn decode_streamed_samples<'image, T: Copy>(
     image: &'image CpuPreparedImage,
     _options: BatchDecodeOptions,
@@ -248,12 +245,9 @@ fn decode_streamed_samples<'image, T: Copy>(
 
 #[cfg(test)]
 std::thread_local! {
-    /// Lower the streamed decode's remaining budget on small test images.
     pub(super) static STREAMED_RETAINED_BASELINE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// Converts a row of decoded samples of the given precision into
-/// `destination`, one sample every `stride` elements from its start.
 type ConvertRow<T> = fn(&mut [T], usize, &[f32], u8);
 
 /// [`ConvertRow`] for a row of integer samples still without their level
@@ -601,9 +595,9 @@ pub(super) fn convert_u8(sample: f32, precision: u8) -> u8 {
     u8::try_from(round_unsigned(sample, precision)).unwrap_or(u8::MAX)
 }
 
-/// Clamp to the precision and byte limits. For positive samples, `f32::round`
-/// agrees with flooring the `f64` value plus one half. This allows
-/// contiguous planar rows to vectorize without changing the rounding rule.
+/// For positive samples, `f32::round` agrees with flooring the `f64` value
+/// plus one half. This allows contiguous planar rows to vectorize without
+/// changing the rounding rule.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the sample is rounded and clamped to a byte before the cast"

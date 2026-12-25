@@ -181,7 +181,6 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    /// The per-sample placement loop this module replaces at full resolution.
     fn place_reference(placement: &SubsampledPlacement<'_>, output: &mut [f32]) {
         let (scale_x, scale_y) = placement.scale;
         let (image_width, image_height) = placement.image_size;
@@ -247,7 +246,6 @@ mod tests {
         }
     }
 
-    /// What each position of the plane gets, worked out one position at a time.
     fn by_position(
         input: Rect,
         needed: Rect,

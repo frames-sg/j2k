@@ -24,8 +24,6 @@ pub(super) struct SurfaceOutputPool {
 }
 
 impl SurfaceOutputPool {
-    /// Returns a zero-filled shared buffer of at least `bytes`, reusing a
-    /// pooled buffer that nothing else references.
     pub(super) fn acquire(&self, device: &DeviceRef, bytes: usize) -> Result<Buffer, Error> {
         if !(SURFACE_OUTPUT_POOL_MIN_BUFFER_BYTES..=SURFACE_OUTPUT_POOL_MAX_BUFFER_BYTES)
             .contains(&bytes)
@@ -65,8 +63,8 @@ impl SurfaceOutputPool {
         Ok(buffer)
     }
 
-    /// Forgets every pooled buffer. Surfaces keep their own references, so a
-    /// buffer still in use is freed only when its last surface drops.
+    /// Surfaces keep their own references, so a buffer still in use is freed only
+    /// when its last surface drops.
     pub(super) fn release(&self) -> Result<(), Error> {
         self.slots
             .lock()

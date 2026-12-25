@@ -186,9 +186,6 @@ fn batch_rgb8(bytes: &[u8], session: &MetalBackendSession) -> Result<Vec<u8>, St
     .and_then(|surface| metal_bytes(&surface))
 }
 
-/// Every tail after the last MCU, under both policies, on full, region and
-/// scaled requests, through the session decode and the RGB8 tile batch:
-/// explicit Metal accepts and rejects what CPU decode does, with its bytes.
 /// On the fast-packet seeds, EOI and the end of the input, after fill bytes
 /// or not, take the GPU-only route, and every other tail the hybrid one.
 #[test]

@@ -42,9 +42,9 @@ impl<F: FnMut(f32) -> Result<Vec<u8>, J2kError>> LossyCandidates for F {
     }
 }
 
-/// CPU candidates. With `reuse`, one colour transform and DWT serve every
-/// scale, and quality decodes charge the bytes it keeps live; each candidate
-/// still equals the independent CPU encode at its scale.
+/// With `reuse`, one colour transform and DWT serve every scale, and quality
+/// decodes charge the bytes it keeps live; each candidate still equals the
+/// independent CPU encode at its scale.
 pub(super) struct CpuCandidates<'a> {
     samples: J2kLossySamples<'a>,
     options: &'a J2kLossyEncodeOptions,

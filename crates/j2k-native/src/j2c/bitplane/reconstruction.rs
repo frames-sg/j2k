@@ -54,8 +54,6 @@ pub(super) fn reconstruct_irreversible_midpoint(
 /// hardware float conversion.
 #[derive(Clone, Copy)]
 pub(crate) struct MidpointReconstructor {
-    /// Lowest decoded bit and whether the final pass was significance
-    /// propagation, when the fast path applies.
     fast: Option<(u32, bool)>,
     decoded_bitplanes: u8,
     number_of_coding_passes: u8,
@@ -157,8 +155,6 @@ impl MidpointReconstructor {
         }
     }
 
-    /// True when [`Self::reconstruct_reversible`] adds no midpoint offset and
-    /// magnitudes are below 2^31.
     pub(crate) fn reversible_is_exact(self) -> bool {
         self.decoded_bitplanes <= 31
             && self
@@ -166,12 +162,9 @@ impl MidpointReconstructor {
                 .is_none_or(|(lowest, final_sigprop)| lowest == 0 && !final_sigprop)
     }
 
-    /// `output[i] = reconstruct_reversible(c[i]) as f32 * step` for as many
-    /// elements as both slices hold, for a block whose reconstruction
-    /// [`Self::reversible_is_exact`]. A magnitude below 2^31 converts exactly
-    /// through `u32`, and negation commutes with the rounding of both the
-    /// conversion and the product, so the sign is a bit flip and the row
-    /// vectorizes.
+    /// A magnitude below 2^31 converts exactly through `u32`, and negation
+    /// commutes with the rounding of both the conversion and the product, so the
+    /// sign is a bit flip and the row vectorizes.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,

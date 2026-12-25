@@ -211,8 +211,6 @@ pub(super) fn tile_records<'a, T>(
         .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// The component entropy decoder differs by codec. Destination selection, validation,
-/// workspace ownership, per-tile reconstruction and result ordering are common.
 pub(super) fn execute<'a>(
     plan: ReferencedPlanView<'a>,
     signed: bool,

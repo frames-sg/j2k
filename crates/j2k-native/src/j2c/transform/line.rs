@@ -146,7 +146,7 @@ pub(crate) fn inverse_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: 
     }
 }
 
-/// Forward 5-3 filter in place (F.4.8.1). Undone by [`inverse_line_53`].
+/// Forward 5-3 filter in place (F.4.8.1).
 #[inline(always)]
 pub(crate) fn forward_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: &mut [T]) {
     match line.len() {

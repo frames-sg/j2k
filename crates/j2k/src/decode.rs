@@ -195,11 +195,9 @@ pub(crate) fn decode_full_image_into_with_native_context<'a>(
     }
 }
 
-/// Decode the full `image` into `out` on `route`, which [`full_image_route`]
-/// chose for `request`. A stream the budget refuses runs on the planes
-/// instead, from a fresh context, when they fit the budget (see
-/// `route::planes_fit`); the planes write every row, including rows the
-/// stream wrote before it was refused.
+/// A stream the budget refuses runs on the planes instead, from a fresh
+/// context, when they fit the budget (see `route::planes_fit`); the planes
+/// write every row, including rows the stream wrote before it was refused.
 pub(crate) fn decode_full_image_on_route<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -367,8 +365,6 @@ pub(crate) fn decode_image_region_rows_into_with_native_context<'a>(
     decode_image_region_rows_into_beside(image, native_context, (out, stride, fmt), roi, 0)
 }
 
-/// [`decode_image_region_rows_into_with_native_context`] whose decode
-/// charges `baseline_bytes` the caller holds beside it to the decode budget.
 pub(crate) fn decode_image_region_rows_into_beside<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,

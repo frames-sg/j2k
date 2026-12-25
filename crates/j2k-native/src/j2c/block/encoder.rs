@@ -24,7 +24,6 @@ pub(crate) struct BlockEncoder {
     negative: Vec<u64>,
     mq: MqEncoder,
     data: Vec<u8>,
-    /// Length and number of passes of each segment.
     segments: Vec<(usize, u8)>,
 }
 
@@ -273,11 +272,8 @@ impl BlockEncoder {
         }
     }
 
-    /// The most memory that the encoder needs for blocks of at most this size and
-    /// this many bit-planes, in bytes. Returns `None` for an invalid size or more than 64 bit-planes.
-    ///
-    /// This allows for the longest possible output in any style, which is far more
-    /// than real blocks take.
+    /// This allows for the longest possible output in any style, which is far
+    /// more than real blocks take.
     #[must_use]
     pub(crate) fn workspace_bytes(width: usize, height: usize, max_bitplanes: u8) -> Option<usize> {
         let shape = Shape::new(width, height).ok()?;
@@ -305,17 +301,9 @@ impl BlockEncoder {
             + self.segments.capacity() * size_of::<(usize, u8)>()
     }
 
-    /// Encodes a block whose rows are `stride` samples apart, down to the lowest
-    /// bit-plane or until `pass_limit` passes are coded.
-    ///
     /// Of 64-bit numbers, only `i64::MIN` has a magnitude with 64 bit-planes.
-    /// [`BlockDecoder`](crate::j2c::block::BlockDecoder) cannot decode such a block, because
-    /// its samples have no room for the sign.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidSize`], [`Error::BufferTooSmall`] or
-    /// [`Error::OutOfMemory`].
+    /// [`BlockDecoder`](crate::j2c::block::BlockDecoder) cannot decode such a
+    /// block, because its samples have no room for the sign.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn encode<T: Coefficient>(
         &mut self,

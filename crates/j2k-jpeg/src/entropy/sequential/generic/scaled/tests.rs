@@ -45,8 +45,6 @@ pub(in super::super) fn assert_routes_agree(
     dedicated
 }
 
-/// Regions of a `width` x `height` image that start and end inside MCUs, on
-/// MCU edges and at the image edges.
 pub(in super::super) fn regions(width: u32, height: u32) -> Vec<Rect> {
     let mut rects = Vec::new();
     for (x, y, w, h) in [

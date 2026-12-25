@@ -46,7 +46,6 @@ fn reference_samples(case: &ScaledMatrixCase, denominator: u32) -> Vec<u16> {
     }
 }
 
-/// Decoder output bytes as native values (16-bit output is little-endian).
 fn output_samples(case: &ScaledMatrixCase, bytes: &[u8]) -> Vec<u16> {
     if case.precision > 8 {
         bytes

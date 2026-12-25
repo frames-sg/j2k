@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Safety- and budget-critical phase ordering checked against the Rust AST.
-
 use std::fs;
 
 use super::{repo_root, rust_function_policy::FunctionCalls};

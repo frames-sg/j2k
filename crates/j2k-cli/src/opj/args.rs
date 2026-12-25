@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `opj_decompress` command-line parsing.
-//!
-//! Options keep `opj_decompress` 2.5's spellings and meanings. Options j2k cannot
-//! honour exactly are rejected with the reason instead of being ignored, and
-//! malformed values are errors where `opj_decompress` would fall back to a
-//! default.
+//! Options keep `opj_decompress` 2.5's spellings and meanings. Options j2k
+//! cannot honour exactly are rejected with the reason instead of being
+//! ignored, and malformed values are errors where `opj_decompress` would fall
+//! back to a default.
 
 use std::path::{Path, PathBuf};
 
@@ -32,10 +30,7 @@ pub(crate) enum OutputFormat {
     Bmp,
     Png,
     Tiff,
-    /// PNM; `gray` for a `.pgm` name, which keeps only the first component.
-    Pnm {
-        gray: bool,
-    },
+    Pnm { gray: bool },
 }
 
 /// `-d x0,y0,x1,y1`: a rectangle on the full-resolution reference grid, so

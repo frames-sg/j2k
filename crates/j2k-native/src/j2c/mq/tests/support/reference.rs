@@ -47,7 +47,6 @@ pub(crate) struct Decoder<'a> {
     data: &'a [u8],
     bp: usize,
     a: u32,
-    /// Chigh and Clow as one 32-bit register.
     c: u32,
     ct: u32,
 }

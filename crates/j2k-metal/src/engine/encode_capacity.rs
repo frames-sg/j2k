@@ -115,7 +115,6 @@ const fn bypass_segment(pass: usize) -> usize {
     later - refinements
 }
 
-/// Number of codeword segments of a block with `passes` coding passes, at least 1.
 const fn bypass_segment_count(passes: usize) -> usize {
     bypass_segment(passes.saturating_sub(1)) + 1
 }

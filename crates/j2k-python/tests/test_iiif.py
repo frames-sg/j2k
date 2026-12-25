@@ -87,7 +87,6 @@ class InspectTests(unittest.TestCase):
     def test_max_reduction_follows_component_overrides(self):
         data = with_component_override(tiled(levels=4), levels=2)
         info = j2k.inspect(data)
-        # The main COD still declares four levels; every component supports two.
         self.assertEqual(info["decomposition_levels"], 4)
         self.assertEqual(info["max_reduction"], 2)
         decoder = j2k.Decoder()

@@ -111,10 +111,6 @@ pub(super) fn decode_component<'a>(
     })
 }
 
-/// Decode every component of a banded tile together and hand the region's
-/// rows to `target` as they are finished: each output row of every
-/// component, transformed as [`super::store::transform_streamed_rows`] transforms
-/// the planes, then the bands the IDWT never reached.
 pub(super) fn decode_tile_rows<'a>(
     tile: &TileToDecode<'a>,
     main_header: &MainHeader<'_>,

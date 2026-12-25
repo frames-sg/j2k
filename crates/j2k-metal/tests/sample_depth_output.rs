@@ -18,8 +18,6 @@ const WHOLE: Rect = Rect {
     h: SIZE,
 };
 
-/// Lossless ramp: sample `i` of component `c` is `17 i + 1000 c + offset` modulo
-/// `2^bits`, read as two's complement for signed sources.
 fn codestream(
     bits: u8,
     signed: bool,
@@ -114,8 +112,7 @@ fn metal_device_decode_matches_cpu_for_every_sample_depth() {
 
     let gray = [PixelFormat::Gray8, PixelFormat::Gray16];
     let color = [PixelFormat::Rgb8, PixelFormat::Rgb16, PixelFormat::Rgba8];
-    // (components, mct, tile size, formats); tiled images take the fallback
-    // route.
+    // Tiled images take the fallback route.
     let tiles = Some((SIZE / 2, SIZE / 2));
     let sources = [
         (1, false, None, &gray[..]),

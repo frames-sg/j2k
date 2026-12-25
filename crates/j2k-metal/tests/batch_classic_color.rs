@@ -300,8 +300,7 @@ const EMPTY_COARSE_LEVELS: &[u8] = include_bytes!(
 );
 
 /// Metal API validation, which Xcode enables for debug runs, aborts on a
-/// dispatch of an empty grid, as the inverse transforms of empty levels
-/// issued.
+/// dispatch of an empty grid.
 #[test]
 fn batch_with_empty_coarse_levels_passes_metal_api_validation() {
     if !should_run_metal_runtime()

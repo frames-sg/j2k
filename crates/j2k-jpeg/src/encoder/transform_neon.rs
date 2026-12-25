@@ -833,7 +833,6 @@ fn zigzag_and_store_nonzero(natural: &[i16; 64], ac_coefficients: &mut [i16; 64]
         nonzero = (nonzero << 8) | u64::from(vaddv_u8(vand_u8(flags, weights)));
     }
     ac_coefficients[0] = 0;
-    // Drop the DC flag and align coefficient 1 with the most-significant bit.
     nonzero << 1
 }
 

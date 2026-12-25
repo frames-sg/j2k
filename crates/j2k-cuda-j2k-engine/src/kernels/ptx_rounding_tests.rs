@@ -4,7 +4,6 @@
 //! drivers. CPU parity requires explicit `fma.rn.f32` for single rounding and
 //! excludes approximate division, square root and reciprocal.
 
-/// One finding: the PTX function and the offending instruction.
 type Finding = (String, String);
 
 fn rounding_hazards(ptx: &str) -> Vec<Finding> {

@@ -178,8 +178,7 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Dimensions of the reconstructed component planes the colour stores read: a
-/// region plan's native dimensions are the region, not the planes.
+/// A region plan's native dimensions are the region, not the planes.
 #[cfg(feature = "cuda-runtime")]
 fn final_band_dimensions(components: &[CudaHtj2kDecodePlan]) -> (u32, u32) {
     components

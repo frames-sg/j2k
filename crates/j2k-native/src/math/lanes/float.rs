@@ -32,14 +32,12 @@ fn can_round<S: Simd>(simd: S) -> bool {
 }
 
 impl<S: Simd> f32x8<S> {
-    /// Requires exactly eight elements.
     #[inline(always)]
     pub(crate) fn from_slice(simd: S, slice: &[f32]) -> Self {
         let lanes: &[f32; 8] = slice.as_array().expect("the slice has eight elements");
         either!(simd, Raw::simd_from(simd, *lanes), i => lanes[i])
     }
 
-    /// Requires space for eight lanes.
     #[inline(always)]
     pub(crate) fn store(self, slice: &mut [f32]) {
         let places = slice.first_chunk_mut().expect("the slice has eight places");

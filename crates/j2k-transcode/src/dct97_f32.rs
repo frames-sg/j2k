@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Canonical binary32 DCT-grid to irreversible 9/7 transform.
-//!
-//! This is the default-precision 9/7 transcode transform. It evaluates the
-//! operation sequence defined by [`j2k_codec_math::transcode97`], so its
-//! coefficients are bit-identical to the Metal and CUDA transcode kernels.
-//! Lifting runs on deinterleaved low/high halves: each lifting step reads only
-//! the other half, which makes every step an element-wise update that can be
-//! split across threads without changing a single operation.
+//! It evaluates the operation sequence defined by
+//! [`j2k_codec_math::transcode97`], so its coefficients are bit-identical to
+//! the Metal and CUDA transcode kernels. Lifting runs on deinterleaved low/high
+//! halves: each lifting step reads only the other half, which makes every step
+//! an element-wise update that can be split across threads without changing a
+//! single operation.
 
 use j2k_codec_math::transcode97::{
     idct8x8, lift97_update, Transcode97Arithmetic, DWT97_HIGH_SCALE_F32, DWT97_LIFT_STEPS_F32,
@@ -22,16 +20,12 @@ use crate::allocation::{
 use crate::dct_grid::{high_len, low_len, validate_dct_block_grid};
 use crate::{DctTransformError, Dwt97TwoDimensional};
 
-/// Planes at least this large split block rows across Rayon workers for the
-/// IDCT, which is one dispatch of compute-bound work.
+/// The IDCT is one dispatch of compute-bound work.
 const PARALLEL_IDCT_MIN_SAMPLES: usize = 256 * 256;
 
-/// Planes at least this large split lifting rows across Rayon workers. Column
-/// lifting synchronises once per lifting step.
+/// Column lifting synchronises once per lifting step.
 const PARALLEL_LIFT_MIN_SAMPLES: usize = 1024 * 1024;
 
-/// Host binary32 primitives for the canonical sequence.
-///
 /// Rust never contracts `*` and `+`, and `f32::mul_add` is a single-rounding
 /// fused multiply-add on every target. Baseline x86-64 has no FMA
 /// instruction, so every loop that uses these runs inside
@@ -108,8 +102,6 @@ pub(crate) fn dct_blocks_then_dwt97_f32(
     transformed
 }
 
-/// Canonical one-level 9/7 transform of a sample plane, used for every
-/// decomposition level after the first.
 pub(crate) fn lift97_plane_f32(
     samples: &[f32],
     width: usize,
@@ -367,8 +359,8 @@ fn split_rows(plane: &[f32], band_width: usize, low: &mut [f32], high: &mut [f32
     }
 }
 
-/// Canonical column lifting on row-deinterleaved planes: `low` holds the
-/// even rows and `high` the odd rows, each `band_width` samples wide.
+/// `low` holds the even rows and `high` the odd rows, each `band_width`
+/// samples wide.
 fn lift_columns(low: &mut [f32], high: &mut [f32], band_width: usize, parallel: bool) {
     if band_width == 0 || high.is_empty() {
         return;

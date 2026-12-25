@@ -27,7 +27,6 @@ mod rows;
 use self::emit::{emit_pass_rows, Fast420RowPass};
 pub(super) use self::rows::decode_mcu_row_fast_tile_420;
 
-/// Luma pixels per 4:2:0 MCU in each direction.
 const MCU_PX: u32 = 16;
 
 /// Rows of context the streaming stripe keeps above each plane's MCU-row
@@ -112,7 +111,7 @@ struct Fast420Scan<'a, 'r> {
 struct Fast420Rows {
     first_row: u32,
     row_end: u32,
-    /// Decoded MCU columns; `bottom_luma` is set per row by [`Self::window`].
+    /// `bottom_luma` is set per row by [`Self::window`].
     window: FastTile420Window,
     crop: CropWindow,
     image_height: u32,

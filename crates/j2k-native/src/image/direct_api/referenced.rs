@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Referenced HTJ2K and classic plans whose compressed payloads remain in
-//! caller-owned input.
-
 use crate::j2c;
 use crate::{
     ColorSpace, DecoderContext, DirectPlanUnsupportedReason, J2kReferencedClassicPlan,

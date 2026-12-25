@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Encode kernel launches. Each helper only queues its kernel on the default
-//! stream; the engine method that calls it establishes completion once, with
-//! `complete_launches` or a blocking readback, before it returns.
+//! Each helper only queues its kernel on the default stream; the engine
+//! method that calls it establishes completion once, with `complete_launches`
+//! or a blocking readback, before it returns.
 
 mod input;
 

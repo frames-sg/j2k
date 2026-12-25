@@ -953,9 +953,8 @@ fn median(mut samples: Vec<f64>) -> f64 {
     samples[samples.len() / 2]
 }
 
-/// Times `run` on every runtime. Samples are taken round-robin so GPU clock
-/// ramping affects all variants alike; the first `PROFILE_WARMUP` rounds are
-/// discarded.
+/// Samples are taken round-robin so GPU clock ramping affects all variants
+/// alike.
 fn profile_runtimes(
     runtimes: &[&MetalRuntime],
     mut run: impl FnMut(&MetalRuntime),

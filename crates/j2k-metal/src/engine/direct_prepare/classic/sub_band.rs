@@ -357,9 +357,6 @@ mod strict_block_tests {
         )
     }
 
-    /// A block may claim one cleanup pass and three passes for each further
-    /// bit-plane it codes, and no more missing bit-planes than its sub-band
-    /// has, as the CPU decode checks before it reads the block's data.
     #[test]
     fn strict_blocks_are_checked_as_the_cpu_checks_them() {
         // Ten bit-planes remain: 1 + 3 * 9 passes.
@@ -383,9 +380,6 @@ mod strict_block_tests {
         assert!(check_strict_code_block(&block(13, 0, false, false)).is_ok());
     }
 
-    /// A block that claims a pass but holds no data fails on the CPU where
-    /// its style checks the pass's termination and segmentation symbol, so
-    /// it fails here; a block that claims no pass is empty.
     #[test]
     fn a_block_with_passes_and_no_data_fails_as_it_does_on_the_cpu() {
         assert!(check_code_block_without_data(&block(6, 0, true, true)).is_ok());

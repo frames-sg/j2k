@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Coding of HTJ2K (High-Throughput JPEG 2000) code-blocks, written from ITU-T T.814 (06/2019).
+//! Coding of HTJ2K (High-Throughput JPEG 2000) code-blocks, written from
+//! ITU-T T.814 (06/2019).
 //!
-//! [`Decoder`] turns the segments of a code-block into samples, [`Encoder`] does the reverse.
 //! Damaged data never makes a function panic or read outside its input.
 //!
-//! With the feature `simd`, vector instructions are used on targets where every CPU has them.
-//! For more than that, call the functions whose names end with `_with` from a function that
-//! `fearless_simd` dispatches to.
+//! With the feature `simd`, vector instructions are used on targets where
+//! every CPU has them. For more than that, call the functions whose names end
+//! with `_with` from a function that `fearless_simd` dispatches to.
 
 pub(crate) mod annex_c;
 #[expect(
@@ -114,22 +114,13 @@ pub(crate) use with_lanes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum Error {
-    /// A side is not in the range from 1 to 1024, or there are more than 4096 samples.
     Size,
-    /// The slice with the samples is too short, or the stride is less than the width.
     Buffer,
-    /// The number of bit-planes is not in the range from 1 to 31, there are more than 30 missing
-    /// ones, or an encoder is asked for bit-planes that do not exist.
     Bitplanes,
-    /// More than three passes.
     Passes,
     OutOfMemory,
-    /// The cleanup segment is shorter than 2 bytes.
     CleanupLength,
-    /// The suffix length Scup is not in the range that 7.1.1 permits.
     SuffixLength,
-    /// The exponent bound of a quad is too large for the bit-planes there are. For an encoder: a
-    /// magnitude is.
     Exponent,
 }
 

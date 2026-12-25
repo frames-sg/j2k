@@ -65,8 +65,8 @@ pub(crate) enum HuffmanTable {
     Dynamic(Arc<CompiledHuffmanTable>),
 }
 
-/// Lookup payload requested by a prepared decode plan. The declaration order
-/// is the capability order used when a cache entry satisfies a later request.
+/// The declaration order is the capability order used when a cache entry
+/// satisfies a later request.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum HuffmanLookupRequirement {
     Raw,
@@ -88,9 +88,7 @@ pub(crate) struct CompiledHuffmanTable {
     /// Full tables retain this narrow companion so cached Full capability can
     /// serve a later 8-bit primary request without rebuilding the table.
     primary8: Vec<u32>,
-    /// AC primary lookup and its narrow companion: the single-symbol entry in
-    /// the low half of each entry, its pair extension in the high half. DC
-    /// tables leave both empty.
+    /// AC primary lookup and its narrow companion: DC tables leave both empty.
     ac_primary: Vec<u64>,
     ac_primary8: Vec<u64>,
     /// Wide fused AC entries. DC tables leave this empty because every DC
@@ -122,8 +120,8 @@ struct HuffmanMetadata {
     raw_lookup_shift: u8,
 }
 
-/// Thin borrowed view over a variable-width raw-symbol lookup. The pointer is
-/// derived from the complete slice and the marker retains its borrow lifetime.
+/// The pointer is derived from the complete slice and the marker retains
+/// its borrow lifetime.
 #[derive(Clone, Copy, Debug)]
 #[repr(transparent)]
 struct RawSymbolLookup<'a> {
@@ -215,9 +213,6 @@ fn canonical_huffman_error() -> JpegError {
     }
 }
 
-/// Validate an untrusted Raw-only table and retain only the canonical bounds
-/// used by the decoder fallback. Prefix codes are replayed directly into the
-/// lookup after its fallible allocation succeeds.
 fn derive_compact_raw_canonical_huffman(
     raw: &RawHuffmanTable,
 ) -> Result<CompactRawCanonicalDerivation, JpegError> {
@@ -1340,9 +1335,6 @@ fn primary_index<const N: usize>(peek12: usize) -> usize {
 }
 
 impl<const N: usize> DcHuffmanTable<'_, N> {
-    /// The fused entry for the next `FULL_PRIMARY_BITS` bits `peek`, as
-    /// [`Self::decode_fast_dc`] reads it: its length and difference, or
-    /// `None` when the difference does not end inside the window.
     #[expect(
         clippy::inline_always,
         reason = "measured Huffman lookup hot path requires cross-helper inlining"
@@ -1449,11 +1441,8 @@ impl<const N: usize> AcHuffmanTable<'_, N> {
         alloc::boxed::Box::new(ac_step_entries(self.primary))
     }
 
-    /// The step entries of the primary lookup, which
-    /// `entropy::block::decode_mcu` decodes from: those of a standard table
-    /// whose lookups are not wide, where that decoder is built. The standard
-    /// tables are statics, so a table is one of them exactly when its
-    /// primary lookup is theirs.
+    /// The standard tables are statics, so a table is one of them exactly when
+    /// its primary lookup is theirs.
     pub(crate) fn step_entries(self) -> Option<&'static [AcEntry; FULL_PRIMARY_ENTRIES]> {
         if !MCU_STEP_ENTRIES || self.wide || N != FULL_PRIMARY_ENTRIES {
             return None;
@@ -1497,8 +1486,6 @@ impl<const N: usize> AcHuffmanTable<'_, N> {
         })
     }
 
-    /// With `SKIP_VALUES`, values outside the fused window have their bits
-    /// consumed and pack as zero.
     #[expect(
         clippy::inline_always,
         reason = "measured Huffman lookup hot path requires cross-helper inlining"
@@ -1892,8 +1879,6 @@ const fn pack_ac_value(total_len: u8, run: u8, value: i16) -> u32 {
         | total_len as u32
 }
 
-/// Pair extension consuming `len` bits when `guard` bits are buffered. Its
-/// value field is copied from the single-symbol value entry `value_entry`.
 #[inline]
 const fn pack_ac_pair(len: u32, distance: u32, guard: u32, value_entry: u32) -> u32 {
     len | (distance << AC_PAIR_DISTANCE_SHIFT)
@@ -1949,7 +1934,6 @@ const fn huff_extend(v: i32, ssss: u8) -> i32 {
 
 /// Buffered bits no reader holds: the need of an entry without a step.
 const AC_STEP_NEVER: u8 = 0xFF;
-/// Added to [`AcStep::last`] when an EOB follows the step's value.
 const AC_STEP_EOB: u8 = 0x80;
 // What an entry without a step holds, in `AcStep::last`.
 const AC_ENTRY_OTHER: u8 = 0;
@@ -1963,9 +1947,7 @@ const AC_ENTRY_EOB: u8 = 1;
 pub(crate) struct AcStep {
     /// Bits the step consumes; zero when the entry has no step.
     len: u8,
-    /// Buffered bits the step needs, or `AC_STEP_NEVER`.
     need: u8,
-    /// Zeros before the step's first value.
     first: u8,
     /// Zigzag distance from the lookup's index to the step's last value:
     /// `first` plus the distance to a second value, plus `AC_STEP_EOB` when
@@ -2125,7 +2107,6 @@ impl AcStep {
         self.len.wrapping_sub(1) < lookup_bits
     }
 
-    /// Bits a fused value consumes without the symbol after it.
     #[inline(always)]
     pub(crate) const fn value_len(self) -> u8 {
         if self.last == self.first {
@@ -2135,8 +2116,6 @@ impl AcStep {
         }
     }
 
-    /// Whether the entry is an EOB code that ends inside the window, and its
-    /// length.
     #[inline(always)]
     #[expect(
         clippy::cast_possible_truncation,
@@ -2166,8 +2145,6 @@ impl AcStep {
         self.first as usize
     }
 
-    /// Zigzag distance from the lookup's index to the step's last value,
-    /// plus [`AC_STEP_EOB_DISTANCE`] when an EOB follows it.
     #[inline(always)]
     pub(crate) const fn last_distance(self) -> usize {
         self.last as usize
@@ -2184,7 +2161,6 @@ impl AcStep {
     }
 }
 
-/// What [`AcStep::last_distance`] adds when an EOB follows the step's value.
 pub(crate) const AC_STEP_EOB_DISTANCE: usize = AC_STEP_EOB as usize;
 
 #[expect(
@@ -3109,8 +3085,6 @@ mod tests {
         }
     }
 
-    /// Pair extension expected at `index` of an AC primary table `window`
-    /// bits wide, decoded bit by bit from the canonical codes.
     fn expected_ac_pair(raw: &RawHuffmanTable, window: u8, index: usize) -> u32 {
         let canonical = derive_canonical_huffman(raw).unwrap();
         let bits_at = |at: u8, len: u8| (index >> (window - at - len)) & ((1usize << len) - 1);
@@ -3199,7 +3173,6 @@ mod tests {
         }
     }
 
-    /// Annex K.3 luminance DC table.
     fn luma_dc_raw() -> RawHuffmanTable {
         raw_table(STD_LUMA_DC_BITS, &STD_LUMA_DC_VALUES)
     }

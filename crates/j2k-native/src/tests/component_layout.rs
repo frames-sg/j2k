@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoding one component at a time into a shared coefficient buffer must
-//! match the whole-tile layout bit for bit. A declining code-block decoder
-//! hook keeps the decode on the whole-tile layout while every stage still
-//! runs on the CPU, so the two layouts can be compared directly.
+//! A declining code-block decoder hook keeps the decode on the whole-tile
+//! layout while every stage still runs on the CPU, so the two layouts can be
+//! compared directly.
 
 use alloc::vec::Vec;
 
@@ -199,7 +198,6 @@ fn component_at_a_time_decode_matches_the_whole_tile_layout_bit_for_bit() {
 /// Precision above the f32 path, so the decode keeps exact `i64` samples.
 const HIGH_BIT_DEPTH: u8 = 29;
 
-/// Little-endian `u32` samples spanning the full 29-bit range.
 fn high_bit_samples(width: u32, height: u32, seed: u32) -> Vec<u8> {
     let mask = (1_u32 << HIGH_BIT_DEPTH) - 1;
     (0..height)

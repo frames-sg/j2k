@@ -12,18 +12,14 @@ use j2k_native::{encode, encode_htj2k, EncodeOptions};
 use crate::fixtures::Htj2kRgbaAlpha;
 use crate::rgba::{wrap_rgba_jp2, wrap_rgba_jph};
 
-/// Decoded rectangle and native sample bytes of one prepared operation.
 pub type DecodedOperation = (Rect, Vec<u8>);
 
-/// Batch options with the requested interleaved or planar layout.
 pub fn batch_options(layout: BatchLayout) -> BatchDecodeOptions {
     let mut options = BatchDecodeOptions::default();
     options.layout = layout;
     options
 }
 
-/// Build the odd-sized textured fixture used by exact accelerator operations.
-///
 /// # Panics
 ///
 /// Panics if the native fixture encoder or RGBA container writer fails.
@@ -57,8 +53,6 @@ pub fn deep_textured(components: u16, ht: bool, reversible: bool) -> Arc<[u8]> {
     }
 }
 
-/// Prepare one full-image fixture for operation tests.
-///
 /// # Panics
 ///
 /// Panics if preparation rejects the valid fixture.
@@ -69,7 +63,6 @@ pub fn prepare_single(bytes: Arc<[u8]>, layout: BatchLayout) -> PreparedBatch {
     prepared
 }
 
-/// Exact full, edge and interior operations used by CUDA and Metal parity tests.
 pub fn exact_operations(prepared: &PreparedBatch) -> Vec<PreparedImageOperation<'_>> {
     let image = &prepared.groups()[0].images()[0];
     let full = Rect::full((301, 259));
@@ -99,8 +92,6 @@ pub fn exact_operations(prepared: &PreparedBatch) -> Vec<PreparedImageOperation<
     .collect()
 }
 
-/// Decode prepared operations through the CPU oracle in the requested layout.
-///
 /// # Panics
 ///
 /// Panics if the valid fixture is rejected or does not produce 8-bit samples.

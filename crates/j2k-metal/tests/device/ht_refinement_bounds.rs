@@ -19,8 +19,6 @@ use objc2_metal::{
     MTLDevice,
 };
 
-/// Byte offsets of the big-endian SIZ extents in a raw codestream that starts
-/// with SOC then SIZ: `Xsiz`, `Ysiz`, `XTsiz` and `YTsiz`.
 const SIZ_XSIZ: usize = 8;
 const SIZ_YSIZ: usize = 12;
 const SIZ_XTSIZ: usize = 24;
@@ -105,7 +103,6 @@ fn cpu_gray8(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 }
 
 struct MetalBatchOutput {
-    /// Decoded pixels by input index; `None` for an input reported as failed.
     images: Vec<Option<Vec<u8>>>,
     ht_refinement_dispatches: usize,
 }
@@ -230,9 +227,9 @@ fn hostile_ht_refinement_leaves_other_batch_images_bit_identical() {
 }
 
 const GUARD_WORD: u32 = 0xA5A5_A5A5;
-/// Guard columns right of the block and rows below it. A `MagRef` group spans
-/// 8 columns by 4 rows from a sample inside the block, so an unbounded write
-/// still lands on a guard word of the plane rather than outside the buffer.
+/// A `MagRef` group spans 8 columns by 4 rows from a sample inside the
+/// block, so an unbounded write still lands on a guard word of the plane
+/// rather than outside the buffer.
 const GUARD_COLUMNS: u32 = 8;
 const GUARD_ROWS: u32 = 4;
 const HT_STATUS_OK: u32 = 0;
@@ -264,8 +261,6 @@ impl HtBlockKernel {
         }
     }
 
-    /// Decode `job` at the top-left of a guard-filled plane. Returns the
-    /// kernel status code and every `(x, y)` outside the block that changed.
     fn decode_guarded(&self, job: &HtOwnedCodeBlockBatchJob) -> (u32, Vec<(u32, u32)>) {
         let stride = job.width + GUARD_COLUMNS;
         let rows = job.height + GUARD_ROWS;

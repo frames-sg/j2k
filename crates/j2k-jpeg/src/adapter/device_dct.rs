@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hybrid device decode planning for DCT-coded JPEG.
-//!
-//! Device adapters that run IDCT, upsampling, color conversion, and output
-//! packing on a GPU use this module for the serial CPU stage: entropy decode
-//! into caller-owned dequantized coefficient storage. The geometry helpers
-//! expose libjpeg-turbo's per-component reduced-IDCT and upsampler choices so
-//! device kernels reproduce the CPU decoder bit for bit.
+//! The geometry helpers expose libjpeg-turbo's per-component reduced-IDCT and
+//! upsampler choices so device kernels reproduce the CPU decoder bit for bit.
 
 use crate::color::scaled_sampling::{ScaledSampling, Upsample};
 use crate::decoder::Decoder;

@@ -29,7 +29,6 @@ pub(crate) struct ImageAndTileGrid {
 }
 
 impl ImageAndTileGrid {
-    /// The image and its tiles across. `None` for sizes that SIZ can't have.
     fn across(&self) -> Option<Axis> {
         let image = (self.image_offset.x, self.reference_grid.width);
         Axis::new(image, self.first_tile_offset.x, self.tile_size.width).ok()
@@ -53,8 +52,7 @@ impl ImageAndTileGrid {
         self.tiles_across().saturating_mul(self.tiles_down())
     }
 
-    /// Reference-grid area clipped to the image. `None` if the tile does not
-    /// exist.
+    /// Reference-grid area clipped to the image.
     pub(crate) fn tile_area(&self, column: u32, row: u32) -> Option<Rect> {
         let (x0, x1) = self.across()?.tile(column)?;
         let (y0, y1) = self.down()?.tile(row)?;
@@ -90,8 +88,6 @@ impl ImageAndTileGrid {
         })
     }
 
-    /// Shared separation times resolution divisor. An error if one of the
-    /// products is 0 or overflows.
     pub(crate) fn output_divisor(&self) -> Result<GridDivisor> {
         self.divisor_at(self.resolution_divisor)
     }

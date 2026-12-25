@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Absolute tile/subband geometry and selection of zero-origin fused encoders.
-//!
-//! The staged encoder carries absolute origins. Fused whole-tile kernels can
-//! use local coordinates only when their wavelet, block, and precinct
+//! The staged encoder carries absolute origins. Fused whole-tile kernels
+//! can use local coordinates only when their wavelet, block, and precinct
 //! partitions are equivalent to the absolute partitions (T.800 B.5-B.7).
 
 use super::{NativeEncodePipelineError, NativeEncodePipelineResult, SubBandKind};
@@ -66,10 +64,9 @@ const DEFAULT_PRECINCT_EXPONENT: u8 = 15;
 pub(super) const MISALIGNED_TILE_GRID: &str =
     "multi-tile encode requires tile origins on the wavelet, code-block, and precinct grids";
 
-/// Whether a component tile spanning `origin..end` on one axis can be coded
-/// as a standalone image. `code_block_exponent` is the full code-block size
-/// exponent and `precinct_exponent(r)` the precinct exponent for resolution
-/// `r` in COD order.
+/// `code_block_exponent` is the full code-block size exponent and
+/// `precinct_exponent(r)` the precinct exponent for resolution `r` in COD
+/// order.
 pub(super) fn component_tile_axis_is_aligned(
     origin: u32,
     end: u32,
@@ -110,8 +107,6 @@ pub(super) fn component_tile_axis_is_aligned(
     })
 }
 
-/// Whether the partitions of `start..end` anchored at `start` and at zero
-/// match.
 fn range_respects_grid(start: u64, end: u64, grid: u64) -> bool {
     start.is_multiple_of(grid) || (start / grid + 1) * grid >= end
 }

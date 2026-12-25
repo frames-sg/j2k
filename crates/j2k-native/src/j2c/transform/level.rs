@@ -142,11 +142,9 @@ trait Wavelet<T: Sample>: Copy {
     fn lone_row(self, first: Parity, row: &mut [T]);
 }
 
-/// A filter that puts sub-bands together. The lengths of the rows always fit, because the
-/// sizes have been checked for the whole level.
+/// The lengths of the rows always fit, because the sizes have been checked
+/// for the whole level.
 trait Inverse<T: Sample>: Wavelet<T> {
-    /// The horizontal filter, then the vertical scaling for a row of parity
-    /// `row`, if any.
     fn row(self, first: Parity, low: &[T], high: &[T], line: &mut [T], row: Option<Parity>);
 }
 
@@ -352,8 +350,8 @@ fn layout(area: Area, buffers: [(usize, usize); 5]) -> Result<Option<Layout>, Er
 }
 
 impl Layout {
-    /// Parity of row `v` of the array. The scaling step of the vertical filter is left out
-    /// if there is only one row.
+    /// The scaling step of the vertical filter is left out if there is only one
+    /// row.
     #[inline(always)]
     fn scaled(&self, v: usize) -> Option<Parity> {
         if self.height > 1 {

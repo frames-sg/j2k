@@ -221,7 +221,6 @@ pub(super) fn decode_sub_band_classic_blocks(
         return Ok(());
     }
 
-    // Only Auto can choose parallel decoding; serial decodes need no count.
     let code_block_count = if cpu_decode_parallelism == CpuDecodeParallelism::Auto {
         count_classic_code_blocks(sub_band_index, sub_band, records)?
     } else {

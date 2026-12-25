@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SIZ: Table A.9, the limits and the order of the faults.
-
 use crate::headers::segments::{SegmentError, Siz, SizStart};
 use crate::headers::View;
 use std::prelude::rust_2021::*;
@@ -9,8 +7,8 @@ use std::vec;
 
 use crate::headers::tests::support::{hex, whole};
 
-/// The fields of a segment that is valid until a test changes it. `x` and `y`
-/// hold the end and the start of the image, the size and the start of a tile.
+/// `x` and `y` hold the end and the start of the image, the size and the
+/// start of a tile.
 #[derive(Clone)]
 struct Fields {
     x: [u32; 4],

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // j2k-coverage: shared-accelerator-host
 
-// Optional acceleration hooks for coefficient-domain transform stages.
-//
 // These hooks are intentionally narrow: accelerated backends may replace the
 // direct DCT-grid to one-level wavelet projection, while the scalar path
 // remains the default oracle and fallback.
@@ -1002,8 +1000,6 @@ mod ground_truth_tests {
         a.div_euclid(b)
     }
 
-    /// Whole-sample symmetric reflection (mirror about 0 and `n - 1`, endpoints
-    /// not repeated) — the boundary extension the lifting realizes at the edges.
     fn ws_reflect(i: isize, n: usize) -> usize {
         if n == 1 {
             return 0;
@@ -1017,10 +1013,6 @@ mod ground_truth_tests {
         usize::try_from(k).unwrap()
     }
 
-    /// Canonical forward 5/3: `(low, high)` where `low[m]` is the even/approx
-    /// coefficient and `high[m]` the odd/detail coefficient. Every index is read
-    /// through whole-sample symmetric extension of the original signal, so the
-    /// detail-boundary behavior follows automatically (no special cases).
     fn ref_53_forward(signal: &[i32]) -> (Vec<i32>, Vec<i32>) {
         let n = signal.len();
         if n < 2 {

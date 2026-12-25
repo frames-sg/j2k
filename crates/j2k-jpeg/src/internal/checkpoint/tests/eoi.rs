@@ -44,8 +44,6 @@ fn terminated_scan_appends_only_the_missing_eoi_bytes() {
 
 #[test]
 fn terminated_scan_accepts_fill_bytes_before_markers() {
-    // A 0xFF fill byte before EOI, as DICOM encoders pad fragments, and fill
-    // bytes before a stuffed zero.
     let filled = [0x12, 0xff, 0xff, 0xd9];
     let borrowed = terminated_scan_bytes_with_cap(&filled, 0).expect("fill before EOI");
     assert!(matches!(borrowed, Cow::Borrowed(_)));

@@ -94,8 +94,8 @@ fn help(flavor: Flavor) -> ExitCode {
     }
 }
 
-/// The option summary. It names no "vX.Y.Z" version: Cantaloupe reads
-/// `opj_decompress -h` for one and stops passing `-quiet` below 2.2.
+/// It names no "vX.Y.Z" version: Cantaloupe reads `opj_decompress -h` for one
+/// and stops passing `-quiet` below 2.2.
 fn help_text(flavor: Flavor) -> String {
     format!(
         "This is the j2k {version} decoder with the opj_decompress interface.\n\

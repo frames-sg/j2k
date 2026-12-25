@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Stride-aware output writers. One implementor per internal JPEG output mode;
-//! the decode loop is generic over `<W: OutputWriter>` and monomorphized at
+//! The decode loop is generic over `<W: OutputWriter>` and monomorphized at
 //! each call site so there is no dynamic dispatch on the per-pixel hot path.
 
 use crate::error::JpegError;
@@ -15,16 +14,12 @@ pub(crate) use gray8::Gray8Writer;
 pub(crate) use rgb8::Rgb8Writer;
 pub(crate) use rgba8::Rgba8Writer;
 
-/// A writer that can expose one or two mutable interleaved RGB rows so the
-/// decoder can fill final output bytes directly.
 pub(crate) trait InterleavedRgbWriter {
     fn with_rgb_rows<R, F>(&mut self, y: u32, row_count: usize, fill: F) -> Result<R, JpegError>
     where
         F: FnOnce(&mut [u8], Option<&mut [u8]>) -> Result<R, JpegError>;
 }
 
-/// A destination for decoded pixel rows. Each writer carries a mutable slice
-/// of the caller's output buffer and the stride in bytes between rows.
 pub(crate) trait OutputWriter {
     fn write_rgb_row(
         &mut self,

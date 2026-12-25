@@ -384,8 +384,6 @@ impl J2kError {
         }
     }
 
-    /// Normalize a CPU batch decode failure to the heap-free error subset.
-    ///
     /// Encode-only heap-owning variants cannot arise from the batch worker
     /// methods. Converting an unexpected legacy backend variant to a static
     /// invariant prevents one overlooked path from retaining unbounded error

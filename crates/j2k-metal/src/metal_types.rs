@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Crate-private spellings and checked operations for objc2 Metal objects.
-//!
-//! Public expert APIs spell out the corresponding objc2 protocol-object types
-//! directly. These aliases and traits are only the host implementation's
-//! fixed shader/resource vocabulary.
+//! Public expert APIs spell out the corresponding objc2 protocol-object
+//! types directly. These aliases and traits are only the host
+//! implementation's fixed shader/resource vocabulary.
 
 use core::{ffi::c_void, ptr::NonNull};
 
@@ -39,28 +37,24 @@ pub(crate) type DeviceRef = ProtocolObject<dyn MTLDevice>;
 pub(crate) type Event = Retained<ProtocolObject<dyn MTLEvent>>;
 pub(crate) type SharedEvent = Retained<ProtocolObject<dyn MTLSharedEvent>>;
 
-/// Checked binding vocabulary for J2K's private, statically matched shaders.
-///
 /// objc2 marks resource and byte binding unsafe because arbitrary offsets,
-/// indices, pointers, lifetimes, and shader layouts are not generally valid.
-/// J2K creates retaining command buffers through `j2k-metal-support`; this
-/// trait additionally validates indices and offsets and accepts only `GpuAbi`
-/// values for immediate byte copies.
+/// indices, pointers, lifetimes, and shader layouts are not generally
+/// valid. J2K creates retaining command buffers through
+/// `j2k-metal-support`; this trait additionally validates indices and
+/// offsets and accepts only `GpuAbi` values for immediate byte copies.
 pub(crate) trait J2kComputeEncoderExt {
-    /// Bind `buffer` from `offset` at slot `index`. An empty view at the
-    /// buffer's end, such as an empty sub-band stored after the others,
-    /// binds the buffer's start instead: Metal API validation, which Xcode
-    /// enables for debug runs, requires an offset below the length, and the
-    /// kernel reads nothing through an empty view.
+    /// An empty view at the buffer's end, such as an empty sub-band stored
+    /// after the others, binds the buffer's start instead: Metal API
+    /// validation, which Xcode enables for debug runs, requires an offset below
+    /// the length, and the kernel reads nothing through an empty view.
     fn set_buffer(&self, index: u64, buffer: Option<&ProtocolObject<dyn MTLBuffer>>, offset: u64);
 
     fn set_bytes<T: GpuAbi>(&self, index: u64, value: &T);
 
     fn memory_barrier_with_resources(&self, resources: &[&ProtocolObject<dyn MTLBuffer>]);
 
-    /// Dispatch `grid` threads in groups of `threads_per_group`. An empty
-    /// grid dispatches nothing: Metal API validation, which Xcode enables
-    /// for debug runs, rejects it, and it has no work.
+    /// An empty grid dispatches nothing: Metal API validation, which Xcode
+    /// enables for debug runs, rejects it, and it has no work.
     fn dispatch_threads(&self, grid: MTLSize, threads_per_group: MTLSize);
 
     fn dispatch_threadgroups(&self, groups: MTLSize, threads_per_group: MTLSize);
@@ -147,8 +141,6 @@ impl J2kComputeEncoderExt for ProtocolObject<dyn MTLComputeCommandEncoder> {
     }
 }
 
-/// Checked buffer-copy vocabulary for support-created retaining command
-/// buffers.
 pub(crate) trait J2kBlitEncoderExt {
     fn copy_from_buffer(
         &self,

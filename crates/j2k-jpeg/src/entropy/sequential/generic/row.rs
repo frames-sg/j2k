@@ -25,8 +25,7 @@ pub(super) struct McuRowContext<'a> {
     pub(super) plan: &'a PreparedDecodePlan,
     pub(super) backend: Backend,
     pub(super) downscale: DownscaleFactor,
-    /// Per-component IDCT sizes; planes are laid out for its effective
-    /// sampling.
+    /// Planes are laid out for its effective sampling.
     pub(super) scaled: &'a ScaledSampling,
     pub(super) output_rect: Rect,
     pub(super) full_output_rect: bool,
@@ -191,8 +190,6 @@ fn decode_mcu_row_local<const N: usize, const FULL_SIZE: bool>(
     }
     let mut pixels_4x4 = [0u8; 16];
     let mut pixels_2x2 = [0u8; 4];
-    // Resolve immutable Huffman handles outside the MCU loop, including the
-    // generic grayscale, restart, and subsampled paths.
     let resolved = context
         .plan
         .resolved_components_with_entries::<N>(context.wide_huffman)?;

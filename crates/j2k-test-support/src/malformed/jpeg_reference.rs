@@ -14,9 +14,7 @@ pub struct Seed {
     pub name: String,
     pub bytes: Vec<u8>,
     pub fmt: PixelFormat,
-    /// CPU full decode in `fmt`.
     pub expected: Option<Vec<u8>>,
-    /// CPU full decode as RGB8, the batch output format.
     pub expected_rgb8: Option<Vec<u8>>,
 }
 
@@ -55,8 +53,6 @@ fn cpu_decode(bytes: &[u8], fmt: PixelFormat) -> Option<Vec<u8>> {
     cpu_request(bytes, Op::Full, fmt).ok()
 }
 
-/// The CPU decode of `op` on `bytes`, or the CPU's error label.
-///
 /// # Errors
 ///
 /// Returns the CPU decoder’s error label if parsing or decoding fails.
@@ -130,8 +126,6 @@ pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
     )
 }
 
-/// Baseline JPEGs with and without restart intervals for each fast-kernel
-/// chroma layout.
 fn generated_seed_bytes() -> Vec<(String, Vec<u8>)> {
     use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
     let specs = [

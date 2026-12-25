@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Resolution levels, their sub-bands (B.5) and precincts (B.6).
-
 use crate::tiles::cells::{CellSize, Cells};
 use crate::tiles::rect::Rect;
 
-/// Which filters made a sub-band (Table B.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Orientation {
     Ll,
@@ -72,14 +69,11 @@ impl Resolution {
         }
     }
 
-    /// The samples of this resolution level, Equation (B-14).
     #[must_use]
     pub(crate) const fn area(&self) -> Rect {
         self.area
     }
 
-    /// nb, the decomposition level that the sub-bands belong to: NL for
-    /// resolution level 0, otherwise NL + 1 - r.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn decomposition_level(&self) -> u8 {
@@ -98,8 +92,6 @@ impl Resolution {
         }
     }
 
-    /// The samples of a sub-band, Equation (B-15). `None` if it belongs to
-    /// another resolution level: LL is at level 0, the others are above it.
     #[must_use]
     pub(crate) fn sub_band(&self, orientation: Orientation) -> Option<Rect> {
         if (orientation == Orientation::Ll) != (self.r == 0) {
@@ -112,13 +104,11 @@ impl Resolution {
         })
     }
 
-    /// numprecinctswide of Equation (B-16).
     #[must_use]
     pub(crate) const fn precincts_wide(&self) -> u32 {
         self.across.count()
     }
 
-    /// numprecinctshigh of Equation (B-16).
     #[must_use]
     pub(crate) const fn precincts_high(&self) -> u32 {
         self.down.count()
@@ -146,8 +136,7 @@ impl Resolution {
         })
     }
 
-    /// The size of the code-blocks, (xcb', ycb') of Equations (B-17) and
-    /// (B-18).
+    /// (xcb', ycb') of Equations (B-17) and (B-18).
     #[must_use]
     pub(crate) const fn code_block_size(&self) -> CellSize {
         self.code_block

@@ -48,7 +48,6 @@ pub(super) fn generic_rows_only() -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum ScanOutputMode {
     ComponentRows,
-    /// Uses the geometry of `ComponentRows`.
     LumaRows,
     InterleavedRgb,
 }

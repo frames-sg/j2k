@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Run a JPEG-to-HTJ2K transcode through the Metal route facade.
-//!
-//! Run with:
-//! `cargo run -p j2k-transcode-metal --example jpeg_to_htj2k_route_report`
-
 use j2k_core::BackendRequest;
 use j2k_test_support::JPEG_GRAYSCALE_8X8;
 use j2k_transcode::{JpegToHtj2kOptions, TranscodePipelineMap};

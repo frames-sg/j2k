@@ -5,15 +5,6 @@ use super::{
     J2kEncodeStageAccelerator, NativeEncodeRetainedInput, NativeEncodeSession, Vec,
 };
 
-/// Encode pixels while accounting caller-owned allocations that remain live.
-///
-/// The retained-input token immutably borrows its owners for this complete
-/// call. Ordinary public entrypoints use a zero baseline.
-///
-/// # Errors
-///
-/// Returns a typed error for invalid input, checked size or cap failure, host
-/// allocation failure, accelerator failure, or codestream validation failure.
 #[expect(
     clippy::too_many_arguments,
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"

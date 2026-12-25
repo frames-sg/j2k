@@ -269,9 +269,6 @@ fn shared_sampling_images_are_written_as_openjpeg_decodes_them() {
     assert_eq!(compared, 6 * 3 * 3);
 }
 
-/// The T.803 files whose components all share one sampling: `p0_02` and
-/// `p1_01` (gray, 2x1; `p1_01` at origin (5, 128)) and `p0_10` (RGB, 4x4,
-/// four tiles).
 #[test]
 fn t803_shared_sampling_files_are_written_as_openjpeg_decodes_them() {
     let Some(cli) = cli() else {

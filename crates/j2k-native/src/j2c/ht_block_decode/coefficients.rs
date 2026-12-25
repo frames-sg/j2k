@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! From the words of a decoded code-block to samples. A word has the sign in
-//! bit 31 and the magnitude below, with the first bit-plane in bit 30.
+//! A word has the sign in bit 31 and the magnitude below, with the first
+//! bit-plane in bit 30.
 
 use crate::math::pow2i;
 use crate::roi::{apply_roi_maxshift_inverse_f32, apply_roi_maxshift_inverse_i32};
@@ -23,7 +23,7 @@ pub(crate) fn coefficient_to_i32(word: u32, bitplanes: u8) -> i32 {
     }
 }
 
-/// The sample with its fraction. `unit` is the value of bit 0.
+/// `unit` is the value of bit 0.
 #[expect(
     clippy::cast_precision_loss,
     reason = "samples of irreversible transforms are f32"

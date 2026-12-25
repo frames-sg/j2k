@@ -50,7 +50,7 @@ enum Fault {
     Inconsistent,
 }
 
-/// Visits in packet order. The refinement segment can come in several pieces.
+/// The refinement segment can come in several pieces.
 fn visit_selected<'a>(
     code_block: &CodeBlockRecord,
     records: &'a TileRecords<'a>,
@@ -130,7 +130,7 @@ pub(crate) fn selected_code_block_segment_lengths(
 }
 
 /// Append the segments of `code_block` to `data`, which is empty and has room
-/// for them. Returns the length of the cleanup segment.
+/// for them.
 pub(super) fn gather(
     code_block: &CodeBlockRecord,
     records: &TileRecords<'_>,

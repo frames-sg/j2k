@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grouped transform records built from shared JPEG preparation facts.
-//! The batch entrypoint admits their collective workspace before preparing tiles.
+//! The batch entrypoint admits collective workspace before preparing tiles.
 
 use super::super::single::{prepare_jpeg_transcode, PreparedJpegTranscode};
 use super::group_budget::{batch_component_count, next_group_len, validate_group_workspace};

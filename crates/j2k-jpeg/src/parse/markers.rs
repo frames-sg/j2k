@@ -30,19 +30,13 @@ pub(crate) enum EntropyMarker {
         code_pos: usize,
         code: u8,
     },
-    /// The input ends inside the run of `0xFF` bytes that starts at
-    /// `fill_start`.
-    Unterminated { fill_start: usize },
+    Unterminated {
+        fill_start: usize,
+    },
 }
 
 const STUFFED_BLOCK_BYTES: usize = 128;
 
-/// Find the next marker at or after `pos` in entropy-coded data, skipping
-/// `FF 00` stuffing (including fill bytes before the `00`). Returns `None`
-/// when no `0xFF` remains. Every entropy-segment marker walk (scan
-/// boundaries, restart indexes and seeks, EOI validation) uses this one
-/// scanner: whole blocks holding only stuffing are skipped first, then
-/// memchr finds the next `0xFF`.
 pub(crate) fn next_entropy_marker(bytes: &[u8], mut pos: usize) -> Option<EntropyMarker> {
     while pos < bytes.len() {
         pos = skip_stuffed_blocks(bytes, pos);
@@ -137,7 +131,6 @@ pub(crate) enum MarkerPlace {
     /// DNL may appear here. After the final MCU of a single-scan or lossless
     /// frame, `may_follow_last_mcu` applies instead and rejects TEM.
     AfterScanData,
-    /// After another segment between scans, up to the next scan or EOI.
     BetweenScans,
 }
 
@@ -229,10 +222,6 @@ pub(crate) fn scan_data_end(bytes: &[u8], mut pos: usize) -> ScanDataEnd {
     }
 }
 
-/// [`scan_data_end`] for the walk between the scans of a progressive or
-/// split frame: the `(offset, code)` of the marker after the data, `None`
-/// when the input ends straight after it, and [`JpegError::Truncated`] when
-/// it ends inside fill bytes.
 pub(crate) fn next_marker_after_entropy(
     bytes: &[u8],
     pos: usize,
@@ -251,10 +240,7 @@ pub(crate) fn next_marker_after_entropy(
     }
 }
 
-/// Restart markers must run in order from `RST0` (T.81 B.2.1). `visit`
-/// receives each code position in `data` and the code. Returns the marker
-/// count and where the data before the first other marker ends. `base` is the
-/// offset of `data` in the input, for error offsets.
+/// Restart markers must run in order from `RST0` (T.81 B.2.1).
 pub(crate) fn walk_restart_markers(
     data: &[u8],
     base: usize,
@@ -332,8 +318,7 @@ impl<'a> MarkerWalker<'a> {
     pub(crate) fn next_marker(&mut self) -> Result<Option<Marker<'a>>, JpegError> {
         debug_assert!(self.soi_seen, "read_soi must be called before next_marker");
 
-        // Require at least one 0xFF byte before the marker code. Consume any
-        // additional 0xFF fill bytes per T.81 §B.1.1.2.
+        // Consume any additional 0xFF fill bytes per T.81 §B.1.1.2.
         if self.pos >= self.bytes.len() {
             return Err(JpegError::Truncated {
                 offset: self.pos,
@@ -368,7 +353,6 @@ impl<'a> MarkerWalker<'a> {
                     marker: code,
                 });
             }
-            // EOI: end of image — terminates header walk.
             0xD9 => {
                 return Ok(None);
             }
@@ -382,7 +366,6 @@ impl<'a> MarkerWalker<'a> {
             _ => {}
         }
 
-        // Length-prefixed marker (including SOS).
         if self.pos + 2 > self.bytes.len() {
             return Err(JpegError::Truncated {
                 offset: self.pos,
@@ -567,8 +550,6 @@ mod tests {
         assert_eq!(next_entropy_marker(bytes, bytes.len()), None);
     }
 
-    /// The entropy marker scan one byte at a time: the first run of `0xFF`
-    /// bytes at or after `pos` that `0x00` stuffing doesn't end.
     fn reference_entropy_marker(bytes: &[u8], mut pos: usize) -> Option<EntropyMarker> {
         while pos < bytes.len() {
             if bytes[pos] != 0xFF {
@@ -606,8 +587,6 @@ mod tests {
 
     #[test]
     fn entropy_marker_scan_finds_markers_at_every_block_offset() {
-        // Markers, fill runs, and stuffing at every position across several
-        // skipped blocks, including the first and last byte of a block.
         let len = 3 * STUFFED_BLOCK_BYTES + 7;
         for at in 0..len - 1 {
             for (code, fill) in [(0xD3, 0), (0xD9, 0), (0xDA, 2), (0x00, 2)] {
@@ -723,8 +702,6 @@ mod tests {
 
     #[test]
     fn next_marker_rejects_non_ff_byte_in_marker_position() {
-        // After SOI, the parser expects 0xFF. A stray 0x00 must be an error,
-        // not silently promoted to a marker code with negative offset.
         let bytes = &[0xFF, 0xD8, 0x00, 0xC0, 0xFF, 0xD9];
         let mut w = walker(bytes);
         let err = w.next_marker().unwrap_err();

@@ -133,8 +133,6 @@ impl BatchThreads {
         self.pool.is_some() || self.shared.is_some()
     }
 
-    /// The pool spawned workers run their parallel decodes on, after taking
-    /// any admission claim on their own thread.
     pub(crate) fn inner_pool(&self) -> Option<Arc<rayon::ThreadPool>> {
         match self.threads {
             WorkerThreads::Spawned => self.shared.clone(),

@@ -317,8 +317,6 @@ impl Totals {
         }
     }
 
-    /// What a full-image worker adds, after moving its deferred exact colour
-    /// transforms into the one pre-budgeted caller destination.
     fn of_with_exact(
         ctx: &mut TileWorkspace,
         exact_rct_tiles: &Mutex<Vec<super::reversible_exact::ExactRctTile>>,
@@ -478,7 +476,6 @@ fn decode_region_tiles(
     Some(())
 }
 
-/// The first worker to fail stops the others at their next row.
 fn run_region_workers(
     main_header: &MainHeader<'_>,
     tiles: &[TileToDecode<'_>],
@@ -550,7 +547,6 @@ fn run_region_workers(
 
 #[cfg(test)]
 std::thread_local! {
-    /// Index of the tile whose worker overwrites its packed rows and fails.
     /// Read on the thread that starts the workers.
     static FAILING_WORKER_TILE: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
@@ -662,9 +658,6 @@ struct RegionJob<'l> {
     lines: TileLines<'l>,
 }
 
-/// One job for each tile the region meets, in raster order, with its line
-/// table reserved within `budget`, and the bytes a worker plans for the
-/// largest tile.
 fn plan_region_jobs<'l>(
     main_header: &MainHeader<'_>,
     tiles: &[TileToDecode<'_>],
@@ -710,10 +703,8 @@ fn plan_region_jobs<'l>(
     Some((jobs, worker_bytes))
 }
 
-/// Returns the tile's rows and columns relative to `bounds` and the whole
-/// tile's samples at the decoded resolution. The rectangle is empty when the
-/// tile meets the region only in the reference grid. `None` when the
-/// components disagree.
+/// The rectangle is empty when the tile meets the region only in the
+/// reference grid.
 fn region_rect(
     main_header: &MainHeader<'_>,
     tile: &TileToDecode<'_>,
@@ -739,10 +730,8 @@ fn region_rect(
     Some((own, tile_samples))
 }
 
-/// Split the region's RGB8 rows in `out`, `line_bytes` each, into the lines
-/// of `jobs`. The rectangles of the jobs with samples must come in raster
-/// order: bands of equal rows with increasing columns, each band below the
-/// one before.
+/// The rectangles of the jobs with samples must come in raster order: bands
+/// of equal rows with increasing columns, each band below the one before.
 fn split_lines<'l>(out: &'l mut [u8], line_bytes: usize, jobs: &mut [RegionJob<'l>]) -> Option<()> {
     let mut rows = out.chunks_exact_mut(line_bytes).enumerate();
     let filled = |job: &RegionJob<'_>| !job.lines.rect.is_empty();

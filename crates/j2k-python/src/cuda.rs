@@ -100,8 +100,7 @@ impl CudaDecoder {
         })
     }
 
-    /// Decode exact region/reduction operations. Indices in the result refer
-    /// to positions in `operations`.
+    /// Indices in the result refer to positions in `operations`.
     pub fn decode_operations(
         &self,
         py: Python<'_>,
@@ -131,7 +130,6 @@ impl CudaDecoder {
         Ok(decoded)
     }
 
-    /// Decode one image and return its tensor with the row's warnings.
     pub fn decode_one(
         &self,
         py: Python<'_>,

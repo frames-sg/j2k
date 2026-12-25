@@ -352,14 +352,9 @@ inline void j2k_fdwt53_lift(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
-// One 5/3 analysis level of every component in a single pass: each
-// threadgroup loads its tile and halo (level 0 straight from the interleaved
-// samples, with the RCT when `forward_rct` is set), lifts the columns, then the
-// rows, in threadgroup memory, and writes the sub-bands once: detail bands,
-// and the last level's LL, as code-block coefficients, other LL bands as the
-// next level's planes. Mirrored loads give the edge samples the symmetric
-// extension, so every sample sees the same operations on the same values as
-// the vertical and horizontal kernels above.
+// Mirrored loads give the edge samples the symmetric extension, so every
+// sample sees the same operations on the same values as the vertical and
+// horizontal kernels above.
 kernel void j2k_forward_dwt53_fused_level(
     device const uchar *samples [[buffer(0)]],
     device const float *low_in [[buffer(1)]],

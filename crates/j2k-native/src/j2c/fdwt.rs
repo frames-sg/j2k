@@ -1,9 +1,3 @@
-//! The forward wavelet transform of the encoder, the reverse of `idwt`: 5/3 for
-//! lossless and 9/7 for lossy images.
-//!
-//! A level splits its samples into the sub-bands LL, HL, LH and HH, and the next
-//! level splits LL again.
-
 #[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;

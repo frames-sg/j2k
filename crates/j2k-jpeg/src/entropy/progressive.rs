@@ -33,8 +33,6 @@ pub(crate) enum ProgressiveRows {
     Luma,
 }
 
-/// Every scan is decoded, but only output rows covering the source rectangle
-/// `decoded` are written.
 pub(crate) fn decode_progressive<W: OutputWriter>(
     plan: &PreparedProgressivePlan,
     backend: Backend,

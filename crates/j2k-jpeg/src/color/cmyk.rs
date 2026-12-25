@@ -24,8 +24,6 @@ pub(crate) fn inverted_cmyk_to_rgb(c: u8, m: u8, y: u8, k: u8) -> (u8, u8, u8) {
     (multiply_u8(c, k), multiply_u8(m, k), multiply_u8(y, k))
 }
 
-/// Convert one row of Adobe CMYK (`ycck == false`) or YCCK samples to RGB in
-/// place: the first three rows receive red, green, and blue.
 pub(crate) fn four_component_row_to_rgb(
     ycck: bool,
     first: &mut [u8],
@@ -50,19 +48,16 @@ pub(crate) fn four_component_row_to_rgb(
     }
 }
 
-/// Convert 12-bit complemented Adobe CMYK samples to native-range RGB16.
 pub(crate) fn inverted_cmyk12_to_rgb16(c: u16, m: u16, y: u16, k: u16) -> (u16, u16, u16) {
     (multiply_u12(c, k), multiply_u12(m, k), multiply_u12(y, k))
 }
 
-/// Convert Adobe YCCK samples directly to RGB.
-///
 /// Adobe encoders complement CMYK before the YCC transform, so the YCC
 /// triple decodes to complemented CMY: libjpeg-turbo's `ycck_cmyk_convert`
-/// yields `C = 255 - R(Y, Cb, Cr)` and passes K through unchanged. It uses the
-/// C tables, whose green rounding equals `ycbcr_to_rgb`'s SIMD form for every
-/// 8-bit chroma pair (the forms differ only on exact ties, which 8-bit
-/// chroma never produces).
+/// yields `C = 255 - R(Y, Cb, Cr)` and passes K through unchanged. It uses
+/// the C tables, whose green rounding equals `ycbcr_to_rgb`'s SIMD form for
+/// every 8-bit chroma pair (the forms differ only on exact ties, which
+/// 8-bit chroma never produces).
 pub(crate) fn ycck_to_rgb(y: u8, cb: u8, cr: u8, k: u8) -> (u8, u8, u8) {
     let (red, green, blue) = ycbcr_to_rgb(y, cb, cr);
     inverted_cmyk_to_rgb(u8::MAX - red, u8::MAX - green, u8::MAX - blue, k)

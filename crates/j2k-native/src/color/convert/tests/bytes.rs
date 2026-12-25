@@ -186,7 +186,6 @@ fn every_number() {
     });
 }
 
-/// `pack_3` in blocks of eight pixels. A rest is left out.
 #[inline]
 fn pack_blocks<S: Simd>(simd: S, planes: [&[f32]; 3], out: &mut [u8]) {
     for (i, out) in out.as_chunks_mut::<24>().0.iter_mut().enumerate() {

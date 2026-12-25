@@ -223,8 +223,6 @@ struct RowEntropy<'a, 'b> {
     cr_dc: &'a mut i32,
 }
 
-/// The row state a kernel keeps behind pointers: the full-size pixel block it
-/// decodes into and the restart bookkeeping.
 struct RowScratch<'a> {
     pixels: &'a mut [u8; 64],
     restart: &'a mut RestartState,
@@ -260,9 +258,6 @@ fn decode_mcu_row_scaled_local<
     let columns = context.columns;
     let whole_image = context.full_output_rect;
     let rect = context.output_rect;
-    // A region decode skips the blocks of its MCU columns that lie outside
-    // the requested rectangle. A luma block covers `LUMA_SIZE` output pixels
-    // each way, a chroma block the whole MCU.
     let is_visible = |x: u32, y: u32, width: u32, height: u32| {
         whole_image
             || (x < rect.x + rect.w
@@ -356,16 +351,12 @@ fn decode_mcu_row_scaled_local<
 }
 
 pub(super) struct BlockScratch<'a> {
-    /// Dequantized coefficients of the block being decoded; its AC
-    /// coefficients are zero between blocks.
+    /// Its AC coefficients are zero between blocks.
     pub(super) coefficients: &'a mut [i16; 64],
     pub(super) pixels: &'a mut [u8; 64],
     pub(super) backend: Backend,
 }
 
-/// Entropy-decode one block and, when `decode` is set, deposit its
-/// `SIZE`x`SIZE` reduced IDCT (8 is the full-size transform) at `target`;
-/// otherwise only its entropy state advances.
 #[expect(
     clippy::inline_always,
     reason = "called once per block; out of line the entropy reader round-trips through memory"

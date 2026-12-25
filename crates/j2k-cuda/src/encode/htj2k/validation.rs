@@ -87,10 +87,8 @@ pub(super) fn validate_cuda_htj2k_tile_job(
     Ok(())
 }
 
-/// Whether the CUDA packetizer's tag trees hold every sub-band's code-block
-/// grid of a whole-tile encode, which has one precinct per resolution. A tile
-/// whose trees do not fit must take the staged route, where packetization can
-/// run on the host.
+/// A tile whose trees do not fit must take the staged route, where
+/// packetization can run on the host.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn cuda_tile_tag_trees_fit(job: J2kResidentHtj2kTileEncodeJob<'_>) -> bool {
     let band_fits = |width: u32, height: u32| {

@@ -380,8 +380,6 @@ fn shared_subsampling_surfaces(
     surfaces
 }
 
-/// Uniformly sampled components decode on their own grid. Use the CPU's dimensions
-/// and samples for both host and Metal surfaces.
 #[test]
 fn explicit_metal_decodes_shared_subsampling_on_the_cpu_component_grid() {
     if !should_run_metal_runtime() {

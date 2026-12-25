@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Compiled only with the `cuda-runtime` feature; asserts only on the CUDA runner
-// (J2K_REQUIRE_CUDA_RUNTIME set), matching the HTJ2K encode parity gate.
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_test_support::cuda_runtime_gate;
@@ -10,8 +8,8 @@ use j2k_transcode::accelerator::{
 };
 use j2k_transcode_cuda::CudaDctToWaveletStageAccelerator;
 
-/// Deterministic small signed "DCT" coefficients (the transcode does an exact
-/// integer IDCT, so any integer input exercises the bit-exact path).
+/// The transcode does an exact
+/// integer IDCT, so any integer input exercises the bit-exact path.
 fn make_blocks(block_cols: usize, block_rows: usize) -> Vec<[i16; 64]> {
     let mut blocks = vec![[0i16; 64]; block_cols * block_rows];
     for (bi, block) in blocks.iter_mut().enumerate() {

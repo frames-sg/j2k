@@ -718,8 +718,6 @@ struct PendingDefaultStreamFill {
 // retirement of the owning checkout; no shared (`&self`) method reaches it.
 unsafe impl Sync for PendingDefaultStreamFill {}
 
-/// Keep `owner` alive forever unless `completion` proved that queued device
-/// work referencing it has finished.
 fn retain_unless_completed<T>(
     completion: Result<(), CudaError>,
     owner: &mut Option<T>,

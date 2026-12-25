@@ -190,8 +190,7 @@ pub(crate) fn apply_inverse_rct_rows_exact_held(
     }
 }
 
-/// Samples per plane in one chunk: three planes' worth stays in cache
-/// between the transform and the rounding.
+/// Three planes' worth stays in cache between the transform and the rounding.
 const MCT_CHUNK: usize = 1 << 14;
 
 #[cfg(any(feature = "parallel", test))]
@@ -228,9 +227,8 @@ fn integer_rct_shifts(
     Some([shift(first)?, shift(second)?, shift(third)?])
 }
 
-/// Samples per plane in one fused pack chunk: the three planes' scratch
-/// stays small on the stack and in L1, and chunks are multiples of the SIMD
-/// width (see [`transform_planes`]).
+/// The three planes' scratch stays small on the stack and in L1, and chunks
+/// are multiples of the SIMD width (see [`transform_planes`]).
 const PACK_CHUNK: usize = 1 << 10;
 
 #[cfg(feature = "parallel")]
@@ -266,8 +264,6 @@ impl DeferredMct {
         }
     }
 
-    /// The fused 5/3 RGB8 pack requires ARM64 SIMD and no centered rounding.
-    /// See [`Self::pack_rgb8`] for the separate transform path.
     pub(crate) fn fuses_rgb8_pack(self) -> bool {
         match self.transform {
             Transformation::Reversible53 => {
@@ -283,8 +279,8 @@ impl DeferredMct {
         }
     }
 
-    /// Writes nothing unless [`Self::fuses_rgb8_pack`]. The bytes must match
-    /// [`Self::transform_chunk`] followed by the standard RGB8 pack.
+    /// The bytes must match [`Self::transform_chunk`] followed by the standard
+    /// RGB8 pack.
     fn pack_fused_rgb8(self, rows: [&[f32]; 3], output: &mut [u8]) {
         if !self.fuses_rgb8_pack() {
             return;
@@ -415,9 +411,6 @@ impl DeferredMct {
         }
     }
 
-    /// The loop of [`Self::pack_ict_rgb8`]: [`apply_inner`]'s 9/7
-    /// expressions, then [`round_centered_and_shift`] for centered output,
-    /// then the standard RGB8 pack's rounding and saturating cast.
     #[expect(
         clippy::inline_always,
         reason = "RGB8 samples use the same rounding and saturating cast as the standard pack; inlined into each SIMD dispatch target"
@@ -433,8 +426,6 @@ impl DeferredMct {
             .min(luma.len())
             .min(cb.len())
             .min(cr.len());
-        // Whole blocks of eight pixels are packed by hand first. Centered
-        // output uses that path on x86-64 only.
         #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
         let start = if CENTERED && cfg!(target_arch = "aarch64") {
             0
@@ -465,10 +456,6 @@ impl DeferredMct {
         }
     }
 
-    /// The whole blocks of eight among the first `len` pixels of
-    /// [`Self::pack_ict_rgb8_at`], eight at a time: the expressions of
-    /// [`apply_inner`] and [`round_centered_and_shift`], then the RGB8
-    /// pack. Returns how many pixels it packed.
     #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     #[inline(always)]
     fn pack_ict_rgb8_blocks<const CENTERED: bool, S: Simd>(
@@ -514,17 +501,13 @@ impl DeferredMct {
         vector_len
     }
 
-    /// The fused RCT pack of [`Self::pack_fused_rgb8`], at the dispatched
-    /// SIMD level: [`apply_inner`]'s 5/3 expressions, then the standard
-    /// RGB8 pack's rounding and saturating cast. Kept out of line for the
-    /// same reason as [`Self::pack_ict_rgb8`].
+    /// Kept out of line for the same reason as [`Self::pack_ict_rgb8`].
     #[inline(never)]
     fn pack_rct_rgb8(self, planes: [&[f32]; 3], output: &mut [u8]) {
         dispatch!(Level::new(), simd => self.pack_rct_rgb8_at(simd, planes, output));
     }
 
-    /// The loop of [`Self::pack_rct_rgb8`]: an indexed loop over whole
-    /// pixels, which LLVM vectorizes.
+    /// An indexed loop over whole pixels, which LLVM vectorizes.
     #[expect(
         clippy::inline_always,
         reason = "RGB8 samples use the same rounding and saturating cast as the standard pack; inlined into each SIMD dispatch target"
@@ -585,8 +568,6 @@ fn store_whole_rgb8_x8<S: Simd>(
     }
 }
 
-/// One byte value per lane of eight whole-number samples: the saturating
-/// `as u8` cast (NaN to zero) through the native signed conversion.
 #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
 fn whole_u8_x8<S: Simd>(simd: S, value: fearless_simd::f32x8<S>) -> fearless_simd::u32x8<S> {
@@ -633,8 +614,6 @@ fn transform_planes(
     }
 }
 
-/// The output step of one decoded component's samples: its level shift,
-/// after rounding to whole numbers for centered output.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SampleShift {
     Copy,
@@ -704,8 +683,6 @@ impl SampleShift {
     }
 }
 
-/// Round every sample to the nearest integer, ties to even, then add
-/// `addend`: the centered output step of 9/7 samples.
 pub(crate) fn round_centered_and_shift(samples: &mut [f32], addend: f32) {
     dispatch!(Level::new(), simd => round_centered_and_shift_at(simd, samples, addend));
 }

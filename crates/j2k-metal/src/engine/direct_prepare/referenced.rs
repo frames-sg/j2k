@@ -233,13 +233,9 @@ fn step_band_ids(step: &PreparedDirectGrayscaleStep) -> [Option<j2k_native::J2kD
     }
 }
 
-/// The merged execution order of `steps` as indices into it, or `None` when
-/// it has one tile or its band ids don't rise from tile to tile.
-///
 /// Each tile is the run of steps that ends at its store. Every band id of a
-/// tile must be at most its store's input band and above the previous
-/// tile's, so that dropping a tile's bands at its store drops none of a later
-/// tile's.
+/// tile must be at most its store's input band and above the previous tile's,
+/// so that dropping a tile's bands at its store drops none of a later tile's.
 #[cfg(target_os = "macos")]
 fn merged_tile_tier1_order(
     steps: &[PreparedDirectGrayscaleStep],

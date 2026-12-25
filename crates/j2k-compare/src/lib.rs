@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! In-process external JPEG 2000 comparators for benches and parity tests.
-
 use std::time::Instant;
 
 use j2k_core::Rect;
@@ -77,7 +75,6 @@ fn checked_shim_output(
     checked
 }
 
-/// The exclusive `[x0, y0, x1, y1]` bounds of a region request.
 #[cfg(any(have_grok, have_openhtj2k, test))]
 fn checked_region_bounds(codec: &str, roi: Rect) -> Result<[u32; 4], String> {
     let x1 = roi
@@ -91,20 +88,16 @@ fn checked_region_bounds(codec: &str, roi: Rect) -> Result<[u32; 4], String> {
     Ok([roi.x, roi.y, x1, y1])
 }
 
-/// Color shape requested from an external comparator decode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExternalDecodeColor {
-    /// Single-channel 8-bit grayscale output.
     Gray,
-    /// Three-channel interleaved 8-bit RGB output.
     Rgb,
-    /// Single-channel 16-bit grayscale output: native-endian `u16` samples
-    /// holding each sample's value unscaled (clamped to `0..=65535`).
+    /// Native-endian `u16` samples holding each sample's value unscaled (clamped
+    /// to `0..=65535`).
     Gray16,
 }
 
 impl ExternalDecodeColor {
-    /// Number of interleaved output channels.
     #[must_use]
     pub const fn channels(self) -> u32 {
         match self {
@@ -113,7 +106,6 @@ impl ExternalDecodeColor {
         }
     }
 
-    /// Bytes per output sample.
     #[must_use]
     pub const fn bytes_per_sample(self) -> u32 {
         match self {
@@ -123,14 +115,10 @@ impl ExternalDecodeColor {
     }
 }
 
-/// Decode request shared by the external codec wrappers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExternalDecodeRequest {
-    /// Output color shape.
     pub color: ExternalDecodeColor,
-    /// Optional resolution reduction factor.
     pub reduce: Option<u32>,
-    /// Optional source region.
     pub region: Option<Rect>,
     /// Decoder-internal threads for this one image; `1` decodes it on the
     /// calling thread only.
@@ -138,7 +126,6 @@ pub struct ExternalDecodeRequest {
 }
 
 impl ExternalDecodeRequest {
-    /// Full-resolution RGB decode.
     #[must_use]
     pub const fn rgb() -> Self {
         Self {
@@ -149,7 +136,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Full-resolution 16-bit grayscale decode.
     #[must_use]
     pub const fn gray16() -> Self {
         Self {
@@ -160,7 +146,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Full-resolution grayscale decode.
     #[must_use]
     pub const fn gray() -> Self {
         Self {
@@ -171,8 +156,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// The same request decoded with `threads` decoder-internal threads
-    /// (at least one).
     #[must_use]
     pub const fn with_threads(self, threads: u32) -> Self {
         Self {
@@ -181,7 +164,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Region RGB decode.
     #[must_use]
     pub const fn rgb_region(region: Rect) -> Self {
         Self {
@@ -190,7 +172,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Region grayscale decode.
     #[must_use]
     pub const fn gray_region(region: Rect) -> Self {
         Self {
@@ -199,7 +180,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Reduced-resolution RGB decode.
     #[must_use]
     pub const fn rgb_scaled(reduce: u32) -> Self {
         Self {
@@ -208,7 +188,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Reduced-resolution grayscale decode.
     #[must_use]
     pub const fn gray_scaled(reduce: u32) -> Self {
         Self {
@@ -217,7 +196,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Region plus reduced-resolution RGB decode.
     #[must_use]
     pub const fn rgb_region_scaled(region: Rect, reduce: u32) -> Self {
         Self {
@@ -227,7 +205,6 @@ impl ExternalDecodeRequest {
         }
     }
 
-    /// Region plus reduced-resolution grayscale decode.
     #[must_use]
     pub const fn gray_region_scaled(region: Rect, reduce: u32) -> Self {
         Self {
@@ -248,7 +225,6 @@ macro_rules! external_decode_wrappers {
             $decode(bytes, crate::ExternalDecodeRequest::gray())
         }
 
-        /// Decode exactly `request` (color, region, reduction and threads).
         pub fn decode_request(
             bytes: &[u8],
             request: crate::ExternalDecodeRequest,
@@ -306,16 +282,12 @@ pub mod openhtj2k;
 pub mod openjpeg;
 pub mod openjph;
 
-/// Summary statistics for benchmark samples.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampleStats {
-    /// Median sample value.
     pub median: f64,
-    /// Arithmetic mean sample value.
     pub mean: f64,
 }
 
-/// Parses a positive `usize` from command-line or environment input.
 pub fn parse_positive_usize(value: &str, label: &str) -> Result<usize, String> {
     let parsed = value
         .parse::<usize>()
@@ -326,7 +298,6 @@ pub fn parse_positive_usize(value: &str, label: &str) -> Result<usize, String> {
     Ok(parsed)
 }
 
-/// Runs an untimed warmup followed by `repeats` timed samples.
 pub fn measure_repeated<T>(
     repeats: usize,
     seconds_to_units: f64,
@@ -344,7 +315,6 @@ pub fn measure_repeated<T>(
     Ok((samples, last))
 }
 
-/// Computes mean and median for non-empty benchmark samples.
 pub fn sample_stats(samples: &[f64]) -> Result<SampleStats, String> {
     if samples.is_empty() {
         return Err("cannot summarize empty benchmark samples".to_string());

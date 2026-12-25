@@ -103,7 +103,6 @@ pub fn encode_jpeg_lossless_from_cuda_buffer(
     Err(crate::Error::CudaUnavailable)
 }
 
-/// Adapter errors raised inside the engine's table callback.
 #[cfg(feature = "cuda-runtime")]
 struct DeviceEncodeError(crate::Error);
 

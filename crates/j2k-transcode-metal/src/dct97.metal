@@ -362,8 +362,7 @@ kernel void dct97_split_plane_batch(
     }
 }
 
-// Canonical deadzone quantizer: sign(value) * trunc(|value| * inv_delta),
-// with inv_delta rounded once to binary32 on the host.
+// inv_delta rounded once to binary32 on the host.
 kernel void dct97_quantize_codeblocks_batch(
     device const float *band [[buffer(0)]],
     device int *output [[buffer(1)]],

@@ -95,11 +95,6 @@ impl DecoderContext<'_> {
         }
     }
 
-    /// After a decode: release the parsed graphs, which borrow the input,
-    /// and keep the decomposition buffers of a decode that `succeeded` for
-    /// the next one, unless this operation runs without them (see
-    /// [`Self::without_kept_buffers_on_capacity`]). A failed decode keeps
-    /// none.
     pub(super) fn release_storage_after_decode(&mut self, succeeded: bool) {
         if succeeded && self.keep_decomposition_buffers {
             self.storage
@@ -137,8 +132,7 @@ impl DecoderContext<'_> {
     }
 
     /// Rows that reached the sink cannot be rerun, so streaming first drops to
-    /// a fresh context's budget. Returns the structural bytes and baseline
-    /// without the released buffers.
+    /// a fresh context's budget.
     pub(super) fn release_retained_before_streaming(
         &mut self,
         structural_workspace_bytes: usize,
@@ -343,13 +337,8 @@ impl TileWorkspace {
     }
 }
 
-/// Whether `store` writes every sample of every image-sized component plane,
-/// so a retained plane needs no zeroing before the decode: a full-image CPU
-/// decode (no output region, no store backend, no exact-integer sidecar) at
-/// full resolution where every component is sampled 1x1. The tiles then
-/// partition the image and each tile stores its whole rectangle. Resolution
-/// reduction with odd image offsets and mixed subsampling leave edge samples
-/// unwritten, so those keep the zero initialization.
+/// Resolution reduction with odd image offsets and mixed subsampling leave
+/// edge samples unwritten, so those keep the zero initialization.
 fn store_overwrites_every_plane_sample(
     main_header: &MainHeader<'_>,
     full_image: bool,
@@ -367,10 +356,6 @@ fn store_overwrites_every_plane_sample(
             .all(|size| size.separation_x.get() == 1 && size.separation_y.get() == 1)
 }
 
-/// Prepare one plane of `sample_count` samples per component, whose
-/// float allocation holds at least `capacity_samples`. Planes are zeroed
-/// unless `store_overwrites_planes`. With `defer_last_plane`, a last plane
-/// that needs a fresh allocation is only charged; returns whether it was.
 fn reset_channel_data(
     components: &mut Vec<DecodedComponentPlane>,
     component_list: &[super::ComponentParameters],
@@ -442,10 +427,6 @@ fn reset_channel_data(
     Ok(deferred)
 }
 
-/// Reset one component plane. A retained plane that `store` will overwrite in
-/// full skips zeroing; see [`store_overwrites_every_plane_sample`]. With
-/// `defer`, a plane that needs a fresh allocation is charged but left empty;
-/// returns whether it was.
 fn reset_simd_samples(
     component: &mut DecodedComponentPlane,
     sample_count: usize,

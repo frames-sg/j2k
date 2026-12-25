@@ -7,8 +7,6 @@ use crate::j2c::encode::{
 };
 use crate::measures::BlockCoder;
 
-/// Validate whole-component ROI maxshifts against the component count and the
-/// block coder's coded-bitplane limit.
 pub(in crate::j2c::encode) fn validate_roi_component_shifts(
     options: &EncodeOptions,
     num_components: u16,

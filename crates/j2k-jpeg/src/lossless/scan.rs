@@ -29,13 +29,7 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LosslessScanEnd {
-    /// Another scan of a split frame, after the markers the header walk
-    /// read: what lies before the first of those markers is judged as
-    /// [`scan_end_before_next_scan_warnings`] judges it.
     NextScan,
-    /// The end of the frame: what follows the last MCU is judged as
-    /// [`scan_end_warnings`] judges it, whatever marker the header walk
-    /// found there.
     Frame,
     /// The end of the frame, in an input the header walk found to end
     /// without EOI and already warned about: judged like [`Self::Frame`],
@@ -43,8 +37,7 @@ pub(crate) enum LosslessScanEnd {
     FrameWithoutEoi,
 }
 
-/// Add `ended`, the warnings of a scan's end, to `frame`, those of the
-/// frame's earlier scans. `frame` never holds more capacity than warnings.
+/// `frame` never holds more capacity than warnings.
 pub(crate) fn append_scan_end_warnings(
     frame: &mut Vec<Warning>,
     ended: Vec<Warning>,
@@ -71,7 +64,6 @@ pub(crate) struct LosslessComponentSpec<'t> {
 pub(crate) struct LosslessScanSpec {
     pub(crate) dimensions: (u32, u32),
     pub(crate) predictor: u8,
-    /// Sample precision `P`, 2..=16.
     pub(crate) precision: u8,
     pub(crate) point_transform: u8,
     pub(crate) restart_interval: Option<u16>,
@@ -86,9 +78,7 @@ struct ComponentRows<'t> {
     mcu_v: usize,
     width: usize,
     height: usize,
-    /// Coded samples per row: MCUs per row times `mcu_h`.
     coded_width: usize,
-    /// `mcu_v` rows of `coded_width` differences.
     diffs: Vec<u16>,
     /// `mcu_v + 1` rows of `width` samples. Row 0 holds the last row of the
     /// previous MCU row; rows `1..=rows_ready` hold the current MCU row.
@@ -114,10 +104,8 @@ pub(crate) struct LosslessScan<'a, 't> {
 }
 
 struct ComponentLayout {
-    /// Samples per MCU; 1x1 in a single-component (non-interleaved) scan.
     mcu_h: usize,
     mcu_v: usize,
-    /// Reconstructed extent, `ceil(X * h / Hmax)` by `ceil(Y * v / Vmax)`.
     width: usize,
     height: usize,
     coded_width: usize,
@@ -125,8 +113,7 @@ struct ComponentLayout {
     sample_len: usize,
 }
 
-/// Returns the `(MCUs per row, MCU rows)` grid and component layouts, sized
-/// from the frame's `(Hmax, Vmax)` (T.81 A.1.1, A.2).
+/// Sized from the frame's `(Hmax, Vmax)` (T.81 A.1.1, A.2).
 fn scan_layout(
     dimensions: (u32, u32),
     sampling: &[(u8, u8)],
@@ -206,13 +193,6 @@ pub(crate) fn lossless_scan_allocation_bytes(
 }
 
 impl<'a, 't> LosslessScan<'a, 't> {
-    /// Prepare to decode the scan whose entropy data starts at `scan_bytes`.
-    ///
-    /// # Errors
-    /// `UnsupportedPredictor` or `UnsupportedBitDepth` for parameters outside
-    /// T.81 Annex H, `NotImplemented` for a restart interval that does not
-    /// cover whole MCU rows (libjpeg-turbo rejects those too), or an
-    /// allocation error.
     pub(crate) fn new(
         scan_bytes: &'a [u8],
         spec: LosslessScanSpec,
@@ -310,11 +290,6 @@ impl<'a, 't> LosslessScan<'a, 't> {
         &c.samples[start..start + c.width]
     }
 
-    /// Decode and reconstruct the next MCU row. Returns `Ok(false)` once every
-    /// MCU row has been decoded.
-    ///
-    /// # Errors
-    /// Entropy, restart-marker, or out-of-range sample errors.
     pub(crate) fn decode_mcu_row(&mut self) -> Result<bool, JpegError> {
         if self.mcu_row == self.mcu_rows {
             return Ok(false);
@@ -383,9 +358,6 @@ impl<'a, 't> LosslessScan<'a, 't> {
         Ok(warnings)
     }
 
-    /// Visible `(width, height)` and the component rows each restart
-    /// interval spans (zero without restarts) of the scan component at
-    /// `component`.
     pub(crate) fn device_component_geometry(&self, component: usize) -> (usize, usize, usize) {
         let c = &self.components[component];
         (c.width, c.height, self.restart_rows * c.mcu_v)
@@ -395,15 +367,6 @@ impl<'a, 't> LosslessScan<'a, 't> {
         (self.initial_predictor, self.sample_limit)
     }
 
-    /// Entropy pass only, for device reconstruction: decode every MCU row and
-    /// store each scan component's visible differences row-major into its
-    /// plane in `planes` (`width * height` differences each). Restart
-    /// markers are validated exactly as [`Self::decode_mcu_row`] does, and
-    /// the scan ends as [`Self::finish_at`] ends it.
-    ///
-    /// # Errors
-    /// Entropy, restart-marker, or end-of-scan errors, or an invariant error
-    /// when a plane does not match its component.
     pub(crate) fn decode_differences_into(
         mut self,
         planes: &mut [&mut [u16]],
@@ -540,8 +503,6 @@ fn reconstruct_component(
     Ok(())
 }
 
-/// First row of a scan or restart interval: predictor 1, seeded with
-/// 2^(P-Pt-1).
 fn undifference_first_row(diff: &[u16], out: &mut [u16], initial_predictor: u16) {
     let mut ra = initial_predictor;
     for (sample, &d) in out.iter_mut().zip(diff) {

@@ -10,8 +10,8 @@ pub(crate) trait LosslessSample: Copy + Default {
 
     fn holds_precision(precision: u8) -> bool;
 
-    /// Narrow a reconstructed sample. [`scan::LosslessScan`] has already
-    /// rejected values wider than the image precision.
+    /// [`scan::LosslessScan`] has already rejected values wider than the image
+    /// precision.
     fn from_sample(sample: u16) -> Self;
 
     fn to_sample(self) -> u16;

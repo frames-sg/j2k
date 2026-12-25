@@ -1,26 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Whether the optional pinned `OpenJPH` library was linked into this build.
 #[must_use]
 pub const fn is_available() -> bool {
     cfg!(have_openjph)
 }
 
-/// Version of the linked `OpenJPH` library.
 #[must_use]
 pub fn version() -> &'static str {
     option_env!("J2K_OPENJPH_VERSION").unwrap_or("unavailable")
 }
 
-/// Directory containing the linked `OpenJPH` library.
 #[must_use]
 pub fn library_path() -> &'static str {
     option_env!("J2K_OPENJPH_LIB_DIR").unwrap_or("unavailable")
 }
 
-/// Decode `request` directly into `out`, whose length must equal the
-/// output's. `OpenJPH` has no region decode and decodes on the calling
-/// thread, so a region request fails and the thread count is ignored.
+/// `OpenJPH` has no region decode and decodes on the calling thread, so a
+/// region request fails and the thread count is ignored.
 #[cfg_attr(
     have_openjph,
     expect(

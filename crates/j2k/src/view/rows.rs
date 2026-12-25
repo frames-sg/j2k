@@ -465,7 +465,6 @@ fn pump_u16_rows<R: RowSink<u16>>(
     Ok(())
 }
 
-/// The 16-bit samples of a packed little-endian row.
 fn widen_row_u16(packed: &[u8], row: &mut [u16]) {
     for (dst, src) in row.iter_mut().zip(packed.as_chunks::<2>().0) {
         *dst = u16::from_le_bytes(*src);

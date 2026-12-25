@@ -27,7 +27,7 @@ std::int32_t sample(std::uint32_t x, std::uint32_t y,
          static_cast<std::int32_t>(modulus / 2U);
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
   assert(argc >= 3 && argc <= 5);

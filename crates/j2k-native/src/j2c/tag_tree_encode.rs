@@ -91,8 +91,6 @@ impl<'a> TagTreeEncoder<'a> {
         Ok(())
     }
 
-    /// Write the bits a decoder needs to tell whether the value of leaf
-    /// (`x`, `y`) is below `threshold`, except those written before.
     pub(crate) fn encode(
         &mut self,
         x: u32,

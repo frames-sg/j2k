@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG mutations aimed at what GPU decoders read: entropy-coded scan data,
-//! restart markers and intervals, and the tables and frame fields that size
-//! kernel work. Truncation, length-field, splice, and whole-file bit flips
-//! cover the rest.
-
 use std::ops::Range;
 
 use super::{
@@ -19,25 +14,17 @@ const DQT: u8 = 0xdb;
 const DHT: u8 = 0xc4;
 const DRI: u8 = 0xdd;
 
-/// One marker segment with a length field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JpegSegment {
-    /// Marker code (the byte after `0xFF`).
     pub marker: u8,
-    /// Offset of the `0xFF` byte.
     pub at: usize,
-    /// Exclusive end of the segment.
     pub end: usize,
 }
 
-/// Marker layout of a JPEG file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JpegLayout {
-    /// Marker segments in file order, `SOS` headers included.
     pub segments: Vec<JpegSegment>,
-    /// Entropy-coded data after each `SOS` header, restart markers included.
     pub scans: Vec<Range<usize>>,
-    /// Offsets of `RSTn` markers inside scans.
     pub restarts: Vec<usize>,
 }
 
@@ -53,8 +40,6 @@ fn is_sof(marker: u8) -> bool {
 }
 
 impl JpegLayout {
-    /// Parse the marker layout, or `None` when the input does not start with
-    /// `SOI` and well-formed marker segments.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         if bytes.get(..2) != Some(&[0xff, SOI]) {
@@ -155,18 +140,13 @@ impl JpegLayout {
     }
 }
 
-/// A valid JPEG seed.
 #[derive(Clone, Debug)]
 pub struct JpegSeed {
-    /// Unique name without `/`.
     pub name: String,
-    /// Seed bytes.
     pub bytes: Vec<u8>,
 }
 
 impl JpegSeed {
-    /// A named seed.
-    ///
     /// # Panics
     ///
     /// Panics when `name` contains `/`.
@@ -178,38 +158,22 @@ impl JpegSeed {
     }
 }
 
-/// JPEG mutation families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JpegMutation {
-    /// The unmodified seed.
     Identity,
-    /// Flip 1-8 bits in entropy-coded data.
     ScanBitFlip,
-    /// Set 1-4 entropy-coded bytes to boundary or random values.
     ScanByteSet,
-    /// Replace a run with random bytes, `0xFF` stuffed with `0x00`.
     ScanStuffedRun,
-    /// Fill a run with `0x00` or stuffed `0xFF` bytes.
     ScanFillRun,
-    /// Delete or duplicate a run of entropy-coded bytes.
     ScanSplice,
-    /// Renumber, drop, or insert an `RSTn` marker.
     Restart,
-    /// Change or insert the restart interval.
     Dri,
-    /// Edit quantization table entries or precision.
     Dqt,
-    /// Edit Huffman code counts or symbols.
     Dht,
-    /// Edit frame precision, size, component count, or sampling.
     Sof,
-    /// Edit scan component selectors, table selectors, or spectral fields.
     Sos,
-    /// Truncate, optionally re-terminating with `EOI`.
     Truncate,
-    /// Edit a segment length.
     LengthField,
-    /// Flip 1-16 bits anywhere in the file.
     FileBitFlip,
 }
 
@@ -254,7 +218,6 @@ impl JpegMutation {
         Self::FileBitFlip,
     ];
 
-    /// Stable name used in case ids.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -291,7 +254,6 @@ impl JpegMutation {
     }
 }
 
-/// Generate `count` cases over `seeds`.
 #[must_use]
 pub fn jpeg_cases(seeds: &[JpegSeed], count: usize) -> Vec<MalformedCase> {
     let layouts = seeds
@@ -313,7 +275,6 @@ pub fn jpeg_cases(seeds: &[JpegSeed], count: usize) -> Vec<MalformedCase> {
     )
 }
 
-/// Regenerate the case named `id` from `seeds`.
 #[must_use]
 pub fn jpeg_case_by_id(seeds: &[JpegSeed], id: &str) -> Option<MalformedCase> {
     let (codec, seed_name, mutation, index) = parse_case_id(id)?;

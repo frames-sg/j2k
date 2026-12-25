@@ -79,14 +79,12 @@ macro_rules! vector {
                 either!(self.0.simd, self.0.slide::<N>(next.0), i => pick(&self.0, &next.0, i + N))
             }
 
-            /// Lanes 0 to 3 of both, in turns: `s0 o0 s1 o1 s2 o2 s3 o3`.
             #[inline(always)]
             pub(crate) fn zip_low(self, other: Self) -> Self {
                 either!(self.0.simd, self.0.zip_low(other.0),
                     i => pick(&self.0, &other.0, i / 2 + i % 2 * 8))
             }
 
-            /// Lanes 4 to 7 of both, in turns: `s4 o4 s5 o5 s6 o6 s7 o7`.
             #[inline(always)]
             pub(crate) fn zip_high(self, other: Self) -> Self {
                 either!(self.0.simd, self.0.zip_high(other.0),

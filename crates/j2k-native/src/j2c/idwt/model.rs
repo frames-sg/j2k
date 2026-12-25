@@ -29,8 +29,6 @@ pub(crate) struct ReconstructedComponent {
     /// the overlap.
     pub(crate) area: Rect,
     pub(crate) placement: IdwtPlacement,
-    /// Skip the store's full-plane shift if reconstruction already applied
-    /// `SampleShift`.
     pub(crate) shift_applied: bool,
     /// `samples_f32` holds unshifted `i32` bit patterns when set. The store
     /// converts and level-shifts them.
@@ -39,7 +37,6 @@ pub(crate) struct ReconstructedComponent {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum IdwtPlacement {
-    /// The reconstructed component's sample buffer covers `area`.
     #[default]
     Coefficients,
     /// The store compacts `area` from channel padding in place.

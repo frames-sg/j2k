@@ -170,8 +170,8 @@ const AC_FIRST: u8 = 2;
 const AC_REFINE: u8 = 3;
 const SEQ_FULL: u8 = 4;
 
-/// Decode every MCU of one scan of kind `KIND`. Kept out of line per kind:
-/// its callee chain is inlined so the reader stays in registers.
+/// Kept out of line per kind: its callee chain is inlined so the reader
+/// stays in registers.
 fn decode_scan_mcus<const KIND: u8>(
     context: &ScanContext<'_>,
     br: &mut BitReader<'_>,
@@ -263,8 +263,6 @@ fn scan_mcu_count(
     }
 }
 
-/// A non-interleaved scan, whose MCU is one block: walk the coded blocks row
-/// by row (the order of `mcu_index`) without per-block index arithmetic.
 #[expect(
     clippy::inline_always,
     reason = "inlining keeps the caller's local bit reader in registers for the whole scan"

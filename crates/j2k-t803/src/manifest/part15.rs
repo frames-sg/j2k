@@ -12,7 +12,6 @@ const REQUIRED_HT_CANDIDATES: usize = 41;
 const REQUIRED_JPH_BSETS: usize = 10;
 const REQUIRED_JPH_CANDIDATES: usize = 20;
 
-/// HTJ2K derived set or high-fidelity ETS represented by one BSET.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HtClaimSet {
@@ -24,104 +23,70 @@ pub enum HtClaimSet {
     Ds1Ht,
     /// Profile-1-derived codestreams that are not HTONLY.
     Ds1Hm,
-    /// The dedicated HTJ2K high-fidelity ETS.
     HighFidelity,
 }
 
-/// Formal HTJ2K compliance class represented by one selected case.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HtComplianceClass {
-    /// Cclass-1h.
     Cclass1h,
     /// Cclass-1HFh.
     Cclass1hF,
 }
 
-/// One non-zero additional allowance from an HTJ2K `bis` table.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HtAdditionalError {
-    /// Zero-based decoded component index.
     pub component: usize,
-    /// Additional peak-error allowance at the candidate reference depth.
     pub peak: u64,
-    /// Additional MSE allowance at the candidate reference depth.
     pub mse: f64,
 }
 
-/// One codestream in an official HTJ2K BSET.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HtCodestream {
-    /// Codestream path in the external corpus.
     pub path: String,
-    /// Magnitude bound advertised by the codestream.
     pub bmagb: u8,
-    /// Reference depth used by the applicable `bis` table.
     pub reference_depth: u8,
-    /// Non-zero per-component additional allowances.
     #[serde(default)]
     pub additional_errors: Vec<HtAdditionalError>,
 }
 
-/// One official HTJ2K BSET linked to the corresponding Part 1 comparison rows.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HtBset {
-    /// Stable BSET identifier.
     pub id: String,
-    /// Corresponding J2K codestream used to find the shared reference rows.
     pub base_codestream: String,
-    /// Derived set or high-fidelity ETS.
     pub claim_set: HtClaimSet,
-    /// Formal compliance class.
     pub cclass: HtComplianceClass,
-    /// Decoder magnitude-bound guarantee used for selection.
     pub mmagb: u8,
-    /// Official candidate codestreams in this BSET.
     pub candidates: Vec<HtCodestream>,
 }
 
-/// One codestream in an official JPH BSET.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JphCodestream {
-    /// JPH path in the external corpus.
     pub path: String,
-    /// Magnitude bound advertised by its embedded codestream.
     pub bmagb: u8,
 }
 
-/// One official Annex G JPH BSET.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JphBset {
-    /// Stable BSET identifier.
     pub id: String,
-    /// Matching JP2 case identifier for sRGB output; absent for native-component cases.
     pub base_jp2_case: Option<String>,
-    /// Decoder magnitude-bound guarantee used for selection.
     pub mmagb: u8,
-    /// Official candidate JPH files.
     pub candidates: Vec<JphCodestream>,
-    /// Native component references, used by JPH file 10.
     #[serde(default)]
     pub native_references: Vec<String>,
-    /// Expected native component count.
     pub components: u8,
-    /// Reference precision.
     pub bit_depth: u8,
-    /// Reference width.
     pub width: u32,
-    /// Reference height.
     pub height: u32,
-    /// Inclusive peak-error bound.
     pub peak: u64,
 }
 
 impl JphBset {
-    /// Select the largest official encoding within this reader's magnitude guarantee.
     pub fn selected_candidate(&self) -> Option<&JphCodestream> {
         self.candidates
             .iter()
@@ -130,32 +95,21 @@ impl JphBset {
     }
 }
 
-/// Part 15 selection and tolerance evidence attached to a resolved comparison.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part15CaseMetadata {
-    /// Official BSET identifier.
     pub bset: String,
-    /// Derived set or high-fidelity ETS.
     pub claim_set: HtClaimSet,
-    /// Formal compliance class.
     pub cclass: HtComplianceClass,
-    /// IUT magnitude-bound guarantee.
     pub mmagb: u8,
-    /// Selected codestream magnitude bound.
     pub bmagb: u8,
-    /// Base peak-error allowance before the `bis` addition.
     pub base_peak: u64,
-    /// Base MSE allowance before the `bis` addition.
     pub base_mse: f64,
-    /// Scaled additional peak-error allowance.
     pub additional_peak: u64,
-    /// Scaled additional MSE allowance.
     pub additional_mse: f64,
 }
 
 impl T803Manifest {
-    /// Resolve the decoder comparisons selected for one formal suite.
     pub fn decoder_cases_for_suite(
         &self,
         suite: T803Suite,

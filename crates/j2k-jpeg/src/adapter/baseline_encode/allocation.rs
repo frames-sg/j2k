@@ -119,7 +119,6 @@ pub(super) struct GpuBatchAllocationBudget {
 }
 
 impl GpuBatchAllocationBudget {
-    /// Account for the two caller-length vectors retained throughout the call.
     pub(super) fn new(tile_count: usize) -> Result<Self, JpegEncodeError> {
         let fixed_metadata = checked_encode_host_live_bytes([
             checked_element_capacity_bytes::<EncodedJpeg>(tile_count)?,

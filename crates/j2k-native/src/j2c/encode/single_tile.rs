@@ -46,11 +46,12 @@ use tile_encode::{encode_tile_packets, EncodedTilePackets};
 
 #[derive(Clone, Copy)]
 enum TilePlacement {
-    /// The tile is the whole image and writes its own main header.
     WholeImage,
     /// The tile starts at this reference-grid origin in a multi-tile image,
     /// whose main header signals one quantization for every tile.
-    InGrid { origin: (u32, u32) },
+    InGrid {
+        origin: (u32, u32),
+    },
 }
 
 enum PreparedSingleTile {

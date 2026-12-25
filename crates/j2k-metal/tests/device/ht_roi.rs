@@ -108,10 +108,9 @@ fn single_image_htj2k_roi_with_rgn_matches_cpu_on_metal() {
     );
 }
 
-/// A ROI shift of 16 gives the HH band of a 13-bit image 31 bitplanes, which
-/// an HT block codes in one cleanup pass down to bitplane 0: 30 missing MSBs,
-/// the `MagSgn` case of `p == 0` and 32-bit sample widths. Metal decodes it as
-/// the CPU does, single-image and batched.
+/// A ROI shift of 16 gives the HH band of a 13-bit image 31 bitplanes,
+/// which an HT block codes in one cleanup pass down to bitplane 0: 30
+/// missing MSBs, the `MagSgn` case of `p == 0` and 32-bit sample widths.
 #[test]
 fn htj2k_roi_with_31_bitplanes_decodes_on_metal_as_on_the_cpu() {
     if !should_run_metal_runtime() {

@@ -51,8 +51,6 @@ pub(super) fn validate_lossy_roundtrip(
     Ok(Some(psnr_from_decoded(samples, &decoded.data)?))
 }
 
-// See `validate_lossy_roundtrip` for the `Vec` ownership contract. The decode
-// budget also charges `additional_retained_bytes` of other live allocations.
 pub(super) fn decoded_psnr(
     samples: J2kLossySamples<'_>,
     codestream: &Vec<u8>,
@@ -150,7 +148,6 @@ pub(super) fn sign_extend_sample(raw: u64, bit_depth: u8) -> i64 {
     ((raw << shift) as i64) >> shift
 }
 
-// See `validate_lossy_roundtrip` for the `Vec` ownership contract.
 pub(super) fn validate_lossless_roundtrip(
     samples: J2kLosslessSamples<'_>,
     codestream: &Vec<u8>,

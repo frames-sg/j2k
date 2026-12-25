@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Eight pixels after the other for x86, one after the other elsewhere.
-
 use super::{merged, pixels::every_pixel};
 use crate::color::convert::kernels::bytes::{FIXED_POINT, X86};
 use fearless_simd::{f32x8, prelude::*, u16x8, u32x8, Simd};
@@ -105,13 +103,10 @@ fn words<S: Simd>(x: f32x8<S>) -> u16x8<S> {
     first.relaxed_narrow(second).saturating_add(0x80)
 }
 
-/// `block` converts eight pixels to `M` = 8 `N` bytes. `out` has `N` bytes for every sample of a
-/// plane.
-///
-/// If some pixels are left, the last eight are converted, some of them for the second time.
-///
-/// `block` has to be a closure that is always inlined. The compiler calls a plain function through
-/// a small function of its own, which has not got the instructions of the token.
+/// `out` has `N` bytes for every sample of a plane. `block` has to be a
+/// closure that is always inlined. The compiler calls a plain function
+/// through a small function of its own, which has not got the instructions
+/// of the token.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn every_block<S: Simd, const N: usize, const M: usize>(
     simd: S,

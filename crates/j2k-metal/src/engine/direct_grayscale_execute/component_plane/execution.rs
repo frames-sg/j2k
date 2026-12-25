@@ -427,7 +427,6 @@ fn sparse_zero_rects(
         let (width, height) = (member.window.width(), member.window.height());
         let span =
             member.offset_elements..member.offset_elements + width as usize * height as usize;
-        // A sub-band its jobs cover entirely reads densely.
         if !group
             .zero_rects
             .iter()
@@ -454,8 +453,6 @@ fn sparse_zero_rects(
     Ok(Some(rects))
 }
 
-/// Finds a last wavelet level that a kernel writing the final output can
-/// replace together with its identity store.
 pub(in crate::engine) fn final_identity_stored_level(
     plan: &PreparedDirectGrayscalePlan,
     dimensions: (u32, u32),
@@ -597,11 +594,6 @@ fn final_level_high_bands(idwt: &PreparedDirectIdwt) -> [Option<J2kDirectBandId>
     ]
 }
 
-/// A component's first Tier-1 group decoded ahead of its plane, by
-/// [`encode_merged_final_level_ht_groups`] or
-/// [`encode_split_classic_first_groups`]: its sub-band slices, the cell maps
-/// of its last level's sparse high-pass sub-bands (HT only), and the step
-/// after it.
 pub(in crate::engine) struct DecodedFirstGroup {
     bands: Vec<DirectBandSlice>,
     band_cells: Vec<(J2kDirectBandId, BandCells)>,
@@ -618,10 +610,9 @@ impl DecodedFirstGroup {
 
 /// Decodes the first-step HT groups of every `(plan, last level)` into one
 /// coefficient buffer with one set of HT dispatches, so the serial MEL/VLC
-/// walks of all components share each dispatch; `None` when a plan does not
-/// start with an HT group. The last levels' high-pass sub-bands are left
-/// sparse, as [`encode_prepared_direct_component_plane_before_final_level`]
-/// leaves them.
+/// walks of all components share each dispatch. The last levels' high-pass
+/// sub-bands are left sparse, as
+/// [`encode_prepared_direct_component_plane_before_final_level`] leaves them.
 pub(in crate::engine) fn encode_merged_final_level_ht_groups(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,

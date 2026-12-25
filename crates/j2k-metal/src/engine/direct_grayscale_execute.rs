@@ -107,11 +107,6 @@ pub(crate) fn execute_prepared_direct_grayscale_plan(
     execute_prepared_direct_grayscale_plan_with_tier1_share(plan, fmt, false)
 }
 
-/// [`execute_prepared_direct_grayscale_plan`] with the plan's first classic
-/// Tier-1 group decoded by the GPU and the CPU pool together, as a colour
-/// decode shares each component's (see
-/// [`encode_split_classic_first_groups`]). A tiled image's groups decode
-/// this way, a merged group of its tiles' code blocks at a time.
 #[cfg(target_os = "macos")]
 pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1(
     plan: &PreparedDirectGrayscalePlan,
@@ -234,10 +229,6 @@ fn record_held_bytes_for_test(
     );
 }
 
-/// [`execute_prepared_direct_grayscale_plan`], storing into `destination`
-/// with the same format conversion instead of a new surface. Returns once
-/// the GPU work has completed.
-///
 /// An error returned before the command buffer is committed leaves the
 /// destination untouched. One returned after leaves its pixels zeroed: the
 /// store has already run by the time the Tier-1 statuses are read, over

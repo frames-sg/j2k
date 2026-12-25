@@ -1069,12 +1069,6 @@ enum StridedRoute {
     RegionScaled,
 }
 
-/// Decode `bytes` on `route` to `fmt` at a stride three bytes past the
-/// output rows, into a buffer of exactly [`j2k_core::strided_output_len`]
-/// bytes when `tight`, which has no padding after its last row, and of one
-/// padded row per output row otherwise. Every byte starts as `0xa5`. A
-/// `planes_budget` holds full-image decodes' planes to it: 0 streams every
-/// decode that can stream, `usize::MAX` keeps them on the planes.
 fn decode_to_strided_buffer(
     bytes: &[u8],
     (parallelism, planes_budget): (CpuDecodeParallelism, Option<usize>),
@@ -1130,7 +1124,6 @@ fn decode_writes_the_last_row_of_a_buffer_without_trailing_padding() {
             .map(|i| (i * 37 + i / 11).to_le_bytes()[0])
             .collect();
         if bit_depth > 8 {
-            // Keep each little-endian sample within its bit depth.
             for sample in pixels.as_chunks_mut::<2>().0 {
                 sample[1] &= (1 << (bit_depth - 8)) - 1;
             }
@@ -2444,8 +2437,6 @@ fn region_decode_parses_every_packet_when_only_some_tile_parts_have_plt() {
     }
 }
 
-/// Remove the PLT marker segments of every tile-part but the first, fixing
-/// each tile-part's Psot. Returns the codestream and the segments removed.
 fn strip_plt_after_first_tile_part(codestream: &[u8]) -> (Vec<u8>, usize) {
     const SOT: [u8; 2] = [0xFF, 0x90];
     const SOD: [u8; 2] = [0xFF, 0x93];

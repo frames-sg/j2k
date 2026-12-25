@@ -163,8 +163,7 @@ pub(super) fn write_ppt_markers(out: &mut Vec<u8>, packet_headers: &[Vec<u8>]) -
     Ok(())
 }
 
-/// Every segment ends on a completed packet header (T.800 A.7.5). Returns the
-/// end index and payload bytes.
+/// Every segment ends on a completed packet header (T.800 A.7.5).
 fn next_ppt_segment(
     packet_headers: &[Vec<u8>],
     start: usize,
@@ -186,8 +185,7 @@ fn next_ppt_segment(
     Ok((payload != 0).then_some((end, payload)))
 }
 
-/// Every segment ends on a completed packet length (T.800 A.7.3). Returns the
-/// end index and payload bytes.
+/// Every segment ends on a completed packet length (T.800 A.7.3).
 fn next_plt_segment(packet_lengths: &[u32], start: usize) -> Option<(usize, usize)> {
     if start >= packet_lengths.len() {
         return None;
@@ -205,8 +203,7 @@ fn next_plt_segment(packet_lengths: &[u32], start: usize) -> Option<(usize, usiz
     Some((end, payload))
 }
 
-/// Never splits a tile-part across segments. Returns the end index and payload
-/// bytes.
+/// Never splits a tile-part across segments.
 fn next_plm_segment(
     tiles: &[TilePartData<'_>],
     start: usize,
@@ -438,8 +435,6 @@ mod tests {
         }
     }
 
-    /// The payload after `Zplt` or `Zplm` of every segment of `marker_code`
-    /// in `bytes`, which holds nothing but such segments.
     fn segment_payloads(bytes: &[u8], marker_code: u8) -> Vec<&[u8]> {
         let mut payloads = Vec::new();
         let mut offset = 0;

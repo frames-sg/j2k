@@ -4,8 +4,6 @@ use super::*;
 
 const SENTINEL: u8 = 0xA5;
 
-/// A shared buffer holding one image at `byte_offset` with `row_padding`
-/// extra bytes per row, every byte preset to [`SENTINEL`].
 struct PaddedDestination {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     layout: MetalImageLayout,

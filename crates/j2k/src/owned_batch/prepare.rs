@@ -15,9 +15,9 @@ use self::image::{
     batch_execution_shape, batch_group_info, prepare_image, reconcile_codec_plan_metadata,
 };
 
-/// Which decoder a preparation serves. Shared preparation keeps every image
-/// a device decoder may execute; the CPU decoder also rejects, per image and
-/// before any decode work, what its own execution cannot hold.
+/// Shared preparation keeps every image a device decoder may execute; the
+/// CPU decoder also rejects, per image and before any decode work, what its
+/// own execution cannot hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PrepareFor {
     AnyDecoder,

@@ -6,8 +6,6 @@ use crate::parse::allocation::ParsedMetadataBudget;
 use super::definitions::{for_each_dqt_definition, quant_values, TableKey};
 use super::QuantTables;
 
-/// Defines each quantization table of a DQT payload, validated by
-/// [`for_each_dqt_definition`].
 pub(crate) fn parse_dqt(
     payload: &[u8],
     payload_offset: usize,

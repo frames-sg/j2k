@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Context modelling shared by the decoder and the encoder: the regular-mode
-//! and run-interruption contexts (T.87 A.2 to A.7), prediction, and the line
-//! buffers that hold the causal neighbourhood.
-
 use crate::allocation::{zeroed, AllocationError};
 use crate::params::CodingParameters;
 

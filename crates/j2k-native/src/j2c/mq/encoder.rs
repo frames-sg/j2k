@@ -12,7 +12,6 @@ const CARRY_BIT: u32 = 27;
 const FIRST_BYTE_SHIFTS: u32 = 12;
 /// More bytes than one decision and a flush can complete.
 const RESERVE: usize = 4;
-/// Bytes that are cleared at once to be written later.
 const CHUNK: usize = 1024;
 const ABOVE_INTERVAL: u32 = u32::BITS - 16;
 
@@ -22,15 +21,12 @@ const ABOVE_INTERVAL: u32 = u32::BITS - 16;
 /// [`Self::encode_reserved`].
 #[derive(Clone, Debug)]
 pub(crate) struct MqEncoder {
-    /// The output, followed by bytes that are free to be written.
     buffer: Vec<u8>,
-    /// Bytes in `buffer` that can no longer change.
     len: usize,
     /// The newest byte, B in Figure C.9. A carry can still increment it. Before
     /// the first byte of a segment it stands for the byte in front of the
     /// segment and is zero.
     held: u32,
-    /// Whether `held` is a byte of the segment.
     holding: bool,
     /// The A register.
     interval: u32,
@@ -47,7 +43,6 @@ impl Default for MqEncoder {
 }
 
 impl MqEncoder {
-    /// How much room is kept behind the output, in bytes.
     pub(crate) const MARGIN: usize = RESERVE;
 
     /// INITENC, Figure C.10.
@@ -92,14 +87,7 @@ impl MqEncoder {
         Ok(())
     }
 
-    /// Makes room for the next `decisions` calls of
-    /// [`encode_reserved`](Self::encode_reserved). Calls of `encode` and runs do
-    /// not count.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutOfMemory`] if the output cannot grow. The encoder is then
-    /// unchanged.
+    /// Calls of `encode` and runs do not count.
     #[inline(always)]
     pub(crate) fn reserve_decisions(&mut self, decisions: usize) -> Result<(), Error> {
         // 15 shifts at most complete two bytes at most.
@@ -110,11 +98,10 @@ impl MqEncoder {
         self.make_room(bytes)
     }
 
-    /// Like [`encode`](Self::encode), but without a check for room, for hot loops.
     /// [`reserve_decisions`](Self::reserve_decisions) makes room.
     ///
-    /// Without room, bytes are lost. The next flush then returns an error, and the
-    /// encoder has to be [cleared](Self::clear).
+    /// Without room, bytes are lost. The next flush then returns an error, and
+    /// the encoder has to be [cleared](Self::clear).
     #[inline(always)]
     pub(crate) fn encode_reserved(&mut self, cx: &mut MqContext, bit: u32) {
         // As in the decoder, which decisions renormalize is hard to predict, so
@@ -149,9 +136,6 @@ impl MqEncoder {
         );
     }
 
-    /// Encodes the MPS of `cx` up to `limit` times while it needs no
-    /// renormalization and returns the count. Equivalent to single calls of
-    /// [`encode`](Self::encode).
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     pub(crate) fn put_mps_run(&mut self, cx: MqContext, limit: u32) -> u32 {
@@ -169,16 +153,10 @@ impl MqEncoder {
     }
 
     /// Terminates the segment (FLUSH, Figures C.11 and C.12) and prepares for
-    /// another one. Contexts are not touched. Returns the total output length,
-    /// which is where the next segment starts.
+    /// another one.
     ///
     /// The segment never ends in 0xFF. A segment without decisions still takes
     /// two bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutOfMemory`] if the output cannot grow. The encoder is then
-    /// unchanged and the call can be repeated.
     pub(crate) fn flush(&mut self) -> Result<usize, Error> {
         self.make_room(RESERVE)?;
         let bound = self.code + self.interval;
@@ -194,10 +172,6 @@ impl MqEncoder {
 
     /// Like [`flush`](Self::flush), with the steps that D.4.2 prescribes for
     /// predictable termination. A segment can then be empty.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `flush`.
     pub(crate) fn flush_predictable(&mut self) -> Result<usize, Error> {
         self.make_room(RESERVE)?;
         // k in D.4.2: bits that have to leave the code register.
@@ -257,10 +231,6 @@ impl MqEncoder {
         len
     }
 
-    /// The most bytes that `segments` segments with `decisions` decisions in all
-    /// can take, if each of `contexts` contexts starts from any state. `None` if
-    /// that is too large to express.
-    ///
     /// This is the worst case, several times what real data take.
     #[must_use]
     pub(crate) const fn max_len(
@@ -316,7 +286,7 @@ impl MqEncoder {
         }
     }
 
-    /// BYTEOUT, Figure C.9. Returns the new C and CT.
+    /// BYTEOUT, Figure C.9.
     #[inline(always)]
     fn complete_byte(&mut self, mut code: u32) -> (u32, u32) {
         if self.held != 0xFF {
@@ -336,8 +306,6 @@ impl MqEncoder {
     }
 }
 
-/// Provides `bytes` free bytes after the first `used` ones. Only allocates if
-/// the capacity does not suffice.
 #[cold]
 #[inline(never)]
 fn grow(mut buffer: Vec<u8>, used: usize, bytes: usize) -> (Vec<u8>, Result<(), Error>) {

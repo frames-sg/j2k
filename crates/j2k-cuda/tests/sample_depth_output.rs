@@ -199,8 +199,6 @@ fn cuda_device_decode_of_scalar_quantized_53_matches_cpu() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// A 64x64 reversible codestream of full-range noise whose components are
-/// `bits` (17 to 24) wide, three little-endian bytes per sample.
 fn wide_codestream(bits: u8, components: u16, ht: bool) -> Vec<u8> {
     let mask = (1_u32 << bits) - 1;
     let mut state = 0x2545_f491_u32;

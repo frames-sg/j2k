@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! QCD and QCC: Tables A.27 to A.31, and Equation (E-5).
-
 use crate::headers::segments::{
     Qcc, Qcd, Quantization, QuantizationStyle, SegmentError, StepSize, SubBand,
 };

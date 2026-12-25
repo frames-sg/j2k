@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The contents of the boxes of clauses I.5.1 to I.5.3.6.
-
 use crate::headers::boxes::{
     check_signature, Association, BitsPerComponent, BoxError, ChannelDefinition,
     ChannelDefinitions, ChannelKind, ChannelMapping, ChannelMappings, CieLab, ColourMethod,

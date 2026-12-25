@@ -26,14 +26,6 @@ pub(crate) struct SizStart<'a> {
 }
 
 impl<'a> SizStart<'a> {
-    /// Reads the fields from `Lsiz` to `Csiz`. `Lsiz` is not looked at.
-    ///
-    /// # Errors
-    ///
-    /// The first of: [`Truncated`](SegmentError::Truncated),
-    /// [`Dimensions`](SegmentError::Dimensions) for an empty image area,
-    /// [`Components`](SegmentError::Components) for no components,
-    /// [`TooManyComponents`](SegmentError::TooManyComponents).
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Self, SegmentError> {
         let start = Self::read(bytes).ok_or(SegmentError::Truncated)?;
         let area = start.image_area;
@@ -72,23 +64,12 @@ impl<'a> SizStart<'a> {
         self.component_count
     }
 
-    /// The image area on the reference grid: `XOsiz`, `YOsiz`, `Xsiz`, `Ysiz`.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn image_area(&self) -> Rect {
         self.image_area
     }
 
-    /// Reads the components and checks the tiles.
-    ///
-    /// # Errors
-    ///
-    /// The first of: [`Truncated`](SegmentError::Truncated) or
-    /// [`Components`](SegmentError::Components) for the first component that
-    /// is cut off or too deep, [`Dimensions`](SegmentError::Dimensions),
-    /// [`TileOffsets`](SegmentError::TileOffsets),
-    /// [`Components`](SegmentError::Components) for a separation of 0,
-    /// [`TooManyTiles`](SegmentError::TooManyTiles).
     pub(crate) fn finish(self) -> Result<Parsed<Siz<'a>>, SegmentError> {
         let mut reader = self.after;
         let components = Components::read(&mut reader, self.component_count)?;
@@ -127,7 +108,6 @@ pub(crate) struct Siz<'a> {
 }
 
 impl<'a> Siz<'a> {
-    /// Parse fields independently of the declared `Lsiz`.
     #[cfg(test)]
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Parsed<Self>, SegmentError> {
         SizStart::parse(bytes)?.finish()
@@ -139,7 +119,6 @@ impl<'a> Siz<'a> {
         self.capabilities
     }
 
-    /// The image area on the reference grid: `XOsiz`, `YOsiz`, `Xsiz`, `Ysiz`.
     #[must_use]
     pub(crate) const fn image_area(&self) -> Rect {
         Rect {
@@ -150,13 +129,11 @@ impl<'a> Siz<'a> {
         }
     }
 
-    /// Width and height of a whole tile: `XTsiz`, `YTsiz`.
     #[must_use]
     pub(crate) const fn tile_size(&self) -> (NonZeroU32, NonZeroU32) {
         (self.x.tile_size, self.y.tile_size)
     }
 
-    /// The corner of the first tile: `XTOsiz`, `YTOsiz`.
     #[must_use]
     pub(crate) const fn tile_origin(&self) -> (u32, u32) {
         (self.x.tile_start, self.y.tile_start)
@@ -198,14 +175,10 @@ impl<'a> Siz<'a> {
     }
 }
 
-/// One component: `Ssiz`, `XRsiz` and `YRsiz`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Component {
-    /// Depth and sign of the samples (Table A.11).
     pub(crate) depth: BitDepth,
-    /// `XRsiz`: grid columns from one sample to the next.
     pub(crate) separation_x: NonZeroU8,
-    /// `YRsiz`: grid rows from one sample to the next.
     pub(crate) separation_y: NonZeroU8,
 }
 
@@ -251,8 +224,8 @@ pub(crate) struct Components<'a> {
 }
 
 impl<'a> Components<'a> {
-    /// Takes `count` records, whose depths must be valid. The first record
-    /// with a fault decides which error it is. Separations are not checked.
+    /// The first record with a fault decides which error it is. Separations are
+    /// not checked.
     fn read(reader: &mut Reader<'a>, count: u16) -> Result<Self, SegmentError> {
         let (present, _) = reader.rest().as_chunks();
         let wanted = usize::from(count);

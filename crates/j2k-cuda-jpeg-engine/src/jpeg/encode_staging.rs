@@ -3,9 +3,8 @@
 use super::CudaJpegBaselineEncodeParams;
 use crate::{error::CudaError, kernels::CudaLaunchGeometry};
 
-/// Threads per precompute CTA. The kernel's `PRECOMPUTE_LANES` must match:
-/// one CTA computes one MCU, with one thread per sample and per coefficient
-/// of each block.
+/// The kernel's `PRECOMPUTE_LANES` must match: one CTA computes one MCU, with
+/// one thread per sample and per coefficient of each block.
 const PRECOMPUTE_THREADS: u32 = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

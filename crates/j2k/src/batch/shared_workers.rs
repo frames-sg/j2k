@@ -21,8 +21,6 @@ use crate::DecodeSettings;
 
 static SHARED_TILE_WORKERS: SharedWorkers = SharedWorkers::new();
 
-/// Workspace bytes the idle worker sets may keep together after a call.
-/// Beyond it, the workers holding the most are released first.
 const SHARED_WORKSPACE_CAP_BYTES: usize = 256 * 1024 * 1024;
 
 pub(super) fn decode_tiles_with_shared_workers(
@@ -67,12 +65,11 @@ pub(super) fn release_shared_tile_workers() {
     SHARED_TILE_WORKERS.release();
 }
 
-/// Idle worker sets. The lock is held only to take or return a set, never
-/// while decoding, so reading the retained size or releasing never waits
-/// for a running batch.
+/// The lock is held only to take or return a set, never while decoding, so
+/// reading the retained size or releasing never waits for a running batch.
 struct SharedWorkers {
     idle: Mutex<Vec<Vec<BatchWorker>>>,
-    /// Workspace bytes the idle sets hold; updated under the idle lock.
+    /// Updated under the idle lock.
     retained_bytes: AtomicUsize,
     /// Advanced by `release` under the idle lock; a set taken before it is
     /// dropped on return.
@@ -194,9 +191,6 @@ impl SharedWorkers {
         (set, generation)
     }
 
-    /// Return `workers`, taken in `generation`, to the idle sets, then
-    /// release the workers holding the most bytes until all idle sets fit
-    /// `cap_bytes`. A set taken before a release is dropped instead.
     fn keep_set(&self, workers: Vec<BatchWorker>, generation: u64, cap_bytes: usize) {
         let mut released = Vec::new();
         let mut idle = self.lock_idle();

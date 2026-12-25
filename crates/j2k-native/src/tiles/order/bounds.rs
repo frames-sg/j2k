@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progression order volumes (B.12.2).
-
 use super::Progression;
 use crate::tiles::tile::Tile;
 
@@ -17,15 +15,10 @@ pub(crate) enum OrderError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Volume {
     pub(crate) layer_start: u16,
-    /// Layer behind the last one, `LYEpoc`.
     pub(crate) layer_end: u16,
-    /// First resolution level, `RSpoc`.
     pub(crate) resolution_start: u8,
-    /// Resolution level behind the last one, `REpoc`.
     pub(crate) resolution_end: u8,
-    /// First component, `CSpoc`.
     pub(crate) component_start: u16,
-    /// Component behind the last one, `CEpoc`.
     pub(crate) component_end: u16,
 }
 
@@ -100,8 +93,8 @@ impl Limits {
         resolutions * components * turns
     }
 
-    /// The number of pairs that are merged at the same time: RPCL finishes one
-    /// resolution level before the next, CPRL one component before the next.
+    /// RPCL finishes one resolution level before the next, CPRL one component
+    /// before the next.
     pub(super) fn cursors_needed(self, progression: Progression) -> usize {
         let resolutions = usize::from(self.resolution_end - self.resolution_start);
         let components = usize::from(self.component_end - self.component_start);

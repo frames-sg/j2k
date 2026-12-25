@@ -29,13 +29,9 @@ pub(crate) struct MainHeader<'a> {
     pub(crate) omitted_resolutions: u8,
     pub(crate) high_throughput: bool,
     pub(crate) damage_is_error: bool,
-    /// Whether the codestream may be cut off after its main header; see
-    /// [`crate::DecodeSettings::partial_codestream`].
     pub(crate) truncation_allowed: bool,
 }
 
-/// `length_offset` locates the `L` field of the PLM or PPM segment where
-/// reading stopped.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SegmentFailure {
     pub(crate) length_offset: usize,
@@ -44,7 +40,6 @@ pub(crate) struct SegmentFailure {
 
 #[derive(Debug)]
 pub(crate) struct PpmPayload<'a> {
-    /// The offset of the segment's `Lppm` in the codestream.
     pub(crate) length_offset: usize,
     /// `Zppm`.
     pub(crate) index: u8,
@@ -69,7 +64,6 @@ pub(crate) struct ComponentParameters {
     pub(crate) siz: SizComponent,
     pub(crate) coding: ComponentCoding,
     pub(crate) quantization: ComponentQuantization,
-    /// Region-of-interest shift from RGN, 0 without one.
     pub(crate) roi_shift: u8,
 }
 
@@ -114,8 +108,6 @@ impl ComponentParameters {
             || self.quantization.style != QuantizationStyle::None
     }
 
-    /// The DC level shift a decode adds back to this component's samples
-    /// (T.800 G.1.2): 2^(precision - 1) for unsigned samples, 0 for signed.
     /// Precision reaches 38 bits, so the shift needs more than 32.
     pub(crate) fn level_shift_i64(&self) -> i64 {
         if self.siz.depth.signed {
@@ -125,8 +117,6 @@ impl ComponentParameters {
         }
     }
 
-    /// [`Self::level_shift_i64`] in the `f32` domain, where the power
-    /// of two is exact.
     #[expect(
         clippy::cast_precision_loss,
         reason = "a power of two at most 2^37 is exact in f32"
@@ -198,7 +188,6 @@ pub(crate) fn every_component_is_reversible<'c>(
     components.all(|parameters| parameters.transformation == Transformation::Reversible53)
 }
 
-/// The contents of QCD or QCC.
 #[derive(Debug)]
 pub(crate) struct ComponentQuantization {
     pub(crate) style: QuantizationStyle,
@@ -207,7 +196,6 @@ pub(crate) struct ComponentQuantization {
     pub(crate) step_sizes: Vec<StepSize>,
 }
 
-/// What COD says for all components.
 #[derive(Debug)]
 pub(crate) struct CodingDefaults {
     pub(crate) progression_order: ProgressionOrder,

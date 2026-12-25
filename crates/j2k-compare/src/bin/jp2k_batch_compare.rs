@@ -43,8 +43,6 @@ struct Measurement {
     mean_ms: f64,
     tiles_per_second_median: f64,
     decoded_bytes_per_repeat: usize,
-    /// Process CPU time and page faults over every timed sample, or `None`
-    /// where the host cannot report them.
     usage: Option<ProcessUsage>,
 }
 
@@ -58,12 +56,7 @@ struct RunOptions {
     /// Free j2k's retained batch workspaces before every timed j2k sample, so
     /// j2k allocates its scratch inside each sample as the other decoders do.
     j2k_cold: bool,
-    /// External decoders left out entirely, for example `OpenJPH` on Part 1
-    /// codestreams it cannot decode.
     excluded: Vec<ExternalDecoder>,
-    /// A failure is a result: j2k failing ends the cell with its status, and
-    /// an external decoder that errors or returns different pixels is
-    /// reported as failed and left out of the timing.
     keep_going: bool,
     max_abs_diff: u8,
     schedule: Schedule,
@@ -74,11 +67,7 @@ struct RunOptions {
 /// memory placement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OutputBuffers {
-    /// Allocated and freed inside every timed sample, as a caller that
-    /// allocates a batch's outputs for each call does.
     Fresh,
-    /// Allocated once per decoder before its warm-up and decoded into by
-    /// every sample, as a caller that keeps its output buffers does.
     Reused,
 }
 
@@ -101,13 +90,10 @@ impl OutputBuffers {
     }
 }
 
-/// How this tool spreads a batch over its workers for the decoders it
-/// schedules itself. j2k's batch API claims jobs dynamically on threads it
-/// keeps, so `Dynamic` gives the others the same scheduling.
+/// j2k's batch API claims jobs dynamically on threads it keeps, so `Dynamic`
+/// gives the others the same scheduling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Schedule {
-    /// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread
-    /// spawned for the batch.
     Static,
     Dynamic,
 }
@@ -188,7 +174,6 @@ impl ExternalDecoder {
         }
     }
 
-    /// Whether the library can spread one image over several threads.
     /// `OpenJPH` decodes each image on the calling thread only.
     const fn supports_intra_image_threads(self) -> bool {
         !matches!(self, Self::OpenJph)
@@ -211,8 +196,7 @@ fn intra_image_threads(batch_len: usize, thread_budget: usize) -> u32 {
 }
 
 /// Set the global Rayon pool and `RAYON_NUM_THREADS` before the first decode
-/// so J2K and external decoders share a thread budget. Reject conflicting
-/// settings.
+/// so J2K and external decoders share a thread budget.
 fn size_rayon_pool(thread_budget: usize) -> Result<(), String> {
     let rayon_env = std::env::var("RAYON_NUM_THREADS").ok();
     check_rayon_env(thread_budget, rayon_env.as_deref())?;
@@ -225,7 +209,6 @@ fn size_rayon_pool(thread_budget: usize) -> Result<(), String> {
         .map_err(|err| format!("cannot size the Rayon pool to {thread_budget} threads: {err}"))
 }
 
-/// An unset `RAYON_NUM_THREADS`, or one equal to the thread budget.
 fn check_rayon_env(thread_budget: usize, rayon_env: Option<&str>) -> Result<(), String> {
     let Some(rayon) = rayon_env else {
         return Ok(());
@@ -836,8 +819,6 @@ fn decode_j2k_viewport(
     })
 }
 
-/// A single worker or chunk stays on the caller's thread. Report failures in input
-/// order.
 fn run_chunks(
     tiles: &[TileInput],
     outputs: &mut [Vec<u8>],
@@ -905,8 +886,6 @@ fn run_dynamic_chunks(
         .try_for_each(|slot| slot.unwrap_or_else(|| Err("a tile was never decoded".to_string())))
 }
 
-/// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread, in
-/// input order.
 fn run_static_chunks(
     tiles: &[TileInput],
     outputs: &mut [Vec<u8>],
@@ -1016,8 +995,6 @@ fn decode_external_into(
     })
 }
 
-/// `OpenJPH` always runs on the calling thread. Every decoder writes directly to
-/// the final output.
 fn decode_external_tile(
     tile: &TileInput,
     decoder: ExternalDecoder,

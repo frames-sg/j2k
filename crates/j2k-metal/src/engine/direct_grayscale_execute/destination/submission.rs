@@ -25,8 +25,6 @@ pub(crate) enum DirectDestinationConsumerOrdering {
 }
 
 impl DirectDestinationConsumerOrdering {
-    /// Whether GPU work may read the destination before the host has
-    /// validated the decode: every ordering except a host-side wait.
     pub(super) const fn orders_gpu_consumers(&self) -> bool {
         !matches!(self, Self::HostCompletionOnly)
     }

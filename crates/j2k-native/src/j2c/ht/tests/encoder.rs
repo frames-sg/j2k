@@ -165,7 +165,6 @@ fn check(
     let copy = (got.cleanup.to_vec(), got.refinement.to_vec());
     let (missing, sig_prop) = (got.missing, got.sig_prop);
     if passes == 3 && refined {
-        // The part from SigProp is as good as a segment for two passes.
         let part = &copy.1[..sig_prop];
         let two = encoder.encode(
             &Parameters {

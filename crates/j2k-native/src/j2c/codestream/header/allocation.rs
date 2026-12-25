@@ -212,8 +212,6 @@ pub(super) fn try_extend_progression_changes(
     Ok(())
 }
 
-/// The packet lengths the main header's PLM segments list, in order (see
-/// [`count_plm_packet_lengths`]).
 pub(super) fn try_collect_plm_packet_lengths(
     mut segments: Vec<PlmSegment<'_>>,
     tile_parts: &BitCursor<'_>,

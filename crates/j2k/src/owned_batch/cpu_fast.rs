@@ -31,8 +31,6 @@ fn flattened_metadata_cap() -> usize {
     J2K_BATCH_METADATA_ALLOWANCE_BYTES
 }
 
-/// The flattened metadata bytes of a classic group of `image_count` images
-/// and `payload_count` payloads, as `prepare_group` charges them.
 #[cfg(test)]
 pub(super) fn classic_flattened_metadata_bytes(image_count: usize, payload_count: usize) -> usize {
     checked_metadata_bytes::<(J2kClassicCodeBlockPayload, J2kCodestreamRange)>(
@@ -42,8 +40,6 @@ pub(super) fn classic_flattened_metadata_bytes(image_count: usize, payload_count
     .unwrap_or(usize::MAX)
 }
 
-/// Counts metadata and compressed data for the entire group, but entropy jobs
-/// only for the widest window.
 pub(super) fn classic_staging_fits<'a>(
     images: impl ExactSizeIterator<Item = &'a CpuPreparedImage>,
 ) -> Result<bool, BatchInfrastructureError> {

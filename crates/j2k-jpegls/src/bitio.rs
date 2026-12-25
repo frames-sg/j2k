@@ -98,8 +98,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Unread bits left in the segment, counting a byte after `0xFF` as seven
-    /// bits. A complete segment leaves only its final padding, under 8 bits.
+    /// A complete segment leaves only its final padding, under 8 bits.
     pub(crate) fn remaining_bits(&self) -> usize {
         let mut remaining = self.bits as usize;
         let mut last_ff = self.last_ff;
@@ -188,7 +187,7 @@ impl BitWriter {
         self.last_ff = false;
     }
 
-    /// The output so far. Call [`Self::finish_segment`] first.
+    /// Call [`Self::finish_segment`] first.
     pub(crate) const fn bytes_mut(&mut self) -> &mut Vec<u8> {
         &mut self.out
     }

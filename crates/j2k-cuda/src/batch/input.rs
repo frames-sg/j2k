@@ -19,7 +19,6 @@ pub(super) struct CudaGroupView<'g> {
 #[derive(Clone, Copy)]
 enum GroupImages<'g> {
     Prepared(&'g [PreparedImage], j2k::DecodeSettings),
-    /// Exact operations sharing one cancellation token.
     Operations(&'g PreparedDeviceOperationGroup),
 }
 
@@ -245,9 +244,8 @@ pub(super) fn native_color_inputs(
         .collect()
 }
 
-/// Grayscale inputs of a group. A prepared image without an offset plan is
-/// planned from its bytes; an exact operation without one fails its group
-/// during planning.
+/// A prepared image without an offset plan is planned from its bytes; an
+/// exact operation without one fails its group during planning.
 pub(super) fn grayscale_inputs(
     group: CudaGroupView<'_>,
 ) -> Vec<crate::decoder::grayscale_batch::GrayscaleBatchInput<'_>> {

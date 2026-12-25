@@ -65,7 +65,6 @@ impl CellSize {
     }
 }
 
-/// On one axis, the cells of size 2^`exponent` that meet a span.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Cells {
     exponent: u8,
@@ -97,7 +96,6 @@ impl Cells {
         self.first << self.exponent
     }
 
-    /// The same cells in units of a different size, 2^`exponent`.
     pub(crate) const fn with_exponent(self, exponent: u8) -> Self {
         Self { exponent, ..self }
     }
@@ -115,8 +113,6 @@ impl Cells {
     }
 }
 
-/// How many cells of 2^`exponent` it takes from 0 to `end`, a partial last one
-/// included.
 pub(crate) fn cells_up_to(end: u32, exponent: u8) -> u32 {
     end.div_ceil(1 << exponent)
 }

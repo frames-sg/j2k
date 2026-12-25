@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded row decodes of a whole image in one streamed region decode.
-//!
 //! A region decode of the whole image hands its rows to a sink as they are
 //! finished, top to bottom when every tile spans the image's width. The
 //! sink here packs them into a stripe buffer of at most the caller's
@@ -54,7 +52,6 @@ pub(crate) enum StreamedRowsError<E: core::error::Error + 'static> {
     Rows(DecodeRowsError<J2kError, E>),
 }
 
-/// Hands one packed row, at its image row, to the caller.
 pub(crate) type DeliverRow<'d, E> = dyn FnMut(u32, &[u8]) -> Result<(), E> + 'd;
 
 type PackRows = for<'p> fn(

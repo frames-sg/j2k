@@ -55,8 +55,7 @@ File Type: DLL
         1000 .data
 """
 
-# J2KConfig.cmake for a GNU/Linux package before Windows support; Unix
-# packages must keep producing these bytes.
+# Unix packages must keep producing these bytes.
 LINUX_CONFIG = """# SPDX-License-Identifier: MIT OR Apache-2.0
 # Relocatable package; consumers require no Rust toolchain.
 get_filename_component(_j2k_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)

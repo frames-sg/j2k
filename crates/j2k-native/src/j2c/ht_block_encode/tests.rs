@@ -454,8 +454,6 @@ fn synthetic_candidate(
     }
 }
 
-/// Noise with as many bits as there are bit-planes, the longest that a block
-/// can get, stays within what the encoder accounts for.
 #[test]
 fn coded_blocks_stay_within_their_allocation() {
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
@@ -517,8 +515,7 @@ fn coded_blocks_stay_within_their_allocation() {
     assert!(ht_worker_allocation(1, 1, 4).is_err());
 }
 
-/// Even samples leave nothing for the refinement passes to say. The block
-/// still has as many passes as were asked for.
+/// Even samples leave nothing for the refinement passes to say.
 #[test]
 fn refinement_without_content_is_short() {
     let samples: Vec<i32> = (0..256).map(|index| (index * 37 % 101 - 50) * 2).collect();

@@ -261,7 +261,6 @@ pub(super) fn allocate_codec_owned_group_destination(
     allocate_codec_owned_destination(session, group.info.dimensions, group.len(), fmt)
 }
 
-/// Uses the session runtime's output heap when it has room.
 pub(super) fn allocate_codec_owned_destination(
     session: &crate::MetalBackendSession,
     dimensions: (u32, u32),

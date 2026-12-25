@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parameterized encoding and colour inspection through the exported C ABI.
 //! The shim only translates fields, so each encode must equal the codec's own
 //! output for the options the fields describe.
 
@@ -630,7 +629,6 @@ fn colour_inspection_reports_the_specification_decoding_applies() {
     assert_eq!(&copied[..profile.len()], profile);
     assert_eq!(copied[profile.len()..], [0; 4]);
 
-    // A later ICC box is preserved but not applied.
     let codestream = encode(&samples, &rgb_options(0), None).bytes;
     let colors = [
         J2kFileColorSpec::Infer,
@@ -653,6 +651,5 @@ fn colour_inspection_reports_the_specification_decoding_applies() {
     );
     assert_eq!(handle.icc_profile(&mut copied), J2K_INVALID_ARGUMENT);
 
-    // A raw codestream has no colour specification.
     assert_eq!(Handle::open(&codestream).color(), J2kCColorInfo::default());
 }

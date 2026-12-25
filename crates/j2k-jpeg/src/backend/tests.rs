@@ -892,10 +892,8 @@ fn avx2_420_cropped_row_pair_matches_scalar_reference() {
     );
 }
 
-/// Every row width up to several 32-pixel chunks, with chroma rows exactly
-/// as long as the width needs and one sample longer, paired and alone: the
-/// first and last chunks replicate edge chroma, the ones between read it in
-/// place, and a partial last chunk goes through padded copies.
+/// The first and last chunks replicate edge chroma, the ones between read it
+/// in place, and a partial last chunk goes through padded copies.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn avx2_420_row_pair_matches_scalar_reference_across_widths() {
@@ -1323,10 +1321,6 @@ fn assert_rgb420_crop_matches_scalar(
     );
 }
 
-/// Every crop of rows up to a little over two 32-pixel chunks wide, of odd
-/// and even width, paired and alone: odd and even first columns, crops of
-/// one or two pixels, and crops touching either end of the row, where edge
-/// chroma is replicated.
 #[test]
 fn every_backend_420_crop_matches_scalar_for_every_small_geometry() {
     let mut row = seeded_rows(0x2468_ace0_1357_9bdf);

@@ -113,7 +113,6 @@ fn examples() {
         };
         let mut out = vec![7; width * height];
         d.decode(&block, &mut out, width).unwrap();
-        // Without the half below the last bit-plane.
         let values: Vec<i32> = at_true_places(&out, x.bitplanes)
             .iter()
             .map(|&s| {
@@ -189,7 +188,6 @@ fn words() {
         },
         &[0x4800_0000, 0x9800_0000],
     );
-    // The number of bit-planes changes nothing, and the block moves down with `missing`.
     check(
         Block {
             bitplanes: 1,
@@ -205,7 +203,6 @@ fn words() {
         },
         &[11, 0x8000_0003],
     );
-    // The refinement passes are left out.
     check(
         Block {
             missing: 29,
@@ -361,7 +358,6 @@ fn violations() {
     check(two, None);
     check(Block { missing: 2, ..two }, Some(Error::Exponent));
 
-    // More missing bit-planes than there are.
     check(Block { missing: 3, ..good }, None);
     // Too few VLC bits: the zeros after the end give a residual of 5, which does not fit.
     check(
@@ -379,7 +375,6 @@ fn violations() {
         },
         None,
     );
-    // 0xFF at an end, and any length.
     check(
         Block {
             cleanup: &[0xFF, 0x17, 0x73, 0x00],
@@ -440,7 +435,6 @@ fn refine_alone() {
     out[..2000].fill(0);
     let mut d = Decoder::new();
     d.refine(&block, &mut out, 63).unwrap();
-    // The errors are those of `decode`, except that the cleanup segment is not looked at.
     assert_eq!(d.refine(&block, &mut out[1..], 63), Err(Error::Buffer));
     assert_eq!(
         d.refine(&Block { passes: 4, ..block }, &mut out, 63),
@@ -482,7 +476,6 @@ fn refine_alone() {
     assert_eq!(out, before);
 }
 
-/// With 29 or more missing bit-planes the encoder gives one pass, whatever it is asked for.
 #[test]
 fn no_refinement_for_many_missing_bitplanes() {
     let mut e = Encoder::new();
@@ -502,7 +495,6 @@ fn no_refinement_for_many_missing_bitplanes() {
     }
 }
 
-/// The quads of examples two, three and four above, and of a block that is empty.
 #[test]
 fn quads() {
     let parameters = |width, height| Parameters {
@@ -539,7 +531,6 @@ fn quads() {
     assert_eq!(visit(3, 1, &[0; 3]), [quad(true, 0, 0, 1, 0, 0); 2]);
 }
 
-/// Each context of Annex C has a complete prefix code, and every quad has a codeword.
 #[test]
 fn annex_c() {
     for table in [&TABLE_0[..], &TABLE_1[..]] {

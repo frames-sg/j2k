@@ -93,10 +93,6 @@ fn tiled_decode_into_metal_writes_the_destination_rows() {
     }
 }
 
-/// A tile group whose code blocks the Metal kernels reject fails a decode
-/// into a destination with `MetalDirectFallback`, which
-/// `decode_request_to_device` then decodes; the destination never takes the
-/// native decoder's hooks.
 #[test]
 fn tiled_decode_into_metal_of_a_rejected_group_is_a_direct_fallback() {
     if !should_run_metal_runtime() {

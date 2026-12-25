@@ -91,10 +91,6 @@ pub(in crate::entropy::sequential) fn component_row_triplet<'a>(
     (prev_row, curr_row, next_row)
 }
 
-/// The Cb and Cr rows above, at and below chroma row `local_row` (see
-/// [`component_row_triplet`]), cut to `chroma_width` samples: the chroma a
-/// 4:2:0 row-pair kernel reads. `planes(plane_idx)` gives the previous,
-/// current and next stripe's view of chroma plane 1 or 2.
 #[expect(
     clippy::inline_always,
     reason = "runs once per output row pair in both 4:2:0 emitters, next to the row kernels"

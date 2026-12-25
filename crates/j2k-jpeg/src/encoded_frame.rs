@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared marker-segment serialization and sequential DCT frame assembly.
-//!
 //! DCT frames retain the baseline encoder's DQT, DRI, SOF, DHT, SOS order.
 //! Lossless callers choose their APP metadata and place DRI after DHT.
 
@@ -16,11 +14,8 @@ const HEADER_CAPACITY: usize = 4 * 133 + 4 * 277 + 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameKind {
-    /// SOF0, baseline sequential DCT.
     Baseline,
-    /// SOF1, extended sequential DCT, Huffman coded.
     ExtendedSequential,
-    /// SOF3, lossless sequential, Huffman coded.
     Lossless,
 }
 
@@ -34,7 +29,6 @@ impl FrameKind {
     }
 }
 
-/// Borrowed code counts and symbols, in JPEG DHT order.
 #[derive(Clone, Copy)]
 pub(crate) struct HuffmanTable<'a> {
     pub(crate) bits: &'a [u8; 16],
@@ -90,7 +84,6 @@ pub(crate) struct ScanParameters {
 pub(crate) enum ColorMarker {
     /// JFIF APP0, as libjpeg writes for grayscale and YCbCr.
     Jfif,
-    /// Adobe APP14 with transform 0: components are stored untransformed.
     AdobeUntransformed,
 }
 
@@ -215,8 +208,6 @@ impl FrameWriter {
         self.out.extend_from_slice(segments)
     }
 
-    /// Write a quantization table given in natural order; 16-bit precision
-    /// (`Pq = 1`) is used only when an entry exceeds 255.
     pub(crate) fn dqt(&mut self, table_id: u8, natural: &[u16; 64]) -> Result<(), JpegEncodeError> {
         let wide = natural.iter().any(|&value| value > 255);
         write_segment_header(&mut self.out, 0xDB, if wide { 129 } else { 65 }, "DQT")?;

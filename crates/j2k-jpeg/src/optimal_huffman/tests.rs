@@ -10,7 +10,6 @@ fn frequencies(counts: &[(u8, u64)]) -> HuffmanFrequencies {
     frequencies
 }
 
-/// Kraft sum of the table's codes, in units of 2^-16.
 fn kraft_units(spec: &HuffmanSpec) -> u64 {
     spec.bits
         .iter()

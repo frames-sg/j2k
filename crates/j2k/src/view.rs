@@ -898,14 +898,6 @@ impl<'a> J2kDecoder<'a> {
         Ok((image.width(), image.height()))
     }
 
-    /// The rectangle a full-resolution decode of image region `roi` writes:
-    /// `roi` itself, or, when every component shares one sampling other than
-    /// `(1, 1)`, the component samples `roi` holds on their smaller grid
-    /// (see [`J2kReferenceGrid::reduced_region`]).
-    ///
-    /// # Errors
-    /// Rejects a region that is empty or leaves the image area, and, as
-    /// unsupported, one that holds no sample of the component grid.
     pub(super) fn decoded_region(&self, roi: Rect) -> Result<Rect, J2kError> {
         validate_region(roi, self.info.dimensions)?;
         match self.reference_grid.reduced_region(roi, 0) {
@@ -917,9 +909,9 @@ impl<'a> J2kDecoder<'a> {
         }
     }
 
-    /// Select one cached native image at an exact level. Misses release prior
-    /// image and execution owners before parsing, so no external live-byte
-    /// snapshot is embedded in an image retained for a later operation.
+    /// Misses release prior image and execution owners before parsing, so no
+    /// external live-byte snapshot is embedded in an image retained for a later
+    /// operation.
     pub(super) fn ensure_image_at_reduction(&mut self, levels: u8) -> Result<(), J2kError> {
         self.ensure_image_at_reduction_with_control(levels, &J2kDecodeControl::default())
     }
@@ -1039,9 +1031,6 @@ impl<'a> J2kDecoder<'a> {
         );
     }
 
-    /// What a full-image decode's component planes may charge: the native
-    /// decode budget unless a test sets a fixed one. Default routing may choose
-    /// row streaming instead.
     fn full_decode_planes_budget(&self) -> PlanesBudget {
         self.full_decode_planes_budget
             .map_or(PlanesBudget::Default, PlanesBudget::Fixed)

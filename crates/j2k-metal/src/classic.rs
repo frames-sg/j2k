@@ -720,8 +720,6 @@ mod tests {
             .collect()
     }
 
-    /// The pass count, segments and data of `encoded` as if its encoder had
-    /// stopped after `passes` passes.
     #[cfg(target_os = "macos")]
     fn truncate_coding_passes(
         encoded: &j2k_native::EncodedJ2kCodeBlock,
@@ -748,10 +746,9 @@ mod tests {
             return;
         }
 
-        // Stopping a block after each of its coding passes ends it on every
-        // kind of pass, so reversible coefficients take the T.800 Equation
-        // E-8 midpoint below each bit-plane on the per-block and batched
-        // kernels. The truncations sit side by side in one sub-band.
+        // Stopping a block after each of its coding passes ends it on every kind of
+        // pass, so reversible coefficients take the T.800 Equation E-8 midpoint
+        // below each bit-plane on the per-block and batched kernels.
         let (width, height, total_bitplanes) = (13_u32, 9_u32, 10_u8);
         let coefficients = patterned_coefficients(width * height);
         let plain = J2kCodeBlockStyle {

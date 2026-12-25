@@ -78,7 +78,6 @@ fn tiled_full_decode_splits_an_output_over_one_allocation_into_row_bands() {
     }
 }
 
-/// The RGB8 output just exceeds the 512 MiB limit for one allocation.
 #[test]
 #[ignore = "encodes and decodes a 512 MiB image; run with --ignored"]
 fn tiled_full_decode_of_an_output_over_512_mib_matches_the_cpu() {

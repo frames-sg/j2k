@@ -4,9 +4,7 @@ use core::hint::select_unpredictable as select;
 
 use super::MqContext;
 
-/// Position of the 16-bit A register and of Chigh in their 64-bit registers.
 const TOP_SHIFT: u32 = 48;
-/// The smallest interval that needs no renormalization, 0x8000 in A.
 const INTERVAL_MIN: u64 = 0x8000 << TOP_SHIFT;
 const LOOKAHEAD_BITS: u32 = TOP_SHIFT;
 const BULK_BYTES: usize = LOOKAHEAD_BITS as usize / 8;
@@ -21,7 +19,7 @@ const BULK_BYTES: usize = LOOKAHEAD_BITS as usize / 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MqDecoder<'a> {
     data: &'a [u8],
-    /// Index of the next unread byte, BP + 1 in the standard's terms.
+    /// BP + 1 in the standard's terms.
     next: usize,
     /// The A register in the top 16 bits, zeros below.
     interval: u64,
@@ -52,7 +50,7 @@ impl<'a> MqDecoder<'a> {
         decoder
     }
 
-    /// DECODE, Figure J.2. Returns 0 or 1.
+    /// DECODE, Figure J.2.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     pub(crate) fn decode(&mut self, cx: &mut MqContext) -> u32 {
@@ -95,12 +93,8 @@ impl<'a> MqDecoder<'a> {
         select(in_upper, if_upper, if_upper ^ 1)
     }
 
-    /// The number of decisions in context `cx` that are certain to come next and
-    /// to be its MPS without renormalization, and therefore without changing the
-    /// context. The decision after them is an LPS or renormalizes.
-    ///
-    /// Use when many decisions are expected in the same strongly skewed
-    /// context; ordinary data does not provide such a predictable run.
+    /// Use when many decisions are expected in the same strongly skewed context;
+    /// ordinary data does not provide such a predictable run.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     #[must_use]
@@ -114,10 +108,6 @@ impl<'a> MqDecoder<'a> {
         cx.divide_by_qe(amount as u32)
     }
 
-    /// Consumes up to `limit` of the decisions counted by
-    /// [`mps_run`](Self::mps_run) at once and returns how many were consumed:
-    /// the smaller of `limit` and the count. The decoder is left as if they had
-    /// been decoded one by one; the context does not change.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     pub(crate) fn take_mps_run(&mut self, cx: MqContext, limit: u32) -> u32 {

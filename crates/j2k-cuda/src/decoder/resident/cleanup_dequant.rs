@@ -79,8 +79,8 @@ fn enqueue_pending_coefficient_clears(
     Ok(true)
 }
 
-/// Enqueues pending coefficient clears, then runs `submit`. A clear that is
-/// still queued when `submit` fails completes before the error is returned.
+/// A clear that is still queued when `submit` fails completes before the
+/// error is returned.
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::decoder) fn with_pending_coefficient_clears<T>(
     context: &j2k_cuda_runtime::CudaContext,

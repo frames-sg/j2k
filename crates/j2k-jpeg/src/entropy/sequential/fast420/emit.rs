@@ -25,8 +25,6 @@ pub(super) struct Fast420RowPass {
 }
 
 impl Fast420RowPass {
-    /// `halo_valid` means the halo holds the previous MCU row's last rows.
-    /// `final_row` means the image's last MCU row.
     pub(super) fn new(
         roi: Rect,
         image_height: u32,
@@ -127,8 +125,6 @@ impl<'s> RowSources<'s> {
         &self.stripe.row(0, luma_row)[..self.row_width]
     }
 
-    /// Both rows of an aligned pair `y`, `y + 1`: the upper reads the chroma
-    /// row above, the lower the chroma row below.
     fn pair<'d>(&self, y: u32, dst_top: &'d mut [u8], dst_bottom: &'d mut [u8]) -> Rgb420RowPair<'d>
     where
         's: 'd,
@@ -142,10 +138,10 @@ impl<'s> RowSources<'s> {
         )
     }
 
-    /// Row `y` on its own. A row-pair kernel computes its upper row from the
-    /// current and the "previous" chroma row with the same 3:1 weights it
-    /// gives the lower row and the "next" one, so the nearer neighbour of
-    /// either kind goes in the previous slot.
+    /// A row-pair kernel computes its upper row from the current and the
+    /// "previous" chroma row with the same 3:1 weights it gives the lower row
+    /// and the "next" one, so the nearer neighbour of either kind goes in the
+    /// previous slot.
     fn single<'d>(&self, y: u32, dst: &'d mut [u8]) -> Rgb420RowPair<'d>
     where
         's: 'd,

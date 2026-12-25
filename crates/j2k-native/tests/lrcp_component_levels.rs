@@ -23,7 +23,6 @@ fn single_component(levels: u8, seed: u32) -> (Vec<u8>, Vec<u8>) {
     (codestream, pixels)
 }
 
-/// The SIZ, COD and QCD bodies and the packets, one per resolution level.
 struct Parts {
     siz: Vec<u8>,
     cod: Vec<u8>,
@@ -80,8 +79,6 @@ fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-/// Component 0 from `first` (COD, QCD) and component 1 from `second` (COC,
-/// QCC), with packets in LRCP order.
 fn splice(first: &Parts, second: &Parts) -> Vec<u8> {
     let mut siz = first.siz[..34].to_vec();
     siz.extend_from_slice(&2u16.to_be_bytes());

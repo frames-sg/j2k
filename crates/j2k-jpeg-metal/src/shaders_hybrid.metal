@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Hybrid JPEG decode for every JPEG class the fast-packet kernels do not
-// cover. The CPU entropy-decodes dequantized DCT blocks; these kernels run the
-// IDCT, chroma upsampling, color conversion, and output packing. Each formula
-// mirrors the CPU decoder; `j2k_jpeg::adapter::device_dct` and its host
-// reference tests define the contract.
+// Each formula mirrors the CPU decoder; `j2k_jpeg::adapter::device_dct` and
+// its host reference tests define the contract.
 
 struct JpegHybridIdctParams {
     uint block_base;

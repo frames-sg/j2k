@@ -300,8 +300,6 @@ pub(super) fn implicit_mapping_budget(
 #[derive(Clone, Copy)]
 struct ContainerPolicy {
     strict: bool,
-    /// The file may be cut off inside its codestream box; see
-    /// [`DecodeSettings::partial_codestream`].
     partial: bool,
 }
 

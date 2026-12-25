@@ -33,8 +33,6 @@ use j2k_test_support::malformed::{
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
 const DEFAULT_BATCH_CASES: usize = 800;
-/// Seeds the session check decodes after errors and periodically: the fast
-/// 4:2:0 and restart paths and the hybrid grayscale and progressive paths.
 const HEALTH_SEEDS: &[&str] = &[
     "baseline-420-16x16",
     "baseline-444-restart-67x45",
@@ -42,9 +40,8 @@ const HEALTH_SEEDS: &[&str] = &[
     "progressive-8x8",
 ];
 
-/// Host-side rejections run before any kernel sees the malformed bytes; the
-/// rest come from, or after, device work. CPU entropy decode in the hybrid
-/// route reports `Decode` before its Metal stages run.
+/// CPU entropy decode in the hybrid route reports `Decode` before its Metal
+/// stages run.
 const fn error_stage(error: &Error) -> ErrorStage {
     match error {
         Error::Decode(_)
@@ -60,9 +57,6 @@ const fn error_stage(error: &Error) -> ErrorStage {
     }
 }
 
-/// A short error label without offsets or sizes, so counts aggregate: the
-/// variant name and the message up to its first `(` or `` ` ``, with numbers
-/// replaced by `N`.
 fn short_label(error: &Error) -> String {
     error_label(&format!("{error:?}"), &error.to_string(), &[])
 }

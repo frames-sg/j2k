@@ -32,8 +32,6 @@ pub(crate) struct BatchWorker {
     allocation_budget: Option<Arc<BatchAllocationBudget>>,
     owned_inner_parallelism: CpuDecodeParallelism,
     inner_parallel_allowed: bool,
-    /// Whether the current claim parallelizes only because it comes late
-    /// in the batch (see `scheduler::claim_parallelism`), not by the plan.
     tail_claim: bool,
     inner_pool: Option<Arc<rayon::ThreadPool>>,
     #[cfg(test)]

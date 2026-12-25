@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inverse discrete cosine transform. The ISLOW maths lives in
-//! `j2k_codec_math::jpeg::idct`; the scalar path here calls it and is the
-//! parity oracle — every SIMD variant is proptested for bit-exact match
-//! against `scalar::idct_islow`.
+//! The scalar path here is the parity oracle — every SIMD variant is
+//! proptested for bit-exact match against `scalar::idct_islow`.
 
-/// [`j2k_codec_math::jpeg::idct::CONST_BITS`] as `i32`, the type of the SIMD
-/// shift-count generics.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[expect(
     clippy::cast_possible_truncation,

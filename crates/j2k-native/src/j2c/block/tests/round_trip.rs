@@ -335,7 +335,6 @@ fn full_range_of_signed_numbers() {
     }
 }
 
-/// A raw segment that would end in 0xFF gets the byte after it as well.
 #[test]
 fn raw_segments_ending_in_ff() {
     let mut encoder = BlockEncoder::new();

@@ -21,10 +21,8 @@ pub(crate) struct PreparedDirectGrayscalePlan {
     pub(super) dimensions: (u32, u32),
     pub(super) bit_depth: u8,
     pub(super) signed: bool,
-    /// Whether the final store rounds centered samples ties-to-even before
-    /// the level shift, as the CPU does for integer output. False only for
-    /// the first three components of an MCT color plan, which the inverse
-    /// transform rounds instead.
+    /// False only for the first three components of an MCT color plan, which the
+    /// inverse transform rounds instead.
     pub(super) round_centered_store: bool,
     pub(super) tier1_prepare_mode: DirectTier1Mode,
     pub(super) steps: Vec<PreparedDirectGrayscaleStep>,
@@ -56,10 +54,9 @@ pub(crate) struct PreparedDirectColorPlan {
     pub(super) signed: bool,
     pub(super) mct: bool,
     pub(super) transform: J2kWaveletTransform,
-    /// SIZ sampling factors of the three color components. A component plan
-    /// with factors other than `(1, 1)` decodes on its own grid and is
-    /// replicated onto `dimensions` before the final store. Alpha is always
-    /// unit-sampled.
+    /// A component plan with factors other than `(1, 1)` decodes on its own grid
+    /// and is replicated onto `dimensions` before the final store. Alpha is
+    /// always unit-sampled.
     pub(super) color_sampling: [(u8, u8); 3],
     pub(super) component_plans: Vec<PreparedDirectGrayscalePlan>,
 }
@@ -126,9 +123,9 @@ impl PreparedDirectColorPlan {
     }
 }
 
-/// Component-grid dimensions of an origin-zero image. Zero factors are
-/// rejected by codestream parsing; they map to the image grid here so the
-/// caller's dimension check fails instead of dividing by zero.
+/// Zero factors are rejected by codestream parsing; they map to the image
+/// grid here so the caller's dimension check fails instead of dividing by
+/// zero.
 pub(super) fn sampled_dimensions(dimensions: (u32, u32), sampling: (u8, u8)) -> (u32, u32) {
     let (sx, sy) = (u32::from(sampling.0.max(1)), u32::from(sampling.1.max(1)));
     (dimensions.0.div_ceil(sx), dimensions.1.div_ceil(sy))
@@ -160,8 +157,7 @@ pub(super) fn color_signedness(
     Ok(first.signed)
 }
 
-/// Applies the CPU's color rounding split to freshly prepared component plans:
-/// with MCT, components 0-2 are rounded after the inverse transform and any
+/// With MCT, components 0-2 are rounded after the inverse transform and any
 /// alpha component at its own store.
 pub(super) fn with_color_store_rounding(
     mut component_plans: Vec<PreparedDirectGrayscalePlan>,
@@ -187,8 +183,8 @@ pub(super) struct PreparedDirectIdwt {
 
 pub(super) struct PreparedClassicSubBand {
     pub(super) band_id: J2kDirectBandId,
-    /// The stored coefficients: `width` x `height` from `origin` in sub-band
-    /// coordinates, the whole sub-band unless a region crop narrowed it.
+    /// `width` x `height` from `origin` in sub-band coordinates, the whole
+    /// sub-band unless a region crop narrowed it.
     pub(super) origin: (u32, u32),
     pub(super) width: u32,
     pub(super) height: u32,

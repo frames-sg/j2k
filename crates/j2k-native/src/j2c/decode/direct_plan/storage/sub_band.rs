@@ -285,7 +285,6 @@ fn collect_classic_payload(
     Ok((Vec::new(), segments))
 }
 
-/// Returns the number of payload records consumed in plan order.
 pub(in crate::j2c::decode::direct_plan) fn validate_ht_payload_records(
     plan: &J2kDirectGrayscalePlan,
     payloads: &[HtCodeBlockPayloadRanges],

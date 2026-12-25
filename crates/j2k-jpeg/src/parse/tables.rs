@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Versioned JPEG DQT/DHT definitions and active table-slot state.
-
 mod definitions;
 mod dht;
 mod dqt;

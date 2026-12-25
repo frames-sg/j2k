@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A child forked from a codec-idle parent after a completed batch runs a
-//! batch of its own. The retained parent pools have no threads in the child,
-//! so the child builds its own. Forking while codec work is active is
-//! unsupported. This is the only test in its integration-test binary.
+//! The retained parent pools have no threads in the child, so the child
+//! builds its own. Forking while codec work is active is unsupported. This is
+//! the only test in its integration-test binary.
 
 #![cfg(unix)]
 

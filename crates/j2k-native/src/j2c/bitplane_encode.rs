@@ -34,7 +34,7 @@ pub(crate) struct EncodedBlock {
     pub(crate) sig_prop_length: u32,
     /// Suffix of the HT refinement segment.
     pub(crate) mag_ref_length: u32,
-    /// Per-pass squared-error reductions used by HT post-compression rate control.
+    /// Per-pass squared-error reductions
     pub(crate) error_reductions: [f64; 3],
 }
 
@@ -132,7 +132,6 @@ fn copy_payload(data: &[u8]) -> EncodeResult<Vec<u8>> {
     Ok(copy)
 }
 
-/// Encode one block in the default style, as one codeword segment.
 /// `total_bitplanes` is `Mb` of its sub-band (T.800 E.1).
 pub(crate) fn try_encode_code_block_view<T: SignedCoefficient>(
     coefficients: CoefficientBlockView<'_, T>,

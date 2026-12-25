@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared codestream inputs for Metal and CUDA reversible decode tests.
-
 use j2k_core::PixelFormat;
 use j2k_native::{encode, encode_htj2k, EncodeOptions};
 
@@ -44,28 +42,19 @@ fn noise(
     .expect("encode lossless source")
 }
 
-/// An input for explicit GPU decoding and a control for mixed-image batches.
 pub struct Case {
-    /// Description included in route failures.
     pub label: String,
-    /// Codestream whose header cannot guarantee exact reconstruction in binary32.
     pub bytes: Vec<u8>,
-    /// Output formats exercised for this component layout.
     pub formats: &'static [PixelFormat],
-    /// Component precision in bits.
     pub bits: u8,
-    /// Control stream for mixed-image batches.
     pub ordinary: Vec<u8>,
 }
 
 const GRAY: &[PixelFormat] = &[PixelFormat::Gray8, PixelFormat::Gray16];
 const COLOR: &[PixelFormat] = &[PixelFormat::Rgb8, PixelFormat::Rgba8, PixelFormat::Rgb16];
 
-/// Streams within the GPU backends' bit-depth limits whose reversible transforms
-/// can exceed the range of exact integers in binary32.
-///
-/// # Panics
-/// Panics if the fixture encoder fails.
+/// Streams within the GPU backends' bit-depth limits whose reversible
+/// transforms can exceed the range of exact integers in binary32.
 pub fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for high_throughput in [false, true] {
@@ -145,10 +134,6 @@ pub fn cases() -> Vec<Case> {
     cases
 }
 
-/// Original and raised-exponent four-component streams for the Metal hook route.
-///
-/// # Panics
-/// Panics if the fixture encoder fails.
 pub fn four_component_streams(high_throughput: bool) -> (Vec<u8>, Vec<u8>) {
     let source = noise(16, 4, true, high_throughput, None);
     let raised = with_qcd_exponents(

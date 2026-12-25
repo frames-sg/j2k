@@ -152,8 +152,6 @@ pub(crate) fn roi_idwt_peak_elements(
     Ok(peak.max(lockstep))
 }
 
-/// Whether every component can write its last IDWT level into the padding of
-/// its `component_planes` plane.
 pub(crate) fn last_level_fits_channels(
     records: &TileRecords<'_>,
     workspace: &TileWorkspace,
@@ -409,8 +407,6 @@ pub(crate) struct ComponentLines {
     ring_len: usize,
     plane: PaddedSamples<SIMD_WIDTH>,
     output_samples: usize,
-    /// With the data check (see `decode::reversible_exact`), what the
-    /// written rows hold.
     samples: Option<StreamedSamples>,
     #[cfg(test)]
     integer_switches: (usize, usize, usize),
@@ -418,20 +414,12 @@ pub(crate) struct ComponentLines {
 
 pub(crate) struct LinePlan {
     reconstruction: WindowedLinePlan,
-    /// The last level's rows the output receives.
     pub(crate) copy: Rect,
     /// The output region, in the same coordinates as `copy`.
     pub(crate) region: Rect,
 }
 
 impl LinePlan {
-    /// Plan the first `active_levels` levels of the component, in `i32`
-    /// lanes where `check` allows them and every window lifts in them
-    /// exactly, else with the levels its header proves exact when its
-    /// streamed transforms run the data check (see
-    /// `decode::reversible_exact`). Returns `None` when a level has no
-    /// window, so there is nothing to reconstruct, as in the whole-window
-    /// path.
     pub(crate) fn new(
         records: &TileRecords<'_>,
         workspace: &TileWorkspace,
@@ -453,8 +441,6 @@ impl LinePlan {
         sub_bands
             .try_reserve_exact(active_levels)
             .map_err(|_| DecodingError::HostAllocationFailed)?;
-        // Coarse levels without samples come first; the first window is
-        // that of the first level after them.
         let mut first_level = 0;
         for decomposition_idx in tile_decompositions
             .decomposition_levels
@@ -504,7 +490,6 @@ impl LinePlan {
         }))
     }
 
-    /// Includes a checked reconstruction's extra row.
     pub(crate) fn ring_len(&self) -> Result<usize> {
         self.reconstruction.workspace_elements()
     }

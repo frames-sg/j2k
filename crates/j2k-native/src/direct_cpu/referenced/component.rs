@@ -70,9 +70,8 @@ pub(super) fn execute_ht_sub_band_referenced(
     Ok(())
 }
 
-/// Bytes owned together while a referenced HT sub-band is dispatched in
-/// parallel. Planning and execution share this helper so the private dispatch
-/// types cannot drift from their accounting.
+/// Planning and execution share this helper so the private dispatch types
+/// cannot drift from their accounting.
 #[cfg(feature = "parallel")]
 pub(in crate::direct_cpu) fn parallel_ht_decode_transient_bytes(
     entry_capacity: usize,

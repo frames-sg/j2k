@@ -346,9 +346,6 @@ mod tests {
         assert!(!error.is_not_implemented());
     }
 
-    /// If the header cannot prove exact `f32` reversible transforms, CUDA
-    /// reports a capability error. Only automatic selection may switch to CPU.
-    /// This test needs no device.
     #[test]
     fn native_plan_refusal_of_inexact_transforms_is_a_capability_rejection() {
         let bytes = j2k_test_support::lifting_mismatch_codestream(true, 32, 1);

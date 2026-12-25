@@ -165,9 +165,8 @@ struct ClassicRowTask<'a> {
     payload: &'a mut alloc::vec::Vec<u8>,
 }
 
-/// Bytes owned together while a referenced classic sub-band is dispatched in
-/// parallel. Planning and execution share this helper so the private
-/// dispatch types cannot drift from their accounting.
+/// Planning and execution share this helper so the private dispatch types
+/// cannot drift from their accounting.
 #[cfg(feature = "parallel")]
 pub(in crate::direct_cpu) fn parallel_classic_decode_transient_bytes(
     entry_capacity: usize,

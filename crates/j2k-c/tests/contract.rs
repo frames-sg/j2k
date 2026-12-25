@@ -152,7 +152,6 @@ fn concurrent_classic_and_htj2k_handles_own_input_and_preserve_pixels_and_paddin
     // SAFETY: The library returns a static NUL-terminated string.
     let version = unsafe { std::ffi::CStr::from_ptr(j2k_version()) };
     assert_eq!(version.to_str(), Ok(env!("CARGO_PKG_VERSION")));
-    // Separate handles may be used concurrently; each thread owns one.
     std::thread::scope(|scope| {
         for ht in [false, true] {
             scope.spawn(move || decode_full_and_region(ht));

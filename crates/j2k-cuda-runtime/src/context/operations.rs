@@ -55,10 +55,10 @@ impl ContextInner {
         )
     }
 
-    /// Run a driver allocation. Out-of-memory and argument rejections are
-    /// recoverable: they create nothing, so one oversized request must not
-    /// quarantine the context for every later decode. Any other failure
-    /// quarantines like [`Self::with_current_stateful_operation`].
+    /// Out-of-memory and argument rejections are recoverable: they create
+    /// nothing, so one oversized request must not quarantine the context for
+    /// every later decode. Any other failure quarantines like
+    /// [`Self::with_current_stateful_operation`].
     pub(crate) fn with_current_allocation_operation<T>(
         &self,
         operation: impl FnOnce() -> Result<T, CudaError>,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Boxes: Table I.1 and the lengths that are allowed.
-
 use crate::headers::boxes::{BoxError, BoxPart, BoxReader, BoxType, Jp2Box};
 use std::prelude::rust_2021::*;
 use std::vec;

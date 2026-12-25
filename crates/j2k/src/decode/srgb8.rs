@@ -151,9 +151,6 @@ pub(crate) struct RoutedSrgb8 {
 }
 
 impl RoutedSrgb8 {
-    /// The routed output of `image`, or `None` when its samples need an ICC
-    /// conversion, a grey-alpha expansion or source-precision unassociation
-    /// first.
     pub(crate) fn plan(image: &Image<'_>) -> Result<Option<Self>, J2kError> {
         if image.primary_icc_profile().is_some()
             || image
@@ -190,9 +187,6 @@ impl RoutedSrgb8 {
         self.dimensions.0 as usize * self.layout.channels()
     }
 
-    /// The zeroed result buffer, within the host allocation cap and the
-    /// control's output and working limits beside the image's retained
-    /// metadata and already-live reusable context storage.
     pub(crate) fn allocate(
         self,
         retained_context_bytes: usize,

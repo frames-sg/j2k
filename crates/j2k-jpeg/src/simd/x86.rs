@@ -31,8 +31,6 @@ pub(crate) const fn madd_pair(first: i32, second: i32) -> i32 {
     lane_bits(first) | (lane_bits(second) << 16)
 }
 
-/// Define a safe AVX2 entry point whose first argument is an unforgeable
-/// [`ExactAvx2`] capability token.
 macro_rules! exact_avx2_kernel {
     (
         $(#[$meta:meta])*

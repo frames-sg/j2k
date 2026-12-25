@@ -15,8 +15,6 @@ pub(crate) trait FallibleBitSink {
     fn try_put_bits(&mut self, value: u32, count: u8) -> EncodeResult<()>;
 }
 
-/// Bits go in most significant first. The byte after 0xFF starts with a
-/// stuffed zero (T.800 B.10.1).
 #[derive(Debug, Clone, Copy, Default)]
 struct PartialByte {
     bits: u8,
@@ -60,7 +58,6 @@ impl PartialByte {
     }
 }
 
-/// Writes bits with the bit stuffing of B.10.1 into a growing buffer.
 #[derive(Debug)]
 pub(crate) struct StuffedBitWriter {
     bytes: Vec<u8>,
@@ -115,7 +112,6 @@ impl StuffedBitWriter {
         self.bits = PartialByte::default();
     }
 
-    /// Start a new byte if one is begun, and add 0xFF and `marker`.
     #[cfg(test)]
     pub(crate) fn push_marker(&mut self, marker: u8) {
         self.fill_last_byte();
@@ -185,10 +181,6 @@ impl FallibleBitSink for StuffedBitWriter {
     }
 }
 
-/// Packet-header writer backed by one preplanned, fallibly allocated buffer.
-///
-/// Unlike [`StuffedBitWriter`], this type never grows its vector. Every write returns
-/// a typed error if the packet header exceeds its checked plan.
 #[derive(Debug)]
 pub(crate) struct CheckedBitWriter<'a> {
     data: BudgetedVec<'a, u8>,
@@ -272,7 +264,6 @@ mod tests {
             (&[(0b1011_0011, 8)][..], &[0b1011_0011][..]),
             (&[(0b101, 3), (0b1_1001, 5)], &[0b1011_1001]),
             (&[(1, 1), (0, 1), (0b11, 2)], &[0b1011_0000]),
-            // The byte after 0xFF starts with a stuffed 0.
             (&[(0xFF, 8), (0b101_0101, 7)], &[0xFF, 0b0101_0101]),
             (
                 &[(0x1FF, 9), (0, 6), (1, 1)],

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Use JPH acceptance to check whether inspection and decoding agree on HTJ2K.
-
 use alloc::{format, string::String, vec, vec::Vec};
 
 use super::{
@@ -488,8 +486,7 @@ fn assert_opened_image(
     );
 }
 
-/// Whether [`Image::new`] opens `codestream` in a JPH file. A JPH file holds
-/// an HTJ2K codestream; any other refusal fails the test.
+/// A JPH file holds an HTJ2K codestream; any other refusal fails the test.
 fn open_as_jph(codestream: &[u8], inspected: &J2kCodestreamHeaderMetadata) -> bool {
     match Image::new(&jph_file(codestream, inspected), &DecodeSettings::default()) {
         Ok(_) => true,

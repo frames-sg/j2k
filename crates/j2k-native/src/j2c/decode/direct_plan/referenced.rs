@@ -28,7 +28,6 @@ pub(crate) struct BlocksInFileRequest<'h, 'a> {
     /// The whole file, boxes included.
     pub(crate) file_bytes: &'a [u8],
     pub(crate) main_header: &'h MainHeader<'a>,
-    /// Bytes of memory that the opened image holds already.
     pub(crate) memory_held: usize,
     pub(crate) plan_kind: ReferencedLayout,
 }

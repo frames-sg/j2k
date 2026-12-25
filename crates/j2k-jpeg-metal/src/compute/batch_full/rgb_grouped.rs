@@ -97,7 +97,6 @@ fn finish_oldest_full_rgb_group<P: FastSubsampledMetal>(
     )
 }
 
-/// Keeps at most two groups in flight and leases scratch for the next one.
 /// Never waits for another lease while retaining one: concurrent batches may
 /// each own one of the pool's two slots, so the oldest group finishes first.
 #[cfg(target_os = "macos")]
@@ -136,8 +135,6 @@ fn lease_scratch_for_next_full_rgb_group<'runtime, P: FastSubsampledMetal>(
     runtime.batch_scratch()
 }
 
-/// Checks (or grows, for a resizable output) the caller's buffer for every
-/// packet shape before any group is submitted.
 #[cfg(target_os = "macos")]
 fn check_grouped_rgb_output<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,

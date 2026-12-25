@@ -10,8 +10,6 @@ use crate::try_reserve_decode_elements;
 #[cfg(test)]
 use crate::DEFAULT_MAX_DECODE_BYTES;
 
-/// A main-header PLM segment (ITU-T T.800 A.7.2): its index `Zplm`, the
-/// bytes after it, and the offset of its `Lplm`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlmSegment<'a> {
     pub(crate) length_offset: usize,
@@ -20,8 +18,7 @@ pub(crate) struct PlmSegment<'a> {
     pub(crate) payload: &'a [u8],
 }
 
-/// Read the PLM segment at `reader`, just after its marker. Its packet
-/// lengths are read with the other PLM segments', by
+/// Its packet lengths are read with the other PLM segments', by
 /// [`count_plm_packet_lengths`].
 pub(crate) fn plm_segment<'a>(reader: &mut BitCursor<'a>) -> Result<PlmSegment<'a>> {
     let length_offset = reader.byte_position();
@@ -43,9 +40,6 @@ pub(crate) fn plm_segment<'a>(reader: &mut BitCursor<'a>) -> Result<PlmSegment<'
     })
 }
 
-/// Put `segments` in increasing `Zplm` order, repeated indexes in codestream
-/// order, and count the packet lengths they list together (see
-/// [`visit_plm_runs`]). On failure, the segment the reading stopped in.
 pub(crate) fn count_plm_packet_lengths(
     segments: &mut [PlmSegment<'_>],
     tile_parts: &BitCursor<'_>,
@@ -227,8 +221,7 @@ fn validate_output_bytes(packet_count: usize, max_owned_bytes: usize) -> Result<
     Ok(())
 }
 
-/// Each byte with a clear high bit ends one length. Reserve that many
-/// slots, then check the values as we fill them.
+/// Each byte with a clear high bit ends one length.
 fn packet_length_slots(data: &[u8], marker: &'static str) -> Result<usize> {
     if data.last().is_some_and(|byte| byte & 0x80 != 0) {
         return Err(MarkerError::ParseFailure(marker).into());
@@ -368,7 +361,6 @@ mod tests {
             plm_lengths(&[&first[..], &second].concat()).expect("continued"),
             [5, 6, 7]
         );
-        // Segments are read in Zplm order, wherever they are.
         assert_eq!(
             plm_lengths(&[&second[..], &first].concat()).expect("continued"),
             [5, 6, 7]
@@ -445,7 +437,6 @@ mod tests {
 
     #[test]
     fn plm_segments_written_by_releases_0_13_to_0_15_are_read_as_written() {
-        // 300 bytes of lengths: 100 of one byte, then 100 of two.
         let mut expected = Vec::new();
         let mut run = Vec::new();
         for value in 0..100_u8 {

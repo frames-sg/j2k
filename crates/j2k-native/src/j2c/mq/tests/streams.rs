@@ -87,8 +87,6 @@ fn test_many_context_round_trip() {
     }
 
     let encoded = finish(encoder);
-    // Internal 0xFF bytes (and their stuffed successors) must survive; only a
-    // terminal 0xFF is omitted.
     assert!(encoded[..encoded.len() - 1].contains(&0xFF));
     assert_ne!(encoded.last(), Some(&0xFF));
     let mut decoder = MqDecoder::new(&encoded);

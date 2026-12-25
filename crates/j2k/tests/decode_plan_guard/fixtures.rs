@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The images the decode guard decodes: small generated codestreams, each
-//! for a geometry or coding whose route or working memory differs from the
-//! others, and the two one-sample-edge-tile images of the test fixtures.
-
 use j2k_core::PixelFormat;
 use j2k_native::{encode, EncodeOptions, EncodeProgressionOrder};
 use j2k_test_support::wrap_jp2_rgba_codestream;
@@ -21,7 +17,6 @@ pub(super) struct Fixture {
     pub(super) bytes: Vec<u8>,
     pub(super) width: u32,
     pub(super) height: u32,
-    /// The 8- and 16-bit outputs the image is decoded to.
     pub(super) formats: [PixelFormat; 2],
     pub(super) extent: Extent,
     /// Also decode on the wide pool, where classic tiles of several
@@ -29,9 +24,6 @@ pub(super) struct Fixture {
     pub(super) wide_pool: bool,
 }
 
-/// Samples of `bit_depth` bits in one to three little-endian bytes each:
-/// noise when `noise_bits` is the precision, otherwise a ramp with that
-/// many bits of noise, which codes in fewer passes.
 fn samples(size: (u32, u32), components: u16, bit_depth: u8, noise_bits: u8) -> Vec<u8> {
     let bytes = usize::from(bit_depth).div_ceil(8);
     let (width, height) = (size.0 as usize, size.1 as usize);

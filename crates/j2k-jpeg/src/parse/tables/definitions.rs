@@ -5,7 +5,6 @@
 
 use crate::error::{JpegError, TableKind};
 
-/// Largest table identifier (`Tq`, `Th`): four slots per table kind.
 const MAX_TABLE_ID: u8 = 3;
 const MAX_HUFFMAN_CLASS: u8 = 1;
 
@@ -32,8 +31,6 @@ impl TableKey {
     }
 }
 
-/// One validated table definition: its slot, the absolute offset of its
-/// selector byte, and its bytes from the selector through its last value.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TableDefinition<'a> {
     pub(crate) key: TableKey,

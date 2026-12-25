@@ -26,127 +26,80 @@ use super::{
     ReportStatus, RouteKind,
 };
 
-/// Encoder stages disclosed for every Annex D matrix case.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EncodeRouteStageName {
-    /// Input sample unpacking, level shift, or component-plane preparation.
     InputPreparation,
-    /// Forward reversible colour transform.
     ForwardRct,
-    /// Forward irreversible colour transform.
     ForwardIct,
-    /// Forward reversible 5/3 wavelet transform.
     ForwardDwt53,
-    /// Forward irreversible 9/7 wavelet transform.
     ForwardDwt97,
-    /// Irreversible sub-band quantization.
     Quantization,
-    /// Part 1 Tier-1 code-block coding.
     Tier1,
-    /// Tier-2 packet formation and codestream writing.
     Packetization,
-    /// Host-to-device transfer.
     HostToDevice,
-    /// Device-to-host transfer.
     DeviceToHost,
 }
 
-/// Execution location for one encoder stage.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncodeRouteStage {
-    /// Stage being disclosed.
     pub stage: EncodeRouteStageName,
-    /// Where the stage ran, or that it was not used.
     pub location: ExecutionLocation,
 }
 
-/// Result of the project-defined lossy quality gate.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EncoderQualityStatus {
-    /// The separately declared project quality gate passed.
     Pass,
-    /// The separately declared project quality gate failed.
     Fail,
-    /// No lossy quality gate applies, as for lossless cases.
     NotApplicable,
 }
 
-/// Result of one informative Annex D/F encoder matrix case.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderCaseReport {
-    /// Stable case identifier from the encoder matrix.
     pub id: String,
-    /// Lossless or lossy encoder mode.
     pub mode: EncoderMode,
-    /// Case result.
     pub status: CaseStatus,
-    /// Auditable route classification.
     pub route: RouteKind,
-    /// Independent decoder selected by the committed matrix.
     #[serde(default)]
     pub reference_decoder: EncoderReferenceDecoder,
-    /// Whether the selected reference implementation fully decoded the codestream.
     pub reference_decode_success: bool,
-    /// Exact input equality for a lossless case; absent for lossy cases.
     pub lossless_exact: Option<bool>,
-    /// Produced codestream size when encoding completed.
     pub encoded_bytes: Option<u64>,
     /// Actual codestream bits per reference-grid pixel.
     pub actual_bits_per_pixel: Option<f64>,
-    /// Project quality metric for lossy output; not an Annex D acceptance rule.
+    /// Not an Annex D acceptance rule.
     pub psnr_db: Option<f64>,
-    /// Whether lossy output was exact, giving mathematically infinite PSNR.
     pub psnr_infinite: bool,
-    /// Result of the separately declared project quality gate.
     pub quality_status: EncoderQualityStatus,
-    /// Human-readable, auditable quality-gate requirement.
     pub quality_requirement: Option<String>,
-    /// Diagnostic when the quality gate fails.
     pub quality_error: Option<String>,
-    /// Diagnostic for a failed or errored case.
     pub error: Option<String>,
-    /// Complete per-stage route disclosure.
     pub stages: Vec<EncodeRouteStage>,
-    /// Completed production accelerator dispatch counters.
     #[serde(default)]
     pub accelerator_dispatches: Option<EncoderDispatchEvidence>,
 }
 
-/// Informative encoder evidence attached to one T.803 run.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderEvidence {
-    /// Annex F ICS repository path.
     pub ics_path: String,
-    /// SHA-256 of the exact ICS bytes.
     pub ics_sha256: String,
-    /// Encoder matrix repository path.
     pub matrix_path: String,
-    /// Expected cases for this IUT.
     pub matrix_case_count: usize,
-    /// Canonical SHA-256 of this IUT's selected matrix cases.
     pub matrix_case_sha256: String,
-    /// T.804 decoder implementation identity.
     pub reference_decoder: EncoderReferenceIdentity,
-    /// Executable identities for selected supplemental interoperability decoders.
     #[serde(default)]
     pub supplemental_reference_decoders: Vec<EncoderSupplementalReferenceIdentity>,
-    /// Per-case evidence in matrix order.
     pub cases: Vec<EncoderCaseReport>,
-    /// Encoder result derived from `cases`.
     pub standards_status: ReportStatus,
-    /// Project quality-gate result derived from `cases`.
     pub quality_status: ReportStatus,
-    /// Combined encoder evidence result.
     pub status: ReportStatus,
 }
 
 impl EncoderEvidence {
-    /// Build validated encoder evidence and derive its final status.
     #[expect(
         clippy::too_many_arguments,
         reason = "the constructor mirrors the validated encoder evidence sections"

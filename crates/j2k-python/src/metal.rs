@@ -99,8 +99,7 @@ impl MetalDecoder {
         )
     }
 
-    /// Decode exact region/reduction operations. Indices in the result refer
-    /// to positions in `operations`.
+    /// Indices in the result refer to positions in `operations`.
     pub fn decode_operations(
         &self,
         operations: &[PreparedImageOperation<'_>],

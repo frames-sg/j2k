@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Surfaces whose rows span several Metal buffers.
-//!
 //! One Metal allocation holds at most 512 MiB (less where the device's
 //! `maxBufferLength` is smaller), so an image larger than that is kept as
 //! consecutive bands of whole rows, each in its own buffer.
@@ -17,8 +15,8 @@ use crate::error::metal_kernel_support_error;
 use crate::metal_types::Buffer;
 use crate::Error;
 
-/// The row bands of a surface, top to bottom. Every band has the surface's
-/// width, pitch and format, and every band but the last the same row count.
+/// Every band has the surface's width, pitch and format, and every band but
+/// the last the same row count.
 #[derive(Clone)]
 pub(crate) struct MetalBands {
     bands: Arc<[ResidentMetalImage]>,

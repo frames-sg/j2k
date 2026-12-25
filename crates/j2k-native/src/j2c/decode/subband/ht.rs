@@ -196,7 +196,6 @@ pub(super) fn decode_sub_band_ht_blocks(
         return Ok(());
     }
 
-    // Only unprofiled Auto can choose parallel decoding; serial decodes need no count.
     let code_block_count =
         if !profile_enabled && cpu_decode_parallelism == CpuDecodeParallelism::Auto {
             count_ht_code_blocks(sub_band_index, sub_band, records)?

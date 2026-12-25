@@ -109,7 +109,6 @@ pub struct PreparedDeviceOperationGroup {
     info: BatchGroupInfo,
     operations: Vec<PreparedDeviceOperation>,
     source_indices: Vec<usize>,
-    /// The one cancellation token every operation of the group carries.
     cancellation: Option<J2kCancellationToken>,
 }
 

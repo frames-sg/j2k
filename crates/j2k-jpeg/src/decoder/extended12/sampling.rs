@@ -5,7 +5,6 @@ use super::super::{
 };
 use crate::info::SamplingFactors;
 
-/// Three-component layouts the full-size direct writers handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extended12ColorSampling {
     S444,
@@ -15,15 +14,10 @@ pub(super) enum Extended12ColorSampling {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extended12Layout {
-    /// 4:4:4, 4:2:2 or 4:2:0: the direct writers handle full-size decodes.
     Direct(Extended12ColorSampling),
-    /// Other whole-ratio layouts, such as 4:4:0, 4:1:1, 4:1:0 or 1x4.
     Planes,
 }
 
-/// How lossless color reconstructs to pixels: 4:4:4, or any other layout
-/// whose factors divide the maximum factors (replicated on output, as
-/// libjpeg-turbo's lossless upsampler does). Any precision and size.
 pub(in crate::decoder) fn lossless_color_sampling(info: &Info) -> Option<LosslessColorSampling> {
     if info.sampling.len() != 3 || !info.sampling.has_integral_ratios() {
         return None;

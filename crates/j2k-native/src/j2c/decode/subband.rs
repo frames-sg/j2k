@@ -289,8 +289,7 @@ pub(super) fn cover_band_block(
     Ok(())
 }
 
-/// Code-blocks are built in row order within each precinct. A banded Tier-1
-/// decode visits only the row it is decoding; whole-window paths visit all.
+/// Code-blocks are built in row order within each precinct.
 pub(in crate::j2c::decode) fn tier1_code_blocks(
     blocks: &[CodeBlockRecord],
     band_y0: Option<u32>,

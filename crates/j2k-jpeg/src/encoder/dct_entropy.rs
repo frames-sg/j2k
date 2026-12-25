@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sequential DCT entropy coding with Huffman tables built from the image's
-//! own statistics, for Huffman-optimized baseline and 12-bit extended JPEG.
-//!
 //! Statistics are gathered exactly as libjpeg's `htest_one_block` gathers
 //! them, so tables match `jpegtran -optimize` for the same coefficients.
 
@@ -25,9 +22,7 @@ pub(super) struct DctComponent<'a> {
     pub(super) v: u8,
     /// Blocks per stored row, at least `real_cols`.
     pub(super) block_cols: u32,
-    /// Blocks covering the component: `ceil(component width / 8)`.
     pub(super) real_cols: u32,
-    /// Block rows covering the component: `ceil(component height / 8)`.
     pub(super) real_rows: u32,
     pub(super) blocks: &'a [[i16; 64]],
     /// Huffman table set: 0 for luma, 1 for chroma.
@@ -54,11 +49,6 @@ pub(super) struct DctEntropy {
     pub(super) tables: DctTables,
 }
 
-/// Gather statistics, build optimal tables, and code `scan`.
-///
-/// # Errors
-/// Returns an invariant error for a coefficient outside the frame's
-/// precision, or an allocation error.
 pub(super) fn encode_dct_scan_optimized(scan: &DctScan<'_>) -> Result<DctEntropy, JpegEncodeError> {
     let mut statistics = Statistics {
         dc: [HuffmanFrequencies::new(), HuffmanFrequencies::new()],
@@ -93,7 +83,6 @@ pub(super) fn encode_dct_scan_optimized(scan: &DctScan<'_>) -> Result<DctEntropy
 }
 
 trait BlockSink {
-    /// A restart interval ends before the next MCU.
     fn restart(&mut self) -> Result<(), JpegEncodeError>;
     fn block(
         &mut self,
@@ -103,9 +92,6 @@ trait BlockSink {
     ) -> Result<(), JpegEncodeError>;
 }
 
-/// Visit every block in scan order: the row-major block grid of a
-/// one-component scan, or interleaved MCUs otherwise. DC prediction restarts
-/// at zero with each restart interval.
 fn for_each_block<S: BlockSink>(scan: &DctScan<'_>, sink: &mut S) -> Result<(), JpegEncodeError> {
     let max_h = scan.components.iter().map(|c| c.h).max().unwrap_or(1);
     let max_v = scan.components.iter().map(|c| c.v).max().unwrap_or(1);

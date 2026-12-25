@@ -21,9 +21,8 @@ use crate::decoder::{
 };
 use crate::error::JpegError;
 
-/// Bytes that worker slots and the owned context retain outside the planning
-/// context. Planning changes only the planning context, so these are summed
-/// once per batch instead of once per job.
+/// Planning changes only the planning context, so these are summed once per
+/// batch instead of once per job.
 struct IdleRetainedBytes(usize);
 
 impl IdleRetainedBytes {

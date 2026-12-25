@@ -644,8 +644,6 @@ fn inspect_and_decoder_info_agree_for_progressive_fixtures() {
     }
 }
 
-/// `bytes` with one more `0xFF` fill byte (T.81 B.1.1.2) before every marker
-/// that ends a scan's entropy-coded data, restart markers aside.
 fn with_fill_before_post_scan_markers(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes[..2].to_vec();
     let mut at = 2;
@@ -792,17 +790,12 @@ fn frame_kind_cases() -> Vec<(&'static str, Vec<u8>)> {
     cases
 }
 
-/// `Decoder::inspect` reads the header walk of `Decoder::new` through the
-/// first scan header only, so they report the same `Info` and the same
-/// errors up to there.
 #[test]
 fn inspect_and_the_full_header_parse_agree() {
     let progressive = progressive_8x8_jpeg();
     let first_scan = sos_offsets(&progressive)[0];
     assert_eq!(progressive[first_scan + 4], 3, "interleaved DC scan");
 
-    // The restart interval in force for the first scan, whatever later
-    // scans use; each scan keeps its own for decoding.
     let changed = before_scan(&before_scan(&progressive, 1, &dri(0)), 0, &dri(4));
     let info = inspect_and_parse("DRI 4 then 0", &changed).expect("DRI 4 then 0");
     assert_eq!(info.restart_interval, Some(4));
@@ -898,10 +891,6 @@ fn inspect_and_the_full_header_parse_agree() {
     }
 }
 
-/// `Decoder::inspect` needs only the bytes through the first scan header.
-/// Cut anywhere after it, a file reports the `Info` of the whole file, but
-/// for the scan count of a progressive or split frame: the SOS markers the
-/// prefix holds. Cut before it, inspect fails as the full parse does.
 #[test]
 fn inspect_reads_any_prefix_holding_the_first_scan_header() {
     for (name, bytes) in frame_kind_cases() {
@@ -1136,8 +1125,6 @@ fn tem_is_skipped_wherever_a_marker_may_appear() {
         }
     }
 
-    // In place of EOI after the last MCU of a one-scan or split lossless
-    // frame, TEM stays an unexpected marker.
     for (name, bytes, fmt) in [
         ("one scan end", before_eoi(&gray, &tem), gray8),
         ("lossless end", before_eoi(&split_lossless, &tem), rgb),

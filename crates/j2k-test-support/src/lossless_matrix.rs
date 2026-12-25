@@ -1,39 +1,30 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! libjpeg-turbo lossless (SOF3) JPEG matrix.
-//!
 //! `corpus/conformance/lossless_matrix.py` encodes each case with
-//! libjpeg-turbo 3.1.4.1 `cjpeg -lossless` (or its reference encoder for
-//! YCbCr and subsampled color): every predictor at every precision from 2 to
-//! 16 bits, point transforms, restart intervals, RGB and YCbCr color at
-//! 4:4:4, 4:2:2, 4:2:0, 4:4:0, and 4:1:1 including odd sizes, and split
-//! frames coding their components in several scans. Every case libjpeg-turbo
-//! decodes carries its `djpeg` output as the reference.
+//! libjpeg-turbo 3.1.4.1 `cjpeg -lossless` (or its reference encoder for YCbCr
+//! and subsampled color): every predictor at every precision from 2 to 16
+//! bits, point transforms, restart intervals, RGB and YCbCr color at 4:4:4,
+//! 4:2:2, 4:2:0, 4:4:0, and 4:1:1 including odd sizes, and split frames coding
+//! their components in several scans. Every case libjpeg-turbo decodes carries
+//! its `djpeg` output as the reference.
 
 const CASES_TSV: &str = include_str!("../fixtures/lossless_matrix/cases.tsv");
 const DATA: &[u8] = include_bytes!("../fixtures/lossless_matrix/data.bin");
 
-/// One lossless JPEG in the matrix.
 #[derive(Clone, Copy, Debug)]
 pub struct LosslessMatrixCase {
-    /// Unique case name.
     pub name: &'static str,
     /// `gray`, or `rgb`/`ycbcr` followed by `444`, `422`, `420`, `440`, or
     /// `411`.
     pub layout: &'static str,
-    /// Sample precision `P`.
     pub precision: u8,
     /// Predictor selection value, 1..=7 (of the first scan of a split frame).
     pub predictor: u8,
     /// Point transform `Pt` (of the first scan of a split frame).
     pub point_transform: u8,
-    /// Restart interval in MCU rows; zero without restart markers.
     pub restart_rows: u32,
-    /// Image width.
     pub width: u32,
-    /// Image height.
     pub height: u32,
-    /// The JPEG codestream.
     pub jpeg: &'static [u8],
     /// Frame component groups of a split frame's scans in coding order, as
     /// `0/12`; `None` for one interleaved scan.
@@ -45,12 +36,10 @@ pub struct LosslessMatrixCase {
 }
 
 impl LosslessMatrixCase {
-    /// Whether the case is single-component grayscale.
     pub fn is_gray(&self) -> bool {
         self.layout == "gray"
     }
 
-    /// The reference as sample values.
     pub fn reference_samples(&self) -> Option<Vec<u16>> {
         let reference = self.reference?;
         Some(if self.precision > 8 {
@@ -78,8 +67,6 @@ fn slice(field: &str) -> Option<&'static [u8]> {
     Some(&DATA[offset..offset + len])
 }
 
-/// Every case in the committed matrix, in generation order.
-///
 /// # Panics
 ///
 /// Panics if the committed manifest is malformed.

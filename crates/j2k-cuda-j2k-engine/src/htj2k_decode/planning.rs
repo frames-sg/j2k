@@ -190,9 +190,7 @@ pub(crate) fn htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Htj2kMultiDecodeRoute {
-    /// One thread per code block decodes cleanup and any refinement passes.
     Full,
-    /// Cleanup-only blocks run the symbol kernel, then the warp `MagSgn` kernel.
     Cleanup { dequantize: bool },
 }
 

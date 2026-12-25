@@ -142,8 +142,6 @@ impl J2kReferenceGrid {
     }
 }
 
-/// [`J2kReferenceGrid::reduced_area`] on one axis: the first reduced sample,
-/// relative to the reduced image's `ceil(origin / d)`, and the count.
 fn area_axis(start: u32, length: u32, origin: u32, denominator: u64) -> (u32, u32) {
     let origin = u64::from(origin);
     let start = origin + u64::from(start);

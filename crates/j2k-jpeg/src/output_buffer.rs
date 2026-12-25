@@ -126,12 +126,6 @@ impl JpegOutputBuffer {
         )
     }
 
-    /// Resize with explicit row stride and allocation cap.
-    /// Existing decoded bytes may be discarded when storage must be replaced.
-    ///
-    /// # Errors
-    /// Returns [`BufferError`] if the stride is too small, sizes overflow, the
-    /// allocation exceeds `max_bytes`, or reservation fails.
     fn resize_with_stride_with_max_bytes(
         &mut self,
         dimensions: (u32, u32),

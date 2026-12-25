@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host reference for the hybrid device decode contract.
-//!
 //! `render_reference` rebuilds decoded pixels from the device DCT blocks and
 //! per-component geometry with per-output-pixel formulas, the same shape GPU
 //! kernels evaluate. Matching the CPU decoder here pins the contract device

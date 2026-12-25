@@ -378,7 +378,6 @@ fn interleave(
     })
 }
 
-/// The little-endian samples of one plane, `bytes` bytes each.
 fn plane_samples(data: &[u8], bytes: u8, signed: bool) -> Result<Vec<i32>, NativeError> {
     Ok(match (bytes, signed) {
         (1, false) => try_collect(data.iter().copied().map(i32::from))?,

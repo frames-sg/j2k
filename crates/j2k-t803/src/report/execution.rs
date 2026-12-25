@@ -6,103 +6,66 @@ use serde::{Deserialize, Serialize};
 
 use super::{report_error, CaseReport, ReportError};
 
-/// Auditable classification of the complete execution route.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RouteKind {
-    /// All used stages ran on the CPU.
     Cpu,
-    /// Used stages include both CPU and one accelerator.
     Hybrid,
-    /// Every used stage ran on one accelerator.
     DeviceNative,
 }
 
-/// Location used by one decoder stage.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExecutionLocation {
-    /// Host CPU.
     Cpu,
-    /// CUDA device.
     Cuda,
-    /// Metal device.
     Metal,
-    /// Stage was not needed for this route.
     NotUsed,
 }
 
-/// Decoder stages disclosed for every case.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RouteStageName {
-    /// Container and codestream parsing.
     Parsing,
-    /// Tier-1 entropy decoding.
     Tier1,
-    /// Coefficient dequantization.
     Dequantization,
-    /// Inverse discrete wavelet transform.
     Idwt,
-    /// Multiple-component transform.
     Mct,
-    /// Colour conversion and output normalization.
     ColorOutput,
-    /// Host-to-device transfer.
     HostToDevice,
-    /// Device-to-host transfer.
     DeviceToHost,
 }
 
-/// Execution location for one decoder stage.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteStage {
-    /// Stage being disclosed.
     pub stage: RouteStageName,
-    /// Where the stage ran, or that it was not used.
     pub location: ExecutionLocation,
 }
 
-/// Completed accelerator observations behind a decoder route classification.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceleratorExecutionEvidence {
-    /// Accelerator that produced these observations.
     pub backend: ExecutionLocation,
-    /// Completed HT Tier-1 dispatches.
     pub ht_tier1_dispatches: usize,
-    /// Completed HT dispatches containing at least one refinement job.
     pub ht_refinement_dispatches: usize,
-    /// Completed classic Tier-1 dispatches.
     pub classic_tier1_dispatches: usize,
-    /// Completed dequantization dispatches, including fused work.
+    /// Including fused work.
     pub dequantization_dispatches: usize,
-    /// Completed inverse-DWT dispatches.
     pub idwt_dispatches: usize,
-    /// Completed inverse multi-component transform dispatches.
     pub mct_dispatches: usize,
-    /// Completed final output dispatches.
     pub color_output_dispatches: usize,
-    /// CUDA compressed-payload bytes uploaded for the completed decode.
     pub uploaded_payload_bytes: Option<usize>,
-    /// Metal host inputs made available for completed Tier-1 dispatches.
     pub metal_host_inputs: Option<usize>,
-    /// Whether the final device output was successfully transferred to the host.
     pub device_to_host_completed: bool,
 }
 
-/// Aggregate route counts for the complete selected decoder matrix.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecoderRouteSummary {
-    /// Total selected decoder and Annex G cases.
     pub total: usize,
-    /// Cases whose used stages all ran on one accelerator.
     pub device_native: usize,
-    /// Cases whose used stages ran across CPU and one accelerator.
     pub hybrid: usize,
-    /// Cases whose used stages all ran on CPU.
     pub cpu: usize,
 }
 

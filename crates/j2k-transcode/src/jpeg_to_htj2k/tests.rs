@@ -39,7 +39,7 @@ fn batch_preserves_an_individually_oversized_header_as_a_tile_error() {
     ));
 }
 
-/// A lossless gray JPEG header of `dimensions`; nothing reads its scan.
+/// Nothing reads its scan.
 fn lossless_gray_jpeg(dimensions: (u16, u16)) -> Vec<u8> {
     let encoded = j2k_jpeg::encode_jpeg_lossless(
         j2k_jpeg::JpegLosslessSamples::Gray8 {
@@ -54,8 +54,6 @@ fn lossless_gray_jpeg(dimensions: (u16, u16)) -> Vec<u8> {
     rewrite_sof_dimensions(&encoded, dimensions).expect("rewrite lossless SOF")
 }
 
-/// A lossless JPEG has no DCT coefficients to transcode, whatever its size.
-/// It is rejected before the workspace estimate, which counts 8x8 blocks.
 #[test]
 fn lossless_jpeg_is_not_supported_at_any_size() {
     for dimensions in [(8, 8), (2_000, 2_000), (65_500, 65_500)] {

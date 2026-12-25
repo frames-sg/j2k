@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Whole levels and windows of levels, one after the other in memory: what
-//! small levels, regions and the wide `i64` samples use. The streamed kernels
-//! in [`super::banded`] and [`super::lines`] share the helpers for edges.
-
 use super::super::codestream::Transformation;
 use super::super::transform::{self, Area, Band, Bands, Parity};
 use super::vertical::{
@@ -58,9 +54,6 @@ const fn area(rect: Rect) -> Area {
     }
 }
 
-/// Reconstruct the level `rect` from its packed `bands` (LL, HL, LH, HH) into
-/// `target`, which holds exactly the level. `high_pass` scales the high-pass
-/// samples of the 9/7 filter.
 pub(super) fn synthesize(
     rect: Rect,
     bands: [&[f32]; 4],
@@ -92,7 +85,6 @@ pub(super) fn synthesize_i64(rect: Rect, bands: [&[i64]; 4], target: &mut [i64])
     .map_err(|_| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// `first` is the column parity of `row[0]`. Even columns are low-pass.
 #[expect(
     clippy::inline_always,
     reason = "compiled into the caller's SIMD dispatch target"

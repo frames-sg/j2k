@@ -7,13 +7,12 @@ use crate::error::{DecodingError, Result, ValidationError};
 use crate::j2c::decode::DecodeAllocationBudget;
 use crate::tiles::Rect;
 
-/// The part of a code-block that its sub-band stores.
-///
-/// Region decode stores only the window of each sub-band that the IDWT reads,
-/// so a code-block on the edge of that window keeps only some of its rows and
-/// columns. `source_*` is the first kept sample inside the code-block, and
-/// `target_*` is where it lands in the stored rectangle. Every other decode
-/// stores whole code-blocks, with zero source offsets and the full size.
+/// Region decode stores only the window of each sub-band that the IDWT
+/// reads, so a code-block on the edge of that window keeps only some of its
+/// rows and columns. `source_*` is the first kept sample inside the
+/// code-block, and `target_*` is where it lands in the stored rectangle.
+/// Every other decode stores whole code-blocks, with zero source offsets
+/// and the full size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BlockPlacement {
     pub(crate) source_x: u32,
@@ -58,8 +57,6 @@ impl BlockPlacement {
         self.source_x == 0 && self.source_y == 0 && self.width == width && self.height == height
     }
 
-    /// Where a whole `width` x `height` code-block lands, for writers that
-    /// store whole code-blocks only.
     pub(crate) fn whole_target(self, width: u32, height: u32) -> Result<(u32, u32)> {
         if self.is_whole(width, height) {
             Ok((self.target_x, self.target_y))
@@ -68,7 +65,6 @@ impl BlockPlacement {
         }
     }
 
-    /// Index of the first kept sample in a row-major `stride`-wide store.
     pub(crate) fn target_index(self, stride: usize) -> Result<usize> {
         (self.target_y as usize)
             .checked_mul(stride)
@@ -190,8 +186,8 @@ pub(crate) fn zero_columns(
 }
 
 /// Zeroed room for a whole `width` x `height` code-block, for writers that
-/// decode straight into strided storage and so cannot drop samples a clipped
-/// [`BlockPlacement`] leaves out. Grows `scratch` under `budget` when short.
+/// decode straight into strided storage and so cannot drop samples a
+/// clipped [`BlockPlacement`] leaves out.
 pub(crate) fn zeroed_block_scratch<'s>(
     scratch: &'s mut Vec<f32>,
     width: u32,

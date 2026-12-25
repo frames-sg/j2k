@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Diagnostic groups, which are not written to the routing evidence and run
-//! after it is written. A diagnostic that cannot run is skipped with the
-//! reason on stderr; none of them stops the benchmark.
+//! A diagnostic that cannot run is skipped with the reason on stderr; none of
+//! them stops the benchmark.
 
 use std::{
     cell::RefCell,
@@ -95,8 +94,6 @@ fn check_parity(label: &str, expected: &[u8], actual: &[u8]) -> Result<(), Strin
     ))
 }
 
-/// The routing evidence's repeated batch on a `MetalTileBatch` with the
-/// bench session, so plans come from its cache instead of being rebuilt.
 fn bench_session_batch(
     criterion: &mut Criterion,
     case: &DecodeCase<'_>,

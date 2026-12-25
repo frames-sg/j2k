@@ -348,9 +348,8 @@ const PARTIAL_ROW_MIN_BYTES_PER_MCU: u64 = 18;
 const MCU_BLOCKS: usize = 6;
 const LUMA_BLOCKS: usize = 4;
 
-/// [`decode_mcu_row_fast_tile_420_local`] with each MCU entropy-decoded by one
-/// [`decode_mcu`] call before its IDCTs. Blocks that decoded before an error
-/// are still deposited, as the block-by-block kernel has done by then.
+/// Blocks that decoded before an error are still deposited, as the
+/// block-by-block kernel has done by then.
 fn decode_mcu_row_fast_tile_420_by_mcu<
     const N: usize,
     const CLIP_PADDING: bool,

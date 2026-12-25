@@ -34,8 +34,6 @@ impl LosslessColorOutput for u16 {
     }
 }
 
-/// One scan of a lossless frame: its components (in scan order, with the
-/// scan's tables) and parameters.
 #[derive(Clone, Copy)]
 pub(super) struct LosslessScanView<'p> {
     pub(super) components: &'p [PreparedComponentPlan],
@@ -371,7 +369,6 @@ impl Decoder<'_> {
         }
     }
 
-    /// 4:4:4 color: each MCU row is one pixel row of all three components.
     fn decode_lossless_color_components_into<P: LosslessSample>(
         &self,
         out: &mut [u8],
@@ -532,7 +529,6 @@ impl Decoder<'_> {
 
 pub(crate) struct DeviceLosslessScan<'d> {
     pub(crate) scan: LosslessScan<'d, 'd>,
-    /// Frame (`output_index`) position of each scan component, in scan order.
     pub(crate) frame_components: [usize; 3],
     pub(crate) component_count: usize,
     pub(crate) end: LosslessScanEnd,

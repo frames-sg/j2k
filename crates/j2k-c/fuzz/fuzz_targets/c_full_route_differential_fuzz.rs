@@ -1,13 +1,7 @@
 #![no_main]
 
-//! Differential fuzzing for the full-image C ABI routes.
-//!
 //! The input is a complete raw codestream, so seed files stay valid from byte
-//! zero. The input length selects inter-row padding only. For representable
-//! layouts the target compares the header-fact core route with the batch
-//! route, checks row padding, and probes the documented short-buffer and
-//! invalid-stride errors. Unrepresented layouts exercise the matching
-//! rejection path.
+//! zero. The input length selects inter-row padding only.
 
 mod common;
 
@@ -208,8 +202,7 @@ fuzz_target!(|data: &[u8]| {
     assert_padding(&core, stride, row_bytes, height, 0xA5);
     assert_padding(&batch, stride, row_bytes, height, 0x5A);
 
-    // A full-image region request stays on the batch engine. Compare it with
-    // the header-fact core route.
+    // A full-image region request stays on the batch engine.
     let region = J2kCDecodeOptions {
         x: 0,
         y: 0,

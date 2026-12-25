@@ -177,8 +177,7 @@ struct J2kCopyRowsParams {
     uint dst_stride;
 };
 
-// Copies `rows` rows of `row_bytes` bytes between buffers of different row
-// strides. The offsets are applied here, so they need no binding alignment.
+// The offsets are applied here, so they need no binding alignment.
 kernel void j2k_copy_rows(
     device const uchar *src [[buffer(0)]],
     device uchar *dst [[buffer(1)]],
@@ -192,8 +191,6 @@ kernel void j2k_copy_rows(
         src[params.src_offset + gid.y * params.src_stride + gid.x];
 }
 
-// As j2k_copy_rows, from RGB8 rows to RGBA8 rows of `row_bytes` (four per
-// pixel) whose alpha is opaque.
 kernel void j2k_copy_rows_rgb8_to_rgba8(
     device const uchar *src [[buffer(0)]],
     device uchar *dst [[buffer(1)]],

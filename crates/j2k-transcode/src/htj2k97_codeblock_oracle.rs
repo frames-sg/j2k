@@ -132,9 +132,6 @@ pub fn validate_htj2k97_codeblock_options(
     Ok((cb_width, cb_height))
 }
 
-/// [`validate_htj2k97_codeblock_options`] for a `levels`-deep decomposition:
-/// every subband the native encoder codes, at every level, must have a
-/// representable step and at most [`MAX_HTJ2K_CODED_BITPLANES`] bitplanes.
 /// Deeper bands take finer steps and so more bitplanes than the one-level
 /// bands the shared validator checks.
 pub(crate) fn validate_htj2k97_levels(
@@ -183,8 +180,6 @@ fn checked_code_block_dim(
     )
 }
 
-/// Shared `(exponent, mantissa)` for the irreversible 9/7 quantizer.
-///
 /// Code-block jobs carry one decomposition level, so every subband uses the
 /// steps the native encoder signals for a one-level 9/7 decomposition.
 #[cfg(test)]
@@ -359,7 +354,6 @@ mod tests {
         );
     }
 
-    /// Guard bits and `(exponent, mantissa)` steps from the main-header QCD.
     fn main_header_qcd(codestream: &[u8]) -> (u8, Vec<(u8, u16)>) {
         let at = codestream
             .windows(2)

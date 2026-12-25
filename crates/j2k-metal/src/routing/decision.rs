@@ -124,14 +124,10 @@ pub(crate) fn needs_integer_decode(error: &Error) -> bool {
     matches!(error, Error::UnsupportedMetalRequest { reason } if *reason == INEXACT_TRANSFORM_REASON)
 }
 
-/// Whether the header of `image` proves every `f32` reversible transform
-/// value of every tile exact, as decode plans require: `false` when the CPU
-/// decoder would decode a tile with integers or check its coefficients.
-/// Automatic selection keeps such images on the CPU, and the routes that
-/// don't build a plan reject them for an explicit Metal request.
-///
-/// # Errors
-/// Returns the tile-header parse error.
+/// `false` when the CPU decoder would decode a tile with integers or check
+/// its coefficients. Automatic selection keeps such images on the CPU, and
+/// the routes that don't build a plan reject them for an explicit Metal
+/// request.
 #[cfg(target_os = "macos")]
 pub(crate) fn reversible_transforms_proven_exact(
     image: &j2k_native::Image<'_>,
@@ -141,8 +137,7 @@ pub(crate) fn reversible_transforms_proven_exact(
         .map_err(crate::error::native_decode_error)
 }
 
-/// [`reversible_transforms_proven_exact`] of `bytes`, `true` when they
-/// don't parse: the decode then reports the error.
+/// `true` when they don't parse: the decode then reports the error.
 #[cfg(target_os = "macos")]
 pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
     j2k_native::input_transforms_proven_exact(bytes)

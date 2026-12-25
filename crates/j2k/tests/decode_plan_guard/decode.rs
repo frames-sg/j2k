@@ -16,7 +16,6 @@ pub(super) enum Request {
     Region,
     Scaled(Downscale),
     RegionScaled(Downscale),
-    /// The bounded rows API, in the image's own 8- or 16-bit row layout.
     Rows,
 }
 
@@ -29,7 +28,6 @@ pub(super) enum Output {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Budget {
     Default,
-    /// The decoder's test hook holding the full-image planes to these bytes.
     Planes(usize),
 }
 
@@ -50,11 +48,7 @@ impl core::fmt::Display for Outcome {
 
 pub(super) struct Measured {
     pub(super) outcome: Outcome,
-    /// Most heap bytes live at once during the decode, above those live
-    /// just before it (the decoder and the caller's output buffer).
     pub(super) peak: usize,
-    /// Bytes of the output: the caller's buffer, or the native planes the
-    /// decode returns (which `peak` includes).
     pub(super) output: usize,
 }
 
@@ -99,7 +93,6 @@ pub(super) fn native_hash(planes: &[NativePlane]) -> u64 {
     hash.finish()
 }
 
-/// One native component plane, owned, so a reference can be cropped.
 pub(super) struct NativePlane {
     pub(super) dimensions: (u32, u32),
     pub(super) bit_depth: u8,
@@ -203,8 +196,6 @@ fn packed_outcome<T>(result: Result<T, J2kError>, out: &[u8]) -> Outcome {
     }
 }
 
-/// One decode of `bytes`, on the current thread's pool, measured from the
-/// moment the decoder exists and the output buffer is allocated.
 pub(super) struct Decode<'a> {
     pub(super) bytes: &'a [u8],
     pub(super) size: (u32, u32),

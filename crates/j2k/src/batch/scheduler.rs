@@ -223,9 +223,8 @@ fn allocate_result_slots(
     Ok((results, capacity_extra))
 }
 
-/// Workers a batch that leaves the worker count to the codec may use: the
-/// size of a batch pool. Retained worker sets are sized from the same
-/// count, and the global Rayon pool is never touched for it.
+/// Retained worker sets are sized from the same count, and the global Rayon
+/// pool is never touched for it.
 fn available_tile_batch_workers() -> usize {
     batch_pool_threads()
 }

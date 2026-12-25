@@ -513,8 +513,6 @@ impl Decoder<'_> {
                 } else {
                     None
                 };
-                // Progressive AC scans and full-spectrum split sequential
-                // scans code AC coefficients.
                 let ac_table = if parsed.scan.se > 0 {
                     Some(resolve_progressive_huffman(
                         &parsed.table_state,

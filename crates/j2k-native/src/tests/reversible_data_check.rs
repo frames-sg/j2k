@@ -85,7 +85,6 @@ fn integer_switches_with(bytes: &[u8], parallelism: CpuDecodeParallelism) -> (us
 
 struct Decodes {
     native: Vec<u8>,
-    /// The 8-bit decode, whose RGB pack may take the colour transform.
     eight_bit: Vec<u8>,
     regions: Vec<Vec<u8>>,
     planes: Vec<Vec<f32>>,
@@ -203,8 +202,7 @@ fn assert_matches_integer_decode(bytes: &[u8], label: &str) {
 /// The integer colour transform of the samples kept for it decodes `bytes`
 /// as the integer path does. Their bounds show the `f32` transform exact,
 /// so the test keeps them, as for samples past 2^24, which streams whose
-/// coefficients `f32` holds reach only in rare crafted data. `switches` is
-/// what [`integer_switches`] then counts.
+/// coefficients `f32` holds reach only in rare crafted data.
 fn assert_wide_samples_decode_like_the_integer_transforms(
     bytes: &[u8],
     switches: (usize, usize),
@@ -373,8 +371,6 @@ fn crafted_dwt(state: &mut u32, guard_bits: u8) -> J2kForwardDwt53Output {
     }
 }
 
-/// A 20-bit stream of `components` components of [`crafted_dwt`]
-/// coefficients for `guard_bits` guard bits, with the RCT when `mct`.
 pub(super) fn crafted_codestream(
     high_throughput: bool,
     components: u16,

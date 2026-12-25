@@ -48,8 +48,8 @@ impl IntegerRgbFormat {
         write_rgb_samples(destination, [r, g, b], addend, convert);
     }
 
-    /// Store a cropped row span in an image-sized RGB destination. `first_pixel`
-    /// is relative to this image; planar offsets use its full pixel count.
+    /// `first_pixel` is relative to this image; planar offsets use its full pixel
+    /// count.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the native converter rounds and clamps samples to the selected component precision"

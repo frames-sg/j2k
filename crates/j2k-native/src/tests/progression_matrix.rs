@@ -17,8 +17,7 @@ use crate::{encode, DecodeSettings, DecoderContext, EncodeOptions, Image};
 const WIDTH: u32 = 235;
 const HEIGHT: u32 = 181;
 
-/// Each axis's values as case names show them, in the order `Case::new` reads
-/// them. An empty name leaves the option out of the case name.
+/// Each axis's values in the order `Case::new` reads them.
 const AXES: [&[&str]; 12] = [
     &["lrcp", "rlcp", "rpcl", "pcrl", "cprl"],
     &["classic", "ht"],
@@ -135,8 +134,7 @@ fn holds(row: &[Option<usize>], triple: &Triple) -> bool {
     triple.iter().all(|&(axis, value)| row[axis] == Some(value))
 }
 
-/// Greedy cover of every triple. Ties break in a rotating order so filler
-/// values vary.
+/// Ties break in a rotating order so filler values vary.
 fn rows() -> Vec<[usize; AXES.len()]> {
     let mut uncovered = triples();
     let mut rows = Vec::new();

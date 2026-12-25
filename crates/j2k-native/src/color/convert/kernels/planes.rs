@@ -7,7 +7,6 @@ use core::slice::ChunksExactMut;
 
 const MOST_LANES: usize = 16;
 
-/// `2^bits - 1` as `f32`, or `error` if `bits` is not a precision that JPEG 2000 has.
 #[inline(always)]
 pub(crate) fn largest(bits: u8, error: Error) -> Result<f32, Error> {
     match bits {

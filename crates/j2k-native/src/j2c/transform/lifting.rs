@@ -9,7 +9,6 @@ use crate::j2c::transform::lanes::{Lanes, Real, Reversible};
 #[derive(Clone, Copy)]
 pub(crate) struct Pair<L>(pub(crate) L, pub(crate) L);
 
-/// One lifting step for a sample `x`, given the sum of its two neighbours.
 pub(crate) trait Step<L>: Copy {
     fn apply(self, x: L, sum: L) -> L;
 }
@@ -78,11 +77,9 @@ pub(crate) trait Filter<L: Lanes>: Copy {
     fn push(self, state: &mut Self::State, input: Pair<L>) -> Pair<L>;
 }
 
-/// Two lifting steps, of which the first changes the first sample of every two.
 #[derive(Clone, Copy)]
 pub(crate) struct FirstThenSecond<X, Y>(pub(crate) X, pub(crate) Y);
 
-/// Two lifting steps, of which the first changes the second sample of every two.
 #[derive(Clone, Copy)]
 pub(crate) struct SecondThenFirst<X, Y>(pub(crate) X, pub(crate) Y);
 

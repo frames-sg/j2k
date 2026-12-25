@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decompress a zlib-wrapped Deflate tile payload into caller-owned output.
-//!
-//! Run with:
-//! `cargo run -p j2k-tilecodec --example decompress`
-
 use flate2::{write::ZlibEncoder, Compression};
 use j2k_tilecodec::{DeflateCodec, DeflatePool, TileDecompress};
 use std::io::Write;

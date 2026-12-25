@@ -668,11 +668,10 @@ fn classic_tile_route_matches_serial_decode() {
         encode(&pixels, 257, 263, components.into(), 8, false, &options)
             .expect("encode classic fixture")
     };
-    // (case, codestream, decoded in place on the tile route). The later
-    // components of a colour image decode into the reused coefficient buffer,
-    // most blocks of the three-layer OpenJPEG fixture gather their payloads,
-    // and the crate's own layered classic encode terminates every pass, so
-    // its blocks collect their codeword segments.
+    // The later components of a colour image decode into the reused
+    // coefficient buffer, most blocks of the three-layer OpenJPEG fixture
+    // gather their payloads, and the crate's own layered classic encode
+    // terminates every pass, so its blocks collect their codeword segments.
     for (case, bytes, in_place) in [
         ("lossless colour", gradient(3, 1), true),
         (
@@ -1124,9 +1123,8 @@ fn idwt_buffers_are_zero_initialized_once_per_tile_not_once_per_component() {
     }
 }
 
-/// Poisons retained planes before the second decode so any sample `store` does
-/// not overwrite shows in the output. The count is the retained plane samples
-/// the second decode zeroed.
+/// Poisons retained planes before the second decode so any sample `store`
+/// does not overwrite shows in the output.
 fn decode_twice_with_poisoned_planes(
     bytes: &[u8],
     settings: &DecodeSettings,
@@ -1704,11 +1702,6 @@ fn native_samples<'a>(
     .map(|bitmap| bitmap.data)
 }
 
-/// A decode keeps its decomposition buffers for the next one, charged as
-/// retained scratch, but they never refuse its output: at the smallest
-/// working-memory limit where the native output fits with a fresh context,
-/// it also fits beside a decode's retained buffers, with the same samples,
-/// and the next decode keeps the buffers again. Both an image and a region.
 #[test]
 fn kept_decomposition_buffers_give_way_to_an_output_near_the_limit() {
     let options = EncodeOptions {

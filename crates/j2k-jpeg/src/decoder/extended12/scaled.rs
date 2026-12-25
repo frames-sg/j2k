@@ -30,7 +30,6 @@ use crate::idct::downscale::{idct_islow_12bit_1x1, idct_islow_12bit_2x2, idct_is
 pub(super) enum Extended12Color {
     Gray(Extended12Output),
     Rgb(Extended12RgbProjection),
-    /// Inverted CMYK or YCCK written as `Rgb16`.
     FourComponent(ColorSpace),
 }
 
@@ -44,9 +43,6 @@ impl Extended12Color {
     }
 }
 
-/// Whether a 12-bit decode needs libjpeg-turbo's scaled geometry: any reduced
-/// scale, or a full-size 2:1 component that libjpeg-turbo replicates because
-/// it is at most two samples wide.
 pub(super) fn needs_scaled_extended12_route(
     scaled: &ScaledSampling,
     downscale: DownscaleFactor,
@@ -58,7 +54,6 @@ pub(super) fn needs_scaled_extended12_route(
         })
 }
 
-/// A component plane at its scaled resolution, padded to whole blocks.
 struct ScaledPlane {
     samples: Vec<u16>,
     stride: usize,

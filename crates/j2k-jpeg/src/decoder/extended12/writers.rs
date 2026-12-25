@@ -54,8 +54,6 @@ fn block_output_span(
     first..last
 }
 
-/// Visit each output pixel that samples the 8x8 block at `block_origin`, as
-/// `(dst_row, dst_col, src_index)`.
 fn for_each_block_output(
     region: Extended12WriteRegion,
     block_origin: (u32, u32),
@@ -263,17 +261,12 @@ const FANCY_H2V1: FancyRule = FancyRule {
     shift: 2,
 };
 
-/// `h2v2_fancy_upsample` over `3 * curr + near` column sums
-/// ([`upsample_h2v2_rows_at`]).
 const FANCY_H2V2: FancyRule = FancyRule {
     even_round: 8,
     odd_round: 7,
     shift: 4,
 };
 
-/// Full-resolution color row over source columns `span`, upsampling chroma a
-/// chunk at a time. `column_sum(channel, sample)` gives the chroma column sum
-/// of channel 0 (Cb) or 1 (Cr).
 fn write_fancy_full_row(
     dst_row: &mut [u8],
     projection: Extended12RgbProjection,
@@ -444,9 +437,6 @@ pub(super) fn write_extended12_block_region(
     });
 }
 
-/// Full-resolution block rows, clipped to the image and the output
-/// rectangle: `(block row, source column, output row, output column, length)`
-/// for each visible row of the block at `(x0, y0)`.
 fn full_block_rows(
     region: Extended12WriteRegion,
     (x0, y0): (u32, u32),

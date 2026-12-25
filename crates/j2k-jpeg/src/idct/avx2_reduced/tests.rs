@@ -46,9 +46,6 @@ fn first_pass_2_fits(input: &[i16; 64]) -> bool {
     })
 }
 
-/// The dispatch always equals scalar; each 16-bit kernel accepts exactly the
-/// blocks whose first pass fits in `i16`, equals scalar on them, and leaves
-/// its output alone otherwise.
 fn assert_exact(avx2: ExactAvx2, input: &[i16; 64]) {
     let mut expected4 = [0u8; 16];
     scalar_4x4(input, &mut expected4);
@@ -186,7 +183,6 @@ fn reduced_kernels_match_scalar_on_random_blocks_of_every_magnitude() {
             assert_exact(avx2, &input);
         }
     }
-    // The 16-bit kernels, not only the scalar route, were exercised.
     assert!(accepted > 10_000);
 }
 

@@ -93,9 +93,6 @@ fn metal_images(inputs: &[EncodedImage]) -> (Vec<Vec<u8>>, usize) {
     (images, tier1_groups)
 }
 
-/// The tiles of each image in a batch group share Tier-1 dispatches, and
-/// so do the images, whose stacked execution keeps later tiles' decoded
-/// bands at each tile's store.
 #[test]
 fn tiled_images_in_a_batch_group_merge_their_tier1_dispatches() {
     if !j2k_test_support::metal_runtime_gate(module_path!())

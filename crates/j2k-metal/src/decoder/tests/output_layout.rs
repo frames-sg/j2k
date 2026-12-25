@@ -277,8 +277,6 @@ fn sixteen_bit_output_of_mixed_precision_is_rejected_before_metal_work() {
             let bytes = mixed_precision(ht, tile_size, 0);
             assert_rejected_like_cpu(&bytes, &[PixelFormat::Gray16, PixelFormat::Rgb16], &case);
 
-            // Batched tile requests take the direct color routes: a
-            // repeated input, and two distinct inputs.
             let other = mixed_precision(ht, tile_size, 1);
             for second in [&bytes, &other] {
                 for request in requests(PixelFormat::Rgb16) {

@@ -197,8 +197,6 @@ fn fast_packet_batch_planning_declines_a_region_outside_its_image() {
         .expect("packet lookup")
         .is_some());
 
-    // One request outside its image sends the whole batch to the per-request
-    // route, which reports that request's typed error.
     let mixed = [request(inside), request(OUTSIDE)];
     assert!(batched_fast_packets(&mixed)
         .expect("packet lookup")

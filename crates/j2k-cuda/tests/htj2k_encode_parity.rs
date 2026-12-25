@@ -104,12 +104,7 @@ fn cuda_deinterleave_matches_native_reference_when_required() {
     let engine = J2kCudaEngine::new(&runtime);
 
     {
-        let pixels: Vec<u8> = vec![
-            10, 20, 30, // pixel 0
-            40, 50, 60, // pixel 1
-            70, 80, 90, // pixel 2
-            100, 110, 120, // pixel 3
-        ];
+        let pixels: Vec<u8> = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
         let num_pixels = 4usize;
         let num_components = 3u8;
         let bit_depth = 8u8;
@@ -312,8 +307,6 @@ fn cuda_deinterleave_matches_native_reference_when_required() {
     }
 }
 
-/// Little-endian u16 samples of `bit_depth` bits whose padding bits above the
-/// precision are set, wholly or partly, in most words.
 #[cfg(feature = "cuda-runtime")]
 fn padded_unsigned_samples(count: usize, bit_depth: u8) -> Vec<u8> {
     let mask = (1u32 << bit_depth) - 1;

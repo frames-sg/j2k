@@ -83,9 +83,7 @@ pub(crate) struct CudaHtj2kCodeBlock {
     pub(crate) number_of_coding_passes: u8,
     /// Total coded bitplanes for the parent sub-band.
     pub(crate) num_bitplanes: u8,
-    /// Component ROI maxshift applied to coded coefficient magnitudes.
     pub(crate) roi_shift: u8,
-    /// Nonzero when vertically causal context was enabled.
     pub(crate) stripe_causal: u8,
     pub(crate) irreversible_midpoint: bool,
     pub(crate) dequantization_step: f32,
@@ -180,7 +178,6 @@ pub(crate) struct CudaHtj2kStoreStep {
     pub(crate) output_height: u32,
     pub(crate) output_x: u32,
     pub(crate) output_y: u32,
-    /// Constant level-shift addend.
     pub(crate) addend: f32,
 }
 

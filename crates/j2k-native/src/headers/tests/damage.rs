@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Valid input that is damaged at random: nothing may panic, and the crate and
-//! the second reading in `naive` must agree on every field and every fault.
-
 use std::fmt::Debug;
 use std::prelude::rust_2021::*;
 use std::vec;

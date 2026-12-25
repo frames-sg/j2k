@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reuse one [`ScratchPool`] across tiles with
-//! [`Decoder::decode_into_with_scratch`](crate::Decoder::decode_into_with_scratch)
-//! or [`decode_rows_with_scratch`](crate::Decoder::decode_rows_with_scratch).
-//! Same-size and smaller requests can reuse capacity within the cap. Growth
-//! releases disposable buffers first so old and new allocations never overlap.
+//! Growth releases disposable buffers first so old and new allocations never
+//! overlap.
 
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_reserve_for_len_with_live_budget,
@@ -67,7 +64,6 @@ struct SequentialScratchLayout {
     stripe: StripeLayout,
     stripe_count: usize,
     component_count: usize,
-    /// Width of the upsample and RGB row buffers; zero when unused.
     row_width: usize,
 }
 

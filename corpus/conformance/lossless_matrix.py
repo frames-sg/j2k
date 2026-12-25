@@ -125,7 +125,6 @@ EXTRA_CASES = (
         ("rgb444", 10, 7, 0, 0, 33, 17),
         ("rgb444", 16, 3, 3, 0, 33, 17),
     ]
-    # Replicated chroma at odd sizes and every whole ratio.
     + [
         ("rgb422", 8, 1, 0, 0, 33, 17),
         ("rgb420", 8, 6, 0, 0, 33, 17),

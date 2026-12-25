@@ -224,10 +224,8 @@ fn encode_classic_parallel_per_block(
         });
 }
 
-/// Every worker pulls batches of blocks off one queue until the wave is
-/// done, coding them in its own workspace. Batches shrink as the queue
-/// empties, so the last blocks spread over every worker instead of waiting
-/// behind one long batch. Results land in their own slots.
+/// Batches shrink as the queue empties, so the last blocks spread over
+/// every worker instead of waiting behind one long batch.
 #[cfg(feature = "parallel")]
 fn encode_classic_parallel_with_workspaces(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
@@ -260,9 +258,8 @@ fn encode_classic_parallel_with_workspaces(
         });
 }
 
-/// The longest prefix of `jobs`, doubling from one block per worker, whose
-/// worst-case frontier fits the cap. Each wave ends at a barrier, so fewer and
-/// longer waves leave workers idle less often on unequal blocks and cores.
+/// Each wave ends at a barrier, so fewer and longer waves leave workers
+/// idle less often on unequal blocks and cores.
 fn longest_classic_wave(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
     workers: usize,

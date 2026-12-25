@@ -147,10 +147,8 @@ fn repeated_windows_are_rejected_by_the_aggregate_working_set_before_entropy() {
     assert!(matches!(error, JpegError::MemoryCapExceeded { requested, cap } if requested > cap));
 }
 
-/// A one-MCU window of a 16384 x 16384 4:2:0 baseline header is estimated as
-/// the small streamed window it is: the whole-image quantized matrix (about
-/// 768 MiB) that this route never allocates does not decide admission.
-/// Whole-image estimation and crops above the caller's limit are still refused.
+/// The whole-image quantized matrix (about 768 MiB) that this route never
+/// allocates does not decide admission.
 #[test]
 fn a_one_mcu_window_of_a_huge_baseline_header_is_estimated_as_streamed() {
     let bytes = rewrite_sof_dimensions(&fixtures::minimal_baseline_420_jpeg(), (16_384, 16_384))

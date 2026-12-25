@@ -52,8 +52,6 @@ impl From<j2k_core::HostPhaseError> for CudaTranscodeError {
 }
 
 impl CudaTranscodeError {
-    /// Whether Auto mode may recover from this error by using the scalar
-    /// fallback (`Ok(None)`). Hard kernel and allocation failures propagate.
     #[cfg(feature = "cuda-runtime")]
     pub(crate) fn is_recoverable(&self) -> bool {
         matches!(self, Self::CudaUnavailable | Self::UnsupportedJob(_))

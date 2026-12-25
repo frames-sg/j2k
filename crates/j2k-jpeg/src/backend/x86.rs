@@ -17,7 +17,6 @@ use crate::simd::x86_memory;
 use super::row_pair::{normalize_cropped_row_pair, normalize_simd_row_pair, normalize_ycbcr_row};
 use super::{scalar, Rgb420ChromaRows, Rgb420Crop, Rgb420CroppedRowPair, Rgb420RowPair};
 
-/// Pixels per colour-conversion step: one 256-bit register of bytes.
 const LANES: usize = 32;
 const RGB_UNROLL: usize = 8;
 
@@ -148,14 +147,11 @@ pub(crate) fn fill_rgb_row_pair_from_420(avx2: ExactAvx2, request: Rgb420RowPair
 }
 
 exact_avx2_kernel! {
-    /// Fancy 4:2:0 upsampling fused with the colour conversion: each chunk
-    /// of 32 pixels upsamples its chroma in registers and converts it
-    /// straight away, for both rows of the pair. Needs chroma rows of at
-    /// least two samples.
+    /// Needs chroma rows of at least two samples.
     ///
-    /// The luma rows and outputs start at luma column `origin`, which must
-    /// be even; the chroma rows are whole, so pixel `x` of the luma rows
-    /// reads chroma around sample `(origin + x) / 2`.
+    /// The luma rows and outputs start at luma column `origin`, which must be
+    /// even; the chroma rows are whole, so pixel `x` of the luma rows reads
+    /// chroma around sample `(origin + x) / 2`.
     fn fill_rgb_row_pair_from_420_kernel(
         avx2: ExactAvx2,
         request: Rgb420RowPair<'_>,
@@ -236,8 +232,6 @@ impl<'a> ChromaWindowRefs<'a> {
     }
 }
 
-/// Edge-replicated copies of the chroma a chunk at the left or right end of
-/// a row reads.
 struct ChromaWindows {
     rows: [[u8; CHROMA_WINDOW]; 3],
 }
@@ -254,8 +248,6 @@ impl ChromaWindows {
     /// and the last of a full-width row `(4 * cs(n - 1) + 7) >> 4`. Samples
     /// further out only reach pixels past the row, which are discarded.
     fn padded(rows: [&[u8]; 3], chroma_width: usize, start: usize) -> Self {
-        // Copies before sample 0 (only at `start == 0`) repeat it, the
-        // samples in the row follow, and copies past its end repeat the last.
         let lead = usize::from(start == 0);
         let first = (start + lead - 1).min(chroma_width);
         let end = (start + CHROMA_WINDOW - 1).min(chroma_width);
@@ -321,9 +313,6 @@ fn upsample_420_chunk(windows: ChromaWindowRefs<'_>) -> Upsampled420 {
     }
 }
 
-/// Convert pixels `x .. x + 32` of one row (fewer at the row's end) from
-/// luma and centred upsampled chroma (`[even, odd]` pixels), and store them
-/// as RGB.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store_420_row_chunk(
@@ -376,10 +365,8 @@ fn load_u8x32(bytes: &[u8; LANES]) -> __m256i {
     )
 }
 
-/// Columns `crop.start .. crop.start + crop.width` of a 4:2:0 row pair,
-/// through the fused kernel of [`fill_rgb_row_pair_from_420`]. The chroma
-/// rows stay whole, so pixels next to the crop's ends read their real
-/// neighbours and only the row's own ends replicate edge samples.
+/// The chroma rows stay whole, so pixels next to the crop's ends read their
+/// real neighbours and only the row's own ends replicate edge samples.
 pub(crate) fn fill_rgb_row_pair_from_420_cropped(
     avx2: ExactAvx2,
     request: Rgb420CroppedRowPair<'_>,
@@ -456,10 +443,7 @@ pub(crate) fn fill_rgb_row_pair_from_420_cropped(
 }
 
 exact_avx2_kernel! {
-    /// Fill the leading interior pairs of a fancy 4:2:0 chroma row, sixteen
-    /// chroma samples at a time, with the arithmetic documented on
-    /// [`h2v2_fancy_pair_blocks`]. Returns how many pairs were filled; the
-    /// caller finishes the rest.
+    /// Returns how many pairs were filled; the caller finishes the rest.
     pub(super) fn h2v2_fancy_pairs(
         avx2: ExactAvx2,
         curr: &[u8],

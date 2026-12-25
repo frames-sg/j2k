@@ -11,9 +11,8 @@ use crate::error::{JpegError, Warning};
 use crate::internal::checkpoint::DeviceCheckpoint;
 use alloc::vec::Vec;
 
-/// Resume at or before the first requested MCU row, skipping outside columns in
-/// entropy order. Zero unused rows within each plane's `window.cols * h` by
-/// `window.rows * v` block grid. Check the scan tail only for `validate_eoi`.
+/// Zero unused rows within each plane's `window.cols * h` by
+/// `window.rows * v` block grid.
 pub(crate) fn decode_scan_dct_rows_into(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
@@ -33,12 +32,9 @@ pub(crate) fn decode_scan_dct_rows_into(
 }
 
 pub(crate) struct DctRowsTraversal<'a> {
-    /// The MCUs whose blocks are kept.
     pub(crate) window: McuWindow,
-    /// The MCU rows entropy-decoded, in scan order.
     pub(crate) rows: Range<u32>,
     pub(crate) checkpoint: Option<&'a DeviceCheckpoint>,
-    /// Whether the end of the scan follows `rows` and is checked.
     pub(crate) validate_eoi: bool,
 }
 

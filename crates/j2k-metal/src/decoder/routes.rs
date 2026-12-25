@@ -10,8 +10,8 @@ use crate::{routing, Error, MetalBackendSession, Surface};
 
 impl J2kDecoder<'_> {
     pub(super) fn decode_to_cpu_surface(&mut self, fmt: PixelFormat) -> Result<Surface, Error> {
-        // The grid the decode writes: smaller than the image area when every
-        // component shares one sampling other than (1, 1).
+        // Smaller than the image area when every component shares one sampling other
+        // than (1, 1).
         let dims = DeviceDecodePlan::for_reference_grid(
             self.inner.reference_grid(),
             j2k::DeviceDecodeRequest::Full,
@@ -191,12 +191,9 @@ impl J2kDecoder<'_> {
         }
     }
 
-    /// Rejects a Metal decode into `fmt` that the CPU decoder rejects for the
-    /// image's component precisions or colour space, with the CPU's error,
-    /// before any Metal work. An image of many components would otherwise
-    /// decode every one of them on the GPU before the final pack refuses
-    /// them, and 16-bit output of components of different precisions would
-    /// succeed where the CPU refuses it.
+    /// An image of many components would otherwise decode every one of them on
+    /// the GPU before the final pack refuses them, and 16-bit output of
+    /// components of different precisions would succeed where the CPU refuses it.
     #[cfg(target_os = "macos")]
     fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<Option<Srgb8Output>, Error> {
         if let Some(source) = self.inner.cached_device_source(Downscale::None) {
@@ -215,11 +212,8 @@ impl J2kDecoder<'_> {
         check_cpu_output_layout(image, fmt)
     }
 
-    /// Whether this image's header doesn't prove the device's `f32`
-    /// reversible transforms exact (see
-    /// [`routing::reversible_transforms_proven_exact`]): automatic selection
-    /// keeps it on the CPU, and explicit Metal rejects it. An image that
-    /// doesn't parse counts as proven, so that its route reports the error.
+    /// An image that doesn't parse counts as proven, so that its route reports
+    /// the error.
     #[cfg(target_os = "macos")]
     pub(super) fn transforms_not_proven_exact(&mut self) -> bool {
         if let Some(source) = self.inner.cached_device_source(Downscale::None) {
@@ -253,8 +247,6 @@ impl J2kDecoder<'_> {
             request.op.device_request(),
         )?;
 
-        // Automatic Metal selection requires one tile for RGB8 and scaled
-        // requests. Full-size Gray8 can span tiles.
         #[cfg(target_os = "macos")]
         let single_tile = self
             .inner

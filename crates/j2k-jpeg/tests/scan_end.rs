@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What may follow the last MCU of a single-scan JPEG, judged under the
-//! strict and lenient policies on every request that reads the end of the
-//! scan, and ignored by regions that stop before it.
-
 use j2k_jpeg::{
     DecodeOptions, DecodeOutcome, DecodeRequest, Decoder, Downscale, JpegError, JpegView,
     PixelFormat, Rect, Warning,
@@ -136,8 +132,6 @@ fn decode(
     Decoder::from_view(JpegView::parse_with_options(bytes, options)?)?.decode_request(request)
 }
 
-/// The requests of a seed, each with whether it reads the end of the scan
-/// when that is known.
 fn requests(seed: &Seed) -> Vec<(DecodeRequest, Option<bool>)> {
     let (width, height) = Decoder::new(&seed.bytes).expect("seed").info().dimensions;
     let top = Rect {
@@ -341,8 +335,6 @@ fn an_input_that_ends_early_decodes_as_it_does_with_eoi_appended() {
     }
 }
 
-/// A split lossless frame follows the single-scan policy after its last
-/// scan. The header parser also rejects truncated APP and COM segments.
 #[test]
 fn what_follows_a_split_lossless_frames_last_scan_is_judged_as_a_single_scans_end_is() {
     let cases = j2k_test_support::lossless_matrix_cases()
@@ -797,8 +789,6 @@ fn a_scan_short_of_restart_markers_fails_the_index_as_decoding_does() {
     }
 }
 
-/// Both policies allow COM before EOI. Only lenient decoding accepts a stray
-/// restart marker or DNL after the last MCU.
 #[test]
 fn restart_coded_extraction_refuses_what_strict_decoding_refuses() {
     use j2k_jpeg::transcode::{extract_dct_blocks, DctExtractOptions};

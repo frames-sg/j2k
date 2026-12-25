@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG batch sessions called from inside Rayon, or while every thread of
-//! the global Rayon pool waits for them, finish instead of deadlocking. Each
-//! scenario runs under a timeout, so a deadlock fails the test instead of
-//! hanging it. This file is its own test process because one test blocks
+//! Each scenario runs under a timeout, so a deadlock fails the test instead
+//! of hanging it. This file is its own test process because one test blocks
 //! every thread of the global pool.
 
 use std::num::NonZeroUsize;

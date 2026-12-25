@@ -41,20 +41,15 @@ use super::{CONST_BITS, MAX_COLUMN_ABS_SUM_I16, PASS2_ROUNDING_LEVEL_SHIFTED};
 use crate::simd::x86::{exact_avx2_kernel, madd_pair};
 use crate::simd::x86_memory;
 
-/// The two gains `vpmaddwd` applies to the interleaved `(p[k], p[k + 4])`
-/// input pair for 1-D output `output`, packed into one 32-bit lane.
 const fn gain_pair(output: usize, k: usize) -> i32 {
     madd_pair(ISLOW_GAINS[output][k], ISLOW_GAINS[output][k + 4])
 }
 
 // The kernels use the even/odd butterfly asserted in `super::simd_bounds`.
-/// `[(p0, p4), (p2, p6)]` gain pairs of the even part of outputs 0 and 1:
-/// tmp0 and tmp3 for output 0, tmp1 and tmp2 for output 1.
 const EVEN_PAIRS: [[i32; 2]; 2] = [
     [gain_pair(0, 0), gain_pair(0, 2)],
     [gain_pair(1, 0), gain_pair(1, 2)],
 ];
-/// `[(p1, p5), (p3, p7)]` gain pairs of the odd term of outputs j and 7 - j.
 const ODD_PAIRS: [[i32; 2]; 4] = [
     [gain_pair(0, 1), gain_pair(0, 3)],
     [gain_pair(1, 1), gain_pair(1, 3)],
@@ -63,9 +58,6 @@ const ODD_PAIRS: [[i32; 2]; 4] = [
 ];
 
 exact_avx2_kernel! {
-    /// Inverse DCT of one 8×8 block. Output is level-shifted (+128) and
-    /// saturated to `[0, 255]`, matching the scalar path byte-for-byte on
-    /// every input.
     pub(crate) fn idct_islow(avx2: ExactAvx2, input: &[i16; 64], output: &mut [u8; 64]) {
         idct_islow_shape::<8, 8>(input, output);
     }
@@ -92,8 +84,6 @@ exact_avx2_kernel! {
 }
 
 exact_avx2_kernel! {
-    /// [`idct_islow`] for blocks with coefficients only in the natural-order
-    /// top-left 4x4 quadrant.
     pub(crate) fn idct_islow_top_left_quadrant(
         avx2: ExactAvx2,
         input: &[i16; 64],
@@ -104,8 +94,6 @@ exact_avx2_kernel! {
 }
 
 exact_avx2_kernel! {
-    /// [`idct_islow`] for blocks with coefficients only in the natural-order
-    /// top-left 2x2 corner.
     pub(crate) fn idct_islow_top_left_2x2(
         avx2: ExactAvx2,
         input: &[i16; 64],
@@ -255,8 +243,7 @@ fn lane_gains(low: i32, high: i32) -> __m256i {
     _mm256_setr_epi32(low, low, low, low, high, high, high, high)
 }
 
-/// Odd term `low` (low lane) and `high` (high lane) from the `(p1, p5)` and
-/// `(p3, p7)` input pairs; `None` means the `(p3, p7)` pair is zero.
+/// `None` means the `(p3, p7)` pair is zero.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn odd_terms(p15: __m256i, p37: Option<__m256i>, low: [i32; 2], high: [i32; 2]) -> __m256i {
@@ -363,8 +350,6 @@ fn pass2_rows<const COLS: usize>(pairs: [__m256i; 4]) -> [__m256i; 8] {
 
 const TRANSPOSE_4X4_BYTES: [u8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
 
-/// Saturate the eight output columns to bytes, transpose them to rows and
-/// store the block.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store_block(output: &mut [u8; 64], columns: [__m256i; 8]) {
@@ -388,8 +373,6 @@ fn store_block(output: &mut [u8; 64], columns: [__m256i; 8]) {
     x86_memory::store_u8x32(&mut halves[1], _mm256_permute4x64_epi64::<0x78>(bottom));
 }
 
-/// 32-bit-lane ISLOW IDCT, exact for every input. Only blocks outside the
-/// 16-bit kernel's bound reach it.
 #[cold]
 #[inline(never)]
 #[target_feature(enable = "avx2")]
@@ -479,13 +462,12 @@ fn widen(src: &[i16; 8]) -> (__m128i, __m128i) {
 #[target_feature(enable = "avx2")]
 fn store_row(dst: &mut [u8; 8], lo: __m128i, hi: __m128i) {
     let i16_packed = _mm_packs_epi32(lo, hi);
-    // The low eight lanes are the saturated output row.
     let u8_packed = _mm_packus_epi16(i16_packed, i16_packed);
     x86_memory::store_u8x8(dst, u8_packed);
 }
 
-/// 1D IDCT pass over 4 i32 lanes. Mirrors `idct::neon::idct_1d_x4`,
-/// including the scalar row transform's DC-only shortcut.
+/// Mirrors `idct::neon::idct_1d_x4`, including the scalar row transform's
+/// DC-only shortcut.
 #[target_feature(enable = "avx2")]
 fn idct_1d_x4<const SHIFT: i32>(
     [p0, p1, p2, p3, p4, p5, p6, p7]: [__m128i; 8],
@@ -555,15 +537,15 @@ fn idct_1d_x4<const SHIFT: i32>(
 #[inline]
 #[target_feature(enable = "avx2")]
 fn transpose_4x4_i32(a: __m128i, b: __m128i, c: __m128i, d: __m128i) -> [__m128i; 4] {
-    let t0 = _mm_unpacklo_epi32(a, b); // [a0, b0, a1, b1]
-    let t1 = _mm_unpackhi_epi32(a, b); // [a2, b2, a3, b3]
-    let t2 = _mm_unpacklo_epi32(c, d); // [c0, d0, c1, d1]
-    let t3 = _mm_unpackhi_epi32(c, d); // [c2, d2, c3, d3]
+    let t0 = _mm_unpacklo_epi32(a, b);
+    let t1 = _mm_unpackhi_epi32(a, b);
+    let t2 = _mm_unpacklo_epi32(c, d);
+    let t3 = _mm_unpackhi_epi32(c, d);
 
-    let col0 = _mm_unpacklo_epi64(t0, t2); // [a0, b0, c0, d0]
-    let col1 = _mm_unpackhi_epi64(t0, t2); // [a1, b1, c1, d1]
-    let col2 = _mm_unpacklo_epi64(t1, t3); // [a2, b2, c2, d2]
-    let col3 = _mm_unpackhi_epi64(t1, t3); // [a3, b3, c3, d3]
+    let col0 = _mm_unpacklo_epi64(t0, t2);
+    let col1 = _mm_unpackhi_epi64(t0, t2);
+    let col2 = _mm_unpacklo_epi64(t1, t3);
+    let col3 = _mm_unpackhi_epi64(t1, t3);
     [col0, col1, col2, col3]
 }
 

@@ -24,9 +24,6 @@
  * `MAX_EXTERNAL_OUTPUT_BYTES`. */
 #define J2K_SHIM_OUTPUT_CAP_BYTES ((size_t)4 * 1024 * 1024 * 1024)
 
-/* Sets `*out` to the bytes of a `width` x `height` image of `channels` (1 or
- * 3) samples of `bytes_per_sample` (1 or 2) bytes. Returns 0, leaving `*out`
- * alone, for a zero dimension, another shape, or more than the cap. */
 static inline int j2k_shim_output_len(uint32_t width, uint32_t height,
                                       uint32_t channels,
                                       uint32_t bytes_per_sample, size_t *out) {
@@ -75,7 +72,6 @@ static inline uint8_t j2k_shim_clamp_u8(int32_t sample) {
   return (uint8_t)(sample < 0 ? 0 : sample > 255 ? 255 : sample);
 }
 
-/* One row of one component as 8-bit gray. */
 static inline void j2k_shim_pack_gray8(uint8_t *J2K_SHIM_RESTRICT dst,
                                        const int32_t *J2K_SHIM_RESTRICT src,
                                        uint32_t width,
@@ -93,7 +89,6 @@ static inline void j2k_shim_pack_gray8(uint8_t *J2K_SHIM_RESTRICT dst,
   }
 }
 
-/* One row of three components as interleaved 8-bit RGB. */
 static inline void j2k_shim_pack_rgb8(uint8_t *J2K_SHIM_RESTRICT dst,
                                       const int32_t *J2K_SHIM_RESTRICT red,
                                       const int32_t *J2K_SHIM_RESTRICT green,

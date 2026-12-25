@@ -510,8 +510,6 @@ impl JpegBatchSession {
     }
 }
 
-/// Workers a batch that leaves the worker count to the codec may use: one
-/// per core, the size of a batch pool.
 fn available_tile_batch_workers() -> usize {
     scheduler::batch_pool_threads()
 }

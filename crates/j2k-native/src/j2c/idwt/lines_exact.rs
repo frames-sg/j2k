@@ -94,8 +94,6 @@ pub(super) fn convert_ring(ring: &mut [f32]) {
 
 pub(super) use crate::math::stored_i32_bits as integers;
 
-/// `integers`, rounded once to `f32` into `out`: exact up to 2^24, where an
-/// integer output clamps what lies past it.
 pub(super) fn round_into(integers: &[i32], out: &mut [f32]) {
     for (out, &value) in out.iter_mut().zip(integers) {
         #[expect(
@@ -107,9 +105,6 @@ pub(super) fn round_into(integers: &[i32], out: &mut [f32]) {
     }
 }
 
-/// Where an integer level's row reads its low-pass samples: a stored band,
-/// or the row of the level below, in `f32` or, once that level runs in
-/// integers, `i32`.
 #[derive(Clone, Copy)]
 pub(super) enum LowSource<'a> {
     Float(CoefficientSource<'a>),
@@ -129,10 +124,6 @@ impl LowSource<'_> {
     }
 }
 
-/// Interleave, filter horizontally and, for a level of one row, scale the
-/// row `y` of a level with window `window` into `target`, its ring row as
-/// `i32`: the integer form of the `f32` row feed, as the whole-window
-/// integer IDWT computes it.
 pub(super) fn feed_row(
     target: &mut [f32],
     window: Rect,
@@ -194,9 +185,6 @@ fn lift_row_step(row: &mut [i32], first: usize, step: impl Fn(i64, i64, i64) -> 
     Ok(())
 }
 
-/// Row `n` lives in slot `n % (ring.len() / width)` as `i32`. Step `k`
-/// (1-based) runs on row `arrival - k` when that row has the step's parity, as
-/// in the `f32` arrivals.
 pub(super) fn lift_arrival(
     ring: &mut [f32],
     width: usize,

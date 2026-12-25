@@ -399,8 +399,6 @@ fn fill_after_the_last_mcu_leaves_the_packet_of_the_tail_without_it() {
     );
 }
 
-/// Fill before the restart markers inside a scan is not data either: CPU
-/// decode returns the clean image, and the plan keeps its packet.
 #[test]
 fn fill_before_restart_markers_leaves_the_clean_packet() {
     let clean = encoded(crate::JpegSubsampling::Ybr422, (48, 32), Some(1), false);

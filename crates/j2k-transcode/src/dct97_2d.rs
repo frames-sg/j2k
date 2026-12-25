@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Constrained 2D DCT to irreversible 9/7 wavelet transforms.
-//!
-//! The production float path performs a separable 8x8 IDCT into a reusable
-//! spatial plane, then applies the separable single-level 9/7 transform.
-
 use std::cell::Cell;
 
 use rayon::prelude::*;
@@ -349,7 +344,6 @@ fn linearized_97_from_sample_slice(samples: &[f64]) -> Dwt97OneDimensional {
     }
 }
 
-/// The four lifting steps as one left-to-right pipeline.
 struct Lifting {
     even: f64,
     first_high: f64,
@@ -644,7 +638,6 @@ mod tests {
         0.091_271_763_114_250,
     ];
 
-    /// Whole-sample symmetric reflection about 0 and `n - 1`.
     fn ws_reflect(i: isize, n: usize) -> usize {
         debug_assert!(n >= 1);
         if n == 1 {
@@ -659,9 +652,6 @@ mod tests {
         usize::try_from(k).expect("reflected index is non-negative")
     }
 
-    /// Independent single-level forward 9/7 analysis via direct convolution.
-    /// Returns `(low, high)` interleaved-position bands matching `forward_lift_97`
-    /// (`low[m]` centered at sample `2m`, `high[m]` centered at sample `2m + 1`).
     fn ref_analysis_1d(signal: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let n = signal.len();
         if n < 2 {

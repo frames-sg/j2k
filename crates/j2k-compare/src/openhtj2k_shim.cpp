@@ -9,12 +9,11 @@
 #include <stdexcept>
 #include <vector>
 
-// Decodes at resolution reduction `reduce`, optionally only the region
-// [x0, x1) x [y0, y1) given in full-resolution coordinates, using OpenHTJ2K's
-// own viewport API (set_col_range / set_row_range, as its region_decode_bench
-// does). The output covers the region scaled by 2^reduce (floor of the start,
-// ceiling of the end), clipped to the image. The pixels are written to
-// `dest`, whose length must equal the output's.
+// Decodes at resolution reduction `reduce`, optionally only the region [x0,
+// x1) x [y0, y1) given in full-resolution coordinates, using OpenHTJ2K's own
+// viewport API (set_col_range / set_row_range, as its region_decode_bench
+// does). The output covers the region scaled by 2^reduce (floor of the
+// start, ceiling of the end), clipped to the image.
 extern "C" int j2k_openhtj2k_decode_u8(
     const std::uint8_t *bytes, std::size_t len, std::uint8_t reduce,
     std::uint32_t threads, std::uint32_t channels, std::uint32_t bytes_per_sample,

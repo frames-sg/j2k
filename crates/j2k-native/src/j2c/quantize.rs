@@ -1,8 +1,3 @@
-//! Quantization in the encoder.
-//!
-//! Coefficients of the 5/3 wavelet stay whole numbers. Those of the 9/7 wavelet
-//! are divided by a step that depends on the sub-band, and rounded towards 0.
-
 use alloc::vec::Vec;
 
 use crate::math::{dispatch, floor_f32, log2_f32, pow2i, round_f32, Level};
@@ -14,7 +9,6 @@ use crate::{
 /// Largest exponent the 5-bit irreversible QCD/QCC step field stores.
 const MAX_STEP_EXPONENT: u16 = 31;
 
-/// A quantization step as the encoder computes it, before it is packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ComputedStepSize {
     pub(crate) exponent: u16,
@@ -58,8 +52,6 @@ impl ComputedStepSize {
         base * (1.0 + f32::from(self.mantissa) / 2048.0)
     }
 
-    /// Round a step to its stored exponent/mantissa pair, or `None` when the
-    /// rounded pair needs an exponent outside the 5-bit QCD/QCC field.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the floored log2 of a finite positive f32 lies within -150..=127"
@@ -202,10 +194,6 @@ pub fn irreversible_quantization_step_for_subband(
     }
 }
 
-/// The steps of all sub-bands if the caller has not chosen any.
-///
-/// With the 9/7 wavelet a sub-band whose errors count more in the image has a
-/// smaller step. With the 5/3 wavelet there are only exponents.
 #[cfg(test)]
 pub(crate) fn step_sizes_of_levels(
     bit_depth: u8,
@@ -222,10 +210,6 @@ pub(crate) fn step_sizes_of_levels(
     )
 }
 
-/// Compute quantization step sizes with an irreversible 9-7 scale multiplier.
-///
-/// A scale of 1.0 preserves the quality-first default. Larger scales coarsen
-/// the irreversible quantizer while keeping the same subband gain relationship.
 #[cfg(test)]
 pub(crate) fn compute_step_sizes_with_irreversible_scale(
     bit_depth: u8,
@@ -328,8 +312,6 @@ fn levels_for_band_count(bands: usize) -> EncodeResult<u8> {
     })
 }
 
-/// Return whether every profile multiplier is exactly one, which keeps the
-/// original quantization markers.
 pub(crate) fn profile_is_unity(profile: &[Vec<f32>]) -> bool {
     profile
         .iter()
@@ -383,12 +365,10 @@ pub(crate) fn apply_component_profile(
     Ok(())
 }
 
-/// First and last positive finite f32 scales whose rounded weighted steps
-/// fit both QCD/QCC and the coding mode's exponent limit. An inverted interval
-/// means the bands have no common
-/// admissible scale. With no active profile, include the saturated default
-/// steps of a `levels`-level decomposition at scale one and stop once every
-/// band has reached its coarsest step. Profile rows carry their own band count.
+/// An inverted interval means the bands have no common admissible scale. With
+/// no active profile, include the saturated default steps of a `levels`-level
+/// decomposition at scale one and stop once every band has reached its
+/// coarsest step. Profile rows carry their own band count.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "rate-search scales are f32; the widened saturation calculation is bounded before narrowing"
@@ -748,8 +728,6 @@ pub(crate) fn try_quantize_subband(
     Ok(quantized)
 }
 
-/// How a subband's coefficients quantize: rounded when reversible, otherwise
-/// a deadzone quantizer of step `delta`, or all zero without a positive step.
 #[derive(Clone, Copy)]
 pub(crate) enum Quantizer {
     Round,
@@ -774,8 +752,7 @@ impl Quantizer {
         self.extend_with(quantized, coefficients, false);
     }
 
-    /// `quantized` must be empty with enough reserved capacity. Returns the
-    /// maximum coefficient magnitude.
+    /// `quantized` must be empty with enough reserved capacity.
     #[expect(
         clippy::redundant_closure,
         reason = "the closures carry #[inline(always)], which a function item's Fn shim lacks"
@@ -857,7 +834,6 @@ fn round_sample(coefficient: f32) -> i32 {
     round_f32(coefficient) as i32
 }
 
-/// Deadzone quantization: `sign(c) * floor(|c| / delta)`.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::inline_always,
@@ -1198,7 +1174,6 @@ mod tests {
         ] {
             assert_eq!(ComputedStepSize::try_from_delta(8, delta), None, "{delta}");
         }
-        // Without a profile, out-of-range steps saturate instead of panicking.
         for (delta, expected) in [
             (1e-20, finest),
             (0.0, finest),
@@ -1249,7 +1224,6 @@ mod tests {
             assert_eq!(at(pow2i(-40)), finest, "bit depth {bit_depth}");
             assert_eq!(at(pow2i(60)), coarsest, "bit depth {bit_depth}");
         }
-        // A 38-bit step of 2^33 is stored exactly rather than saturated.
         let step = ComputedStepSize::try_from_delta(38, pow2i(33)).unwrap();
         assert_eq!((step.exponent, step.mantissa), (5, 0));
         assert_eq!(step.delta(38), pow2i(33));
@@ -1317,7 +1291,6 @@ mod tests {
             steps,
             compute_step_sizes_with_irreversible_scale(8, 2, false, 2, 1024.0)
         );
-        // Unity bands of an active profile must also stay representable.
         assert!(profiled_ll_delta(0.25, 4096.0).is_err());
     }
 

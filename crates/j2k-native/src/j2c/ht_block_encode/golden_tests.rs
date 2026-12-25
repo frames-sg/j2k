@@ -193,8 +193,6 @@ fn distribution_hash(distribution: &HtCleanupEncodeDistribution) -> u64 {
     hash_u64(hash, distribution.mag_sign_encoded_samples)
 }
 
-/// Sparse blocks: long runs of zero quad pairs between isolated samples at
-/// row starts, row ends, lone end quads and under nonzero context.
 #[test]
 #[expect(clippy::cast_possible_wrap, reason = "small synthetic samples")]
 fn sparse_cleanup_bytes_are_exact() {

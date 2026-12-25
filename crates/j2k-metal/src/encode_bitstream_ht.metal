@@ -289,7 +289,7 @@ struct J2kHteColumns {
     int4 after;
 };
 
-// Codes a pair of quads. `outside` are the columns that the block does not have.
+// `outside` are the columns that the block does not have.
 template <bool first_row, bool refined>
 inline uint j2k_hte_code_pair(
     thread J2kHteCoder &s,
@@ -738,7 +738,6 @@ inline void j2k_hte_write_rest(thread const J2kHteWriter &w) {
     }
 }
 
-// The outcome for a block: `code` and `detail` of its status, and the lengths of the segments.
 struct J2kHteResult {
     uint code;
     uint detail;

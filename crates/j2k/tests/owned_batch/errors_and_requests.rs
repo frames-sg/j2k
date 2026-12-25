@@ -454,12 +454,6 @@ fn prepare_rejects_palette_mapped_wrapper_before_pixel_decode() {
     ));
 }
 
-/// A working-memory limit holds what the CPU batch decoder plans: under a
-/// limit no plan fits, 8-bit and 16-bit Gray and RGB images whose rows
-/// stream still decode, to the samples an unlimited decoder writes, while an
-/// RGBA image, whose channel definitions keep its rows from streaming, is
-/// rejected when the decoder prepares it. Shared preparation keeps it for
-/// device decoders.
 #[test]
 fn working_memory_limit_streams_or_rejects_images_whose_plans_pass_it() {
     let rgb = Arc::<[u8]>::from(rgb8_fixture());

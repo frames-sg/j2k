@@ -2295,7 +2295,6 @@ fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, 
     (out, (written.w, written.h))
 }
 
-/// A region between two component samples is the CPU's unsupported error.
 #[test]
 fn explicit_cuda_decodes_rgb_with_shared_subsampling_on_the_component_grid() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -2488,10 +2487,6 @@ fn explicit_cuda_decodes_rgb_whose_components_differ_in_sampling() {
     }
 }
 
-/// Explicit CUDA replicates subsampled components only for whole-image
-/// decodes of unsigned components. A region, a reduced decode, a tile batch,
-/// or signed components of an image whose components differ in sampling is
-/// an unsupported error, not a CPU decode.
 #[test]
 fn explicit_cuda_declines_other_decodes_of_components_that_differ_in_sampling() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -2553,9 +2548,6 @@ fn explicit_cuda_declines_other_decodes_of_components_that_differ_in_sampling() 
     assert!(error.is_unsupported(), "signed: {error}");
 }
 
-/// `Auto` keeps images whose components differ in sampling on the CPU,
-/// whatever their size: the routing policy excludes them. An explicit CUDA
-/// request for the same image decodes on the device.
 #[test]
 fn auto_keeps_mixed_sampling_images_on_the_cpu() {
     let size = (704_u32, 512_u32);

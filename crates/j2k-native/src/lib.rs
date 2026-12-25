@@ -399,10 +399,10 @@ pub(crate) fn fresh_decode_buffers_come_zeroed() -> bool {
     cpu_decode_pool_threads() <= MAX_POOL_THREADS_FOR_ZEROED_BUFFERS
 }
 
-/// [`try_zero_fill_decode_elements`] with the choice made. An empty buffer
-/// short of capacity holds nothing that is read, so it is released rather
-/// than copied into a larger allocation; the new one comes zeroed from the
-/// allocator when `zeroed_allocation`, else it is zeroed here.
+/// An empty buffer short of capacity holds nothing that is read, so it is
+/// released rather than copied into a larger allocation; the new one comes
+/// zeroed from the allocator when `zeroed_allocation`, else it is zeroed
+/// here.
 fn zero_fill_decode_elements<T: Copy + Default + bytemuck::Zeroable>(
     values: &mut Vec<T>,
     target_len: usize,

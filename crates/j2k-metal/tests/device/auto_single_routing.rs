@@ -50,7 +50,6 @@ fn auto_routes_ht_full_and_half_scale_decodes_from_the_measured_sizes() {
     let full = MetalDecodeRequest::full(PixelFormat::Rgb8, BackendRequest::Auto);
     let half = MetalDecodeRequest::scaled(PixelFormat::Rgb8, Downscale::Half, BackendRequest::Auto);
 
-    // Half-scale decodes qualify from a 1024x1024 output.
     for (dimensions, reversible, full_backend, half_backend) in [
         ((1024, 1024), true, BackendKind::Metal, BackendKind::Cpu),
         ((1024, 1024), false, BackendKind::Cpu, BackendKind::Cpu),

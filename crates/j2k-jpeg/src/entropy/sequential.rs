@@ -65,7 +65,7 @@ use crate::entropy::block::CoefficientBlock;
 #[cfg(test)]
 use crate::internal::bit_reader::BitReader;
 
-/// Full-size decode request. Writer row 0 is `roi.y`.
+/// Writer row 0 is `roi.y`.
 #[derive(Clone, Copy)]
 pub(crate) struct FastRgbRequest<'a> {
     pub(crate) roi: Rect,
@@ -82,10 +82,8 @@ impl FastRgbRequest<'_> {
     }
 }
 
-/// The streaming CPU routes that decode a full-size sequential scan of a
-/// fast shape (see [`PreparedDecodePlan::fast_shape_family`]) to interleaved
-/// RGB: fancy-upsampled 4:2:0 streams through a two-row halo; 4:2:2 and
-/// 4:4:4 (YCbCr or identity RGB) need no vertical upsampling context.
+/// Fancy-upsampled 4:2:0 streams through a two-row halo; 4:2:2 and 4:4:4
+/// (YCbCr or identity RGB) need no vertical upsampling context.
 impl JpegFastPacketFamily {
     /// Fancy 4:2:0 also reads the chroma row above an MCU-aligned top edge.
     pub(crate) fn first_decode_row(self, plan: &PreparedDecodePlan, roi: Rect) -> u32 {

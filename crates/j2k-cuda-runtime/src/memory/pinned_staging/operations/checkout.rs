@@ -61,7 +61,6 @@ impl CudaPinnedUploadStagingCheckout<'_, '_> {
         self.recycle_inner()
     }
 
-    /// Copy `parts` back to back into staging; their total must match the checkout.
     pub(crate) fn copy_from_parts(&mut self, parts: &[&[u8]]) -> Result<(), CudaError> {
         let total = parts
             .iter()
@@ -147,7 +146,6 @@ impl Drop for CudaPinnedUploadStagingCheckout<'_, '_> {
 #[cfg(test)]
 mod tests;
 
-/// Uploads at least this large fill disjoint pinned spans from several threads.
 const PARALLEL_STAGING_FILL_MIN_BYTES: usize = 4 * 1024 * 1024;
 /// Independent of the caller's planning thread pool.
 const MAX_STAGING_FILL_WORKERS: usize = 4;
@@ -161,8 +159,6 @@ fn staging_fill_workers() -> usize {
     })
 }
 
-/// Copy `parts` into `target` with up to `workers` threads. A span whose
-/// thread cannot be created is copied on this thread instead.
 fn copy_parts_in_parallel(target: &mut [u8], parts: &[&[u8]], workers: usize) {
     let mut spans: [(&mut [u8], &[&[u8]]); MAX_STAGING_FILL_WORKERS] = Default::default();
     let mut span_count = 0;

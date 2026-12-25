@@ -10,10 +10,8 @@ use crate::ComponentPlane;
 
 #[cfg(feature = "parallel")]
 impl RowOutput<'_, '_, '_> {
-    /// [`Self::write`] through one reader per component, each on its own pool
-    /// task. `scratch` holds `batch` rows per component. With room for two
-    /// batches, one is transformed and packed on the pool while the next
-    /// reconstructs.
+    /// `scratch` holds `batch` rows per component. With room for two batches, one
+    /// is transformed and packed on the pool while the next reconstructs.
     pub(in crate::j2c::decode) fn write_batches(
         &mut self,
         lines: &mut [LineReconstruction<'_>],
@@ -44,7 +42,6 @@ impl RowOutput<'_, '_, '_> {
         }
         let checked = self.checked_rct;
         let mut integers = [BatchIntegers::default(); 2];
-        // The rows, from a row, of the batch in `halves[1]` left to finish.
         let mut pending = None;
         let mut y = copy.y.start();
         loop {
@@ -107,11 +104,7 @@ impl RowOutput<'_, '_, '_> {
         }
     }
 
-    /// Transform the `rows` rows of each component in `buffer`, `batch_len`
-    /// samples apart, from row `y`, in up to `tasks` ranges, and hand them
-    /// over: packed into the sink's RGB8 rows when it has them, else through
-    /// `write_rows`. With `alongside`, the rows finish on the pool while
-    /// `alongside` runs here.
+    /// With `alongside`, the rows finish on the pool while `alongside` runs here.
     fn finish_batch(
         &mut self,
         transform: (&TileToDecode<'_>, bool),
@@ -229,8 +222,6 @@ fn overlap(spawned: impl FnOnce() + Send, inline: impl FnOnce()) {
     });
 }
 
-/// With `integers`, rows whose samples `f32` can't hold keep their integers
-/// there.
 #[cfg(feature = "parallel")]
 fn reconstruct_batch(
     lines: &mut [LineReconstruction<'_>],
@@ -276,9 +267,6 @@ fn reconstruct_batch(
     results.into_iter().collect()
 }
 
-/// One range of a batch's rows: each component's rows and their output,
-/// and for a checked tile, what the batch holds as integers from its row
-/// `first`.
 #[cfg(feature = "parallel")]
 struct BatchRows<'p, 'o, 'l, 'i> {
     parts: [&'p mut [f32]; 4],
@@ -297,11 +285,6 @@ type BatchTransform<'t, 'i> = (
 
 #[cfg(feature = "parallel")]
 impl BatchRows<'_, '_, '_, '_> {
-    /// Transform the rows one at a time, as [`RowOutput::write`] does, then
-    /// pack them into the RGB8 rows if there are any; with the `mct` of
-    /// three components and RGB8 rows, each row finishes through
-    /// [`DeferredMct::pack_rgb8_row`] instead. Returns the rows whose
-    /// inverse RCT ran in integers.
     fn finish(
         mut self,
         ((tile, round_irreversible_output), mct): ((&TileToDecode<'_>, bool), Option<DeferredMct>),

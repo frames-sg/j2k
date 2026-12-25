@@ -12,14 +12,11 @@ use j2k_c::{
 /// run into an OOM test. Valid fixtures are far below this bound.
 pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Owns a decoder handle and closes it exactly once.
 pub struct Decoder {
     handle: *mut J2kCDecoder,
 }
 
 impl Decoder {
-    /// Open `input` with explicit limits. Returns `None` for any rejected
-    /// input; all rejection statuses are checked for ABI consistency first.
     pub fn open(
         input: &[u8],
         workers: u32,
@@ -53,7 +50,6 @@ impl Decoder {
         }
     }
 
-    /// Open with the codec's default input limit.
     pub fn open_default(input: &[u8], workers: u32, max_output_bytes: u64) -> Option<Self> {
         Self::open(input, workers, 0, max_output_bytes)
     }
@@ -76,7 +72,6 @@ pub fn message(error: &J2kCError) -> &CStr {
     unsafe { CStr::from_ptr(error.message.as_ptr()) }
 }
 
-/// Reject statuses that indicate a panic or an internal invariant failure.
 /// Ordinary invalid-input statuses remain expected fuzz outcomes.
 pub fn check_error(status: u32, error: &J2kCError) {
     let text = message(error).to_string_lossy();

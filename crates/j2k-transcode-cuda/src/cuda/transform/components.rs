@@ -101,8 +101,7 @@ fn preflight_component_allocation_budget(
     Ok(budget.preflight_bytes(additional)?)
 }
 
-/// Reslice one subband's code-block-major `i32` buffer (one item) into a
-/// prequantized HTJ2K subband, mirroring the shared code-block oracle layout
+/// Mirroring the shared code-block oracle layout
 /// (outer code-block row, inner code-block column, each block row-major).
 fn subband_from_codeblock_slice(
     data: &[i32],
@@ -208,8 +207,6 @@ fn component_from_subbands(
     })
 }
 
-/// Reslice the per-item code-block bands into prequantized HTJ2K components,
-/// one per job (resolution nesting `[[LL], [HL, LH, HH]]`).
 #[expect(
     clippy::similar_names,
     reason = "LL, HL, LH, and HH are standard wavelet subband names"

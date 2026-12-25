@@ -31,9 +31,6 @@ pub(crate) fn validate_interleaved_output_buffer(
     Ok(())
 }
 
-/// Pack all samples of `image` into `buf`. If the decode left its inverse
-/// component transform to the pack, 8-bit RGB runs both in one pass, and other
-/// outputs transform first.
 pub(crate) fn interleave_and_convert_after_mct(
     image: &mut DecodedImage<'_, '_>,
     buf: &mut [u8],

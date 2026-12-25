@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SIMD lifting of the packed `f32` forward DWT.
-//!
-//! Columns are lifted in strips: a strip is copied into a scratch block of its
-//! low-pass rows followed by its high-pass rows. Rows are split into their
-//! packed halves in place. A lifting step then updates contiguous rows of one
-//! band from two neighboring rows of the other band, which it does not write,
-//! so every sample sees the operands and IEEE operations of the line transform
-//! in `fdwt.rs` and the output is bit-identical for any strip width.
+//! Columns are lifted in strips: a strip is copied into a scratch block of
+//! its low-pass rows followed by its high-pass rows. Rows are split into
+//! their packed halves in place. A lifting step then updates contiguous
+//! rows of one band from two neighboring rows of the other band, which it
+//! does not write, so every sample sees the operands and IEEE operations of
+//! the line transform in `fdwt.rs` and the output is bit-identical for any
+//! strip width.
 
 #[cfg(feature = "parallel")]
 use alloc::vec::Vec;
@@ -31,7 +30,6 @@ fn strip_columns(stride: usize) -> usize {
     }
 }
 
-/// Scratch samples that give every strip its full width.
 pub(crate) fn packed_dwt_scratch_len(width: u32, height: u32) -> EncodeResult<usize> {
     let width = usize_from_u32(width, "packed forward DWT scratch width")?;
     let height = usize_from_u32(height, "packed forward DWT scratch height")?;
@@ -116,16 +114,13 @@ pub(super) fn transform_level<S: Simd>(
 }
 
 const BAND_ROWS: usize = 16;
-/// Rows of each band lifted above and below a band's core. The lifting steps
-/// reach two rows into the other band, so core rows see no block edge.
+/// The lifting steps reach two rows into the other band, so core rows see
+/// no block edge.
 const HALO_ROWS: usize = 2;
 
-/// One level out of place in horizontal bands. A band's column strips, with
-/// a halo, are gathered from `input` and lifted in a cache-sized block, its
-/// core rows go to their packed rows of `output`, and those rows are lifted
-/// while still cached. Each sample is read about once and written once,
-/// against two full passes for [`transform_level`], and every core sample sees
-/// the same operations. `scratch` must hold `workers` parts of at least
+/// Each sample is read about once and written once, against two full passes
+/// for [`transform_level`], and every core sample sees the same operations.
+/// `scratch` must hold `workers` parts of at least
 /// [`packed_dwt_scratch_len`] samples.
 #[expect(
     clippy::inline_always,
@@ -313,7 +308,6 @@ where
     Ok(())
 }
 
-/// One band's low-pass and high-pass rows in each plane.
 type PlaneBand<'a, const N: usize> = [(&'a mut [f32], &'a mut [f32]); N];
 
 #[expect(
@@ -538,12 +532,11 @@ fn scatter_strip<'a, S: Simd>(
     }
 }
 
-/// Split one row into its packed halves through `line`, then lift it. An
-/// even-origin 9/7 row lifts its first [`fused_pairs`] pairs in one
+/// An even-origin 9/7 row lifts its first [`fused_pairs`] pairs in one
 /// register-window pass, which leaves their low samples in place and their
 /// high samples in `line`; the rest is split into `line` and lifted from
-/// [`HALO_ROWS`] pairs earlier, so its window's left edge reaches no sample it
-/// keeps.
+/// [`HALO_ROWS`] pairs earlier, so its window's left edge reaches no sample
+/// it keeps.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
@@ -651,11 +644,10 @@ fn lift_row_97<S: Simd>(simd: S, row: &mut [f32], high: &mut [f32]) {
     }
 }
 
-/// Lift `columns` parallel lines held as their low-pass rows `low` and their
-/// high-pass rows `high`. At an even origin high sample `k` lies between low
-/// samples `k` and `k + 1`; at an odd origin, between `k - 1` and `k`. The
-/// rows may be a window of longer lines of `samples` samples each, whose
-/// length says whether there is anything to lift.
+/// At an even origin high sample `k` lies between low samples `k` and
+/// `k + 1`; at an odd origin, between `k - 1` and `k`. The rows may be a
+/// window of longer lines of `samples` samples each, whose length says
+/// whether there is anything to lift.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"

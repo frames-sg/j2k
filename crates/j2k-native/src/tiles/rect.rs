@@ -5,7 +5,6 @@
 
 use core::ops::Range;
 
-/// The coordinates from `start` to `end` on one axis, `end` not included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Span {
     start: u32,
@@ -42,8 +41,6 @@ impl Span {
         self.start == self.end
     }
 
-    /// The coordinates of `range`. If it runs backwards, an empty span at its
-    /// start.
     fn covering(range: Range<u32>) -> Self {
         Self {
             start: range.start,
@@ -104,8 +101,6 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    /// Bounds are half-open on both axes. Equal endpoints give an empty span.
-    /// Reversed endpoints return `None`.
     #[must_use]
     pub(crate) const fn new(x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Self> {
         match (Span::new(x0, x1), Span::new(y0, y1)) {
@@ -133,8 +128,6 @@ impl Rect {
         self.y.len()
     }
 
-    /// What both rectangles cover. For two that don't even touch that is the
-    /// empty rectangle at the origin.
     pub(crate) fn intersect(self, other: Self) -> Self {
         match (self.x.common(other.x), self.y.common(other.y)) {
             (Some(x), Some(y)) => Self { x, y },

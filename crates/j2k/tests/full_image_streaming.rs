@@ -444,15 +444,11 @@ fn packet_order(
     packets
 }
 
-/// One damage case: a codestream whose packets selected by `damaged` (from
-/// (resolution, layer)) are overwritten with 0xff in every tile-part, coded
-/// with `options` at three resolutions and two layers.
 struct Damage {
     label: &'static str,
     components: u16,
     options: EncodeOptions,
     damaged: fn(usize, usize) -> bool,
-    /// An edit of the damaged codestream's markers, packets unchanged.
     markers: fn(&[u8]) -> Vec<u8>,
     half_succeeds: bool,
 }
@@ -987,8 +983,6 @@ fn plt_lengths_shorter_than_an_eph_packet_fail_on_every_route() {
     }
 }
 
-/// Every forced route and pool size gives `expected` for `bytes` at `scale`:
-/// the bytes it holds, or one failure for all.
 fn assert_same_on_every_route(
     bytes: &[u8],
     fmt: PixelFormat,

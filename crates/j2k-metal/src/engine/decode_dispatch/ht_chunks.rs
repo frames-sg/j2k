@@ -98,7 +98,6 @@ pub(in crate::engine) struct PackedMetalHtChunk {
     pub(in crate::engine) source_indices: Vec<usize>,
 }
 
-/// A packed chunk whose payload bytes already live in a Metal buffer.
 pub(in crate::engine) struct PackedMetalHtChunkJobs {
     pub(in crate::engine) bucket: HtGpuJobPassBucket,
     pub(in crate::engine) jobs: Vec<J2kHtCleanupBatchJob>,

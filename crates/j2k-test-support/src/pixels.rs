@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Rectangle type used by test helper APIs without depending on `j2k-core`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PixelRect {
     pub x: u32,
@@ -10,13 +9,11 @@ pub struct PixelRect {
 }
 
 impl PixelRect {
-    /// Creates a pixel rectangle.
     pub const fn new(x: u32, y: u32, w: u32, h: u32) -> Self {
         Self { x, y, w, h }
     }
 }
 
-/// Returns the downscaled rectangle that fully covers `rect`.
 pub fn scaled_rect_covering(rect: PixelRect, denom: u32) -> PixelRect {
     let x1 = (rect.x + rect.w).div_ceil(denom);
     let y1 = (rect.y + rect.h).div_ceil(denom);
@@ -28,7 +25,6 @@ pub fn scaled_rect_covering(rect: PixelRect, denom: u32) -> PixelRect {
     }
 }
 
-/// Crops interleaved bytes from a full image.
 pub fn crop_interleaved_bytes(
     full: &[u8],
     full_width: usize,
@@ -45,7 +41,6 @@ pub fn crop_interleaved_bytes(
     out
 }
 
-/// Crops interleaved `u16` samples from a full image.
 pub fn crop_interleaved_u16(
     full: &[u16],
     full_width: usize,
@@ -62,7 +57,6 @@ pub fn crop_interleaved_u16(
     out
 }
 
-/// Projects a downscaled interleaved `u8` output rectangle from a full image.
 pub fn project_scaled_interleaved_u8(
     full: &[u8],
     width: u32,
@@ -83,7 +77,6 @@ pub fn project_scaled_interleaved_u8(
     out
 }
 
-/// Projects a downscaled interleaved `u16` output rectangle from a full image.
 pub fn project_scaled_interleaved_u16(
     full: &[u16],
     width: u32,
@@ -104,7 +97,6 @@ pub fn project_scaled_interleaved_u16(
     out
 }
 
-/// Converts RGB8 bytes to RGBA8 bytes with constant alpha.
 pub fn rgb8_to_rgba8(rgb: &[u8], alpha: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgb.len() / 3 * 4);
     for pixel in rgb.as_chunks::<3>().0 {
@@ -113,7 +105,6 @@ pub fn rgb8_to_rgba8(rgb: &[u8], alpha: u8) -> Vec<u8> {
     out
 }
 
-/// Converts `u16` samples to little-endian bytes.
 pub fn u16_samples_to_le_bytes(samples: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(samples.len() * 2);
     for sample in samples {
@@ -122,7 +113,6 @@ pub fn u16_samples_to_le_bytes(samples: &[u16]) -> Vec<u8> {
     out
 }
 
-/// Converts little-endian RGB16 bytes to RGBA16 bytes with constant alpha.
 pub fn rgb16le_to_rgba16le(rgb: &[u8], alpha: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgb.len() / 6 * 8);
     let alpha = alpha.to_le_bytes();
@@ -133,7 +123,6 @@ pub fn rgb16le_to_rgba16le(rgb: &[u8], alpha: u16) -> Vec<u8> {
     out
 }
 
-/// Converts native-endian RGB16 bytes to opaque RGBA16 bytes.
 pub fn rgb16ne_to_opaque_rgba16ne(rgb: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgb.len() / 6 * 8);
     for pixel in rgb.as_chunks::<6>().0 {

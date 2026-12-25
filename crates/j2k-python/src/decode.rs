@@ -626,7 +626,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// Decode JPEG 2000 and JPEG inputs, with indices relative to `inputs`.
     fn decode_encoded(&self, py: Python<'_>, inputs: Vec<ImageRequest>) -> PyResult<Decoded> {
         let mut decoded = Decoded::default();
         let (mut j2k, mut j2k_positions) = (Vec::new(), Vec::new());
@@ -706,9 +705,6 @@ impl Decoder {
         })
     }
 
-    /// Decode requests on a device: those the legacy prepared route
-    /// describes decode on it, as they do in batches without deeper requests,
-    /// and the rest decode as exact device operations.
     fn decode_mixed_on_device(
         &self,
         py: Python<'_>,

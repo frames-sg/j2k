@@ -87,12 +87,6 @@ impl Decoder<'_> {
         Ok(scratch_bytes)
     }
 
-    /// The decoder's resume point for `target_mcu`, which a route hands to
-    /// `scan_position_before_mcu`. Restart-coded scans get the
-    /// restart-boundary checkpoint from this decoder's restart index (see
-    /// [`Self::restart_checkpoint`]); other scans get the cached entropy
-    /// checkpoint at or before the target, for targets deep enough to be
-    /// worth extending the cache.
     pub(crate) fn checkpoint_for_mcu(
         &self,
         scan_bytes: &[u8],
@@ -114,10 +108,8 @@ impl Decoder<'_> {
         )
     }
 
-    /// Bytes the checkpoint cache's allocations must fit beside: the decoder
-    /// without that cache, plus `external_decode_phase_bytes`. The shared
-    /// decoder context stays live beside the decode, charged once as in
-    /// `decode_workspace_cap`.
+    /// The shared decoder context stays live beside the decode, charged once as
+    /// in `decode_workspace_cap`.
     fn checkpoint_baseline_bytes(
         &self,
         external_decode_phase_bytes: usize,
@@ -131,12 +123,11 @@ impl Decoder<'_> {
         )
     }
 
-    /// Restart-boundary checkpoint for `target_mcu` from this decoder's
-    /// restart index. The first seek returns `None`, so one-shot decodes scan
-    /// only up to their marker; the second builds and keeps the validated
-    /// index. A stream whose markers do not validate as an index, or whose
-    /// index the host budget cannot retain, keeps returning `None`, so its
-    /// routes keep the lenient marker scan with its exact results and errors.
+    /// The first seek returns `None`, so one-shot decodes scan only up to their
+    /// marker; the second builds and keeps the validated index. A stream whose
+    /// markers do not validate as an index, or whose index the host budget
+    /// cannot retain, keeps returning `None`, so its routes keep the lenient
+    /// marker scan with its exact results and errors.
     fn restart_checkpoint(
         &self,
         target_mcu: u32,
@@ -236,8 +227,8 @@ impl Decoder<'_> {
         )
     }
 
-    /// Complete every writer strategy once. Direct fast regions retain their
-    /// outer routing profile and pass no separate scan profile here.
+    /// Direct fast regions retain their outer routing profile and pass no
+    /// separate scan profile here.
     #[inline]
     pub(super) fn finish_scan(
         &self,

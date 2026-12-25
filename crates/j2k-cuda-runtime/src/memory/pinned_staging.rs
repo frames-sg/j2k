@@ -35,11 +35,9 @@ pub(super) fn retain_pinned_upload_staging_after_lock_poison(
     let message = error.to_string();
     let mut pool = error.into_inner();
     if let Err((retention_error, _unretained)) = pool.try_quarantine_active_checkout(staging) {
-        // The poisoned lifetime state does not permit proving that the raw
-        // pinned token is safe to release. `PinnedUploadStaging` intentionally
-        // has no Drop, so returning without retaining it leaks rather than
-        // freeing it early.
-        // Returning consumes the no-Drop token without freeing its raw pointer.
+        // The poisoned lifetime state does not permit proving that the raw pinned
+        // token is safe to release. `PinnedUploadStaging` intentionally has no Drop,
+        // so returning without retaining it leaks rather than freeing it early.
         return select_resource_release_error(
             CudaError::StatePoisoned { message },
             retention_error,
@@ -63,7 +61,6 @@ pub(super) fn retain_pinned_upload_staging_after_release_failure(
     if let Err((error, _unretained)) = pool.try_retain_after_uncertain_release(staging) {
         // The preceding CUDA release failed. This raw token has no Drop, so
         // returning without retaining it cannot accidentally free it early.
-        // Returning consumes the no-Drop token without freeing its raw pointer.
         return Err(error);
     }
     drop(pool);

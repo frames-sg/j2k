@@ -748,8 +748,6 @@ inline float idwt53_band_sample(
         : 0.0f;
 }
 
-// Reads the high-pass sub-bands of a fused 2D level, indexed HL 0, LH 1, HH 2.
-// Dense sub-bands store every sample.
 struct J2kDenseBands {
     float sample(uint, device const float *band, uint width, uint height, uint x, uint y) const {
         return idwt53_band_sample(band, width, height, x, y);
@@ -832,8 +830,6 @@ inline J2kIdwtTile idwt53_fused_2d_tile(
     const uint origin_x = params.x0 + params.output_x;
     const uint origin_y = params.y0 + params.output_y;
 
-    // Low-pass columns sit at even global x and come from LL or LH; the k-th
-    // low-pass column of the row reads band column `low_band_x + k`.
     const uint low_x = lx0 + ((origin_x + lx0) & 1u);
     const uint high_x = lx0 + ((origin_x + lx0 + 1u) & 1u);
     const uint low_band_x = low_index(origin_x + low_x, params.x0);
@@ -1394,8 +1390,6 @@ inline J2kIdwtTile idwt97_fused_2d_tile(
     const uint high_x = lx0 + ((origin_x + lx0 + 1u) & 1u);
     const uint low_band_x = low_index(origin_x + low_x, params.x0);
     const uint high_band_x = high_index(origin_x + high_x, params.x0);
-    // Each SIMD group owns a row and keeps a low/high pair per lane in
-    // registers. The tile transfers the horizontal result to the columns.
     const uint xl = low_x + 2u * local.x;
     const uint xh = high_x + 2u * local.x;
     const bool low_first = low_x < high_x;
@@ -1451,8 +1445,7 @@ inline J2kIdwtTile idwt97_fused_2d_tile(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Transpose the work assignment for the vertical lifts. Padding the
-    // tile avoids a power-of-two stride for these column reads.
+    // Padding the tile avoids a power-of-two stride for these column reads.
     const uint low_y0 = ly0 + ((origin_y + ly0) & 1u);
     const uint high_y0 = ly0 + ((origin_y + ly0 + 1u) & 1u);
     const uint yl = low_y0 + 2u * local.x;

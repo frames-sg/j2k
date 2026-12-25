@@ -9,10 +9,7 @@ use crate::color::upsample::h2v2_fancy_pair_blocks;
 use crate::simd::neon_memory;
 
 fearless_simd::kernel! {
-    /// Fill the leading interior pairs of a fancy 4:2:0 chroma row, sixteen
-    /// chroma samples at a time, with the arithmetic documented on
-    /// [`h2v2_fancy_pair_blocks`]. Returns how many pairs were filled; the
-    /// caller finishes the rest.
+    /// Returns how many pairs were filled; the caller finishes the rest.
     pub(crate) fn h2v2_fancy_pairs(
         neon: Neon,
         curr: &[u8],

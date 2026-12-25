@@ -40,8 +40,6 @@ impl Error {
         Self::new(J2K_INTERNAL_ERROR, message)
     }
 
-    /// A host allocation, or a worker thread, that this crate requested
-    /// itself could not be created.
     pub(crate) fn allocation(message: &'static str) -> Self {
         Self::new(J2K_ALLOCATION_FAILED, message)
     }
@@ -101,8 +99,8 @@ impl Error {
         Self::new(code, error.to_string())
     }
 
-    /// A DICOM RLE failure. `fallback` classifies errors this version does
-    /// not know: invalid input when decoding, an encode failure when encoding.
+    /// `fallback` classifies errors this version does not know: invalid input
+    /// when decoding, an encode failure when encoding.
     pub(crate) fn tile_codec(error: &TileCodecError, fallback: u32) -> Self {
         let code = match error {
             TileCodecError::Buffer(source) => buffer_code(source),

@@ -15,7 +15,6 @@ use j2k_c::{
 use libfuzzer_sys::fuzz_target;
 use std::ptr;
 
-/// A valid 16x16 HTJ2K RGB8 codestream from the native decoder corpus.
 const BASELINE: &[u8] = include_bytes!(
     "../../../j2k-native/fuzz/corpus/native_decode_fuzz/htj2k_rgb8_rpcl_sop_eph.j2c"
 );

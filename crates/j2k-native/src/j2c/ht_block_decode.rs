@@ -124,8 +124,6 @@ impl HtBlockDecoder {
         self.inner.allocated_bytes().max(self.planned_bytes)
     }
 
-    /// Decode `block` to words with the sign in bit 31 and the first bit-plane
-    /// in bit 30, in rows that are `stride` apart.
     pub(crate) fn decode(
         &mut self,
         block: &HtBlockToDecode<'_>,
@@ -135,8 +133,6 @@ impl HtBlockDecoder {
         self.run(&block.checked()?, output, stride)
     }
 
-    /// Like [`Self::decode`], but leave out the passes after the first
-    /// `most_passes`.
     pub(crate) fn decode_some_passes(
         &mut self,
         block: &HtBlockToDecode<'_>,
@@ -149,8 +145,6 @@ impl HtBlockDecoder {
         self.run(&block, output, stride)
     }
 
-    /// Like [`Self::decode`], and add the block to `stats`. With `timed`, run
-    /// the passes one after the other instead of together, to time them.
     pub(crate) fn decode_with_stats(
         &mut self,
         block: &HtBlockToDecode<'_>,

@@ -43,7 +43,6 @@ pub(crate) struct J2kResidentBatchEncodeItem {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct J2kResidentEncodeStageStats {
-    /// Host-side wall time spent preparing resident encode coefficients.
     pub(crate) coefficient_prep_duration: Duration,
     pub(crate) ht_table_build_duration: Duration,
     pub(crate) ht_buffer_allocation_duration: Duration,

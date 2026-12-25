@@ -61,9 +61,6 @@ pub(crate) fn zero_initialized_samples() -> usize {
     ZERO_INITIALIZED_SAMPLES.get()
 }
 
-/// Make the first `len` samples of an IDWT level or band-scratch buffer
-/// addressable; callers use `buffer[..len]`.
-///
 /// The buffer never shrinks. Every level and band writes all `len` samples
 /// before reading any of them, so samples a previous level or component left
 /// behind need no zeroing; only newly grown samples are initialized.

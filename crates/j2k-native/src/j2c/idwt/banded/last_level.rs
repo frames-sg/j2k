@@ -29,14 +29,12 @@ mod narrow;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LastLevel {
     rect: Rect,
-    /// Where the HL, LH, and HH bands start in each plane.
     offsets: [usize; 3],
     transform: Transformation,
 }
 
 impl LastLevel {
-    /// `bands` is ordered HL, LH, HH. Returns `None` unless each is packed, LL
-    /// fits before them and the banded path applies.
+    /// `bands` is ordered HL, LH, HH.
     pub(crate) fn new(
         rect: Rect,
         bands: [(Rect, Range<usize>); 3],
@@ -339,7 +337,6 @@ fn pack_rgb_levels<P: Send, I: Iterator<Item = P> + Send>(
     Ok(())
 }
 
-/// Returns `false` when a worker could not allocate its scratch.
 #[cfg(feature = "parallel")]
 #[inline(always)]
 #[expect(
@@ -543,9 +540,6 @@ pub(crate) trait GrayRowEmitter: Sync {
     fn emit<S: Simd>(&self, simd: S, row: &mut [f32], out_row: &mut [u8]);
 }
 
-/// Reconstruct `level` of one grayscale component from its high-band `plane`
-/// and `ll` band directly into `output` (`bytes_per_sample` bytes per sample),
-/// handing each finished row to `emitter` while it stays in the L1/L2 ring.
 #[expect(
     clippy::too_many_arguments,
     reason = "single-component fused last-level reconstruction keeps geometry, buffers, and packer explicit"

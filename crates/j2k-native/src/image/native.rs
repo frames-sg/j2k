@@ -13,10 +13,7 @@ use crate::{checked_decode_byte_len2, native_bytes_per_sample, try_reserve_decod
 
 use super::Image;
 
-/// Passes `$function` a converter from `f32` samples to little-endian native
-/// bytes, clamped to the component's range and rounded half away from zero.
-/// Depths outside 1 to 16 evaluate `$wider`. A macro because the byte width
-/// differs between arms.
+/// A macro because the byte width differs between arms.
 macro_rules! with_native_converter {
     (
         $bit_depth:expr,
@@ -322,8 +319,7 @@ impl Image<'_> {
         );
     }
 
-    /// Append the samples in `range` of one component as packed little-endian
-    /// native samples. Produces the same bytes as calling
+    /// Produces the same bytes as calling
     /// [`Self::push_component_native_sample_bytes`] for every index, but packs
     /// eight- and sixteen-bit float planes in chunks the compiler vectorizes.
     #[expect(
@@ -870,12 +866,6 @@ mod tests {
         }
     }
 
-    /// A single-component decode to native samples leaves its last IDWT level
-    /// to the pack. That must match the staged decode, which stores the last
-    /// level as a plane first, byte for byte: at sizes that are and are not a
-    /// multiple of the SIMD width, serial or in parallel strips, for both
-    /// transforms and block coders. A single level and a tiled image must keep
-    /// the staged path.
     #[test]
     fn fused_gray_last_level_native_decode_matches_separate_idwt() {
         use crate::{CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions};

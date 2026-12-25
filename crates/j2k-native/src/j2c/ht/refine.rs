@@ -14,11 +14,6 @@ use crate::j2c::ht::unstuff::{Backward, BackwardBuffer, Forward};
 type Columns = [u8; 1024 + 2];
 const EMPTY: Columns = [0; 1024 + 2];
 
-/// One column of the magnitude step of `SigProp`. Index: four bits of the bit-stream, the
-/// samples that are to be coded in any case, and all insignificant samples. The entry has
-/// the samples that become significant, and in the upper half how many bits that took.
-///
-/// A sample that becomes significant adds the one below it to those to be coded.
 static COLUMN: [u8; 1 << 12] = {
     let mut out = [0; 1 << 12];
     let mut i = 0;
@@ -39,8 +34,6 @@ static COLUMN: [u8; 1 << 12] = {
     out
 };
 
-/// Index: a set of samples and four bits of a bit-stream. The entry has the bits at the
-/// places of the samples.
 static SPREAD: [u8; 256] = {
     let mut out = [0; 256];
     let mut i = 0;
@@ -61,7 +54,6 @@ static SPREAD: [u8; 256] = {
 
 static COUNT: [u8; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
 
-/// At least 57 bits from `at` on.
 #[inline(always)]
 fn bits_at(buffer: &[u8], at: usize) -> u64 {
     let mut word = [0; 8];
@@ -72,12 +64,9 @@ fn bits_at(buffer: &[u8], at: usize) -> u64 {
 /// quads with four samples.
 const MOST_BYTES: usize = 2 * 4096 / 8 + 8;
 
-/// The significant samples that fill up quads, but are outside of the block.
 #[derive(Clone, Copy)]
 pub(crate) struct Outside<'a> {
-    /// For a block with odd width: `cleanup::Workspace::right`.
     pub(crate) right: Option<&'a [u8]>,
-    /// For a block with odd height: samples of the line below, not 0 if they are significant.
     pub(crate) bottom: Option<&'a [u32]>,
 }
 
@@ -128,12 +117,11 @@ pub(crate) fn decode<L: Lanes>(
     let mag_ref_bits = &vlc[..MOST_BYTES];
     let mut mag_ref_at = 0;
 
-    // Significant after the cleanup pass, in this stripe and in the next one. Only the entries
-    // of columns in the block are ever written, and of one more if the width is odd.
+    // Only the entries of columns in the block are ever written, and of one more
+    // if the width is odd.
     let columns = width + usize::from(outside.right.is_some());
     let (mut one, mut other) = (EMPTY, EMPTY);
     let (mut here, mut below) = (&mut one, &mut other);
-    // Significant after SigProp in the stripe above.
     let mut above = EMPTY;
     let (mut coded, mut new, mut signs, mut space) = (EMPTY, EMPTY, EMPTY, EMPTY);
     collect(below, out, 0, size, stride, outside);
@@ -226,8 +214,6 @@ pub(crate) fn decode<L: Lanes>(
     }
 }
 
-/// The significant samples of the stripe that begins at line `top`, with those outside of the
-/// block. There are none if the block ends above it.
 #[inline(always)]
 fn collect(
     to: &mut Columns,
@@ -258,11 +244,10 @@ fn collect(
     }
 }
 
-/// The insignificant samples of a stripe that have a significant neighbour, where `above` has
-/// those of the stripe above after `SigProp`, and the others have them after the cleanup pass.
-/// `inside` has the lines of the stripe that belong to the block. The result goes to `coded`, and
-/// `space` is used on the way. `columns` is `width`, or one more if the column to the right of
-/// the block can have significant samples.
+/// The insignificant samples of a stripe that have a significant neighbour,
+/// where `above` has those of the stripe above after `SigProp`, and the
+/// others have them after the cleanup pass. `columns` is `width`, or one more
+/// if the column to the right of the block can have significant samples.
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
@@ -298,9 +283,7 @@ fn neighbours(
 
 #[derive(Clone)]
 pub(crate) struct Planes {
-    /// Samples that are significant after the cleanup pass.
     significant: Columns,
-    /// The bit-plane below that of the cleanup pass.
     next: Columns,
     negative: Columns,
 }
@@ -312,7 +295,6 @@ impl Planes {
         }
     }
 
-    /// `plane` is that of the cleanup pass.
     #[inline(always)]
     pub(crate) fn add(
         &mut self,
@@ -333,9 +315,6 @@ impl Planes {
     }
 }
 
-/// One column of the magnitude step of `SigProp` for an encoder. Index: the bits of the
-/// bit-plane, the samples that are to be coded in any case, and all insignificant samples. The
-/// entry has the samples that are coded.
 static CODED: [u8; 1 << 12] = {
     let mut out = [0; 1 << 12];
     let mut i = 0;
@@ -352,8 +331,6 @@ static CODED: [u8; 1 << 12] = {
     out
 };
 
-/// Index: a set of samples and a bit for each sample. The entry has the bits of the samples in
-/// the set next to each other. The reverse of `SPREAD`.
 static GATHER: [u8; 256] = {
     let mut out = [0; 256];
     let mut i = 0;
@@ -373,8 +350,6 @@ static GATHER: [u8; 256] = {
     out
 };
 
-/// Writes the `SigProp` bit-stream to `first` and the `MagRef` bit-stream to `second`. `planes`
-/// fills in the stripe that begins at a line.
 #[inline(always)]
 pub(crate) fn encode<B: Bits>(
     (width, height): (usize, usize),
@@ -427,7 +402,6 @@ pub(crate) fn encode<B: Bits>(
                 new[first_column..=last].fill(0);
                 continue;
             }
-            // The bits of up to 16 samples, then their signs.
             let (mut bits, mut length) = (0, 0);
             let (mut signs, mut sign_count) = (0, 0);
             for x in first_column..=last {

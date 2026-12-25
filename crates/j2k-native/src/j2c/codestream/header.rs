@@ -54,17 +54,12 @@ pub(crate) fn read_header<'a>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MainHeaderUse {
     Decode,
-    /// Keeps PLM and PPM segments as input slices, at most 256 of each, and
-    /// checks them without building the decode indexes. POC is read but not
-    /// kept.
     Inspect,
 }
 
 /// `Zplm` and `Zppm` are one-byte indexes (ITU-T T.800 A.7.2, A.7.4).
 const MAX_SEGMENTS_OF_A_SERIES: usize = 256;
 
-/// After a failed walk, identifies the segment that failed. `marker` is `None`
-/// until read.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MainHeaderPosition {
     pub(crate) marker: Option<u8>,
@@ -91,7 +86,6 @@ pub(crate) struct MainHeaderSegments<'a> {
     ppm_markers: Vec<PpmPayload<'a>>,
     pub(crate) capabilities: CapabilityMarkerState<'a>,
     marker_budget: HeaderMarkerBudget,
-    /// The `Lqcd` offset of the last QCD.
     qcd_offset: usize,
     /// For inspection, the `Lqcc` offset of each component's last QCC.
     qcc_offsets: Vec<Option<usize>>,
@@ -286,11 +280,8 @@ pub(crate) fn read_main_header_segments<'a>(
 }
 
 impl<'a> MainHeaderSegments<'a> {
-    /// Whether the codestream is HTJ2K (ITU-T T.814): its main header
-    /// declares Part 15 in CAP (`Pcap15`), or its COD or one of its COCs
-    /// selects HT block coding (code-block style bit 0x40). Tile-part
-    /// headers do not count. Inspection, JP2/JPH validation and the file a
-    /// codestream is wrapped in all use this rule.
+    /// Tile-part headers do not count. Inspection, JP2/JPH validation and the
+    /// file a codestream is wrapped in all use this rule.
     pub(crate) fn is_htj2k(&self) -> bool {
         self.capabilities.declares_part15()
             || self
@@ -325,11 +316,9 @@ impl<'a> MainHeaderSegments<'a> {
         check_ppm_markers(&mut self.ppm_markers)
     }
 
-    /// With COD and QCD present, check that every component's quantization
-    /// has the step sizes its coding style needs, as [`Self::into_header`]
-    /// does, without building the component table. On failure, the `Lqcd`
-    /// or `Lqcc` offset of the segment the component's quantization comes
-    /// from, recorded by an inspection walk.
+    /// With COD and QCD present, check that every component's quantization has
+    /// the step sizes its coding style needs, as [`Self::into_header`] does,
+    /// without building the component table.
     pub(crate) fn check_step_sizes(&self) -> core::result::Result<(), (usize, DecodeError)> {
         let (Some(cod), Some(qcd)) = (self.cod.as_ref(), self.qcd.as_ref()) else {
             return Ok(());
@@ -349,8 +338,6 @@ impl<'a> MainHeaderSegments<'a> {
         Ok(())
     }
 
-    /// The header a decode uses: COD and QCD must be present, and every
-    /// component's coding style and quantization must agree.
     fn into_header(
         self,
         tile_parts: &BitCursor<'_>,

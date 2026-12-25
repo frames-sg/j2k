@@ -16,11 +16,8 @@ pub(super) struct OutputShape {
     pub(super) signed: bool,
 }
 
-/// Decodes what the encoder has just written and compares it with what went in: the shape
-/// always, the samples only if the coding is `reversible`.
-///
-/// `codestream_capacity` is the memory that the codestream takes while it is decoded. It
-/// counts towards the memory limit of the decoder.
+/// `codestream_capacity` is the memory that the codestream takes while it
+/// is decoded. It counts towards the memory limit of the decoder.
 pub(super) fn check_own_output(
     codestream: &[u8],
     codestream_capacity: usize,

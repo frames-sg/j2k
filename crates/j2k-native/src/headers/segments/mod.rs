@@ -31,18 +31,11 @@ use crate::headers::reader::Reader;
 /// SIZ reports the first fault in check order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SegmentError {
-    /// SIZ: the data end before the last component.
     Truncated,
-    /// SIZ: the image area or the tile size is empty, or the first tile starts
-    /// past the image.
     Dimensions,
-    /// SIZ: no components, a depth above 38 bits, or a sample separation of 0.
     Components,
-    /// SIZ: more than 16384 components.
     TooManyComponents,
-    /// SIZ: the first tile does not hold the corner of the image area.
     TileOffsets,
-    /// SIZ: more than 65536 tiles.
     TooManyTiles,
     Cod,
     Coc,
@@ -54,22 +47,16 @@ pub(crate) enum SegmentError {
     /// PPT and PPM share this error.
     Ppm,
     Crg,
-    /// Any other segment: its length is below 2 or goes beyond the data.
     Uninterpreted,
     NoSteps,
-    /// QCD or QCC has fewer step sizes than there are sub-bands.
     TooFewSteps,
     MissingStep,
-    /// The signalled exponent in Equation (E-5) is below the number of
-    /// decomposition levels.
     DerivedExponent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Parsed<T> {
     pub(crate) segment: T,
-    /// The bytes from the length field to the end of the segment. The next
-    /// marker is expected there.
     pub(crate) used: usize,
 }
 

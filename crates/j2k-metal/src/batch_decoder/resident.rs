@@ -425,9 +425,7 @@ impl MetalBatchDecoder {
         Ok((submitted, extra_results))
     }
 
-    /// Decodes the budgeted groups of `groups`, a run at a time, returning
-    /// each one's completed submission at its position. A session-fatal
-    /// failure returns `Err`; nothing is left in flight.
+    /// A session-fatal failure returns `Err`; nothing is left in flight.
     #[cfg(target_os = "macos")]
     fn decode_budgeted_resident_groups(
         &self,

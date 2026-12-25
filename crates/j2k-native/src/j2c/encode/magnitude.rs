@@ -70,7 +70,6 @@ pub(super) fn cleanup_magnitude_upper_bound(
     }
 }
 
-/// A code block's largest magnitude, and whether it holds coefficients.
 pub(super) fn code_block_maximum(block: &PreparedEncodeCodeBlock) -> (u64, bool) {
     match &block.coefficients {
         // A u32 maximum vectorizes; widening first does not.

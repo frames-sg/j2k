@@ -30,12 +30,11 @@ impl Transcode97Arithmetic for ReferenceArithmetic {
     }
 }
 
-/// Canonical one-level 9/7 bands of a DCT block grid.
-///
 /// Each `f64` coefficient is first rounded to `f32`, which is exact for the
-/// integer-valued dequantized coefficients a JPEG carries. Band values are
-/// returned widened to `f64`, so they compare bit for bit with accelerator
-/// outputs that read back binary32 bands.
+/// integer-valued dequantized coefficients a JPEG carries.
+///
+/// Band values are returned widened to `f64`, so they compare bit for bit with
+/// accelerator outputs that read back binary32 bands.
 ///
 /// # Panics
 ///
@@ -109,10 +108,6 @@ pub fn canonical_dwt97_from_blocks(
     }
 }
 
-/// Canonically quantize one level of binary32 9/7 bands into the
-/// prequantized code-block layout of
-/// [`prequantized_component_from_dwt97`](crate::prequantized_component_from_dwt97).
-///
 /// # Panics
 ///
 /// Panics if a band value is not exactly representable in `f32`, which would

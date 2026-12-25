@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The fields of packet headers against a version that takes one bit after the
-//! other, with every truncation.
-
 use crate::tiles::header::{
     read_coding_passes, read_first_inclusion, read_included_again, read_lblock,
     read_zero_bit_planes,
@@ -16,7 +13,6 @@ use std::num::NonZeroU8;
 use std::prelude::rust_2021::*;
 use std::{format, vec};
 
-/// Bits from a list. Panics if anything is read after the end has been met.
 #[derive(Clone, Debug)]
 pub(crate) struct TestBits {
     bits: Vec<bool>,
@@ -88,7 +84,6 @@ impl HeaderBits for TestBits {
 /// that is final.
 #[derive(Clone, Debug)]
 pub(crate) struct TestTree {
-    /// From the leaves to the top: the width and the nodes.
     levels: Vec<(u32, Vec<(u32, bool)>)>,
 }
 
@@ -169,7 +164,6 @@ mod slow {
     }
 
     pub(crate) fn length(lblock: u32, passes: u8, bits: &mut TestBits) -> Outcome<u32> {
-        // floor(log2(passes)): how often it can be halved before it is 1.
         let halvings = (0..8).filter(|&n| passes >> n > 1).count() as u64;
         let count = u64::from(lblock) + halvings;
         if count > 255 {
@@ -337,7 +331,6 @@ impl Precinct {
         }
     }
 
-    /// (passes, length) of all code-blocks of a packet up to the first error.
     fn read(&mut self, layer: u8, bits: &mut TestBits) -> Vec<Outcome<Option<(u8, u32)>>> {
         let mut found = Vec::new();
         for (index, state) in (0..).zip(&mut self.states) {

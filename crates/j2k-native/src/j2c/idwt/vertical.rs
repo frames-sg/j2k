@@ -15,9 +15,6 @@ pub(super) enum VerticalStep {
     Irreversible97(f32),
 }
 
-/// The steps of [`super::levels::filter_window`] after any scaling, each with
-/// whether it updates the rows at even offsets from the window top. `y0` is
-/// the window's first row.
 pub(super) fn vertical_steps(transform: Transformation, y0: u32) -> [(VerticalStep, bool); 4] {
     let first_even = y0.is_multiple_of(2);
     match transform {
@@ -56,8 +53,6 @@ pub(super) const fn vertical_step_count(transform: Transformation) -> usize {
     }
 }
 
-/// The factor [`super::levels::filter_window`] scales a 9/7 row by before
-/// lifting, by whether the row is at an even offset from the window top.
 pub(super) fn irreversible_row_scale(y0: u32, even_offset: bool, high_pass: f32) -> f32 {
     if y0.is_multiple_of(2) == even_offset {
         dwt::DWT97_KAPPA_F32

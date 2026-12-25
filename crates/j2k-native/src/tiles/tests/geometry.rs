@@ -103,7 +103,6 @@ fn check_resolution(tile: Rect, parameters: &Parameters, samples_of: &Samples, r
     assert_eq!(resolution.precinct(resolution.precinct_count()), None);
 }
 
-/// `inside` has the samples of the sub-band that belong to precinct `k`.
 fn check_precinct(
     resolution: &crate::tiles::Resolution,
     orientation: Orientation,
@@ -173,7 +172,6 @@ fn all_small_spans() {
 
 #[test]
 fn counts_each_direction_on_its_own() {
-    // One column at x = 4: the HL sub-band has no width, LL and LH have one.
     let tile = Rect::new(4, 0, 5, 9).unwrap();
     let component = Parameters::plain(1, (15, 15)).component();
     let resolution = component.resolution(tile, 1).unwrap();
@@ -187,7 +185,6 @@ fn counts_each_direction_on_its_own() {
     let lh = grid(Orientation::Lh);
     assert_eq!((lh.columns(), lh.rows(), lh.count()), (1, 1, 1));
 
-    // Subsampling by 4 leaves no column between 1 and 4, but two rows.
     let mut parameters = Parameters::plain(0, (0, 0));
     parameters.xrsiz = 4;
     let tile = Rect::new(1, 6, 4, 8).unwrap();

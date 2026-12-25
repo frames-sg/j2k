@@ -5,7 +5,6 @@
 
 use crate::math::lanes::{floor_f32, mul_add, plain};
 
-/// A level of vector instructions. Here there is only [`ScalarSimd`].
 pub(crate) trait Simd: Copy + Send + Sync + 'static {
     /// `a * b + c`, rounded once.
     #[must_use]

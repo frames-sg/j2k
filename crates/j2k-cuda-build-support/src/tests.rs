@@ -385,8 +385,6 @@ const EXAMPLE_PROJECT: CudaOxideProject = CudaOxideProject {
     built_cfg: "test_cuda_oxide_built",
 };
 
-/// A packaged engine crate and its `OUT_DIR`, built on a host that can't run
-/// cargo-oxide, so every result comes from prebuilt or placeholder PTX.
 struct NonLinuxBuild {
     _dir: TestDir,
     manifest_dir: std::path::PathBuf,

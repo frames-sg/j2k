@@ -66,11 +66,8 @@ impl FastPacketError {
         )
     }
 
-    /// Whether malformed entropy-coded data, rather than the header, a
-    /// resource limit, or an internal failure, kept the packet from being
-    /// built: a bad Huffman code, restart marker, or marker inside the scan,
-    /// or a scan that ends early. CPU decode of a request that reads only
-    /// MCUs before the damage still succeeds.
+    /// CPU decode of a request that reads only MCUs before the damage still
+    /// succeeds.
     pub(crate) const fn is_malformed_entropy(&self) -> bool {
         matches!(
             self,

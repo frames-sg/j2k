@@ -99,7 +99,6 @@ fn sycc_known_colours() {
     });
 }
 
-/// `2^k`, with everything from `2^32` on as the largest `u32`.
 fn power(k: u8) -> u64 {
     2_u64.pow(k.into()).min(4_294_967_295)
 }

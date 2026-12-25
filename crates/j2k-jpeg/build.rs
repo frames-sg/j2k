@@ -13,8 +13,6 @@ const LIBJPEG_TURBO_VERSION_ARGS: [&str; 2] = ["--modversion", "libturbojpeg"];
 #[cfg(not(test))]
 const REQUIRE_LIBJPEG_TURBO_ENV: &str = "J2K_REQUIRE_LIBJPEG_TURBO";
 
-/// Fails the build when the benchmark run requires libjpeg-turbo; otherwise
-/// warns that the comparator is not linked.
 #[cfg(not(test))]
 fn report_missing_libjpeg_turbo(require: bool, reason: &str) {
     assert!(

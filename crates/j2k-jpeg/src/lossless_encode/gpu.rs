@@ -207,8 +207,6 @@ pub fn plan_jpeg_lossless_gpu_encode(
     Ok(JpegLosslessGpuEncodePlan { plan, params })
 }
 
-/// Bytes of the packed bit-stream buffer: every sample at its longest code,
-/// plus one padding byte per interval, rounded up to whole words.
 fn jpeg_lossless_gpu_packed_capacity(
     plan: &JpegLosslessEncodePlan,
 ) -> Result<usize, JpegLosslessGpuEncodeError> {

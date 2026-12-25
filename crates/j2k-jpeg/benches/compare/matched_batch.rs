@@ -101,10 +101,9 @@ pub(super) fn bench_mixed(c: &mut Criterion, inputs: &[&[u8]], mode: DecodeMode)
     );
 }
 
-/// The first `batch_size` inputs, cycling through the corpus, or `None` when
-/// the batch would retain more than 256 MiB of decoded output (or, with
-/// distinct storage, of compressed copies) per codec, as a large single-image
-/// corpus supplied to this opt-in group can.
+/// `None` when the batch would retain more than 256 MiB of decoded output
+/// (or, with distinct storage, of compressed copies) per codec, as a large
+/// single-image corpus supplied to this opt-in group can.
 fn select_batch_inputs<'a>(
     inputs: &[BatchInput<'a>],
     batch_size: usize,

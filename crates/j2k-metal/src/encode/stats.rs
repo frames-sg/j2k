@@ -472,8 +472,6 @@ macro_rules! stage_stat_timing_flag {
     ($class:ident, $any:ident, $self:ident, $field:ident) => {};
 }
 
-/// Profile-row rule for one stage-stat field: `dur` fields go to the
-/// durations row in microseconds, every other class to the counters row.
 #[cfg(any(target_os = "macos", test))]
 macro_rules! stage_stat_profile_field {
     (dur, $out:ident, $self:ident, $field:ident) => {
@@ -484,9 +482,6 @@ macro_rules! stage_stat_profile_field {
     };
 }
 
-/// `From<compute::J2kResidentEncodeStageStats>` rule for one stage-stat
-/// field: `resident` fields copy from the compute-layer stats, `local`
-/// fields are facade-side only and keep their default.
 #[cfg(target_os = "macos")]
 macro_rules! stage_stat_from_resident {
     (resident, $out:ident, $stats:ident, $field:ident) => {
@@ -696,8 +691,6 @@ j2k_metal_stage_stats_impls! {
     (code_block_count, count, resident),
 }
 
-/// [`MetalLosslessEncodeStageStats`] as profile-row fields: the duration
-/// buckets in microseconds and the counters, in field-table order.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) struct StageStatProfileFields {
     durations: [(&'static str, u128); STAGE_STAT_FIELD_COUNT],
@@ -749,10 +742,6 @@ std::thread_local! {
         std::cell::RefCell::new(j2k_profile::ProfileSummary::default().emit_on_drop());
 }
 
-/// Writes a completed resident encode batch's stage stats as profile rows:
-/// `metal_encode_stage_durations_us` with every duration bucket and
-/// `metal_encode_stage_counters` with every counter. Does nothing while
-/// Metal stage profiling is off.
 #[cfg(target_os = "macos")]
 pub(super) fn emit_stage_stats_profile_rows(stats: &MetalLosslessEncodeStageStats) {
     let mode = crate::profile::metal_profile_stage_mode();

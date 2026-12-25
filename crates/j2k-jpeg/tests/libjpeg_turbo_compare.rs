@@ -13,8 +13,6 @@ use j2k_test_support::{
     JPEG_BASELINE_420_16X16, JPEG_BASELINE_422_16X8, JPEG_BASELINE_422_16X8_RGB, JPEG_GRAYSCALE_8X8,
 };
 
-/// Whether libjpeg-turbo comparisons can run. They skip when it is missing,
-/// unless `J2K_REQUIRE_LIBJPEG_TURBO` makes that a failure.
 fn turbo_available() -> bool {
     let available = libjpeg_turbo::is_available();
     assert!(

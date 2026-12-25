@@ -2,10 +2,6 @@
 
 use std::sync::OnceLock;
 
-/// Physical memory, lowered by the Linux cgroup memory limit of this process
-/// when one is set. `None` when the host reports neither.
-///
-/// The value is read once per process.
 pub(super) fn process_memory_limit_bytes() -> Option<u64> {
     static LIMIT: OnceLock<Option<u64>> = OnceLock::new();
     *LIMIT.get_or_init(|| {
@@ -51,7 +47,6 @@ fn smallest_limit_along(root: &str, path: &str, file: &str) -> Option<u64> {
         .min()
 }
 
-/// `path` followed by each ancestor, ending with the root as `""`.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 fn cgroup_ancestors(path: &str) -> impl Iterator<Item = &str> {
     let mut next = Some(path.trim_end_matches('/'));

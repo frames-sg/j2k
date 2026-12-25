@@ -101,9 +101,6 @@ pub(super) fn prepared_lossless_batch_tiles(
     Ok(prepared_tiles)
 }
 
-/// Per-family constants for the shared resident batch packet planner; values
-/// reproduce each family's original literals so diagnostics and GPU job
-/// fields stay byte-identical.
 #[derive(Clone, Copy)]
 pub(super) struct ResidentBatchPacketPlanParams {
     pub(super) family_name: &'static str,
@@ -130,8 +127,8 @@ pub(super) struct ResidentBatchPacketPlan {
     pub(super) codestream_capacities: Vec<usize>,
 }
 
-/// Packet topology independent of transform buffers and command ownership.
-/// `codestream=None` emits packet bytes for native assembly (including lossy headers).
+/// `codestream=None` emits packet bytes for native assembly (including lossy
+/// headers).
 pub(super) struct ResidentPacketTile<'a> {
     pub(super) resolution_count: u32,
     pub(super) num_layers: u8,
@@ -144,7 +141,6 @@ pub(super) struct ResidentPacketTile<'a> {
     pub(super) codestream: Option<J2kLosslessCodestreamAssemblyJob>,
 }
 
-/// Preserve the lossless batch driver's ownership while borrowing its packet topology.
 pub(super) fn build_resident_batch_packet_plan(
     prepared_tiles: &[PreparedLosslessBatchTile],
     tile_tier1_job_bases: &[usize],

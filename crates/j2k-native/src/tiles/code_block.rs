@@ -49,15 +49,11 @@ impl CodeBlockGrid {
         u64::from(self.columns()) * u64::from(self.rows())
     }
 
-    /// The upper left corner (x, y) of the first code-block before it is
-    /// clipped: multiples of the code-block width and height.
     #[must_use]
     pub(crate) const fn corner(&self) -> (u32, u32) {
         (self.across.corner(), self.down.corner())
     }
 
-    /// The samples of the code-block in `column` and `row`: its cell of the
-    /// partition, clipped to the sub-band. `None` outside the grid.
     #[must_use]
     pub(crate) fn code_block(&self, column: u32, row: u32) -> Option<Rect> {
         Some(Rect {

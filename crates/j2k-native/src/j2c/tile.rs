@@ -109,7 +109,6 @@ pub(crate) struct InlineHeaderPackets<'a> {
     plt_lengths: PltPacketLengths,
 }
 
-/// A tile-part whose packet headers are in PPM or PPT.
 #[derive(Debug)]
 pub(crate) struct PackedHeaderPackets<'a> {
     pub(crate) headers: Vec<BitCursor<'a>>,
@@ -371,7 +370,6 @@ pub(crate) fn parse<'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TilePartEnd {
     Complete,
-    /// The partial codestream ends inside the tile part or before its data.
     Truncated,
 }
 
@@ -456,12 +454,6 @@ impl ResolutionLevelView {
         self.geometry.code_block_size()
     }
 
-    /// The code-blocks that precinct `index`, counted row by row, has in the
-    /// sub-band `sub_band_rect` of this level.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidPrecinct` if there is no such precinct.
     pub(crate) fn code_blocks(&self, sub_band_rect: Rect, index: usize) -> Result<CodeBlockGrid> {
         let precinct = u64::try_from(index)
             .ok()

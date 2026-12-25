@@ -190,20 +190,16 @@ pub(in crate::j2c::decode) struct RowOutput<'o, 't, 'l> {
     target: RowTarget<'o, 'l>,
     round_irreversible_output: bool,
     control: crate::DecodeOperationControl,
-    /// Each pair holds precision in bits followed by signedness.
     depths: [(u8, bool); 4],
     /// The rows, in the coordinates of `region`, that the tile reconstructs.
     copy: Rect,
     region: Rect,
-    /// The inverse MCT of three 8-bit components, which finishes their rows
-    /// for an RGB8 destination (see [`DeferredMct::pack_rgb8_row`]).
     mct: Option<DeferredMct>,
     /// Runs the inverse RCT in integers for rows whose bounds don't show the
     /// `f32` transform exact (see `reversible_exact`).
     pub(in crate::j2c::decode) checked_rct: bool,
     #[cfg(test)]
     pub(in crate::j2c::decode) integer_rct_rows: usize,
-    /// Samples handed to the sink.
     pub(in crate::j2c::decode) streamed: usize,
 }
 

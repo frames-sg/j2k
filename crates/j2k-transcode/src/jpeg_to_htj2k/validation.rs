@@ -26,11 +26,6 @@ pub(super) fn validate_transcode_options(
     Ok(())
 }
 
-/// Reject, before any transform, what the native encoder would refuse for
-/// this image on every coefficient route: a requested sampling other than
-/// the JPEG's, an explicit tile that is not one whole-image tile of
-/// unit-sampled components, and 9/7 steps that need more bitplanes than an
-/// HTJ2K code-block carries at the image's decomposition depth.
 pub(super) fn validate_image_encode_options(
     options: &JpegToHtj2kOptions,
     width: u32,

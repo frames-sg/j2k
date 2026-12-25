@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! JPEG-LS (ISO/IEC 14495-1) codestreams, as DICOM stores them under the
-//! JPEG-LS lossless and near-lossless transfer syntaxes. Samples cross the
-//! boundary as bytes: one per sample up to 8 bits, otherwise two,
-//! little-endian, interleaved by pixel.
+//! JPEG-LS lossless and near-lossless transfer syntaxes.
 
 use pyo3::{
     prelude::*,

@@ -142,10 +142,6 @@ fn select_plane_stage(
     PlaneStage::from_planes(&runtime.device, decoded, None)
 }
 
-/// The native image of `bytes` reduced by exactly `scale`'s levels of its
-/// resolution ladder, and the reduced region covering `roi` on the reference
-/// grid, as the CPU decoder decodes and reports it.
-///
 /// A reduction spans `[ceil(origin / s), ceil((origin + size) / s))` on each
 /// axis, so an image whose origin is not a multiple of `s` reduces to fewer
 /// samples than `ceil(size / s)` and its regions shift against

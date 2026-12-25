@@ -68,9 +68,6 @@ impl Window {
     }
 }
 
-/// Pack pixels in plane order. Unless all planes have eight bits of precision,
-/// scale each to 0–255. Validate every plane and the window before writing.
-/// Preserve trailing output bytes.
 #[inline(always)]
 pub(crate) fn pack_window<S: Simd>(
     simd: S,

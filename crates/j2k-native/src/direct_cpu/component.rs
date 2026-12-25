@@ -83,8 +83,6 @@ pub(super) struct ComponentStore<'a> {
     pub(super) parallel: bool,
 }
 
-/// Read coefficient bands in plan order. A plane destination reconstructs and
-/// stores them here; a native writer consumes them afterward in its fused pass.
 #[inline]
 pub(super) fn execute_component_steps(
     plan: &J2kDirectGrayscalePlan,

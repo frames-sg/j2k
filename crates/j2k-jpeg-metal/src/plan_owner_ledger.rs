@@ -43,8 +43,6 @@ impl Default for PlanOwnerLedger {
 }
 
 impl PlanOwnerLedger {
-    /// Compose this collection's distinct retained owners with another live
-    /// adapter domain before starting a size-dependent JPEG plan operation.
     pub(crate) fn external_live_bytes(&self, additional: usize) -> Result<usize, Error> {
         self.retained_bytes.checked_add(additional).ok_or_else(|| {
             JpegPlanCacheError::Invariant("JPEG Metal external plan baseline overflow").into()
@@ -106,7 +104,6 @@ impl PlanOwnerLedger {
         self.retained_bytes = admission.into_retained_bytes();
     }
 
-    /// Release only owners the remaining queued requests no longer share.
     pub(crate) fn remove(
         &mut self,
         retained: &[QueuedRequest],

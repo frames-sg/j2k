@@ -30,9 +30,6 @@ fn rgb_fixture_with_layers(width: u32, height: u32, reversible: bool, layer_coun
     encode(&samples, width, height, 3, 8, false, &options).expect("encode classic RGB fixture")
 }
 
-/// Reconstructed planes as raw bits, the retained classic workspace bytes,
-/// and each extra task's payload buffer (length, capacity) after one
-/// execution.
 struct Execution {
     planes: Vec<Vec<u32>>,
     workspace_bytes: usize,

@@ -208,8 +208,6 @@ impl BitWriter {
         })
     }
 
-    /// Append the code of `symbol` followed by the low `value_len` bits of
-    /// `value_bits`; a symbol absent from `table` is an error.
     pub(crate) fn write_huffman_value(
         &mut self,
         table: &JpegBaselineHuffmanTable,

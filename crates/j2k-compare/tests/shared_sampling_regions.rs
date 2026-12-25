@@ -94,7 +94,6 @@ enum Compared {
     Nothing,
 }
 
-/// `src` covers `outer`, and `inner` uses the same coordinates.
 fn crop(src: &[u8], outer: Rect, inner: Rect, channels: usize) -> Vec<u8> {
     let row = outer.w as usize * channels;
     (inner.y - outer.y..inner.y - outer.y + inner.h)
@@ -211,8 +210,6 @@ fn whole_image(decoder: &mut J2kDecoder<'_>, fmt: PixelFormat, levels: u8) -> Ve
     )
 }
 
-/// `OpenJPEG`'s samples of `area`: its decode of the region, or for HTJ2K,
-/// its whole-image decode at the reduction (`whole`) cropped to `area`.
 fn openjpeg_area(
     case: &Case<'_>,
     grid: j2k::J2kReferenceGrid,

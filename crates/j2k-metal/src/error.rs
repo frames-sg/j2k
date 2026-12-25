@@ -267,10 +267,9 @@ impl CodecError for Error {
     }
 }
 
-/// A native decode failure as the adapter reports it. A plan builder's
-/// refusal of a stream whose `f32` reversible transforms its header doesn't
-/// prove exact is the capability rejection an explicit Metal decode of it
-/// returns, from every route.
+/// A plan builder's refusal of a stream whose `f32` reversible transforms its
+/// header doesn't prove exact is the capability rejection an explicit Metal
+/// decode of it returns, from every route.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn native_decode_error(error: NativeDecodeError) -> Error {
     if crate::routing::is_native_transforms_not_exact(&error) {

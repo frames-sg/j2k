@@ -28,7 +28,6 @@ fn unsupported() -> Error {
     }
 }
 
-/// Returns `None` when the geometry needs another route.
 pub(crate) fn prepare_component_grid_color_plan(
     input: &[u8],
     settings: &DecodeSettings,
@@ -189,9 +188,6 @@ fn expand_plane(
     output
 }
 
-/// Encodes replication of `count` consecutive component planes sampled by
-/// `sampling` onto `dims`-sized planes and returns the expanded stack.
-///
 /// Each input plane is `dims` divided by `sampling`, rounded up, as the
 /// origin-zero component grid defines it.
 pub(in crate::engine) fn encode_expand_sampled_planes(

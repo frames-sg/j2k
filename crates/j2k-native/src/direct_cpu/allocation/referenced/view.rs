@@ -659,9 +659,6 @@ pub(in super::super::super) fn max_referenced_classic_dimensions(
     max_referenced_dimensions(ReferencedPlanView::Classic(plan), false)
 }
 
-/// Largest classic payload split over several input fragments (a
-/// multi-layer codestream), which a parallel task joins into its own buffer;
-/// zero when every payload is one input slice.
 pub(super) fn max_referenced_classic_fragmented_payload_bytes(
     plan: &J2kReferencedClassicPlan,
 ) -> usize {
@@ -673,9 +670,8 @@ pub(super) fn max_referenced_classic_fragmented_payload_bytes(
         .unwrap_or(0)
 }
 
-/// Most runs of code-block rows (consecutive jobs sharing `output_y`) in any
-/// classic sub-band. Runs are never fewer than the distinct rows one
-/// parallel dispatch decodes at once; an unreadable plan is unbounded.
+/// Runs are never fewer than the distinct rows one parallel dispatch
+/// decodes at once; an unreadable plan is unbounded.
 pub(super) fn max_referenced_classic_rows(plan: &J2kReferencedClassicPlan) -> usize {
     let view = ReferencedPlanView::Classic(plan);
     let mut maximum = 0usize;

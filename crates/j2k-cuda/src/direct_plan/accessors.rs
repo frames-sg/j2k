@@ -53,7 +53,7 @@ impl CudaHtj2kDecodePlan {
         self.transform
     }
 
-    /// Moves the payload out; block offsets stay relative to its start.
+    /// Block offsets stay relative to its start.
     #[cfg(feature = "cuda-runtime")]
     pub(crate) fn take_payload(&mut self) -> Vec<u8> {
         core::mem::take(&mut self.payload)
@@ -105,8 +105,7 @@ impl CudaHtj2kDecodePlan {
         Ok(())
     }
 
-    /// Repeat only the jobs and stores for a second output. All block
-    /// offsets still address the first and only uploaded payload.
+    /// All block offsets still address the first and only uploaded payload.
     #[cfg(feature = "cuda-runtime")]
     pub(crate) fn repeat_layout(&self, budget: &mut HostPhaseBudget) -> Result<Self, Error> {
         Ok(Self {

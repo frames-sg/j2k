@@ -34,8 +34,6 @@ std::thread_local! {
 /// that decode every MCU.
 const PARTIAL_ROW_MIN_BYTES_PER_BLOCK: u64 = 3;
 
-/// Scan bytes per coded block from which a row of whole 4:2:0 MCUs, six
-/// blocks each, decodes an MCU at a time.
 const WHOLE_ROW_MIN_BYTES_PER_BLOCK_OF_SIX: u64 = 5;
 
 /// Scan bytes per coded block from which a row of whole MCUs of three or
@@ -44,10 +42,8 @@ const WHOLE_ROW_MIN_BYTES_PER_BLOCK_OF_SIX: u64 = 5;
 /// the MCU decoder pays off later.
 const WHOLE_ROW_MIN_BYTES_PER_BLOCK: u64 = 9;
 
-/// Whether a row of `context`'s scan may decode an MCU at a time:
-/// [`decode_mcu`] is built and the scan holds the fewest bytes per MCU that
-/// any shape decodes by MCU from. The row wrappers test this before their
-/// dense entries, so a sparse scan pays one comparison per row.
+/// The row wrappers test this before their dense entries, so a sparse scan
+/// pays one comparison per row.
 #[expect(
     clippy::inline_always,
     reason = "one comparison per row ahead of an out-of-line call"
@@ -179,8 +175,6 @@ fn deposit_mcu<const B: usize, const LUMA: usize, const LUMA_SIZE: u32, const CH
     let backend = context.backend;
     let whole_image = context.full_output_rect;
     let rect = context.output_rect;
-    // A luma block covers `LUMA_SIZE` output pixels each way, a chroma block
-    // the whole MCU.
     let is_visible = |x: u32, y: u32, width: u32, height: u32| {
         whole_image
             || (x < rect.x + rect.w
@@ -234,8 +228,6 @@ fn deposit_mcu<const B: usize, const LUMA: usize, const LUMA_SIZE: u32, const CH
     }
 }
 
-/// [`decode_mcu`] with the luma and the chroma AC coefficients decoded when
-/// the matching flag of `ac` is set and skipped otherwise.
 #[expect(
     clippy::inline_always,
     reason = "selects one out-of-line MCU decoder from flags its callers know at compile time"

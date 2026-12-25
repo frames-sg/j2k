@@ -231,8 +231,8 @@ impl JpegPipelineRegistry {
         Self::load_from_source(device, SHADER_SOURCE)
     }
 
-    /// Builds every pipeline from `source`. Production passes
-    /// [`SHADER_SOURCE`]; the kernel harness passes baseline or probe variants.
+    /// Production passes [`SHADER_SOURCE`]; the kernel harness passes baseline or
+    /// probe variants.
     pub(in crate::compute) fn load_from_source(
         device: &Device,
         source: &str,
