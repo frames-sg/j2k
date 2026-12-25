@@ -38,8 +38,6 @@ fn inverse_53(samples: &[i64], start: usize) -> Vec<i64> {
     out
 }
 
-/// Every placement of extreme low- and high-pass samples, on every short
-/// signal and phase, stays within the bound of [`lift`].
 #[test]
 fn lift_bounds_every_extreme_signal() {
     let (low, high) = (7_i64, 5_i64);
@@ -75,8 +73,7 @@ fn lift_bounds_every_extreme_signal() {
 #[test]
 fn sample_bound_accepts_common_sixteen_bit_headers_and_not_file7s() {
     let bands = |hl: u64, lh: u64, hh: u64| move |_| Ok(Some([hl, lh, hh]));
-    // 16-bit lossless with one guard bit and five levels: LL below 2^16,
-    // HL and LH below 2^17, HH below 2^18.
+    // 16-bit lossless with one guard bit and five levels.
     let common = sample_bound(
         (1 << 16) - 1,
         5,
@@ -84,8 +81,8 @@ fn sample_bound_accepts_common_sixteen_bit_headers_and_not_file7s() {
     )
     .expect("bound");
     assert!(common.is_some_and(|bound| bound < F32_EXACT_INTEGER_LIMIT));
-    // The T.803 file7 header: LL below 2^18, HL and LH 2^19, HH 2^20. Its
-    // samples fit; the header alone can't show it.
+    // The T.803 file7 header. Its samples fit, but the header alone can't show
+    // it.
     let file7 = sample_bound(
         (1 << 18) - 1,
         5,
@@ -97,7 +94,6 @@ fn sample_bound_accepts_common_sixteen_bit_headers_and_not_file7s() {
     assert!(!rct_fits([1 << 23, 1 << 23, 1 << 23]));
 }
 
-/// A lossless noise image of `components` components, `bits` bits deep.
 fn lossless_source(bits: u8, components: u16, mct: bool, levels: u8, guard_bits: u8) -> Vec<u8> {
     let size = 64_u32;
     let mut state = 0x9e37_79b9_u32;
@@ -119,8 +115,6 @@ fn lossless_source(bits: u8, components: u16, mct: bool, levels: u8, guard_bits:
     crate::encode(&pixels, size, size, components, bits, false, &options).expect("encode source")
 }
 
-/// Whether the image decoder takes any tile of `bytes` with integers or
-/// with its data check, which leave the header's proof.
 fn cpu_leaves_header_proof(bytes: &[u8]) -> bool {
     let parsed =
         crate::j2c::open_codestream(bytes, &crate::DecodeSettings::default()).expect("parse");
@@ -135,8 +129,6 @@ fn cpu_leaves_header_proof(bytes: &[u8]) -> bool {
         .any(crate::j2c::decode::decodes_without_header_proof)
 }
 
-/// Whether the direct plan builder takes `bytes`, or refuses them for its
-/// `f32` transforms; any other error fails the test.
 fn plan_takes(bytes: &[u8], components: u16) -> bool {
     let image = crate::Image::new(bytes, &crate::DecodeSettings::default()).expect("image");
     let mut context = crate::DecoderContext::default();
@@ -160,10 +152,6 @@ fn plan_takes(bytes: &[u8], components: u16) -> bool {
     }
 }
 
-/// The predicate decode plans and the GPU adapters' automatic selection
-/// use, and the image decoder's own choice of integers or a data check,
-/// agree over a table of headers: sample depths, guard bits, levels,
-/// raised exponents, the colour transform, a raised QCC and ROI shifts.
 #[test]
 fn plans_and_the_image_decoder_agree_on_which_headers_prove_f32_exact() {
     use crate::tests::lifting_mismatch::lifting_mismatch_codestream;

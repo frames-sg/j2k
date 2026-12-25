@@ -15,40 +15,25 @@
 
 use crate::info::{DownscaleFactor, SamplingFactors};
 
-/// How one component's decoded samples reach the output grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Upsample {
-    /// The component is already at output resolution.
     None,
-    /// `h2v1_fancy_upsample`: 2:1 horizontal triangle filter.
     FancyH2V1,
-    /// `h1v2_fancy_upsample`: 1:2 vertical triangle filter.
     FancyH1V2,
-    /// `h2v2_fancy_upsample`: 2:1 horizontal and vertical triangle filter.
     FancyH2V2,
-    /// `int_upsample` and friends: each sample is repeated `h_ratio` times
-    /// across and each row `v_ratio` times down.
     Replicate,
 }
 
-/// Decode geometry of one component at a DCT scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScaledComponent {
-    /// Reduced IDCT output size per block side: 8, 4, 2 or 1.
     pub(crate) idct_size: u32,
-    /// Output pixels per decoded sample, horizontally.
     pub(crate) h_ratio: u32,
-    /// Output pixels per decoded sample, vertically.
     pub(crate) v_ratio: u32,
-    /// Decoded samples across the whole image (`downsampled_width`).
     pub(crate) width: u32,
-    /// Decoded sample rows in the whole image (`downsampled_height`).
     pub(crate) height: u32,
-    /// Upsampler libjpeg-turbo selects for this component.
     pub(crate) upsample: Upsample,
 }
 
-/// Per-component geometry for one image at one DCT scale.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScaledSampling {
     components: [ScaledComponent; 4],
@@ -60,8 +45,6 @@ pub(crate) struct ScaledSampling {
 }
 
 impl ScaledSampling {
-    /// Geometry of an image with `sampling` and full-size `dimensions`
-    /// decoded at `downscale`.
     pub(crate) fn new(
         sampling: SamplingFactors,
         downscale: DownscaleFactor,
@@ -122,22 +105,17 @@ impl ScaledSampling {
         }
     }
 
-    /// Geometry of the component at `index` (declaration and plane order).
     pub(crate) fn component(&self, index: usize) -> ScaledComponent {
         debug_assert!(index < self.effective.len());
         self.components[index]
     }
 
-    /// Whether every component decodes straight to output resolution.
     pub(crate) fn is_unsampled(&self) -> bool {
         self.components[..self.effective.len()]
             .iter()
             .all(|component| component.upsample == Upsample::None)
     }
 
-    /// Whether this is three-component data whose chroma both use the 4:2:0
-    /// smoothing filter against a 2x2 first component, the shape the
-    /// dedicated 4:2:0 emitters handle.
     pub(crate) fn is_fancy_420(&self) -> bool {
         self.effective.components() == [(2, 2), (1, 1), (1, 1)]
             && self.components[1].upsample == Upsample::FancyH2V2
@@ -145,7 +123,6 @@ impl ScaledSampling {
     }
 }
 
-/// `jdiv_round_up(image_extent * factor * idct_size, max_factor * DCTSIZE)`.
 fn downsampled_extent(image_extent: u32, factor_times_idct: u32, max_factor: u32) -> u32 {
     let numerator = u64::from(image_extent) * u64::from(factor_times_idct);
     let denominator = u64::from(max_factor) * 8;
@@ -180,20 +157,16 @@ mod tests {
     fn subsampled_chroma_uses_libjpeg_turbo_idct_sizes() {
         use DownscaleFactor::{Eighth, Full, Half, Quarter};
         use Upsample::{FancyH1V2, FancyH2V1, FancyH2V2, None, Replicate};
-        // 4:2:0 chroma is decoded at twice the luma IDCT size below full.
         assert_eq!(chroma((2, 2), Full, 64), (8, 2, 2, FancyH2V2));
         assert_eq!(chroma((2, 2), Half, 64), (8, 1, 1, None));
         assert_eq!(chroma((2, 2), Quarter, 64), (4, 1, 1, None));
         assert_eq!(chroma((2, 2), Eighth, 64), (2, 1, 1, None));
-        // 4:2:2 and 4:4:0 keep the luma size; 1/8 replicates.
         assert_eq!(chroma((2, 1), Half, 64), (4, 2, 1, FancyH2V1));
         assert_eq!(chroma((2, 1), Eighth, 64), (1, 2, 1, Replicate));
         assert_eq!(chroma((1, 2), Quarter, 64), (2, 1, 2, FancyH1V2));
         assert_eq!(chroma((1, 2), Eighth, 64), (1, 1, 2, Replicate));
-        // 4:1:0 chroma grows once, leaving a smoothed 2:1 horizontal step.
         assert_eq!(chroma((4, 2), Half, 64), (8, 2, 1, FancyH2V1));
         assert_eq!(chroma((4, 2), Eighth, 64), (2, 2, 1, Replicate));
-        // 4:1:1 and 1x4 always replicate.
         assert_eq!(chroma((4, 1), Half, 64), (4, 4, 1, Replicate));
         assert_eq!(chroma((1, 4), Full, 64), (8, 1, 4, Replicate));
     }
@@ -208,7 +181,6 @@ mod tests {
         // 9 pixels at 1/4 leave ceil(9 * 2 / 16) = 2 chroma samples.
         assert_eq!(chroma((2, 1), Quarter, 9).3, Upsample::Replicate);
         assert_eq!(chroma((2, 1), Quarter, 17).3, Upsample::FancyH2V1);
-        // The vertical filter has no width limit.
         assert_eq!(chroma((1, 2), Full, 2).3, Upsample::FancyH1V2);
     }
 

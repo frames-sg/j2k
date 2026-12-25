@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cursor over codestream bytes that also reads the bits of packet headers.
-
 use crate::error::{MarkerError, Result};
 use alloc::sync::Arc;
 use core::fmt::Debug;
@@ -12,11 +10,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[derive(Debug, Clone)]
 pub(crate) struct BitCursor<'a> {
     bytes: &'a [u8],
-    /// How many of them were read.
     taken: usize,
-    /// The byte that bits are being read from.
     held: u8,
-    /// Bits of `held` still unread.
     left: u32,
     stop_flag: Option<Arc<AtomicBool>>,
 }
@@ -37,12 +32,10 @@ impl<'a> BitCursor<'a> {
         }
     }
 
-    /// A reader over other bytes that stops with this one.
     pub(crate) fn over_other_bytes(&self, bytes: &'a [u8]) -> Self {
         Self::with_stop_flag(bytes, self.stop_flag.clone())
     }
 
-    /// Fails if the stop flag is set.
     pub(crate) fn check_stop_flag(&self) -> Result<()> {
         match &self.stop_flag {
             Some(cancelled) if cancelled.load(Ordering::Relaxed) => {
@@ -52,14 +45,13 @@ impl<'a> BitCursor<'a> {
         }
     }
 
-    /// Leave a byte whose bits were read in part. After a 0xFF byte that is
-    /// the byte with the stuffed bit, so a packet header ends behind it.
+    /// After 0xFF the partial byte contains a stuffed bit and belongs to the
+    /// header.
     #[inline]
     pub(crate) fn leave_partial_byte(&mut self) {
         self.left = 0;
     }
 
-    /// The byte the cursor stands on, counted from the start of the data.
     #[inline]
     pub(crate) fn byte_position(&self) -> usize {
         self.taken - usize::from(self.left != 0)
@@ -70,19 +62,16 @@ impl<'a> BitCursor<'a> {
         self.byte_position() == self.bytes.len()
     }
 
-    /// Everything from the cursor on.
     #[inline]
     pub(crate) fn remaining_bytes(&self) -> Option<&'a [u8]> {
         self.bytes.get(self.byte_position()..)
     }
 
-    /// The next `count` bytes without taking them.
     #[inline]
     pub(crate) fn peek_bytes(&self, count: usize) -> Option<&'a [u8]> {
         self.remaining_bytes()?.get(..count)
     }
 
-    /// The next `count` bytes. `None`, taking nothing, if there are fewer.
     #[inline]
     pub(crate) fn take_bytes(&mut self, count: usize) -> Option<&'a [u8]> {
         debug_assert_eq!(self.left, 0, "byte read inside a byte");
@@ -107,7 +96,6 @@ impl<'a> BitCursor<'a> {
         self.read_array().map(u16::from_be_bytes)
     }
 
-    /// The code of the marker at the cursor, which moves behind it.
     #[inline]
     pub(crate) fn take_marker(&mut self) -> Result<u8> {
         self.check_stop_flag()?;
@@ -118,7 +106,6 @@ impl<'a> BitCursor<'a> {
         Ok(code)
     }
 
-    /// The code of the marker that comes next, if one does.
     #[inline]
     pub(crate) fn peek_marker(&self) -> Option<u8> {
         match self.peek_bytes(2) {

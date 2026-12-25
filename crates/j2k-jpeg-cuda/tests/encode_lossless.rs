@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA lossless (SOF3) encode must equal CPU lossless encode byte for byte.
-//! These tests run on CUDA hosts with `J2K_REQUIRE_CUDA_RUNTIME` set and a
-//! cuda-oxide build of the lossless encode PTX.
+//! Runs on CUDA hosts with `J2K_REQUIRE_CUDA_RUNTIME` set and a cuda-oxide
+//! build of the lossless encode PTX.
 
 #![cfg(feature = "cuda-runtime")]
 
@@ -16,8 +15,6 @@ use j2k_test_support::jpeg_encode_reference::{
     lossless_samples as samples,
 };
 
-/// Samples in a padded device layout: six spare bytes in front and four
-/// after each row.
 fn device_bytes(values: &[u16], width: u32, format: PixelFormat) -> (Vec<u8>, usize, usize) {
     let wide = matches!(format, PixelFormat::Gray16 | PixelFormat::Rgb16);
     let sample_bytes = if wide { 2 } else { 1 };

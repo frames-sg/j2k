@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hot-path backend dispatch for interleaved RGB row production and the 8×8
-//! inverse DCT.
-
 use crate::idct;
 #[cfg(target_arch = "x86_64")]
 use crate::simd::x86::ExactAvx2;
@@ -240,8 +237,8 @@ impl Backend {
         }
     }
 
-    /// Expand the `width` RGB pixels at the start of `row` to RGBA in place,
-    /// with `alpha` in every pixel. `row` holds at least `4 * width` bytes.
+    /// `row` starts with `width` packed RGB pixels and holds at least
+    /// `4 * width` bytes.
     pub(crate) fn expand_rgb_row_to_rgba(self, row: &mut [u8], width: usize, alpha: u8) {
         match self {
             Self::Scalar => rgba::expand_rgb_row_in_place(row, width, alpha),
@@ -256,7 +253,6 @@ impl Backend {
         if matches!(self, Self::Scalar) {
             return scalar::fill_rgba_row_from_gray(gray_row, dst, alpha);
         }
-        // The vector backends fill RGB and widen it in place.
         let width = gray_row.len().min(dst.len() / 4);
         self.fill_rgb_row_from_gray(&gray_row[..width], &mut dst[..width * 3]);
         self.expand_rgb_row_to_rgba(dst, width, alpha);
@@ -355,8 +351,7 @@ impl Backend {
         }
     }
 
-    /// One visible row of fancy 4:2:0 chroma upsampling; bit-exact with
-    /// [`crate::color::upsample::upsample_h2v2_fancy_row`].
+    /// Bit-exact with [`crate::color::upsample::upsample_h2v2_fancy_row`].
     pub(crate) fn upsample_h2v2_fancy_row(
         self,
         rows: [&[u8]; 3],

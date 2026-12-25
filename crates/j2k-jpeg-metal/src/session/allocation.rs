@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked capacity projections for session-owned metadata vectors.
-
 use crate::Error;
 use j2k_metal_support::CompletionSlot;
 

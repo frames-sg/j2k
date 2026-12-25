@@ -15,12 +15,10 @@ use crate::measures::Dimensions;
 use crate::J2kCodeBlockSegment;
 use j2k_codec_math::classic::reversible_midpoint_bit;
 
-/// A coefficient with `sign` 1 for negative.
 fn coefficient(magnitude: u64, sign: u8) -> Coefficient {
     magnitude | u64::from(sign) << 63
 }
 
-/// Builds coefficients bit by bit.
 trait Build {
     fn push_bit_at(&mut self, bit: u32, position: u8);
     fn set_sign(&mut self, sign: u8);
@@ -114,10 +112,8 @@ fn coefficients_hold_sign_and_38_bit_magnitude() {
 
 #[test]
 fn per_block_midpoint_reconstruction_matches_the_reference_bit_for_bit() {
-    // Magnitudes cover zero, low bits, every single-bit position, dense
-    // patterns, and the 63-bit ceiling; the pass sweep hits every final-pass
-    // kind, and nonzero ROI shifts (decode caps bitplanes plus shift at 63)
-    // take the reference path.
+    // Nonzero ROI shifts (decode caps bitplanes plus shift at 63) take the
+    // reference path.
     let mut magnitudes = vec![0_u64, 1, 2, 3, 5, 0x55, 0xAA, 0xFFFF, (1 << 63) - 1];
     magnitudes.extend((0..63).map(|bit| 1_u64 << bit));
     magnitudes.extend((1..63).map(|bits| (1_u64 << bits) - 1));
@@ -378,8 +374,7 @@ fn reversible_reconstruction_is_exact_when_complete_and_centered_when_stopped_ea
 
 #[test]
 fn per_block_reversible_reconstruction_matches_the_shared_reference() {
-    // The CUDA and Metal classic decoders reconstruct reversible coefficients
-    // with `reversible_midpoint_bit`; this grid is the irreversible one above.
+    // The CUDA and Metal classic decoders use `reversible_midpoint_bit`.
     let mut magnitudes = vec![0_u64, 1, 2, 3, 5, 0x55, 0xAA, 0xFFFF, (1 << 63) - 1];
     magnitudes.extend((0..63).map(|bit| 1_u64 << bit));
     magnitudes.extend((1..63).map(|bits| (1_u64 << bits) - 1));
@@ -631,7 +626,6 @@ fn random_subband_block(next: &mut impl FnMut() -> u32, len: u32) -> Vec<i32> {
         .collect()
 }
 
-/// Decode `passes` passes with the codec and with the plain reference.
 fn decode_with_codec_and_reference(
     encoded: &bitplane_encode::EncodedPart1Block,
     (width, height): (u32, u32),

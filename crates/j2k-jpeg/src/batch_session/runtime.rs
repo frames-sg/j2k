@@ -18,7 +18,6 @@ use super::{
 };
 
 impl JpegBatchSession {
-    /// Evict warm codec storage if needed before the owned output is allocated.
     pub(crate) fn prepare_owned_output(
         &mut self,
         bytes: usize,

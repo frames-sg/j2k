@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The lossless `reversible_transform` option on every Metal encode route:
-//! the codestream's colour transform and guard bits follow the CPU encoder.
-
 use super::*;
 
 /// Odd sizes put partial code blocks at every level; both sides reach the
@@ -12,14 +9,12 @@ const HEIGHT: u32 = 67;
 
 #[derive(Debug, Clone, Copy)]
 enum Route {
-    /// `submit_lossless_batch` with padded input: the single-tile resident
-    /// encode, which fuses the colour transform into the 5/3 kernel.
+    /// The single-tile resident encode, which fuses the colour transform into the
+    /// 5/3 kernel.
     SubmitPadded,
-    /// `submit_lossless_batch` with copied input: the batched resident encode.
+    /// The batched resident encode.
     SubmitCopyAndPad,
-    /// `encode_lossless_batch_with_report` with two padded tiles.
     EncodeBatchWithReport,
-    /// `submit_lossless_batch_to_metal`: resident codestreams in Metal buffers.
     SubmitToMetal,
 }
 
@@ -52,8 +47,6 @@ fn pixel_format(components: u16) -> PixelFormat {
     }
 }
 
-/// COD's multiple component transform flag and QCD's guard bits, read from
-/// the main-header marker segments.
 fn mct_and_guard_bits(codestream: &[u8]) -> (bool, u8) {
     assert_eq!(codestream.get(..2), Some(&[0xFF, 0x4F][..]), "SOC");
     let (mut mct, mut guard_bits) = (None, None);
@@ -135,8 +128,6 @@ fn cpu_encode(pixels: &[u8], components: u16, options: J2kLosslessEncodeOptions)
     .codestream
 }
 
-/// The CPU encoder's codestream with the resident route's 32x32 code blocks,
-/// and the colour transform the CPU encoder chose for `options`.
 fn resident_cpu_reference(
     pixels: &[u8],
     components: u16,
@@ -187,11 +178,8 @@ fn assert_same_codestream(actual: &[u8], expected: &[u8], label: &str) {
     );
 }
 
-/// Encodes `components` 8-bit samples on `route` and checks each codestream
-/// against the CPU encoder: the same colour transform and guard bits,
-/// lossless decoding, and the same bytes as the CPU encoder with the resident
-/// code-block size. The batched classic route codes with selective arithmetic
-/// coding bypass, which the CPU encoder does not, so its bytes always differ.
+/// The batched classic route codes with selective arithmetic coding bypass,
+/// which the CPU encoder does not, so its bytes always differ.
 fn assert_route_matches_cpu(
     route: Route,
     components: u16,
@@ -281,9 +269,6 @@ const TRANSFORMS: [ReversibleTransform; 2] =
 /// the single-tile route.
 const MAX_LEVELS: [Option<u8>; 2] = [Some(0), Some(2)];
 
-/// With the device required, Gray and RGB tiles carry the colour transform
-/// and guard bits the CPU encoder writes for the same options, on every route
-/// to the resident encoder; RGBA tiles are refused.
 #[test]
 fn require_device_lossless_transform_matches_cpu_on_every_resident_route() {
     if !should_run_metal_runtime() {
@@ -321,8 +306,6 @@ fn require_device_lossless_transform_matches_cpu_on_every_resident_route() {
     }
 }
 
-/// An Auto request for no colour transform yields an RGB codestream without
-/// one, whichever route serves it.
 #[test]
 fn auto_lossless_none53_rgb_codestream_has_no_colour_transform_on_every_route() {
     if !should_run_metal_runtime() {
@@ -362,7 +345,6 @@ fn auto_lossless_none53_rgb_codestream_has_no_colour_transform_on_every_route() 
             assert_decodes_to(&codestreams[0], &pixels, &label);
         }
 
-        // The stage accelerator's resident HT tile route.
         let pixels = noise_pixels(3, 0x9e37_79b9);
         for (name, mut accelerator) in [
             (
@@ -397,8 +379,6 @@ fn auto_lossless_none53_rgb_codestream_has_no_colour_transform_on_every_route() 
     }
 }
 
-/// The resident plan takes the colour transform and guard bits the CPU
-/// encoder derives from the options and component count.
 #[test]
 fn resident_plan_transform_matches_cpu_rule() {
     for components in [1u8, 3, 4] {

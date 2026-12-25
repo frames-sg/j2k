@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host staging followed by ordinary Burn tensor materialization.
-
 use burn_core::tensor::{backend::Backend, DType, Tensor, TensorData};
 use j2k::{BatchGroupInfo, J2kDecodeWarning, NativeSampleType, Rect};
 

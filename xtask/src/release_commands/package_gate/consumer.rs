@@ -1,5 +1,3 @@
-//! Clean consumer validation for the packaged `j2k-ml` source archive.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;

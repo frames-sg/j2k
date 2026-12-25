@@ -130,10 +130,6 @@ pub(crate) fn decode_bytes_once(
         .map_err(|error| error.to_string())
 }
 
-/// Decodes a batch of `BATCH_SIZE` full images through one `MetalTileBatch`.
-/// One input repeats that codestream for every slot; `BATCH_SIZE` inputs are
-/// decoded once each.
-///
 /// Without a session, as the routing evidence measures it, the batch uses a
 /// default session, which prepares every codestream again. With one, the
 /// batch reuses that session's cached plans.

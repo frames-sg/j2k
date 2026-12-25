@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoding of classic (Part 1) code-blocks for the codec: the workspace, the
-//! checks on what the headers say about a block, and the reconstruction of
-//! its coefficients. The coding passes themselves are in [`super::block`].
-
 mod coefficient;
 mod joined;
 mod observer;
@@ -28,8 +24,6 @@ use observer::RecordedPasses;
 /// guard bits and ROI shifts come on top.
 pub(crate) const BITPLANE_BIT_SIZE: u32 = u64::BITS - 1;
 
-/// Decode the data that all layers read so far hold for `code_block`. The
-/// coefficients stay in `workspace`.
 pub(crate) fn decode(
     code_block: &CodeBlockRecord,
     header: &Part1BlockToDecode,
@@ -46,8 +40,6 @@ pub(crate) fn decode(
     workspace.decode(header, joined.segments(), &mut ())
 }
 
-/// Decode a code-block from `data` and the list of its codeword segments. The
-/// coefficients stay in `workspace`.
 pub(crate) fn decode_job(
     data: &[u8],
     segments: &[J2kCodeBlockSegment],
@@ -57,8 +49,6 @@ pub(crate) fn decode_job(
     decode_job_observed(data, segments, header, workspace, &mut ())
 }
 
-/// [`decode_job`], adding the time spent in each kind of pass to `stats` if
-/// `profile_enabled`.
 pub(crate) fn decode_job_profiled(
     data: &[u8],
     segments: &[J2kCodeBlockSegment],
@@ -100,8 +90,6 @@ fn segment_bytes<'a>(data: &'a [u8], segment: &J2kCodeBlockSegment) -> Option<&'
     data.get(start..)?.get(..length)
 }
 
-/// Whether `segments` cover the block's coding passes in order, lie inside
-/// `data`, and use the arithmetic coder exactly where the style does.
 fn segments_are_consistent(
     data: &[u8],
     segments: &[J2kCodeBlockSegment],

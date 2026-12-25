@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region and reduced-resolution color planning on the decoder facade.
-
 use super::color::color_plan_report;
 use super::{
     build_cuda_htj2k_color_plans_from_bytes_with_profile, flatten_cuda_color_components,
@@ -84,7 +82,6 @@ impl J2kDecoder<'_> {
         })
     }
 
-    /// Build flat CUDA HTJ2K RGB component plans and return stage timings.
     #[cfg(feature = "cuda-runtime")]
     pub(in crate::decoder) fn build_cuda_htj2k_color_plans_with_profile(
         &mut self,
@@ -116,9 +113,6 @@ impl J2kDecoder<'_> {
         build_cuda_htj2k_color_plans_from_bytes_with_profile(self.bytes, fmt, &mut native_context)
     }
 
-    /// Plan each component of an image whose components differ in sampling
-    /// on its own grid. The decode replicates the subsampled planes onto the
-    /// image grid before its store.
     #[cfg(feature = "cuda-runtime")]
     fn build_cuda_sampled_color_plans_with_profile(
         &mut self,
@@ -184,8 +178,7 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Dimensions of the reconstructed component planes the colour stores read: a
-/// region plan's native dimensions are the region, not the planes.
+/// A region plan's native dimensions are the region, not the planes.
 #[cfg(feature = "cuda-runtime")]
 fn final_band_dimensions(components: &[CudaHtj2kDecodePlan]) -> (u32, u32) {
     components
@@ -276,7 +269,6 @@ mod component_grid_tests {
 
     const SIZE: (u32, u32) = (45, 38);
 
-    /// A lossless 45x38 image of three 8-bit components with `samplings`.
     fn fixture(samplings: [(u8, u8); 3], ht: bool) -> Vec<u8> {
         let samples = samplings.map(|sampling| {
             let grid = sampled_dimensions(SIZE, sampling);
@@ -305,11 +297,9 @@ mod component_grid_tests {
         .expect("encode fixture")
     }
 
-    /// Components that differ in sampling are planned on their own grids for
-    /// a whole-image decode, from the decoder's cached image and from the
-    /// input's bytes: each stores its whole plane, of the size its sampling
-    /// gives it, which is what the replication onto the image grid reads. A
-    /// region and a reduced decode, which don't replicate, stay unsupported.
+    /// Replication onto the image grid reads each component's whole plane at
+    /// its sampled size. Region and reduced decodes don't replicate, so they
+    /// stay unsupported.
     #[test]
     fn components_that_differ_in_sampling_are_planned_on_their_own_grids() {
         let roi = Rect {
@@ -385,9 +375,6 @@ mod component_grid_tests {
         }
     }
 
-    /// Images whose components share one sampling keep the image-grid plan:
-    /// without subsampling on the image grid, and with a shared subsampling
-    /// on the grid of that sampling.
     #[test]
     fn components_that_share_a_sampling_keep_the_image_grid_plan() {
         for (sampling, dimensions) in [((1, 1), SIZE), ((2, 2), sampled_dimensions(SIZE, (2, 2)))] {

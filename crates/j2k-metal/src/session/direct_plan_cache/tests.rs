@@ -106,7 +106,6 @@ fn cached_referenced_plan_key_shares_the_plan_codestream_copy() {
     };
     let caller_bytes = j2k_native::encode_htj2k(&pixels, 64, 48, 1, 8, false, &options)
         .expect("encode HT grayscale fixture");
-    // The plan points into its own copy, as `J2kDecoder` builds it.
     let plan_copy: Arc<[u8]> = Arc::from(caller_bytes.as_slice());
     let image = j2k_native::Image::new(&plan_copy, &j2k_native::DecodeSettings::default())
         .expect("parse HT grayscale fixture");
@@ -191,7 +190,6 @@ fn large_cached_plan_is_found_by_its_bytes_and_not_by_a_variant_outside_the_dige
         "the key holds the plan's codestream copy"
     );
 
-    // Another allocation of the same bytes finds the plan.
     let same = caller_bytes.clone();
     let hit = cache.get(key(&same)).expect("cached plan");
     assert!(Arc::ptr_eq(&hit.prepared, &prepared));

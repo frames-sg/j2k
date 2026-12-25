@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public batch source, operation, request, and target contracts.
-
 use crate::{Decoder, MetalBatchOutputBuffer, MetalBatchTextureOutput};
 use j2k_core::{Downscale, Rect};
 

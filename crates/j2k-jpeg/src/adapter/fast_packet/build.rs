@@ -110,8 +110,8 @@ fn build_color_fast_packet(
     Ok(parts)
 }
 
-/// A fast packet and the warnings what follows its scan's last MCU leaves
-/// (see `scan_end_warnings`), which the decoder's policy judges.
+/// The decoder's policy determines whether to accept warnings after the last
+/// MCU.
 pub(super) type BuiltPacket<P> = (P, Vec<Warning>);
 
 pub(super) fn build_fast420_packet_from_decoder(

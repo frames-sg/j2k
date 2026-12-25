@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The MQ coder against transcriptions of the flowcharts in Annex C and J.1, on
-//! random and adversarial data.
-
 use super::support::designs::Design;
 use super::support::{reference, Rng};
 use crate::j2c::mq::{Error, MqContext, MqDecoder, MqEncoder};
 
-/// Decodes the context sequence with `D` and returns the decisions together
-/// with the final context states.
 fn run<'a, D: Design<'a>>(
     data: &'a [u8],
     states: &[(u8, u8)],
@@ -23,8 +18,6 @@ fn run<'a, D: Design<'a>>(
     (decisions, contexts.into_iter().map(D::state).collect())
 }
 
-/// The decoder must decode like the software-conventions flowcharts of J.1, on
-/// valid and invalid data alike.
 fn assert_all_match_reference(data: &[u8], states: &[(u8, u8)], sequence: &[u8]) {
     let expected = run::<reference::SoftwareDecoder>(data, states, sequence);
     let check = |name: &str, actual: (Vec<u8>, Vec<(u8, u8)>)| {
@@ -132,7 +125,7 @@ fn all_inputs_of_up_to_two_bytes_match_reference() {
     }
 }
 
-/// Three bytes around the stuffing and marker limits, in all combinations, in
+/// Four bytes around the stuffing and marker limits, in all combinations, in
 /// front of data that lets a wrong carry show up later.
 #[test]
 fn edge_bytes_in_all_combinations_match_reference() {
@@ -198,8 +191,6 @@ fn invalid_carries_decode_like_annex_j1() {
     assert!(references_differ > 300, "only {references_differ} cases");
 }
 
-/// Compares the run query with single steps of the J.1 flowcharts: a decision
-/// belongs to the run if it only subtracts Qe from A.
 #[test]
 fn mps_runs_match_single_decisions() {
     let mut rng = Rng::new(13);
@@ -235,7 +226,6 @@ fn mps_runs_match_single_decisions() {
             longest = longest.max(count);
             nonzero += u32::from(count > 0);
 
-            // A part of the run, then the rest with a limit that is too large.
             let part = rng.below(count + 1);
             let mut jumped = decoder.clone();
             assert_eq!(jumped.take_mps_run(cx, 0), 0);
@@ -258,7 +248,6 @@ fn mps_runs_match_single_decisions() {
             assert_eq!(jumped.take_mps_run(cx, limit), count - part);
             assert_eq!(jumped, decoder, "after all {count}");
 
-            // The decision after the run is not part of it.
             assert_eq!(decoder.mps_run(cx), 0);
             let (a, _, _) = flowcharts.registers();
             let bit = flowcharts.decode(&mut flowcharts_cx);
@@ -300,7 +289,7 @@ struct Decisions {
     bits: Vec<u8>,
 }
 
-/// Decisions whose probability of being 1 is `ones[context]` out of 1000.
+/// `ones` is per context, out of 1000.
 fn biased_decisions(rng: &mut Rng, ones: &[u32], len: usize) -> Decisions {
     let sequence = random_sequence(rng, ones.len(), len);
     let bits = sequence
@@ -416,7 +405,6 @@ fn segments_after_a_flush_are_independent() {
             segments.push((start..end, input));
             start = end;
         }
-        // The contexts carry over from one segment to the next.
         let bytes = encoder.into_bytes();
         let mut contexts = states.map(|(i, mps)| MqContext::new(i, mps).unwrap());
         for (range, input) in segments {
@@ -519,7 +507,6 @@ fn predictable_termination_follows_d42() {
     assert!(lengths.iter().all(|&count| count > 50), "{lengths:?}");
 }
 
-/// A run of MPS decisions leaves the encoder as single calls do.
 #[test]
 fn encoded_mps_runs_match_single_decisions() {
     let mut rng = Rng::new(16);
@@ -551,7 +538,6 @@ fn encoded_mps_runs_match_single_decisions() {
             }
             longest = longest.max(count);
             if count < limit {
-                // One more would renormalize.
                 assert_eq!(runs.put_mps_run(cx, 1), 0);
                 cut += 1;
             }
@@ -578,8 +564,6 @@ fn cleared_encoder_starts_over() {
     assert_eq!(encoder.bytes(), reference::Encoder::new().flush());
 }
 
-/// `encode_reserved` does the same as `encode`, and exceeding the reservation is
-/// reported.
 #[test]
 fn reserved_decisions_match_checked_ones() {
     let mut rng = Rng::new(17);
@@ -609,7 +593,6 @@ fn reserved_decisions_match_checked_ones() {
         assert_eq!(checked.flush(), reserved.flush());
         assert_eq!(checked.bytes(), reserved.bytes());
 
-        // Far more than there is room for.
         let capacity = reserved.capacity();
         for _ in 0..capacity + 10 {
             reserved.encode_reserved(&mut MqContext::new(45, 0).unwrap(), 1);

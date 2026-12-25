@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible, phase-accounted construction for the standard single-tile plan.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{checked_add_bytes, EncodeVecTracker};

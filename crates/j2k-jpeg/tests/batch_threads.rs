@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG batch sessions called from inside Rayon, or while every thread of
-//! the global Rayon pool waits for them, finish instead of deadlocking. Each
-//! scenario runs under a timeout, so a deadlock fails the test instead of
-//! hanging it. This file is its own test process because one test blocks
+//! Each scenario runs under a timeout, so a deadlock fails the test instead
+//! of hanging it. This file is its own test process because one test blocks
 //! every thread of the global pool.
 
 use std::num::NonZeroUsize;
@@ -25,7 +23,6 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
 }
 
-/// Distinct 48x48 RGB baseline JPEGs.
 fn tiles(count: usize) -> Vec<Vec<u8>> {
     (0..count)
         .map(|tile| {
@@ -85,8 +82,6 @@ fn session(workers: Option<usize>) -> JpegBatchSession {
     })
 }
 
-/// Run `work` on its own thread and fail if it takes longer than two
-/// minutes, so a deadlock fails the test instead of hanging it.
 fn within<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -169,7 +164,6 @@ fn sessions_finish_while_every_global_pool_thread_waits_for_them() {
         std::thread::spawn(move || {
             rayon::broadcast(|_| {
                 waiting.fetch_add(1, Ordering::SeqCst);
-                // Each thread waits for the producer, but never forever.
                 let deadline = Instant::now() + Duration::from_secs(150);
                 while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(1));

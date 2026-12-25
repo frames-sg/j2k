@@ -369,7 +369,6 @@ impl ComponentPlaneExecution<'_> {
         }
     }
 
-    /// Encodes the plan's steps before `end`.
     fn encode_steps(&mut self, start: usize, end: usize) -> Result<(), Error> {
         let plan = self.plan;
         let mut step_idx = start;
@@ -390,8 +389,6 @@ impl ComponentPlaneExecution<'_> {
         Ok(())
     }
 
-    /// Takes the sub-bands and cell maps of `decoded`, and returns the step
-    /// after it (0 without it).
     fn resume_after(&mut self, decoded: Option<DecodedFirstGroup>) -> usize {
         decoded.map_or(0, |decoded| {
             self.bands = decoded.bands;
@@ -405,8 +402,6 @@ impl ComponentPlaneExecution<'_> {
     }
 }
 
-/// Encodes every step of `request.plan`, after those of its `decoded` first
-/// group, and returns the plane.
 pub(in crate::engine) fn encode_prepared_direct_component_plane_in_encoder(
     request: DirectComponentPlaneRequest<'_>,
     encoder: &ComputeCommandEncoderRef,
@@ -419,8 +414,6 @@ pub(in crate::engine) fn encode_prepared_direct_component_plane_in_encoder(
     execution.finish()
 }
 
-/// The group's zero rectangles without those of its `sparse` sub-bands whose
-/// cell maps it appends to `cells`, or `None` when it appends none.
 fn sparse_zero_rects(
     group: &PreparedHtSubBandGroup,
     sparse: &[Option<J2kDirectBandId>; 3],
@@ -434,7 +427,6 @@ fn sparse_zero_rects(
         let (width, height) = (member.window.width(), member.window.height());
         let span =
             member.offset_elements..member.offset_elements + width as usize * height as usize;
-        // A sub-band its jobs cover entirely reads densely.
         if !group
             .zero_rects
             .iter()
@@ -461,9 +453,6 @@ fn sparse_zero_rects(
     Ok(Some(rects))
 }
 
-/// The last wavelet level of `plan` when a complete identity store of the
-/// whole `dimensions` plane is its only reader, so a kernel that writes the
-/// final output can replace both.
 pub(in crate::engine) fn final_identity_stored_level(
     plan: &PreparedDirectGrayscalePlan,
     dimensions: (u32, u32),
@@ -490,18 +479,15 @@ pub(in crate::engine) fn final_identity_stored_level(
         .then_some(idwt)
 }
 
-/// The inputs of a component's last wavelet level, with the cell maps of its
-/// high-pass sub-bands whose uncovered cells were left unzeroed (`None` for a
-/// sub-band zeroed as usual).
+/// The cell maps cover high-pass sub-bands whose uncovered cells were left
+/// unzeroed. `None` means the sub-band reads densely.
 pub(in crate::engine) type FinalLevelInputs = (
     [DirectBandSlice; 4],
     J2kIdwtSingleDecompositionParams,
     [Option<BandCells>; 3],
 );
 
-/// Encodes `group`'s jobs into a new scratch buffer, laid out as the group's
-/// coefficients, and returns that buffer. Readers in the same encoder need a
-/// barrier after it.
+/// Readers of the returned buffer in the same encoder need a barrier.
 pub(in crate::engine) fn encode_classic_group_on_gpu(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,
@@ -530,9 +516,8 @@ pub(in crate::engine) fn encode_classic_group_on_gpu(
     Ok(buffer)
 }
 
-/// Encodes every step of `request.plan` before `idwt`, its
-/// [`final_identity_stored_level`], and returns that level's inputs. That
-/// level's kernel must read uncovered high-pass cells as zero.
+/// `idwt` must be the plan's [`final_identity_stored_level`], and its kernel
+/// must read uncovered high-pass cells as zero.
 pub(in crate::engine) fn encode_prepared_direct_component_plane_before_final_level(
     request: DirectComponentPlaneRequest<'_>,
     encoder: &ComputeCommandEncoderRef,
@@ -609,11 +594,6 @@ fn final_level_high_bands(idwt: &PreparedDirectIdwt) -> [Option<J2kDirectBandId>
     ]
 }
 
-/// A component's first Tier-1 group decoded ahead of its plane, by
-/// [`encode_merged_final_level_ht_groups`] or
-/// [`encode_split_classic_first_groups`]: its sub-band slices, the cell maps
-/// of its last level's sparse high-pass sub-bands (HT only), and the step
-/// after it.
 pub(in crate::engine) struct DecodedFirstGroup {
     bands: Vec<DirectBandSlice>,
     band_cells: Vec<(J2kDirectBandId, BandCells)>,
@@ -621,8 +601,6 @@ pub(in crate::engine) struct DecodedFirstGroup {
 }
 
 impl DecodedFirstGroup {
-    /// The sub-band slices of a group without sparse sub-bands, and the step
-    /// after it, or `None` when it has sparse sub-bands.
     pub(in crate::engine) fn into_dense_bands(self) -> Option<(Vec<DirectBandSlice>, usize)> {
         self.band_cells
             .is_empty()
@@ -632,10 +610,9 @@ impl DecodedFirstGroup {
 
 /// Decodes the first-step HT groups of every `(plan, last level)` into one
 /// coefficient buffer with one set of HT dispatches, so the serial MEL/VLC
-/// walks of all components share each dispatch; `None` when a plan does not
-/// start with an HT group. The last levels' high-pass sub-bands are left
-/// sparse, as [`encode_prepared_direct_component_plane_before_final_level`]
-/// leaves them.
+/// walks of all components share each dispatch. The last levels' high-pass
+/// sub-bands are left sparse, as
+/// [`encode_prepared_direct_component_plane_before_final_level`] leaves them.
 pub(in crate::engine) fn encode_merged_final_level_ht_groups(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,

@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Narrow shared mechanics for pinned external reference builds. Callers retain
-# ownership of source pins, CMake flags, artifact candidates, and environment names.
-
 reference_prepare_checkout() {
   local label="$1"
   local source_dir="$2"

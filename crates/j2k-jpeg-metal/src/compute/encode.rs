@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal baseline JPEG entropy submission and bounded host readback.
-
 use crate::metal_types::prelude::*;
 use crate::metal_types::{BufferRef, CommandBufferRef};
 
@@ -456,9 +454,8 @@ fn read_batch_entropy(
                 message: "JPEG Baseline Metal batch entropy range exceeds buffer".to_string(),
             });
         }
-        // Copy the validated tile range directly. A whole-buffer host
-        // readback here would overlap every returned chunk and double the
-        // entropy portion of the host peak.
+        // A whole-buffer host readback would overlap every returned chunk and
+        // double the entropy portion of the host peak.
         let chunk = checked_buffer_slice_at::<u8>(
             entropy_buffer,
             offset,

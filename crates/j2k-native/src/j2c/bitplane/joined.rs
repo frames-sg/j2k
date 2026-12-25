@@ -9,23 +9,16 @@ use super::super::decode::TileRecords;
 use crate::error::Result;
 use crate::try_reserve_decode_elements;
 
-/// The codeword segments of one code-block, each joined from the pieces that
-/// the packets of all layers contribute to it (T.800 B.10.7).
-///
-/// Its buffers are sized before decoding starts and never grow after that.
+/// Codeword segments of one code-block, joined across layers (T.800 B.10.7).
+/// Buffers never grow after `prepare`.
 #[derive(Default)]
 pub(crate) struct JoinedSegments {
-    /// The bytes of all segments, one after the other.
     bytes: Vec<u8>,
-    /// Where each segment ends in `bytes`.
     ends: Vec<usize>,
-    /// Coding passes in each segment.
     passes: Vec<u8>,
 }
 
 impl JoinedSegments {
-    /// Make room for blocks of up to `data_len` bytes in up to `segments`
-    /// segments.
     pub(crate) fn prepare(&mut self, data_len: usize, segments: usize) -> Result<()> {
         self.clear();
         try_reserve_decode_elements(&mut self.bytes, data_len)?;
@@ -52,12 +45,8 @@ impl JoinedSegments {
         (self.bytes.as_ptr(), self.bytes.capacity())
     }
 
-    /// Join the pieces that `storage` holds for `code_block`. With
-    /// `single_segment` the coder is never terminated inside the block, so
+    /// With `single_segment` the coder is never terminated inside the block, so
     /// all pieces belong together, however they are numbered.
-    ///
-    /// `None` if the pieces are out of order, don't add up to the block's
-    /// coding passes, or don't fit in the prepared buffers.
     pub(super) fn join(
         &mut self,
         code_block: &CodeBlockRecord,
@@ -94,7 +83,6 @@ impl JoinedSegments {
         (passes == code_block.passes_to_decode).then_some(())
     }
 
-    /// End a segment behind the bytes joined so far.
     fn close(&mut self, passes: u8) -> Option<()> {
         push_preallocated(&mut self.ends, self.bytes.len())?;
         push_preallocated(&mut self.passes, passes)

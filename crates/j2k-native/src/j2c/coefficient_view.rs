@@ -30,7 +30,6 @@ pub(crate) fn validate_tier1_code_block_geometry(
     Ok(samples)
 }
 
-/// Validated borrowed coefficient rectangle with an explicit source row stride.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoefficientBlockView<'a, T> {
     values: &'a [T],
@@ -129,7 +128,6 @@ impl<'a, T> CoefficientBlockView<'a, T> {
         Some(&self.values[start..start + self.width])
     }
 
-    /// The samples from the first one on, and the distance between rows.
     pub(crate) fn strided(self) -> (&'a [T], usize) {
         (&self.values[self.offset..], self.row_stride)
     }

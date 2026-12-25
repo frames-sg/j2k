@@ -22,7 +22,6 @@ fn extended12_420_writers_replicate_last_real_chroma_row_instead_of_padding() {
     };
     use crate::info::{ColorSpace, DownscaleFactor, Rect};
 
-    // 5x6 image in one 16x16 MCU: chroma rows 0..3 are real, 3..8 padding.
     let (width, height) = (5u32, 6u32);
     let real_chroma_rows = 3;
     let plane = |seed: u16, luma: bool, padding: Option<u16>| {

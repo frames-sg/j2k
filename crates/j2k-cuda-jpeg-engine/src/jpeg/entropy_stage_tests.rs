@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The entropy stage alone: Huffman coding, DC prediction, restart intervals
-//! and byte stuffing of fixed coefficients produce the CPU encoder's entropy
-//! bytes. See `j2k_test_support::jpeg_entropy_stage_coefficients`.
-//!
-//! The engine is published before j2k-jpeg, so it cannot dev-depend on the
-//! CPU encoder. The test takes the standard tables from j2k-test-support and
-//! checks the shared golden of the CPU's entropy segments, which j2k-jpeg's
-//! tests tie to the CPU encoder.
+//! This engine ships before `j2k-jpeg`, so its tests cannot depend on the CPU
+//! encoder. `j2k-test-support` supplies fixed coefficients and tables. The CPU
+//! tests verify the expected entropy bytes.
 
 use j2k_test_support::{
     jpeg_entropy_stage_cases, jpeg_entropy_stage_coefficients, jpeg_entropy_stage_digest,
@@ -31,7 +26,6 @@ fn huffman(&(codes, lens): &JpegHuffmanBySymbol) -> CudaJpegBaselineEncodeHuffma
     CudaJpegBaselineEncodeHuffmanTable { codes, lens }
 }
 
-/// Unsubsampled single-tile parameters: one block per component per MCU.
 fn params(components: u32, restart_interval: Option<u16>) -> CudaJpegBaselineEncodeParams {
     CudaJpegBaselineEncodeParams {
         input_width: SIZE.0,

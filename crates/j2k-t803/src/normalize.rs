@@ -1,59 +1,41 @@
 use thiserror::Error;
 
-/// One decoded component before T.803 output normalization.
 #[derive(Clone, Copy, Debug)]
 pub struct Component<'a> {
-    /// Component width in samples.
     pub width: u32,
-    /// Component height in samples.
     pub height: u32,
-    /// Nominal component precision.
     pub bit_depth: u8,
-    /// Whether samples are signed.
     pub signed: bool,
     /// Horizontal and vertical strides used to undo decoder-side replication.
     ///
     /// Use `(1, 1)` when the decoder retained the codestream component's
     /// native sampling grid.
     pub post_decode_subsampling: (u8, u8),
-    /// Canonical integer samples in row-major order.
     pub samples: &'a [i64],
 }
 
-/// Reference shape and representation required by one T.803 comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NormalizationTarget {
-    /// Reference width in samples.
     pub width: u32,
-    /// Reference height in samples.
     pub height: u32,
-    /// Reference precision.
     pub bit_depth: u8,
-    /// Whether reference samples are signed.
     pub signed: bool,
 }
 
-/// Error returned when decoded output cannot be normalized as required.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NormalizationError {
-    /// Source metadata or storage is internally inconsistent.
     #[error("invalid decoded component: {0}")]
     InvalidSource(&'static str),
-    /// The target cannot be cropped from the source component.
     #[error("reference dimensions exceed decoded component dimensions")]
     Dimensions,
-    /// Reference and decoded components disagree on signedness.
     #[error("reference signedness differs from decoded component signedness")]
     Signedness,
-    /// The reference precision cannot be obtained through T.803 downscaling.
     #[error("reference bit depth exceeds decoded component bit depth")]
     BitDepth,
-    /// The normalized output allocation could not be reserved.
     #[error("cannot allocate normalized component")]
     Allocation,
 }
 
-/// Apply T.803 clipping, precision reduction, and upper-left cropping.
 pub fn normalize_component(
     source: Component<'_>,
     target: NormalizationTarget,

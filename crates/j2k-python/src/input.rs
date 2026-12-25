@@ -28,13 +28,11 @@ use pyo3::{
     types::{PyBytes, PyMemoryView, PyType},
 };
 
-/// Complete encoded bytes taken from one Python bytes-like object.
 pub(crate) struct EncodedInput<'py> {
     source: Source<'py>,
 }
 
 enum Source<'py> {
-    /// A `bytes` object, which the call's argument keeps alive.
     Bytes(Bound<'py, PyBytes>),
     /// A held export of memory that this process cannot change, and the
     /// contiguous bytes it describes.
@@ -42,14 +40,10 @@ enum Source<'py> {
         bytes: NonNull<[u8]>,
         _export: PyBuffer<u8>,
     },
-    /// A copy of a buffer whose memory can change.
     Copied(Vec<u8>),
 }
 
 impl<'py> EncodedInput<'py> {
-    /// Borrow `bytes` or an immutable buffer, or copy any other
-    /// one-dimensional, C-contiguous unsigned-byte buffer. Other objects
-    /// raise `TypeError`; other buffer layouts raise `BufferError`.
     pub(crate) fn extract(data: &Bound<'py, PyAny>) -> PyResult<Self> {
         if let Ok(bytes) = data.cast::<PyBytes>() {
             return Ok(Self {
@@ -112,7 +106,6 @@ impl<'py> EncodedInput<'py> {
         }
     }
 
-    /// An owned copy for the batch decoder, whose inputs own their bytes.
     pub(crate) fn to_shared(&self) -> Arc<[u8]> {
         Arc::from(self.as_bytes())
     }

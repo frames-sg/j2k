@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Raw exact-i64 component to prepared-packet transition.
-
 use alloc::vec::Vec;
 
 use super::super::super::allocation::checked_add_bytes;

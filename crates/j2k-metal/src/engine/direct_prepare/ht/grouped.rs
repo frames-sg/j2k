@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Homogeneous HTJ2K sub-band group preparation.
-
 use std::sync::Arc;
 
 use super::super::{

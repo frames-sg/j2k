@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One-tile extraction, packetization, and ownership transition.
-
 use super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::single_tile::encode_single_tile_packets_impl;
 use super::super::tile_parts::{

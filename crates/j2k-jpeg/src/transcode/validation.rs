@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validation for caller-constructed DCT images before baseline re-emission.
-
 use super::{JpegDctCodingMode, JpegDctImage};
 use crate::adapter::JpegBaselineSampling;
 use crate::dct_contract::JpegDctImageError;

@@ -61,7 +61,7 @@ pub use fast_packet::{
     DEFAULT_JPEG_PLAN_CACHE_ENTRIES, DEFAULT_JPEG_PLAN_CACHE_HOST_BYTES,
 };
 
-/// Return the original JPEG byte stream owned by a decoder.
+/// Return the original JPEG bytes borrowed by the decoder.
 pub fn decoder_bytes<'a>(decoder: &'a Decoder<'a>) -> &'a [u8] {
     decoder.bytes
 }

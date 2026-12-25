@@ -102,9 +102,6 @@ fn malformed_decode_and_hard_packet_errors_remain_typed_and_uncached() {
     assert!(cache.get(&invalid_table).is_none());
 }
 
-/// Damaged entropy data fails only the decodes that read it, so a plan for
-/// a supported family still builds: without a packet, carrying the packet
-/// error, and cached like any other plan.
 #[test]
 fn damaged_entropy_leaves_a_plan_without_a_packet_that_carries_the_error() {
     let mut damaged = JPEG_BASELINE_444_RESTART_67X45.to_vec();
@@ -142,11 +139,8 @@ fn damaged_entropy_leaves_a_plan_without_a_packet_that_carries_the_error() {
     assert_eq!(cache.diagnostics().entries, 1);
 }
 
-/// A plan is shared by every decoder of its bytes, so data after the last
-/// MCU that needs a recovery is recorded with the packet instead of judged:
-/// adapters with a CPU entropy route see no packet, and adapters that need
-/// one get it only for a lenient decoder, which CPU decode would let
-/// recover. A marker that is an error under either policy leaves no packet.
+/// Strict and lenient decoders share a plan, so a scan end that needs a
+/// recovery is recorded with the packet instead of judged.
 #[test]
 fn scan_end_recovery_keeps_the_packet_for_lenient_decoders_only() {
     let clean = JPEG_BASELINE_420_16X16;
@@ -241,8 +235,7 @@ fn scan_end_recovery_keeps_the_packet_for_lenient_decoders_only() {
     assert!(plan.packet_for_decoder(None).is_err());
 }
 
-/// A baseline image of the GPU benchmark pattern or, when `flat`, of one
-/// grey, which codes each MCU in a few bytes.
+/// A `flat` grey image codes each MCU in a few bytes.
 fn encoded(
     subsampling: crate::JpegSubsampling,
     (width, height): (u32, u32),
@@ -282,7 +275,6 @@ fn rgb8_decode(bytes: &[u8], strict: bool) -> Result<(Vec<u8>, crate::DecodeOutc
         .and_then(|decoder| decoder.decode_request(crate::DecodeRequest::full(PixelFormat::Rgb8)))
 }
 
-/// The packet a plan keeps, and the recovery its scan end needs.
 fn kept_packet<'a>(
     plan: &'a JpegCachedPlan,
     label: &str,
@@ -305,8 +297,6 @@ fn same_packet(left: &JpegFastPacket, right: &JpegFastPacket) -> bool {
     }
 }
 
-/// The length of a packet's entropy bytes, and its last checkpoint's offset
-/// into them.
 fn entropy_end(packet: &JpegFastPacket) -> (usize, usize) {
     let (bytes, checkpoints) = match packet {
         JpegFastPacket::Fast420(packet) => (&packet.entropy_bytes, &packet.entropy_checkpoints),
@@ -318,15 +308,9 @@ fn entropy_end(packet: &JpegFastPacket) -> (usize, usize) {
     (bytes.len(), last)
 }
 
-/// Any number of 0xFF fill bytes may precede a marker (T.81 B.1.1.2), so
-/// fill after the last MCU is not data. CPU decode judges a scan tail with
-/// fill as it judges the tail without it, and the plan does too, with the
-/// same packet: EOI after fill, or the end of the input after fill (a
-/// `MissingEoi`, which neither policy rejects), leaves the clean image's
-/// ready packet, and junk before fill and EOI needs the recovery CPU decode
-/// reports, for the bytes before the fill. No fill reaches the entropy
-/// bytes. The flat images' walks park on the last fill byte before the
-/// marker at their last checkpoint, past the bytes that end the scan.
+/// T.81 B.1.1.2 permits any number of 0xFF fill bytes before a marker. The
+/// final checkpoint can land inside the fill. Exclude it from entropy data
+/// without masking earlier junk or changing EOF recovery.
 #[test]
 fn fill_after_the_last_mcu_leaves_the_packet_of_the_tail_without_it() {
     use crate::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
@@ -415,8 +399,6 @@ fn fill_after_the_last_mcu_leaves_the_packet_of_the_tail_without_it() {
     );
 }
 
-/// Fill before the restart markers inside a scan is not data either: CPU
-/// decode returns the clean image, and the plan keeps its packet.
 #[test]
 fn fill_before_restart_markers_leaves_the_clean_packet() {
     let clean = encoded(crate::JpegSubsampling::Ybr422, (48, 32), Some(1), false);

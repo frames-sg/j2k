@@ -269,8 +269,6 @@ fn cuda_whole_tile_htj2k_encodes_match_cpu_codestreams() {
         return;
     }
 
-    // A small ramp, and frames whose packets hold more code blocks than a
-    // thread block, half of them flat, with no coding passes.
     let mut mismatches = Vec::new();
     for (width, height, components) in [
         (37u32, 29u32, 1u8),
@@ -325,8 +323,6 @@ fn cuda_whole_tile_htj2k_encodes_match_cpu_codestreams() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// A ramp, or for frames wider than 64 a flat left half and a right half whose
-/// texture amplitude varies by row.
 #[cfg(feature = "cuda-runtime")]
 fn tile_test_pixels(width: u32, height: u32, components: u8) -> Vec<u8> {
     let mut pixels = Vec::new();

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Repeated irreversible encodes of one image at different quantization scales.
-//!
-//! Deinterleave, the forward ICT and the 9/7 DWT never read the scale, so they
-//! run once; validation, planning, quantization, Tier-1, packets and the
-//! codestream rerun for every candidate. Later phases run with the retained
-//! coefficients as their session baseline, where an ordinary encode passes them
-//! to Tier-1 as `source_retained_bytes`, so they can only refuse more: any
-//! error drops the coefficients and returns the ordinary encode's result.
+//! Deinterleave, the forward ICT and the 9/7 DWT never read the scale, so
+//! they run once; validation, planning, quantization, Tier-1, packets and
+//! the codestream rerun for every candidate. Later phases run with the
+//! retained coefficients as their session baseline, where an ordinary
+//! encode passes them to Tier-1 as `source_retained_bytes`, so they can
+//! only refuse more: any error drops the coefficients and returns the
+//! ordinary encode's result.
 
 use super::super::multitile::encode_options_retained_bytes;
 use super::super::{
@@ -41,19 +40,15 @@ pub struct IrreversibleScaleEncoder<'a> {
     signed: bool,
     options: EncodeOptions,
     roi_regions: &'a [EncodeRoiRegion],
-    /// Cap of this encoder's own sessions; tests lower it.
     cap: usize,
     transform: Option<RetainedTransform>,
-    /// Cleared once retention is ineligible or was refused.
     reuse: bool,
 }
 
 struct RetainedTransform {
     decompositions: Vec<OwnedDwtComponent>,
     bytes: usize,
-    /// Plan owner bytes the transform stage was budgeted with.
     plan_bytes: usize,
-    /// Reported in the first candidate's profile row only.
     timings: TransformStageTimings,
 }
 
@@ -139,7 +134,6 @@ impl<'a> IrreversibleScaleEncoder<'a> {
             .map_or(usize::MAX, |options| options.saturating_add(transform))
     }
 
-    /// Validate and plan the whole-image tile; `None` for tiled requests.
     fn plan(
         &self,
         session: &NativeEncodeSession<'_>,
@@ -175,8 +169,8 @@ impl<'a> IrreversibleScaleEncoder<'a> {
         .map(Some)
     }
 
-    /// The ordinary encode's transform stage. The CPU-only accelerator declines
-    /// the whole-tile HT hook, so this staged route is the one it takes.
+    /// Matches the ordinary encode's route because the CPU-only accelerator
+    /// declines the whole-tile HT hook.
     fn transform_tile(&self) -> NativeEncodePipelineResult<Option<RetainedTransform>> {
         let session =
             NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), self.cap)?;
@@ -210,7 +204,6 @@ impl<'a> IrreversibleScaleEncoder<'a> {
         }))
     }
 
-    /// Quantize, code, packetize and write one candidate from `transform`.
     fn encode_transformed(
         &self,
         transform: &mut RetainedTransform,

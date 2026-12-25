@@ -67,7 +67,6 @@ pub(in crate::engine) fn dispatch_batched_packet_payload_copy(
     Ok(true)
 }
 
-/// The input's byte offset and the sample layout the deinterleave kernels read.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn lossless_deinterleave_params(
     job: J2kLosslessDevicePrepareJob<'_>,
@@ -176,7 +175,6 @@ pub(in crate::engine) fn lossless_deinterleave_rct_rgb8_supported(
     job.use_mct && job.component_count == 3 && job.bytes_per_sample == 1
 }
 
-/// Whether the RCT runs as its own pass after the plain deinterleave.
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn lossless_separate_rct_required(
     job: J2kLosslessDevicePrepareJob<'_>,
@@ -318,7 +316,6 @@ impl DwtTargets<'_> {
     }
 }
 
-// A profiled pass commits one command buffer per axis; otherwise every pass uses the caller's command buffer.
 fn dispatch_dwt_levels(
     runtime: &MetalRuntime,
     shared_command: Option<&CommandBufferRef>,

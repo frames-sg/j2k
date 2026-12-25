@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed planning transitions for multi-tile encode.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed};

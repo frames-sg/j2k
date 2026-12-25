@@ -428,11 +428,8 @@ fn normalized_exact_decode_returns_actual_lenient_warnings() {
     }
 }
 
-/// Regions of an image whose components all share a sampling other than
-/// `(1, 1)` cover the component samples they hold. The sRGB operation plans
-/// and decodes that rectangle of the component grid, as the Rust decoder
-/// does, at full and reduced resolution, and so does the native operation,
-/// in the samples' own type. Both were once unsupported for such images.
+/// Native and sRGB outputs both use the component grid for uniform sampling.
+/// Region coordinates stay in image pixels.
 #[test]
 #[expect(
     clippy::too_many_lines,

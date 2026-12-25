@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct plans of images whose components all share one sampling other
-//! than `(1, 1)` describe the grid those components lie on, which is the
-//! grid the decoder writes. The GPU decoders execute these plans.
-
 use j2k_native::{
     encode_typed_component_planes_53, execute_direct_color_plan_rgb8_into, DecodeSettings,
     DecoderContext, EncodeOptions, EncodeTypedComponentPlane, Image, J2kDirectCpuScratch, J2kRect,
 };
 
-/// A lossless `size` image of three 8-bit components that all share
-/// `sampling`, with two decomposition levels.
 fn fixture(sampling: (u8, u8), size: (u32, u32), ht: bool, mct: bool) -> Vec<u8> {
     let grid = (
         size.0.div_ceil(u32::from(sampling.0)),
@@ -50,7 +44,6 @@ fn fixture(sampling: (u8, u8), size: (u32, u32), ht: bool, mct: bool) -> Vec<u8>
     .expect("encode shared-sampling fixture")
 }
 
-/// `plan` executed on the CPU for `region` of the grid it writes.
 fn execute(plan: &j2k_native::J2kDirectColorPlan, region: (u32, u32, u32, u32)) -> Vec<u8> {
     let mut out = vec![0_u8; (region.2 * region.3 * 3) as usize];
     execute_direct_color_plan_rgb8_into(
@@ -69,11 +62,6 @@ fn execute(plan: &j2k_native::J2kDirectColorPlan, region: (u32, u32, u32, u32)) 
     out
 }
 
-/// A direct colour plan of such an image has the component grid's
-/// dimensions, and executing it gives the decoder's samples, for the whole
-/// image and for a region of that grid, with classic and HTJ2K block coding
-/// and with and without the reversible colour transform. The planner once
-/// refused every component whose sampling isn't `(1, 1)`.
 #[test]
 fn direct_colour_plans_of_shared_sampling_write_the_component_grid() {
     for sampling in [(2_u8, 1_u8), (1, 2), (2, 2), (3, 2), (4, 4)] {
@@ -121,8 +109,7 @@ fn direct_colour_plans_of_shared_sampling_write_the_component_grid() {
     }
 }
 
-/// Components that differ in sampling still have no direct plan: the
-/// planner writes one grid, and such components lie on several.
+/// A direct plan has one grid, so it cannot represent mixed sampling.
 #[test]
 fn direct_plans_still_decline_components_that_differ_in_sampling() {
     let luma = vec![128_u8; 16 * 16];

@@ -33,8 +33,6 @@ inline uint raw_read_bit(thread J2kBypassDecoder &decoder) {
     return (uint(decoder.data[byte_pos]) >> (7u - bit_pos)) & 1u;
 }
 
-// Fails only in strict mode, when the stuffed bit after a 0xFF byte is one
-// or missing (the segment ends right after the 0xFF byte).
 inline bool bypass_read_bit(thread J2kBypassDecoder &decoder, thread uint &bit) {
     const uint byte_pos = decoder.bit_pos / 8u;
     const uint bit_pos = decoder.bit_pos % 8u;

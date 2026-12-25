@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact source/destination high-water accounting for precinct partitioning.
-
 use alloc::vec::Vec;
 
 use super::super::super::allocation::{

@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The cross-backend baseline JPEG encode matrix.
-//!
-//! The CPU, Metal and CUDA baseline encoders produce identical bytes for the
-//! same samples and options: they share the colour conversion, sampling,
-//! tables and entropy coding, and the integer forward DCT of
-//! `j2k_codec_math::jpeg::fdct`. Every backend encodes these cases and checks
-//! the framed digest of its frames against the one golden,
+//! The CPU, Metal and CUDA baseline encoders must produce identical bytes for
+//! the same samples and options, so all share one golden,
 //! [`JPEG_ENCODE_MATRIX_SHA256`].
 
 use sha2::{Digest, Sha256};
 
-/// Framed SHA-256 of every case of [`jpeg_encode_matrix_cases`], in order,
-/// encoded by any baseline encoder backend.
 pub const JPEG_ENCODE_MATRIX_SHA256: &str =
     "8efe6ea0d1850bdf3c7221db3f06f8814f0ebb0997d42751cf51f7908c9cb661";
 
@@ -22,42 +15,29 @@ const DIGEST_DOMAIN: &[u8] = b"J2K-JPEG-BASELINE-ENCODE-MATRIX\0";
 /// directions, and one that spans several MCUs of every sampling.
 const SIZES: [(u32, u32); 4] = [(1, 1), (17, 9), (33, 31), (70, 45)];
 
-/// Low and high quality; quality 100 quantizes by one, where rounding ties
-/// are most frequent.
+/// Quality 100 quantizes by one, where rounding ties are most frequent.
 const QUALITIES: [u8; 2] = [20, 100];
 
 const RESTART_INTERVALS: [Option<u16>; 2] = [None, Some(2)];
 
-/// Component sampling of one matrix case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JpegEncodeMatrixSampling {
-    /// One grayscale component.
     Gray,
-    /// RGB as YCbCr 4:4:4.
     Ybr444,
-    /// RGB as YCbCr 4:2:2.
     Ybr422,
-    /// RGB as YCbCr 4:2:0.
     Ybr420,
 }
 
-/// One baseline encode of the cross-backend matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JpegEncodeMatrixCase {
-    /// Component sampling.
     pub sampling: JpegEncodeMatrixSampling,
-    /// Frame width in pixels.
     pub width: u32,
-    /// Frame height in pixels.
     pub height: u32,
-    /// Encoder quality, 1 to 100.
     pub quality: u8,
-    /// Restart interval in MCUs, if any.
     pub restart_interval: Option<u16>,
 }
 
 impl JpegEncodeMatrixCase {
-    /// Interleaved samples per pixel: 1 for grayscale, 3 for RGB.
     pub fn channels(self) -> usize {
         if self.sampling == JpegEncodeMatrixSampling::Gray {
             1
@@ -66,13 +46,9 @@ impl JpegEncodeMatrixCase {
         }
     }
 
-    /// The case's interleaved Gray8 or Rgb8 samples, row-major and tightly
-    /// packed.
-    ///
-    /// Each 8x8 cell holds one of four textures: a gradient, uniform noise,
-    /// two levels (which put exact rounding ties on many frequencies) or a
-    /// flat value, so the encoders' constant-block, repeated-edge and general
-    /// paths all run.
+    /// Each 8x8 cell holds one of four textures: a gradient, uniform noise, two
+    /// levels (which put exact rounding ties on many frequencies) or a flat value,
+    /// so the encoders' constant-block, repeated-edge and general paths all run.
     ///
     /// # Panics
     ///
@@ -93,7 +69,6 @@ impl JpegEncodeMatrixCase {
         samples
     }
 
-    /// A short description for assertion messages.
     pub fn label(self) -> String {
         format!(
             "{:?} {}x{} quality {} restart {:?}",
@@ -119,28 +94,17 @@ fn texture_sample(x: u32, y: u32, channel: u32, noise: u32) -> u8 {
     u8::try_from(value & 0xff).expect("masked sample fits u8")
 }
 
-/// Framed SHA-256 of [`jpeg_encode_transcode_fixtures`], in order, encoded
-/// by any baseline encoder backend.
 pub const JPEG_ENCODE_TRANSCODE_FIXTURES_SHA256: &str =
     "f095869ddad3f3937dd986676051ab4d1e240d4be9865298b5ab9d8631277ea3";
 
-/// One named input of [`jpeg_encode_transcode_fixtures`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JpegEncodeFixture {
-    /// The fixture's name in the JPEG-to-HTJ2K transcode matrix.
     pub name: &'static str,
-    /// Sampling, size, quality and restart interval.
     pub case: JpegEncodeMatrixCase,
-    /// Interleaved Gray8 or Rgb8 samples, row-major and tightly packed.
     pub samples: Vec<u8>,
 }
 
 /// The synthetic inputs of the JPEG-to-HTJ2K transcode test matrix.
-///
-/// The transcode tests encode them with the baseline encoder; before the
-/// encoders shared `j2k_codec_math::jpeg::fdct`, six of the RGB ones encoded
-/// differently on aarch64 and x86-64. The samples are smooth ramps with
-/// wrap-around edges under a checkerboard, at quality 90.
 pub fn jpeg_encode_transcode_fixtures() -> Vec<JpegEncodeFixture> {
     use JpegEncodeMatrixSampling::{Gray, Ybr420, Ybr422, Ybr444};
     let specs = [
@@ -184,8 +148,7 @@ pub fn jpeg_encode_transcode_fixtures() -> Vec<JpegEncodeFixture> {
         .collect()
 }
 
-/// The transcode matrix's sample: ramps that wrap around, plus a
-/// checkerboard of 3x5 cells, so every subband carries energy.
+/// Wrapping ramps and a 3x5 checkerboard put energy in every subband.
 fn pattern_sample(x: u32, y: u32, channel: u32) -> u8 {
     let ramp = match channel {
         0 => x * 5 + y * 3 + 17,
@@ -200,8 +163,6 @@ fn pattern_sample(x: u32, y: u32, channel: u32) -> u8 {
     u8::try_from((ramp + checker) & 0xff).expect("masked sample fits u8")
 }
 
-/// Every case of the matrix: each sampling, size, quality and restart
-/// setting.
 pub fn jpeg_encode_matrix_cases() -> Vec<JpegEncodeMatrixCase> {
     let mut cases = Vec::new();
     for sampling in [
@@ -229,9 +190,8 @@ pub fn jpeg_encode_matrix_cases() -> Vec<JpegEncodeMatrixCase> {
 
 /// Inputs smaller than the frames a GPU encoder codes them in.
 ///
-/// Each case comes with its frame size. They cover every sampling, a frame
-/// that ends inside the input's last MCU and one several MCUs past it, odd
-/// heights, and restart intervals.
+/// They cover every sampling, a frame that ends inside the input's last MCU
+/// and one several MCUs past it, odd heights, and restart intervals.
 pub fn jpeg_encode_padded_cases() -> Vec<(JpegEncodeMatrixCase, (u32, u32))> {
     use JpegEncodeMatrixSampling::{Gray, Ybr420, Ybr422, Ybr444};
     let geometries = [
@@ -263,17 +223,14 @@ pub fn jpeg_encode_padded_cases() -> Vec<(JpegEncodeMatrixCase, (u32, u32))> {
     cases
 }
 
-/// `samples`, tightly packed at `size` with `channels` interleaved samples per
-/// pixel, extended to `frame` by repeating the last column and row.
-///
 /// The CPU encoder codes every sample beyond its image as the nearest image
 /// sample, so this is the image a GPU encoder codes when its frame extends
 /// beyond its input.
 ///
 /// # Panics
 ///
-/// Panics if `samples` does not hold `size`, or `frame` is smaller than
-/// `size` or empty.
+/// Panics if `samples` does not hold `size`, or `frame` is smaller than `size`
+/// or empty.
 pub fn replicate_edges(
     samples: &[u8],
     size: (u32, u32),
@@ -299,8 +256,6 @@ pub fn replicate_edges(
     extended
 }
 
-/// The framed SHA-256 of encoded frames: each frame's length, then its bytes.
-///
 /// # Panics
 ///
 /// Panics if a frame's length does not fit in a `u64`.

@@ -38,7 +38,6 @@ pub(crate) struct J2kLosslessDevicePrepareJob<'a> {
     pub(crate) bit_depth: u8,
     pub(crate) num_decomposition_levels: u8,
     pub(crate) coefficient_count: usize,
-    /// Apply the reversible colour transform to the three components.
     pub(crate) use_mct: bool,
 }
 
@@ -49,8 +48,6 @@ pub(crate) struct J2kLosslessDeviceBatchPrepareItem<'a> {
     pub(crate) code_blocks: Vec<J2kLosslessDeviceCodeBlock>,
 }
 
-/// An HT code block's encoded bytes, borrowed from a completed resident
-/// Tier-1 output, with the status fields CPU packetization needs.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct J2kResidentHtEncodedBlock<'a> {
@@ -166,16 +163,10 @@ pub(crate) struct J2kResidentLosslessHtCodeBlocks {
     pub(in crate::engine) host_readable_output: bool,
 }
 
-/// Family descriptor that lets the resident Tier-1 codestream drivers run
-/// generically over the classic and HT code-block tables. Associated consts
-/// keep diagnostics byte-identical to the pre-convergence per-family bodies.
 #[cfg(target_os = "macos")]
 pub(crate) trait ResidentLosslessTier1Metal {
-    /// Prefix for Tier-2 resident packet diagnostics ("" for classic).
     const TIER2_PREFIX: &'static str;
-    /// Family name used in codestream assembly diagnostics.
     const FAMILY_NAME: &'static str;
-    /// Value stored in `J2kResidentPacketBlock::block_coding_mode`.
     const BLOCK_CODING_MODE: u32;
     const CODESTREAM_STATUS_STAGE: &'static str;
     const CODESTREAM_LENGTH_ERROR: &'static str;

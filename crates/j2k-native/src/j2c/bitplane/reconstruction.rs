@@ -49,15 +49,11 @@ pub(super) fn reconstruct_irreversible_midpoint(
     }
 }
 
-/// Per-code-block form of [`reconstruct_irreversible_midpoint`]. The pass
-/// arithmetic is resolved once per block, and the common case (no ROI shift)
-/// needs only a `u64` shift-or and a hardware integer-to-float conversion per
-/// coefficient; `u128` has no hardware conversion. Every other case defers to
-/// the reference function, so results are bit-identical.
+/// Per-block form of [`reconstruct_irreversible_midpoint`] with bit-identical
+/// results. The fast path without an ROI shift avoids `u128`, which has no
+/// hardware float conversion.
 #[derive(Clone, Copy)]
 pub(crate) struct MidpointReconstructor {
-    /// Lowest decoded bit and whether the final pass was significance
-    /// propagation, when the fast path applies.
     fast: Option<(u32, bool)>,
     decoded_bitplanes: u8,
     number_of_coding_passes: u8,
@@ -83,7 +79,6 @@ impl MidpointReconstructor {
         }
     }
 
-    /// Convert a decoded row with the block's midpoint, ROI and scaling policy.
     #[inline]
     #[expect(
         clippy::cast_precision_loss,
@@ -111,18 +106,10 @@ impl MidpointReconstructor {
         }
     }
 
-    /// Reconstruct and dequantize a row: `output[i] = reconstruct(c[i]) * step`
-    /// for as many elements as both slices hold.
-    ///
-    /// With at most 31 decoded bitplanes, magnitudes and their doubled
-    /// midpoints fit in `u32`, and the per-coefficient branches become selects
-    /// that vectorize. Halving is exact, so `fixed * (step / 2)` rounds like
-    /// `(fixed / 2) * step`, and negation is a sign-bit flip.
-    ///
-    /// On x86-64 the row runs inside the runtime SIMD dispatch: baseline
-    /// x86-64 has no per-lane variable shift and no unsigned conversion, so
-    /// the loop would stay scalar there; with AVX2 it vectorizes as it does
-    /// on ARM64.
+    /// With at most 31 decoded bitplanes, doubled midpoints fit in `u32`. Exact
+    /// halving lets us halve the step before multiplication without changing
+    /// rounding. Keep the loop inside SIMD dispatch for AVX2 variable shifts
+    /// and unsigned conversion on x86-64.
     pub(crate) fn dequantize_row(
         self,
         coefficients: &[Coefficient],
@@ -168,9 +155,6 @@ impl MidpointReconstructor {
         }
     }
 
-    /// Whether [`Self::reconstruct_reversible`] returns every coefficient as
-    /// decoded, without a midpoint offset, and at most 31 bit-planes are
-    /// coded, so magnitudes are below 2^31.
     pub(crate) fn reversible_is_exact(self) -> bool {
         self.decoded_bitplanes <= 31
             && self
@@ -178,12 +162,9 @@ impl MidpointReconstructor {
                 .is_none_or(|(lowest, final_sigprop)| lowest == 0 && !final_sigprop)
     }
 
-    /// `output[i] = reconstruct_reversible(c[i]) as f32 * step` for as many
-    /// elements as both slices hold, for a block whose reconstruction
-    /// [`Self::reversible_is_exact`]. A magnitude below 2^31 converts exactly
-    /// through `u32`, and negation commutes with the rounding of both the
-    /// conversion and the product, so the sign is a bit flip and the row
-    /// vectorizes.
+    /// A magnitude below 2^31 converts exactly through `u32`, and negation
+    /// commutes with the rounding of both the conversion and the product, so the
+    /// sign is a bit flip and the row vectorizes.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -202,15 +183,10 @@ impl MidpointReconstructor {
         }
     }
 
-    /// Reversible (5/3) reconstruction: the per-block form of
-    /// [`reversible_midpoint_bit`](j2k_codec_math::classic::reversible_midpoint_bit),
-    /// which the CUDA and Metal classic decoders apply too. A fully decoded
-    /// coefficient is exact (T.800 Equation E-7); one whose low bit-planes
-    /// were not decoded, because the code block's coding passes stop early,
-    /// takes the Equation E-8 midpoint (r = 1/2). Lossless encoders such as
-    /// GDCM/OpenJPEG 2.0 rely on it: they drop trailing passes whose bits
-    /// equal that midpoint. For ROI-shifted blocks the caller applies the
-    /// maxshift inverse after this coded-domain reconstruction.
+    /// T.800 E-7 gives exact values for complete blocks. Use the E-8 midpoint
+    /// (r = 1/2) for missing low bitplanes, as CUDA and Metal do. Some lossless
+    /// encoders (GDCM/`OpenJPEG` 2.0) omit passes matching that midpoint. Undo
+    /// ROI maxshift only after reconstruction.
     #[expect(
         clippy::inline_always,
         reason = "reversible coefficients are reconstructed once per coefficient in the hot output loop"
@@ -222,7 +198,6 @@ impl MidpointReconstructor {
         let Some((lowest, final_sigprop)) = self.fast else {
             return signed;
         };
-        // See `reconstruct` for the final significance-pass rule.
         let bit = lowest + u32::from(final_sigprop && magnitude & (1_u64 << lowest) == 0);
         if magnitude == 0 || bit == 0 || bit >= u64::BITS {
             return signed;

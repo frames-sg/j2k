@@ -194,9 +194,7 @@ fn reduced_and_region_reduced_requests_group_by_decoded_geometry() {
 
 #[test]
 fn reductions_deeper_than_the_ladder_fail_at_prepare_with_their_index() {
-    // Both OpenJPH fixtures have two decomposition levels. Eighth resolution
-    // used to decode a clamped quarter image and return its top-left crop
-    // (single tile), or fail later with an unrelated code-block error (tiled).
+    // Both OpenJPH fixtures have two decomposition levels.
     let tiled = Arc::<[u8]>::from(
         &include_bytes!("../../../j2k-test-support/fixtures/htj2k/openjph_batch/gray_u8_53.j2c")[..],
     );
@@ -456,12 +454,6 @@ fn prepare_rejects_palette_mapped_wrapper_before_pixel_decode() {
     ));
 }
 
-/// A working-memory limit holds what the CPU batch decoder plans: under a
-/// limit no plan fits, 8-bit and 16-bit Gray and RGB images whose rows
-/// stream still decode, to the samples an unlimited decoder writes, while an
-/// RGBA image, whose channel definitions keep its rows from streaming, is
-/// rejected when the decoder prepares it. Shared preparation keeps it for
-/// device decoders.
 #[test]
 fn working_memory_limit_streams_or_rejects_images_whose_plans_pass_it() {
     let rgb = Arc::<[u8]>::from(rgb8_fixture());
@@ -520,7 +512,6 @@ fn working_memory_limit_streams_or_rejects_images_whose_plans_pass_it() {
         prepared.errors()
     );
     let decoded = limited.decode_prepared(&prepared).expect("limited decode");
-    // The preparation error carries over; the Gray and RGB images decode.
     assert_eq!(decoded.errors(), prepared.errors());
     for color in [j2k::BatchColor::Rgb, j2k::BatchColor::Gray] {
         assert_eq!(

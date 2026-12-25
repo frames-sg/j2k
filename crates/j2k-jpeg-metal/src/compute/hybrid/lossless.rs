@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lossless (SOF3) hybrid decode: the CPU entropy-decodes every difference
-//! into shared Metal storage; Metal reconstructs samples with each
-//! component's predictor, then replicates subsampled components,
-//! color-converts, and packs each rectangle.
-
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_jpeg::adapter::{
     decode_device_lossless_differences_into, device_lossless_layout, JpegDeviceLosslessLayout,
@@ -27,8 +22,6 @@ use super::super::{
 use super::plan::{invariant, out_format_code};
 use super::HybridPack;
 
-/// Entropy-decode `decoder` once and write every pack rectangle into
-/// `output`, a tightly packed `output_dims` buffer of `fmt` pixels.
 pub(super) fn decode_lossless_into(
     runtime: &MetalRuntime,
     decoder: &CpuDecoder<'_>,
@@ -72,7 +65,6 @@ pub(super) fn decode_lossless_into(
         [&staged.diffs, &samples, &status],
         staged.columns.as_deref(),
     )?;
-    // Samples above 8 bits pack to 16-bit output.
     let pack_pipeline = if layout.precision > 8 {
         &runtime.pipelines.lossless_pack16
     } else {
@@ -102,13 +94,9 @@ pub(super) fn decode_lossless_into(
 
 struct StagedDifferences {
     diffs: Buffer,
-    /// Each row's first sample of every predictor-1 component, for
-    /// row-parallel reconstruction.
     columns: Option<Buffer>,
 }
 
-/// Entropy-decode every difference straight into leased shared Metal
-/// storage. For predictor-1 components, also derive each row's first sample.
 fn stage_differences(
     runtime: &MetalRuntime,
     scratch: &mut crate::buffers::MetalBatchScratch,
@@ -194,9 +182,6 @@ fn first_samples_of_rows(layout: &JpegDeviceLosslessLayout, diffs: &[u16], colum
     }
 }
 
-/// Encode sample reconstruction: row-parallel prefix sums for predictor-1
-/// components (given each row's first sample), then one anti-diagonal
-/// wavefront threadgroup per remaining component.
 fn encode_reconstruction(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,
@@ -225,7 +210,8 @@ fn encode_reconstruction(
                     column_base: checked_u32(column_base, "lossless column base")?,
                 },
             );
-            // Eight or more samples per thread keep the prefix-sum overhead small.
+            // Size for about eight samples per thread to limit prefix-sum
+            // overhead, before rounding and clamping.
             let threads = (component.width.saturating_sub(1) as usize)
                 .div_ceil(8)
                 .next_multiple_of(32)
@@ -277,13 +263,11 @@ fn encode_reconstruction(
     Ok(())
 }
 
-/// The error CPU decode reports for a stream the device stages rejected.
-///
 /// CPU decode reconstructs each MCU row right after entropy-decoding it, so
 /// for a malformed stream it may report an out-of-range sample before an
 /// entropy error later in the scan. Reproducing that order on the device
 /// would serialize both stages; malformed streams instead take CPU decode's
-/// own error. No pixels are produced on this path.
+/// own error.
 fn cpu_decode_error(decoder: &CpuDecoder<'_>, fmt: PixelFormat) -> Error {
     match decoder.decode_request(DecodeRequest::full(fmt)) {
         Err(error) => error.into(),

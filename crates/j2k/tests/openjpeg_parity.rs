@@ -212,7 +212,6 @@ fn write_pgx(path: &Path, plane: &[i64], depth: u8) {
     fs::write(path, bytes).expect("write pgx");
 }
 
-/// The samples of a PGX file `OpenJPEG` wrote.
 fn read_pgx(path: &Path, depth: u8, signed: bool) -> Vec<i64> {
     let bytes = fs::read(path).expect("read pgx");
     let header_end = bytes
@@ -245,7 +244,6 @@ fn read_pgx(path: &Path, depth: u8, signed: bool) -> Vec<i64> {
         .collect()
 }
 
-/// The samples `OpenJPEG` decodes `codestream` to, interleaved.
 fn decode_deep_with_openjpeg(
     paths: &OpenJpegPaths,
     stem: &str,

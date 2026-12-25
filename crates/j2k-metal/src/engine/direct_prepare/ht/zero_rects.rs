@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The parts of an HT coefficient arena that no code-block job writes.
-//!
 //! A successful HT job writes every sample of its block, so only blocks
 //! without coding passes, which have no job, need zeroing before decode.
 
@@ -11,9 +9,6 @@ use crate::engine::abi::J2kZeroRect;
 /// Rows per rectangle, so a large empty region is spread over threadgroups.
 const MAX_RECT_ROWS: u32 = 16;
 
-/// Appends the rectangles of one `width` x `height` sub-band, stored row-major
-/// at arena word `base`, that none of `jobs` covers.
-///
 /// Job edges are code-block grid lines, so the cells between consecutive
 /// edges are either inside one job or outside every job.
 pub(super) fn append_uncovered_rects(
@@ -84,8 +79,7 @@ pub(super) fn append_uncovered_rects(
     Ok(())
 }
 
-/// Which square cells of a sub-band its code-block jobs cover; the cell map
-/// `J2kSparseBands` reads in `idwt.metal`.
+/// The cell map `J2kSparseBands` reads in `idwt.metal`.
 pub(in crate::engine) struct BandCells {
     pub(in crate::engine) row_cells: u32,
     pub(in crate::engine) shift: u32,
@@ -97,10 +91,8 @@ const MIN_CELL_SHIFT: u32 = 3;
 /// Largest cell edge: the 64-sample HT code block.
 const MAX_CELL_SHIFT: u32 = 6;
 
-/// The cells of one `width` x `height` sub-band, stored row-major at arena
-/// word `base`, that the jobs among `jobs` inside it cover, or `None` when a
-/// job edge inside the band is not on a cell edge of at least
-/// `1 << MIN_CELL_SHIFT` samples. Each cell is then inside one job, which
+/// `None` when a job edge inside the band is not on a cell edge of at least
+/// `1 << MIN_CELL_SHIFT` samples. Otherwise each cell is inside one job, which
 /// writes all of it, or outside every job, so all its samples are zero.
 pub(in crate::engine) fn band_cells(
     base: usize,
@@ -163,7 +155,6 @@ pub(in crate::engine) fn band_cells(
     }))
 }
 
-/// Appends `len` contiguous words from `offset` as rectangles of whole rows.
 pub(in crate::engine) fn append_span_rects(
     offset: usize,
     len: usize,
@@ -219,7 +210,6 @@ fn rect(offset: usize, width: usize, height: usize, stride: usize) -> Result<J2k
     })
 }
 
-/// The sorted, distinct edges `0`, `extent`, and every job edge.
 fn grid_lines(
     budget: &mut crate::batch_allocation::BatchMetadataBudget,
     extent: u32,
@@ -281,7 +271,6 @@ mod tests {
         }
     }
 
-    /// Marks every word the rectangles cover, failing on any word twice.
     fn coverage(len: usize, rects: &[J2kZeroRect]) -> Vec<bool> {
         let mut words = vec![false; len];
         for rect in rects {
@@ -299,8 +288,6 @@ mod tests {
 
     #[test]
     fn band_cells_cover_exactly_the_blocks_with_jobs() {
-        // A 100 x 40 sub-band at word 7 with 32 x 16 blocks, clipped at the
-        // right and bottom edges; blocks (32, 0) and (64, 32) have no job.
         let (base, width, height) = (7_u32, 100_u32, 40_u32);
         let mut jobs = Vec::new();
         for by in (0..height).step_by(16) {
@@ -342,8 +329,6 @@ mod tests {
 
     #[test]
     fn rectangles_cover_exactly_the_blocks_without_jobs() {
-        // A 10 x 40 sub-band at word 100 with 4 x 8 blocks; edge blocks are
-        // narrower and shorter, and two blocks have no job.
         let (base, width, height) = (100_u32, 10_u32, 40_u32);
         let mut jobs = Vec::new();
         let mut missing = Vec::new();

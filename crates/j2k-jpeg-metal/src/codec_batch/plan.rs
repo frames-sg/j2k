@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Normalized RGB8 batch planning for raw and prepared sources.
-
 use super::owner_accounting::{distinct_decoder_retained_bytes, Rgb8BatchBuildContext};
 use super::request::{Rgb8MetalBatchOp, Rgb8MetalBatchSource};
 use super::source::ResolvedRgb8BatchSource;

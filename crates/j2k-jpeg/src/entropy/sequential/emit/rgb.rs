@@ -14,8 +14,6 @@ use crate::{
     output::{InterleavedRgbWriter, OutputWriter},
 };
 
-/// Whether full-size 4:2:2 rows `width` pixels wide go through the backend's
-/// fused upsample-and-convert kernel; both 4:2:2 emitters apply this gate.
 pub(in crate::entropy::sequential) fn uses_fused_422_row(backend: Backend, width: usize) -> bool {
     width >= 33 && backend.prefers_fused_422()
 }

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared-input validation and CUDA adapter mapping.
-
 use j2k::{PreparedDeviceOperation, PreparedDeviceOperationGroup};
 
 use super::{
@@ -11,8 +9,6 @@ use super::{
 };
 use crate::decoder::PreparedInputGeometry;
 
-/// One homogeneous output group as CUDA submission sees it: the images of a
-/// prepared batch group, or exact operations prepared for the device.
 #[derive(Clone, Copy)]
 pub(super) struct CudaGroupView<'g> {
     pub(super) info: &'g BatchGroupInfo,
@@ -22,13 +18,10 @@ pub(super) struct CudaGroupView<'g> {
 
 #[derive(Clone, Copy)]
 enum GroupImages<'g> {
-    /// A prepared batch group's images and the settings it was prepared with.
     Prepared(&'g [PreparedImage], j2k::DecodeSettings),
-    /// Exact operations sharing one cancellation token.
     Operations(&'g PreparedDeviceOperationGroup),
 }
 
-/// One image of a [`CudaGroupView`].
 #[derive(Clone, Copy)]
 pub(super) enum GroupImage<'g> {
     Prepared(&'g PreparedImage, j2k::DecodeSettings),
@@ -56,8 +49,6 @@ impl<'g> From<&'g PreparedDeviceOperationGroup> for CudaGroupView<'g> {
 }
 
 impl<'g> CudaGroupView<'g> {
-    /// Stop before planning or submitting a cancelled operation group.
-    /// Prepared batches carry no cancellation.
     pub(super) fn check_cancelled(self) -> Result<(), Error> {
         match self.images {
             GroupImages::Prepared(..) => Ok(()),
@@ -65,7 +56,6 @@ impl<'g> CudaGroupView<'g> {
         }
     }
 
-    /// Images in dense group order.
     pub(super) fn images(self) -> impl ExactSizeIterator<Item = GroupImage<'g>> {
         let len = match self.images {
             GroupImages::Prepared(images, _) => images.len(),
@@ -254,9 +244,8 @@ pub(super) fn native_color_inputs(
         .collect()
 }
 
-/// Grayscale inputs of a group. A prepared image without an offset plan is
-/// planned from its bytes; an exact operation without one fails its group
-/// during planning.
+/// A prepared image without an offset plan is planned from its bytes; an
+/// exact operation without one fails its group during planning.
 pub(super) fn grayscale_inputs(
     group: CudaGroupView<'_>,
 ) -> Vec<crate::decoder::grayscale_batch::GrayscaleBatchInput<'_>> {

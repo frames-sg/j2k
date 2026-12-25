@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pack final reversible wavelet rows into native-width RGB samples.
-
 use crate::error::{DecodingError, Result};
 use crate::j2c::{codestream::Transformation, mct::DeferredMct};
 use crate::measures::SampleFormat;
 use crate::{checked_decode_usize_product2, J2kSingleDecompositionIdwtJob};
 
-/// Format of an RGB image whose integer samples are to be encoded.
 #[derive(Clone, Copy)]
 pub(crate) struct IntegerRgbFormat {
     pub(crate) sample_format: SampleFormat,
     pub(crate) multiple_component_transformation: bool,
-    /// Whether each colour has a plane of its own; else R, G, B alternate.
     pub(crate) separate_planes: bool,
 }
 
@@ -52,8 +48,8 @@ impl IntegerRgbFormat {
         write_rgb_samples(destination, [r, g, b], addend, convert);
     }
 
-    /// Store a cropped row span in an image-sized RGB destination. `first_pixel`
-    /// is relative to this image; planar offsets use its full pixel count.
+    /// `first_pixel` is relative to this image; planar offsets use its full pixel
+    /// count.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the native converter rounds and clamps samples to the selected component precision"

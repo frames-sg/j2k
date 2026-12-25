@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Persistent prepared-plan caches for exact Metal batch output.
-
 #[cfg(target_os = "macos")]
 use super::budget::{budgeted_image, group_budget, tiled_group_budget, BudgetedGroup, GroupBudget};
 use super::resident::{GroupImage, GroupPlans, ResidentGroupView};
@@ -124,7 +122,6 @@ impl MetalBatchDecoder {
         Ok(plans)
     }
 
-    /// The plan of one image of a grayscale group.
     #[cfg(target_os = "macos")]
     fn gray_group_image_plan(
         &mut self,
@@ -157,9 +154,6 @@ impl MetalBatchDecoder {
         )
     }
 
-    /// [`Self::prepared_gray_group_plans`], or runs of them for a group
-    /// with a tiled image that doesn't fit one command buffer. A tiled image
-    /// larger than the budget builds no whole-image plan.
     #[cfg(target_os = "macos")]
     pub(super) fn budgeted_gray_group_plans(
         &mut self,
@@ -187,7 +181,6 @@ impl MetalBatchDecoder {
         })
     }
 
-    /// [`Self::budgeted_gray_group_plans`] for colour groups.
     #[cfg(target_os = "macos")]
     pub(super) fn budgeted_color_group_plans(
         &mut self,
@@ -231,7 +224,6 @@ impl MetalBatchDecoder {
         Ok(plans)
     }
 
-    /// The plan of one image of a colour group.
     #[cfg(target_os = "macos")]
     fn color_group_image_plan(
         &mut self,

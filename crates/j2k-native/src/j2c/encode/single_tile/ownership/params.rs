@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained-capacity accounting for reusable encode parameters.
-
 use crate::j2c::encode::precomputed::allocation::{
     encode_params_retained_bytes_with_labels, EncodeParamsRetentionLabels,
 };

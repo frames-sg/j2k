@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Caller-owned CUDA destination submission and completion.
-
 use super::{BatchGroupInfo, CudaBatchError, Error, J2kDecodeWarning, Rect};
 
 /// Metadata for a homogeneous group decoded directly into caller-owned CUDA

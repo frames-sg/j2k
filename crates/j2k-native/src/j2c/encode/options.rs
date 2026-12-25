@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 encode option and request types.
-
 use alloc::vec::Vec;
 use j2k_types::encode_geometry::EncodeCodeBlockDimensions;
 
@@ -33,7 +31,7 @@ pub struct EncodeOptions {
     pub use_ht_block_coding: bool,
     /// Packet progression order to write in COD and use for packetization.
     pub progression_order: EncodeProgressionOrder,
-    /// Write a TLM marker segment for the single tile-part.
+    /// Write tile-part lengths in TLM marker segments.
     pub write_tlm: bool,
     /// Write PLT packet-length marker segments in the tile-part header.
     pub write_plt: bool,
@@ -163,7 +161,6 @@ pub struct EncodeRoiRegion {
 }
 
 impl EncodeOptions {
-    /// Per-phase host cap for sessions built from these options.
     pub(crate) fn host_allocation_cap(&self) -> usize {
         self.max_host_allocation_bytes
             .map_or(crate::DEFAULT_MAX_CODEC_BYTES, |cap| {
@@ -254,8 +251,8 @@ pub(super) fn validate_irreversible_quantization_profile(
     }
 }
 
-/// Packet and tile option invariants shared by raw and exact-integer input routes.
-/// Keep these malformed-request checks ahead of route-specific capabilities.
+/// Keep these malformed-request checks ahead of route-specific
+/// capabilities.
 pub(super) fn validate_common_encode_options(
     options: &EncodeOptions,
 ) -> super::NativeEncodePipelineResult<()> {
@@ -292,8 +289,6 @@ fn encode_rule_options(options: &EncodeOptions) -> crate::encode_rules::EncodeRu
 /// exponent-minus-two fields.
 pub(super) type CodeBlockGeometry = EncodeCodeBlockDimensions;
 
-/// Validate the JPEG 2000 Part 1 code-block exponent and area constraints
-/// without allocating or shifting by an unchecked public value.
 pub(super) fn validate_code_block_geometry(
     options: &EncodeOptions,
 ) -> Result<CodeBlockGeometry, &'static str> {
@@ -316,7 +311,6 @@ pub(super) fn validate_precinct_exponents_for_options(
 }
 
 impl EncodeOptions {
-    /// Which of the optional markers the caller wants.
     pub(super) const fn optional_markers(&self) -> OptionalMarkers {
         OptionalMarkers {
             tlm: self.write_tlm,

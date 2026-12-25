@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 CAP and CPF marker parsing shared by decode and inspection.
-
 use alloc::vec::Vec;
 
 mod magnitude;
@@ -198,8 +196,7 @@ impl<'a> CapabilityMarkerState<'a> {
         Ok(())
     }
 
-    /// Whether the main header's CAP declares Part 15 (`Pcap15`, ITU-T T.814
-    /// A.3).
+    /// `Pcap15` (ITU-T T.814 A.3).
     pub(crate) const fn declares_part15(&self) -> bool {
         self.htj2k.is_some()
     }

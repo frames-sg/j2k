@@ -185,9 +185,7 @@ fn tile_header_poc_changes_packet_iteration_order() {
     assert_eq!(decoded.data, pixels);
 }
 
-/// Like [`force_cod_lrcp_and_insert_main_header_cprl_poc`], but with the POC
-/// placed before COD, right after SIZ: T.800 A.4.1 lets the main-header
-/// segments after SIZ come in any order.
+/// A main-header POC can precede COD after SIZ.
 fn force_cod_lrcp_and_insert_cprl_poc_before_cod(codestream: Vec<u8>) -> Vec<u8> {
     let mut codestream = force_cod_lrcp_and_insert_main_header_cprl_poc(codestream);
     let poc_offset = marker_offset(&codestream, 0x5F);

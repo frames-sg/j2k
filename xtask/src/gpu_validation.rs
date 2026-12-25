@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared command-line policy for fail-closed GPU validation modes.
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ValidationMode {
     Quick,
@@ -43,9 +41,6 @@ impl ValidationMode {
     }
 }
 
-/// Names `j2k-test-support`'s per-skip log for the GPU-gated tests a hosted
-/// command runs, then reports how many skipped: on stdout and, under GitHub
-/// Actions, in the job summary. It never changes a command's outcome.
 pub(crate) struct GpuSkipLog {
     path: std::path::PathBuf,
 }
@@ -72,7 +67,6 @@ impl GpuSkipLog {
         self.path.to_str().unwrap_or_default()
     }
 
-    /// Print and summarize the skips recorded so far, then forget them.
     pub(crate) fn report(&self, label: &str) -> Result<(), String> {
         let log = match std::fs::read_to_string(&self.path) {
             Ok(log) => log,
@@ -98,7 +92,6 @@ impl GpuSkipLog {
     }
 }
 
-/// One line: how many GPU-gated tests skipped, per require gate.
 pub(crate) fn summarize_gpu_skips(label: &str, log: &str) -> String {
     let mut per_gate = std::collections::BTreeMap::<&str, usize>::new();
     for gate in log.lines().filter_map(|line| line.split('\t').next()) {

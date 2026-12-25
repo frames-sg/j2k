@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared-plan cache lifecycle for region-scaled Metal color decode.
-
 #[cfg(test)]
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, OnceLock};

@@ -79,8 +79,6 @@ impl ClassicEncodeSources {
         }
     }
 
-    /// The facade checks, plans and reports; coding, token packing and
-    /// distortion live elsewhere.
     fn assert_facade(&self) {
         assert_contains_all(
             "classic encoder facade",
@@ -129,8 +127,7 @@ impl ClassicEncodeSources {
                 "fn reconstructed_magnitude_after_passes",
             ],
         );
-        // The coder is usable on its own: it knows nothing of the codestream,
-        // the codec's errors or its memory plans.
+        // The block coder must stay usable on its own.
         for (path, source) in &self.coder {
             assert_contains_none(
                 path,

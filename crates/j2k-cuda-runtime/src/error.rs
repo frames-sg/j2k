@@ -191,9 +191,6 @@ impl CudaError {
         }
     }
 
-    /// Whether an allocation call failed without creating anything or
-    /// disturbing the context.
-    ///
     /// Only the synchronous `CUDA_ERROR_OUT_OF_MEMORY` and
     /// `CUDA_ERROR_INVALID_VALUE` results qualify. Sticky errors from earlier
     /// asynchronous work are reported under their own codes, so they still

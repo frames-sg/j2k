@@ -63,8 +63,8 @@ fn distinct_classic_metadata_honors_exact_cap_and_one_byte_over() {
 
 #[test]
 fn distinct_classic_batches_honor_empty_and_zero_fill_output_semantics() {
-    // The jobs have no segments; the kernel's segment binding must still
-    // hold one element under Metal API validation.
+    // Metal requires at least one element in the segment binding even when no
+    // job has segments.
     if !j2k_test_support::metal_runtime_gate(module_path!())
         || !j2k_test_support::run_under_metal_api_validation(
             module_path!(),
@@ -168,8 +168,6 @@ fn distinct_classic_batches_honor_empty_and_zero_fill_output_semantics() {
 
 #[test]
 fn distinct_classic_device_failure_keeps_nonzero_source_identity() {
-    // The jobs have no segments; the kernel's segment binding must still
-    // hold one element under Metal API validation.
     if !j2k_test_support::metal_runtime_gate(module_path!())
         || !j2k_test_support::run_under_metal_api_validation(
             module_path!(),

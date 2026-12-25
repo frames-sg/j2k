@@ -346,7 +346,6 @@ fn skipped_resolution_idwt_workspace_uses_padded_active_high_water() {
     assert_eq!(ll_only.finish(ll).unwrap(), Some(4));
 }
 
-/// A one-component image of noise, `levels` decompositions deep.
 #[cfg(feature = "parallel")]
 fn gray_noise_codestream(width: u32, height: u32, levels: u8, reversible: bool) -> Vec<u8> {
     let mut state = 0x9e37_79b9_u32;
@@ -377,11 +376,10 @@ const PAIRED_IDWT_IMAGES: [(u32, u32, u8, bool); 4] = [
     (777, 1100, 3, false),
 ];
 
-/// The paired pass writes only the finer level, and each worker streams
-/// the coarser level's rows it reads into its band scratch: what the IDWT
-/// holds is the finest level's output, that band scratch, and a ping-pong
-/// buffer for the level below the pair alone. The plan must charge all of
-/// it, and the output is the serial level-by-level decode's.
+/// The paired pass writes only the finer level, and each worker streams the
+/// coarser level's rows it reads into its band scratch: what the IDWT holds
+/// is the finest level's output, that band scratch, and a ping-pong buffer
+/// for the level below the pair alone.
 #[cfg(feature = "parallel")]
 #[test]
 fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
@@ -461,10 +459,6 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
     }
 }
 
-/// The build of a tile whose two finest IDWT levels pair admits it exactly
-/// at the budget: from a retained baseline of the budget less its charge,
-/// with one byte more refused before any storage is reserved. The IDWT part
-/// of that charge is what the admitted decode's IDWT then holds at most.
 #[cfg(feature = "parallel")]
 #[test]
 fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
@@ -725,9 +719,6 @@ fn region_decode_scratch_preserves_the_allocation_boundary() {
     }
 }
 
-/// A layer record keeps its segment range in 8 bytes, tells a layer whose
-/// packet is unread from one that contributed no segments, and refuses a
-/// range it can't hold rather than truncating it.
 #[test]
 fn layer_records_keep_their_segment_ranges() {
     use crate::j2c::build::LayerRecord;

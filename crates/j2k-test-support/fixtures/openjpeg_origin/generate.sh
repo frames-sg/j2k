@@ -23,7 +23,6 @@ done
 WIDTH=23
 HEIGHT=17
 
-# Interleaved RGB8 source, also the lossless oracle: source_23x17.rgb.
 python3 - "$WIDTH" "$HEIGHT" <<'PY'
 import sys
 
@@ -40,16 +39,12 @@ open("source_23x17.rgb", "wb").write(body)
 open("source_23x17.ppm", "wb").write(f"P6\n{width} {height}\n255\n".encode() + body)
 PY
 
-# Image origin (3, 5) on the reference grid: odd at every resolution, so each
-# reduced image spans [ceil(origin / s), ceil(extent / s)) and is narrower
-# than ceil(size / s). Three decomposition levels, one tile, reversible 5/3
-# with the reversible colour transform, lossless.
+# At origin (3, 5), reducing the image extent and origin separately gives
+# a different height from rounding the image size alone at every level.
 opj_compress -i source_23x17.ppm -o rgb_23x17_origin_3_5.j2k -d 3,5 -n 4
 ojph_compress -i source_23x17.ppm -o rgb_23x17_origin_3_5_ht.j2c -num_decomps 3 \
     -reversible true -colour_trans true -image_offset "{3,5}"
 
-# OpenJPEG's decodes with 1, 2 and 3 resolutions discarded, as raw RGB8. Both
-# codestreams must decode to the same samples, at full resolution as well.
 for codestream in rgb_23x17_origin_3_5.j2k rgb_23x17_origin_3_5_ht.j2c; do
     for levels in 0 1 2 3; do
         opj_decompress -i "$codestream" -o "decoded_r${levels}.ppm" -r "$levels" >/dev/null

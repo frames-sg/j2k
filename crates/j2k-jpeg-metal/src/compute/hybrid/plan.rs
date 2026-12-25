@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Kernel parameters for one hybrid DCT decode: which coefficient blocks each
-//! component needs for the output rectangle, and where its decoded window sits.
-
 use j2k_core::{PixelFormat, Rect};
 use j2k_jpeg::{
     adapter::{
@@ -22,21 +19,18 @@ use crate::Error;
 
 use super::super::checked_u32;
 
-/// Everything the IDCT and pack passes need for one image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HybridDctPlan {
     pub(super) idct: [JpegHybridIdctParams; JPEG_DEVICE_MAX_COMPONENTS],
     pub(super) component_count: usize,
-    /// Samples held by each component's decoded window.
     pub(super) plane_samples: [usize; JPEG_DEVICE_MAX_COMPONENTS],
-    /// Pack parameters shared by every output rectangle.
     pack_template: JpegHybridPackParams,
     window: Rect,
 }
 
 impl HybridDctPlan {
-    /// Plan IDCT windows covering `window`, the union of every output
-    /// rectangle (in scaled image coordinates) the pack passes will read.
+    /// `window` is the union of all pack source rectangles in scaled image
+    /// coordinates.
     pub(super) fn new(
         color_space: JpegColorSpace,
         layout: &JpegDeviceDctLayout,
@@ -124,8 +118,7 @@ impl HybridDctPlan {
         })
     }
 
-    /// Pack parameters writing `source` (scaled image coordinates, inside
-    /// the planned window) to `dest` in an output `dest_dims` pixels large.
+    /// `source` is in scaled image coordinates and `dest_dims` is in pixels.
     pub(super) fn pack_params(
         &self,
         source: Rect,

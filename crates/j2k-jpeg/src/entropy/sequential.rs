@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Baseline sequential scan decoder. Focused submodules own generic,
-//! DCT-plane, fast 4:2:0, and fast 4:4:4 execution paths.
-
 mod dct;
 mod deposit;
 mod emit;
@@ -68,8 +65,7 @@ use crate::entropy::block::CoefficientBlock;
 #[cfg(test)]
 use crate::internal::bit_reader::BitReader;
 
-/// The part of a full-size scan a fast RGB route writes (the writer's row 0
-/// is `roi.y`), and an optional entropy checkpoint to start nearer to it.
+/// Writer row 0 is `roi.y`.
 #[derive(Clone, Copy)]
 pub(crate) struct FastRgbRequest<'a> {
     pub(crate) roi: Rect,
@@ -77,8 +73,6 @@ pub(crate) struct FastRgbRequest<'a> {
 }
 
 impl FastRgbRequest<'_> {
-    /// The MCU columns of `plan`'s scan a decode of `roi` reads, and the
-    /// columns of them it writes.
     fn columns(self, plan: &PreparedDecodePlan) -> (McuColumns, CropWindow) {
         let region = stripe_region_layout(plan, DownscaleFactor::Full, self.roi);
         (
@@ -88,13 +82,10 @@ impl FastRgbRequest<'_> {
     }
 }
 
-/// The streaming CPU routes that decode a full-size sequential scan of a
-/// fast shape (see [`PreparedDecodePlan::fast_shape_family`]) to interleaved
-/// RGB: fancy-upsampled 4:2:0 streams through a two-row halo; 4:2:2 and
-/// 4:4:4 (YCbCr or identity RGB) need no vertical upsampling context.
+/// Fancy-upsampled 4:2:0 streams through a two-row halo; 4:2:2 and 4:4:4
+/// (YCbCr or identity RGB) need no vertical upsampling context.
 impl JpegFastPacketFamily {
-    /// First MCU row a decode of `roi` reads: fancy 4:2:0 also needs the
-    /// chroma row above an MCU-aligned top edge.
+    /// Fancy 4:2:0 also reads the chroma row above an MCU-aligned top edge.
     pub(crate) fn first_decode_row(self, plan: &PreparedDecodePlan, roi: Rect) -> u32 {
         let (_, mcu_height_px) = sequential_mcu_size(plan);
         match self {
@@ -103,8 +94,6 @@ impl JpegFastPacketFamily {
         }
     }
 
-    /// First MCU in scan order a decode of `roi` reads, where an entropy
-    /// checkpoint helps most.
     pub(crate) fn first_decode_mcu(self, plan: &PreparedDecodePlan, roi: Rect) -> u32 {
         self.first_decode_row(plan, roi) * sequential_mcu_grid(plan).0
     }
@@ -129,7 +118,6 @@ impl JpegFastPacketFamily {
         self.first_decode_row(plan, roi)..end
     }
 
-    /// Decode `request.roi` of the scan into `writer`.
     pub(crate) fn decode<W: OutputWriter + InterleavedRgbWriter>(
         self,
         plan: &PreparedDecodePlan,

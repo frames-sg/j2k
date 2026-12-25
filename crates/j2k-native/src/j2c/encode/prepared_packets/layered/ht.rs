@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! High-throughput Tier-1 handoff for layered packet construction.
-
 use super::super::super::allocation::checked_add_bytes;
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{

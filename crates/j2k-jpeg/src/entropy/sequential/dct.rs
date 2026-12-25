@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sequential entropy traversal into preallocated DCT block storage.
-
 use super::layout::McuColumns;
 use super::restart::{enter_scan_at_mcu, finish_scan, skip_mcu, RestartState};
 use super::{HuffmanPrimaryWidth, PreparedDecodePlan};
@@ -22,8 +20,7 @@ use self::allocation::allocate_dct_decode_storage;
 pub(crate) use self::allocation::{DecodedDctBlocks, SequentialDctLifecycleMetadata};
 pub(crate) use self::rows::{decode_scan_dct_rows_into, DctRowsTraversal};
 
-/// Decode a sequential scan's blocks, with the warnings what follows its
-/// last MCU leaves (see `scan_end_warnings`).
+/// The returned warnings concern data after the scan's last MCU.
 pub(crate) fn decode_scan_dct_blocks(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
@@ -72,8 +69,6 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
     let mut br = BitReader::new(scan_bytes);
     let mut restart = RestartState::new(plan.restart_interval.unwrap_or(0));
     let columns = McuColumns::whole_rows(grid);
-    // Resolving once per scan helps AArch64. Keeping the lookup in the
-    // loop on x86-64 was faster for quantized 4:4:4 extraction.
     let resolved = if cfg!(target_arch = "aarch64") {
         Some(plan.resolved_components_with_entries::<N>(false)?)
     } else {
@@ -142,8 +137,7 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
     Ok((storage.finish(lifecycle)?, warnings))
 }
 
-/// Full-size pixel size `(width, height)` of an MCU of a sequential
-/// interleaved scan.
+/// `(width, height)` in full-size pixels.
 pub(crate) fn sequential_mcu_size(plan: &PreparedDecodePlan) -> (u32, u32) {
     (
         8 * u32::from(plan.sampling.max_h),
@@ -151,8 +145,6 @@ pub(crate) fn sequential_mcu_size(plan: &PreparedDecodePlan) -> (u32, u32) {
     )
 }
 
-/// MCU grid `(mcus_per_row, mcu_rows)` of a sequential interleaved scan, at
-/// full size or any downscale (both edges round up to whole MCUs).
 pub(crate) fn sequential_mcu_grid(plan: &PreparedDecodePlan) -> (u32, u32) {
     let (mcu_width_px, mcu_height_px) = sequential_mcu_size(plan);
     (
@@ -161,13 +153,10 @@ pub(crate) fn sequential_mcu_grid(plan: &PreparedDecodePlan) -> (u32, u32) {
     )
 }
 
-/// Decode a sequential scan straight into caller-owned dequantized blocks.
-///
-/// `blocks` holds every component's MCU-padded block grid back to back in
-/// plane (`output_index`) order; each grid is `mcus_per_row * h` blocks wide
-/// and `mcu_rows * v` blocks tall. Every block is overwritten, so the storage
-/// need not be zeroed. Coefficients are dequantized exactly as the CPU decode
-/// paths do before their IDCT.
+/// `blocks` holds each component's MCU-padded grid back to back in
+/// `output_index` order, `mcus_per_row * h` blocks wide and `mcu_rows * v`
+/// blocks tall. Every block is overwritten, so the storage need not be zeroed.
+/// Dequantization matches the CPU decode paths before their IDCT.
 pub(crate) fn decode_scan_dct_blocks_into(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
@@ -216,16 +205,12 @@ fn decode_scan_dct_blocks_into_with_entries<const N: usize>(
 
 const DEVICE_MAX_COMPONENTS: usize = 4;
 
-/// Layout of caller-owned device DCT storage: each plane's width in blocks
-/// and the index of its first block.
 struct DeviceBlockGrid {
     cols: [u32; DEVICE_MAX_COMPONENTS],
     bases: [usize; DEVICE_MAX_COMPONENTS],
 }
 
 impl DeviceBlockGrid {
-    /// Grid of `mcu_cols` by `mcu_rows` MCUs in plane order, checked against
-    /// the caller's `blocks_len`.
     fn new(
         plan: &PreparedDecodePlan,
         (mcu_cols, mcu_rows): (u32, u32),
@@ -266,7 +251,6 @@ impl DeviceBlockGrid {
         Ok(Self { cols, bases })
     }
 
-    /// Zero every block of grid MCU row `mcu_y`.
     fn zero_mcu_row(&self, plan: &PreparedDecodePlan, blocks: &mut [[i16; 64]], mcu_y: u32) {
         for component in &plan.components {
             let plane_idx = component.output_index;
@@ -279,7 +263,6 @@ impl DeviceBlockGrid {
         }
     }
 
-    /// Decode one interleaved MCU into grid MCU `(mcu_x, mcu_y)`.
     fn decode_mcu<const N: usize>(
         &self,
         plan: &PreparedDecodePlan,
@@ -315,7 +298,6 @@ impl DeviceBlockGrid {
     }
 }
 
-/// MCU rectangle of a windowed sequential device decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct McuWindow {
     pub(crate) col: u32,
@@ -325,11 +307,8 @@ pub(crate) struct McuWindow {
 }
 
 impl McuWindow {
-    /// Whether the window is non-empty and inside an MCU grid of
-    /// `(mcus_per_row, mcu_rows)`.
-    ///
-    /// The ends are added with overflow checks: device windows arrive through
-    /// a public type with public fields, and release builds do not check
+    /// The ends are added with overflow checks: device windows arrive through a
+    /// public type with public fields, and release builds do not check
     /// arithmetic, so a wrapped end would otherwise pass the bounds test.
     pub(crate) fn lies_within(self, (mcus_per_row, mcu_rows): (u32, u32)) -> bool {
         self.cols != 0
@@ -344,24 +323,16 @@ impl McuWindow {
                 .is_some_and(|end| end <= mcu_rows)
     }
 
-    /// Whether MCU `(mcu_x, mcu_y)` is inside a window that [`Self::lies_within`]
-    /// accepted, so its ends cannot overflow.
+    /// Requires a window that [`Self::lies_within`] accepted, so its ends
+    /// cannot overflow.
     fn contains(self, mcu_x: u32, mcu_y: u32) -> bool {
         (self.col..self.col + self.cols).contains(&mcu_x)
             && (self.row..self.row + self.rows).contains(&mcu_y)
     }
 }
 
-/// Decode only the MCUs of `window` into caller-owned dequantized blocks.
-///
-/// As CPU region decode does, the scan is entered through
-/// `scan_position_before_mcu` (at `checkpoint`, the decoder's resume point
-/// for the window's first MCU row, or at the nearest restart marker, or at
-/// the scan start), MCUs
-/// left and right of the window are skipped entropy-only, and decoding stops
-/// after the window's last MCU row without validating the rest of the scan.
-/// `blocks` holds each component's `window.cols * h` by `window.rows * v`
-/// block grid back to back in plane order.
+/// The scan tail remains unchecked. Each output plane holds
+/// `window.cols * h` by `window.rows * v` blocks.
 pub(crate) fn decode_scan_dct_window_into(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
@@ -384,7 +355,6 @@ pub(crate) fn decode_scan_dct_window_into(
     .map(drop)
 }
 
-/// Decode several quantized MCU windows in one entropy traversal.
 pub(crate) fn decode_scan_quantized_dct_windows_into(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],

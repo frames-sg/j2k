@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact `AArch64` NEON RGB-to-YCbCr conversion for the CPU encoder.
-
 use alloc::vec::Vec;
 use core::arch::aarch64::{
     uint16x4_t, uint16x8_t, uint8x16_t, uint8x8_t, vadd_s16, vaddq_u16, vcombine_u16, vcombine_u8,
@@ -26,7 +24,6 @@ const RGB_Y_BLUE: i16 = lane_weight(ycbcr::FIX_0_11400);
 const RGB_CB_RED: i16 = lane_weight(ycbcr::FIX_0_16874);
 const RGB_CR_BLUE: i16 = lane_weight(ycbcr::FIX_0_08131);
 
-/// A forward weight below `2^15` as the `i16` lane scalar NEON multiplies by.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the factored forward weights are below 2^15"
@@ -834,8 +831,8 @@ fn rgb_to_ycbcr_compact_subsampled_planes_neon(
     let logical_chroma_height = height.div_ceil(y_scale);
     let chunks = width / LANES;
     let tail = width % LANES;
-    // A lone final pixel needs only one clamped scalar pair; converting a
-    // complete vector costs more than that small tail.
+    // A lone final pixel uses one clamped scalar pair; vector tails contain at
+    // least two pixels.
     let vector_tail = width >= LANES && tail >= 2;
     // An even width ends with one complete two-column average, while padded
     // columns repeat only the final source column. Compute that edge once.
@@ -1396,8 +1393,6 @@ mod tests {
     use crate::adapter::baseline_encode_tables;
     use crate::encoder::{JpegBackend, JpegEncodeOptions, JpegSubsampling};
 
-    /// The factored NEON transform converts every 8-bit RGB colour, all
-    /// 2^24, exactly as the scalar reference does.
     #[test]
     fn neon_rgb_to_ycbcr_matches_scalar_for_every_colour() {
         let Some(neon) = fearless_simd::Level::new().as_neon() else {

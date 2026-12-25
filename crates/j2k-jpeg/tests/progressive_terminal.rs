@@ -166,7 +166,6 @@ fn ambiguous_four_component_transform_is_not_resolved_by_rgb_hints() {
     }
 }
 
-/// The Adobe APP14 segment with transform byte `transform`.
 fn adobe_app14(transform: u8) -> [u8; 16] {
     let mut segment = [
         0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0,
@@ -175,7 +174,6 @@ fn adobe_app14(transform: u8) -> [u8; 16] {
     segment
 }
 
-/// `bytes` with an Adobe APP14 segment inserted after SOI.
 fn with_adobe_app14(bytes: &[u8], transform: u8) -> Vec<u8> {
     let mut out = bytes[..2].to_vec();
     out.extend_from_slice(&adobe_app14(transform));
@@ -183,7 +181,6 @@ fn with_adobe_app14(bytes: &[u8], transform: u8) -> Vec<u8> {
     out
 }
 
-/// An 8x8 baseline frame with two components and all-zero blocks.
 fn two_component_8x8_jpeg() -> Vec<u8> {
     let mut bytes = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 67, 0x00];
     bytes.extend(std::iter::repeat_n(16u8, 64));
@@ -213,9 +210,7 @@ fn decode_with(bytes: &[u8], strict: bool, format: PixelFormat) -> Result<(Vec<u
 #[test]
 fn reserved_adobe_transform_without_colour_conversion_decodes_as_before() {
     // The transform byte only selects a colour conversion, so a reserved value
-    // cannot change grayscale or two-component samples. These frames decode
-    // exactly as they do without the byte, in both policies; only three- and
-    // four-component frames depend on it.
+    // cannot change grayscale or two-component samples.
     let grayscale = j2k_test_support::grayscale_8x8_jpeg();
     let two_component = two_component_8x8_jpeg();
     for (source, format) in [

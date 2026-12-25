@@ -19,7 +19,6 @@ use crate::engine::{
 use crate::metal_types::prelude::*;
 
 const FILL: u8 = 0xA5;
-/// Two padded 5x3 Gray8 images, 8 bytes into the allocation.
 const BASE: usize = 8;
 const WIDTH: u32 = 5;
 const HEIGHT: u32 = 3;
@@ -61,7 +60,6 @@ fn is_pixel(byte: usize) -> bool {
     image < IMAGES && in_image / PITCH < HEIGHT as usize && in_image % PITCH < WIDTH as usize
 }
 
-/// Every pixel byte is zero and every other byte still holds the fill.
 fn assert_pixels_zeroed(bytes: &[u8]) {
     for (byte, &value) in bytes.iter().enumerate() {
         let expected = if is_pixel(byte) { 0 } else { FILL };
@@ -110,8 +108,6 @@ fn classic_statuses(runtime: &MetalRuntime, codes: &[u32]) -> Result<(Buffer, us
     ))
 }
 
-/// The destination after one command buffer that ends with the scrub pass
-/// for `status_checks`.
 fn destination_after_scrub_pass(
     runtime: &MetalRuntime,
     status_checks: &[DirectStatusCheck],
@@ -161,7 +157,6 @@ fn scrub_pass_zeroes_pixels_and_keeps_padding_when_a_tier1_status_failed() {
             )?;
             assert_pixels_zeroed(&destination_after_scrub_pass(runtime, &[statuses])?);
         }
-        // Any one status buffer of several is enough.
         let (classic, len) = classic_statuses(runtime, &[J2K_CLASSIC_STATUS_FAIL])?;
         let checks = [
             ht_statuses(runtime, &[J2K_HT_STATUS_OK; 3])?,
@@ -230,7 +225,6 @@ fn scrub_pass_reads_only_its_own_group_of_a_shared_status_buffer() {
             runtime,
             &[shared(Vec::from([3, 1]))?],
         )?);
-        // An index outside the buffer is rejected instead of read on the GPU.
         let error = destination_after_scrub_pass(runtime, &[shared(Vec::from([4]))?])
             .expect_err("out-of-range status index");
         assert!(matches!(error, Error::MetalStateInvariant { .. }));

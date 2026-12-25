@@ -11,10 +11,6 @@ const K: f32 = 1.230_174_1;
 const INV_K: f32 = 1.0 / K;
 
 /// Reversible 5/3 transform on whole numbers kept as `f32`.
-///
-/// Each level transforms the columns and rows of the low-low part of the level before, the
-/// rows first if `rows_first`. Low values come first and high values behind them, in both
-/// directions, and all levels share one buffer with rows of `width` values.
 pub fn forward_53_2d(
     samples: &[f32],
     width: usize,
@@ -25,8 +21,6 @@ pub fn forward_53_2d(
     forward_2d(samples, width, height, levels, rows_first, lift_53)
 }
 
-/// Irreversible 9/7 transform. The arguments and the order of the result are those of
-/// [`forward_53_2d`].
 pub fn forward_97_2d(
     samples: &[f32],
     width: usize,
@@ -66,7 +60,6 @@ fn forward_2d(
     plane
 }
 
-/// Transforms the `count` values that start at `first` and are `stride` apart.
 fn transform_line(
     plane: &mut [f32],
     first: usize,
@@ -106,8 +99,7 @@ fn lift_97(line: &mut [f32]) {
     }
 }
 
-/// Replaces every second value, from `first` on, by `step` of itself and its two neighbors.
-/// At an end of the line, symmetric extension makes both neighbors the same one.
+/// Symmetric extension reuses the sole neighbor at either end of the line.
 fn lifting_step(line: &mut [f32], first: usize, step: impl Fn(f32, f32, f32) -> f32) {
     for i in (first..line.len()).step_by(2) {
         let left = if i > 0 { line[i - 1] } else { line[i + 1] };

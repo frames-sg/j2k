@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Optional Python extension. Codec and tensor ownership are implemented in Rust.
-
 #![cfg(feature = "python")]
 #![warn(clippy::non_send_fields_in_send_ty)]
 
@@ -31,7 +29,6 @@ fn value_error(error: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
-/// JPEG streams start with the SOI marker; everything else is treated as JPEG 2000.
 fn is_jpeg(bytes: &[u8]) -> bool {
     j2k::ImageSignature::detect(bytes) == j2k::ImageSignature::Jpeg
 }

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GPU-Accelerated J2K Codec — Pure Rust JPEG 2000 &amp; HTJ2K</title>
-  <meta name="description" content="J2K provides safe public Rust APIs for JPEG 2000 Part 1 / HTJ2K Part 15, with audited unsafe implementation boundaries, JP2/JPH wrappers, and optional CUDA and Apple Metal backends.">
+  <meta name="description" content="Read and write JPEG 2000 and HTJ2K in Rust. Decode tiles or regions on CPU, NVIDIA CUDA, or Apple Metal.">
   <link rel="canonical" href="https://frames-sg.com/j2k/">
   <meta property="og:title" content="GPU-Accelerated J2K Codec — Pure Rust JPEG 2000 &amp; HTJ2K">
-  <meta property="og:description" content="Safe public Rust JPEG 2000 Part 1 and HTJ2K Part 15 APIs with audited unsafe implementation boundaries and optional CUDA and Apple Metal backends.">
+  <meta property="og:description" content="Read and write JPEG 2000 and HTJ2K in Rust. Decode tiles or regions on CPU, NVIDIA CUDA, or Apple Metal.">
   <meta property="og:url" content="https://frames-sg.com/j2k/">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
@@ -15,7 +15,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="GPU-Accelerated J2K Codec — Pure Rust JPEG 2000 &amp; HTJ2K">
-  <meta name="twitter:description" content="Safe public Rust JPEG 2000 / HTJ2K APIs with audited unsafe implementation boundaries and optional CUDA and Apple Metal backends.">
+  <meta name="twitter:description" content="Read and write JPEG 2000 and HTJ2K in Rust. Decode tiles or regions on CPU, NVIDIA CUDA, or Apple Metal.">
   <meta name="twitter:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -30,7 +30,7 @@
     "programmingLanguage": "Rust",
     "license": "MIT OR Apache-2.0",
     "url": "https://frames-sg.github.io/j2k/",
-    "description": "Safe public Rust JPEG 2000 Part 1 and HTJ2K Part 15 codec APIs with audited unsafe implementation boundaries, JP2/JPH still-image wrappers, and optional CUDA plus Apple Metal backends."
+    "description": "Read and write JPEG 2000 and HTJ2K in Rust. Decode tiles or regions on CPU, NVIDIA CUDA, or Apple Metal."
   }
   </script>
 </head>
@@ -57,8 +57,8 @@
   <aside class="site-move" aria-label="Primary Frames website">
     <div class="wrap site-move-inner">
       <span class="site-move-label">Primary site</span>
-      <p class="site-move-copy">J2K has a new home on <strong>frames-sg.com</strong>.</p>
-      <a class="site-move-link" href="https://frames-sg.com/j2k/">Open the current J2K overview <span aria-hidden="true">↗</span></a>
+      <p class="site-move-copy">J2K on <strong>frames-sg.com</strong></p>
+      <a class="site-move-link" href="https://frames-sg.com/j2k/">Open the J2K overview <span aria-hidden="true">↗</span></a>
     </div>
   </aside>
 
@@ -69,8 +69,8 @@
         <div class="hero-copy">
           <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span> Pure Rust / JPEG 2000 / HTJ2K</p>
           <h1><span>GPU Accelerated</span><span class="outline">J2K Codec</span></h1>
-          <p class="lead">Safe public Rust APIs for JPEG 2000 Part 1 and HTJ2K Part 15 inspection, decode, encode, recode, and coefficient-domain JPEG-to-HTJ2K transcode workflows.</p>
-          <p class="hero-detail">CPU is the correctness baseline. CUDA and Apple Metal backends accelerate supported paths.</p>
+          <p class="lead">Read and write JPEG 2000 and HTJ2K in Rust. Decode a region, stream rows, or convert JPEG tiles to HTJ2K.</p>
+          <p class="hero-detail">Run on the CPU or keep decoded pixels in CUDA or Metal memory.</p>
           <div class="actions">
             <a class="button primary" href="https://crates.io/crates/j2k">crates.io <span aria-hidden="true">↗</span></a>
             <a class="button" href="https://docs.rs/j2k">API docs <span aria-hidden="true">↗</span></a>
@@ -120,35 +120,35 @@
 
     <div class="capability-rail" aria-label="JPEG 2000 Part 1, HTJ2K Part 15, JP2, JPH, CPU, CUDA, and Metal support">
       <div class="rail-track" aria-hidden="true">
-        <span>JPEG 2000 Part 1</span><i>◆</i><span>HTJ2K Part 15</span><i>◆</i><span>JP2 / JPH</span><i>◆</i><span>CPU baseline</span><i>◆</i><span>CUDA backend</span><i>◆</i><span>Metal backend</span><i>◆</i>
-        <span>JPEG 2000 Part 1</span><i>◆</i><span>HTJ2K Part 15</span><i>◆</i><span>JP2 / JPH</span><i>◆</i><span>CPU baseline</span><i>◆</i><span>CUDA backend</span><i>◆</i><span>Metal backend</span><i>◆</i>
+        <span>JPEG 2000 Part 1</span><i>◆</i><span>HTJ2K Part 15</span><i>◆</i><span>JP2 / JPH</span><i>◆</i><span>CPU</span><i>◆</i><span>CUDA backend</span><i>◆</i><span>Metal backend</span><i>◆</i>
+        <span>JPEG 2000 Part 1</span><i>◆</i><span>HTJ2K Part 15</span><i>◆</i><span>JP2 / JPH</span><i>◆</i><span>CPU</span><i>◆</i><span>CUDA backend</span><i>◆</i><span>Metal backend</span><i>◆</i>
       </div>
     </div>
 
     <section class="section purpose-section">
       <div class="wrap">
         <div class="section-heading">
-          <p class="section-label">01 / Public surface</p>
-          <h2>Why J2K exists</h2>
+          <p class="section-label">01 / Rust API</p>
+          <h2>Working with J2K</h2>
         </div>
         <div class="grid three feature-grid">
           <article class="card feature-card">
             <span class="card-number" aria-hidden="true">01</span>
             <p class="card-kicker">Safety</p>
-            <h3>Safe public Rust APIs</h3>
-            <p>The public codec surface is safe Rust. Unsafe code is limited to FFI, GPU integration, architecture-specific SIMD/intrinsic, allocation, and bounded pointer or buffer boundaries, and every host-side unsafe block explains why it is sound.</p>
+            <h3>Safe Rust interface</h3>
+            <p>Use safe Rust for codec operations. The implementation documents each use of unsafe code for FFI, GPU calls, SIMD, and buffer access.</p>
           </article>
           <article class="card feature-card">
             <span class="card-number" aria-hidden="true">02</span>
             <p class="card-kicker">Routing</p>
-            <h3>GPU-accelerated backends</h3>
-            <p>Applications keep a portable CPU path and can send supported workloads to CUDA or Apple Metal.</p>
+            <h3>Choose a backend</h3>
+            <p>Request CPU, CUDA, or Metal explicitly, or let J2K select a backend before decoding.</p>
           </article>
           <article class="card feature-card">
             <span class="card-number" aria-hidden="true">03</span>
             <p class="card-kicker">Benchmarks</p>
-            <h3>Permissive integration</h3>
-            <p>The workspace is dual-licensed MIT or Apache-2.0. Published speed numbers come with the commands, hardware, and inputs needed to reproduce them.</p>
+            <h3>Reproduce the results</h3>
+            <p>Performance tables include hardware, input images, and commands. J2K is available under MIT or Apache-2.0.</p>
           </article>
         </div>
       </div>
@@ -161,11 +161,11 @@
             <p class="section-label">02 / Architecture</p>
             <h2>Architecture</h2>
           </div>
-          <p>J2K/JP2 and HTJ2K/JPH still images are handled by one crate. The CPU path is the reference implementation; CUDA and Metal speed up the shapes they support.</p>
+          <p>The <code>j2k</code> crate reads raw codestreams and JP2 or JPH files. Add a GPU adapter for device output.</p>
         </div>
         <figure class="pipeline">
           <div class="pipeline-frame">
-            <div class="frame-label">System map / static topology</div>
+            <div class="frame-label">Codec pipeline</div>
             <img class="diagram" src="assets/j2k-gpu-pipeline.svg?v=4" alt="J2K workspace pipeline: j2k handles JPEG 2000 and HTJ2K, j2k-jpeg handles ordinary JPEG, and j2k-transcode converts JPEG to HTJ2K, with CPU, CUDA, and Metal backends.">
           </div>
           <figcaption><code>Auto</code> returns CPU output when no GPU path is available, supported, or measured faster for the shape. Explicit CUDA and Metal requests never fall back.</figcaption>
@@ -180,26 +180,26 @@
             <p class="section-label">03 / Supported formats</p>
             <h2>Supported formats</h2>
           </div>
-          <p>Exact coverage is maintained in the public support matrix.</p>
+          <p>Choose a codestream or a container that carries color and channel metadata.</p>
         </div>
         <div class="grid three support-grid">
           <article class="card support-card">
             <span class="scope-tag">In scope</span>
             <h3>JPEG 2000 <em>Part 1</em></h3>
-            <p>Raw J2K/J2C codestream parse, inspect, decode, encode, ROI, progression, tile-part, packet-marker, signed, high-bit, and component-plane surfaces are tracked by the public support matrix.</p>
+            <p>Read and write J2K and J2C codestreams, including signed and high-precision samples. Control regions, tile-parts, packet markers, and progression order.</p>
           </article>
           <article class="card support-card">
             <span class="scope-tag">In scope</span>
             <h3>HTJ2K <em>Part 15</em></h3>
-            <p>HT cleanup and refinement decode/encode, quality layers, rate behavior, raw HT codestreams, and JPH still-image wrapping are in scope.</p>
+            <p>Read and write raw HTJ2K or JPH files with cleanup and refinement passes, quality layers, and rate targets.</p>
           </article>
           <article class="card support-card boundary-card">
             <span class="scope-tag">Limits</span>
             <h3>Wrappers <em>and limits</em></h3>
-            <p>JP2 and JPH still-image metadata is supported. JPX / JPEG 2000 Part 2 extensions are not.</p>
+            <p>J2K reads JP2 and JPH metadata. JPX support is limited to JP2-compatible input.</p>
           </article>
         </div>
-        <p class="evidence-line">The full support table is on the <a href="https://github.com/frames-sg/j2k/blob/main/book/format-support.md">format support page</a>. Benchmark results, including comparisons with other codecs, are in the <a href="https://github.com/frames-sg/j2k/blob/main/book/performance.md">J2K Book</a>.</p>
+        <p class="evidence-line">See the <a href="https://github.com/frames-sg/j2k/blob/main/book/format-support.md">format limits</a> and <a href="https://github.com/frames-sg/j2k/blob/main/book/performance.md">codec benchmarks</a>.</p>
       </div>
     </section>
 
@@ -210,13 +210,13 @@
             <p class="section-label">04 / Install</p>
             <h2>Install</h2>
           </div>
-          <p>Most applications should start with the public facade crate. The CLI inspects images, transcodes JPEG to HTJ2K, and decodes with <code>opj_decompress</code> options.</p>
+          <p>Use the Rust crate in applications. Install the CLI for inspection, JPEG transcoding, and <code>opj_decompress</code> options.</p>
         </div>
         <div class="install-grid">
           <article class="terminal-card terminal-primary">
             <div class="terminal-bar"><span>Library</span><span>01</span></div>
             <pre class="code"><span class="prompt">$</span> cargo add j2k</pre>
-            <p>Safe public APIs for inspection, decode, encode, recode, JP2, and JPH.</p>
+            <p>Decode full images, tiles, or regions from Rust.</p>
           </article>
           <article class="terminal-card">
             <div class="terminal-bar"><span>CLI smoke test</span><span>02</span></div>
@@ -244,8 +244,8 @@
               <tr><td><code>j2k</code></td><td>Public API for JPEG 2000 Part 1 / HTJ2K Part 15 inspection, decode, encode, recode, JP2, and JPH.</td><td><span class="table-tag">Public</span></td></tr>
               <tr><td><code>j2k-cuda</code></td><td>NVIDIA CUDA backend for supported JPEG 2000 and HTJ2K paths.</td><td><span class="table-tag">Backend</span></td></tr>
               <tr><td><code>j2k-metal</code></td><td>Apple Metal backend for supported macOS GPU paths.</td><td><span class="table-tag">Backend</span></td></tr>
-              <tr><td><code>j2k-transcode</code></td><td>JPEG-to-HTJ2K coefficient-domain transcode primitives and shared transcode contracts.</td><td><span class="table-tag">Core</span></td></tr>
-              <tr><td><code>j2k-jpeg</code></td><td>JPEG decode, strict about pixel integrity by default, and encode, plus dense RGB8 batch decode.</td><td><span class="table-tag">Public</span></td></tr>
+              <tr><td><code>j2k-transcode</code></td><td>Convert JPEG to HTJ2K using DCT coefficients.</td><td><span class="table-tag">Core</span></td></tr>
+              <tr><td><code>j2k-jpeg</code></td><td>Decode and encode JPEG, including RGB8 batches.</td><td><span class="table-tag">Public</span></td></tr>
               <tr><td><code>j2k-ml</code></td><td>Burn tensors from JPEG 2000 batches, or mixed JPEG and JPEG 2000 batches on the CPU.</td><td><span class="table-tag">Integration</span></td></tr>
               <tr><td><code>j2k-python</code></td><td>PyTorch/NumPy extension, built as the <code>j2k</code> wheel, with CPU output and optional CUDA or Apple Silicon MPS output.</td><td><span class="table-tag">Integration</span></td></tr>
               <tr><td><code>j2k-cli</code></td><td>Command-line inspection, JPEG-to-HTJ2K transcode, and an <code>opj_decompress</code>-compatible decoder.</td><td><span class="table-tag">Tool</span></td></tr>
@@ -265,7 +265,7 @@
           <ul class="link-list">
             <li><a href="rust-jpeg2000-codec/"><b>01</b><span><strong>Pure-Rust JPEG 2000 Codec</strong><small>Part 1 decode, encode, JP2/J2K codestreams, and crate selection.</small></span><i aria-hidden="true">↗</i></a></li>
             <li><a href="gpu-jpeg2000-rust/"><b>02</b><span><strong>GPU Backends</strong><small>CPU, CUDA, and Metal backends and how they are chosen.</small></span><i aria-hidden="true">↗</i></a></li>
-            <li><a href="cuda-jpeg2000-rust/"><b>03</b><span><strong>CUDA JPEG2000 Rust</strong><small>NVIDIA CUDA backends and runtime feature boundaries.</small></span><i aria-hidden="true">↗</i></a></li>
+            <li><a href="cuda-jpeg2000-rust/"><b>03</b><span><strong>CUDA JPEG2000 Rust</strong><small>NVIDIA CUDA backends and runtime requirements.</small></span><i aria-hidden="true">↗</i></a></li>
             <li><a href="metal-jpeg2000-rust/"><b>04</b><span><strong>Metal JPEG2000 Rust</strong><small>Apple Metal backends for macOS GPU paths.</small></span><i aria-hidden="true">↗</i></a></li>
             <li><a href="htj2k-rust/"><b>05</b><span><strong>HTJ2K Rust</strong><small>Part 15 HT block coding, JPH wrapping, recode, and transcode routes.</small></span><i aria-hidden="true">↗</i></a></li>
           </ul>
@@ -273,9 +273,9 @@
         <aside class="backend-panel copy">
           <p class="panel-index">AUTO / EXPLICIT</p>
           <h2>Backend behavior</h2>
-          <p>CPU output is the correctness baseline. <code>BackendRequest::Auto</code> may return CPU output when a device path is unavailable, unsupported, or not benchmarked for the requested shape.</p>
-          <p>Explicit CUDA and Metal requests return an error for unsupported shapes instead of switching backend.</p>
-          <p class="note">Benchmark results list the hardware, operating system, inputs, exact command, and comparator versions.</p>
+          <p><code>BackendRequest::Auto</code> chooses a GPU for supported workloads where it measured faster with the same output.</p>
+          <p>Explicit CUDA and Metal requests fail if the device cannot handle the input.</p>
+          <p class="note">A GPU error ends the decode. J2K never retries it on the CPU.</p>
         </aside>
       </div>
     </section>

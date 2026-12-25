@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! GPU time by stage for the resident color batch route, by truncation: each
-//! variant encodes the dispatches up to one `DecodeStageLimit`, and successive
-//! differences of the median GPU times attribute the cost. Variants are sampled
-//! round-robin after a warm-up so clock ramping affects each alike.
-//!
-//! ```sh
-//! J2K_REQUIRE_METAL_RUNTIME=1 cargo test --profile gpu-quick -p j2k-metal --lib -- \
-//!     decode_stage_profile --include-ignored --nocapture --test-threads=1
-//! ```
+//! Interleave warmed variants to avoid attributing clock changes to a stage.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,7 +23,6 @@ const LIMITS: [DecodeStageLimit; 4] = [
 const SAMPLES: usize = 21;
 const WARM_UP: Duration = Duration::from_secs(2);
 
-/// Restores full decoding even if a probe panics.
 struct FullStagesOnDrop;
 
 impl Drop for FullStagesOnDrop {
@@ -41,7 +32,7 @@ impl Drop for FullStagesOnDrop {
     }
 }
 
-/// Distinct 9/7 HT RGB codestreams, as `metal_idwt97_geometry_distinct` builds them.
+/// As `metal_idwt97_geometry_distinct` builds them.
 fn distinct_batch(width: u32, height: u32, count: u8) -> Vec<EncodedImage> {
     let options = EncodeOptions {
         reversible: false,
@@ -60,7 +51,6 @@ fn distinct_batch(width: u32, height: u32, count: u8) -> Vec<EncodedImage> {
         .collect()
 }
 
-/// GPU seconds of one resident decode truncated at `limit`.
 fn decode_gpu_seconds(
     decoder: &mut crate::MetalBatchDecoder,
     prepared: &PreparedBatch,
@@ -136,8 +126,6 @@ fn decode_stage_profile() {
     }
 }
 
-/// IDWT and full GPU time with the per-image 9/7 IDWT route forced and with
-/// the batched route, round-robin.
 #[test]
 #[ignore = "GPU A/B probe; run explicitly with --include-ignored --nocapture"]
 fn batched_idwt_route_profile() {

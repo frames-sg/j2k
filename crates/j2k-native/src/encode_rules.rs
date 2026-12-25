@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared validation rules used before coefficient images are materialized.
-
 use j2k_types::encode_geometry::{
     code_block_dimension, code_block_dimensions, CodeBlockGeometryError,
 };

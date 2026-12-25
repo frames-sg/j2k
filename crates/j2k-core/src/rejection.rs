@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed capability and adapter-contract rejection reasons.
-
 use core::fmt;
 
 /// Stable category for a backend request rejected before execution.

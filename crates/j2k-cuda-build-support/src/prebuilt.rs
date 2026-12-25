@@ -1,8 +1,5 @@
-//! Prebuilt PTX kept in an engine crate's `ptx/` directory.
-//!
-//! Each module has two files there: `<stem>.ptx`, the `cargo oxide build`
-//! output, and `<stem>.sources`, a digest of the staged project it was built
-//! from. A build uses the prebuilt PTX only when the digest matches the
+//! `<stem>.sources` is a digest of the staged project that `<stem>.ptx` was
+//! built from. A build uses the prebuilt PTX only when the digest matches the
 //! project it has just staged, so edited kernel sources never run stale PTX.
 
 use std::{
@@ -10,28 +7,18 @@ use std::{
     path::{Component, Path},
 };
 
-/// Directory, relative to an engine crate's manifest, that holds prebuilt PTX.
 pub(super) const PREBUILT_DIR: &str = "ptx";
-/// Architecture of the prebuilt PTX, and the default `--arch`.
 pub(super) const PREBUILT_ARCH: &str = "sm_80";
 
-/// Outcome of looking for a module's prebuilt PTX.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Prebuilt {
-    /// The crate ships no PTX for this module.
     Missing,
-    /// The crate's PTX was built from different sources or settings.
     Stale,
-    /// PTX built from exactly the staged sources.
     Fresh(Vec<u8>),
 }
 
-/// Digest of everything a device build reads: the staged project tree
-/// (without its `target` directory), the shared SIMT prelude, and the target
-/// architecture.
-///
-/// It detects changed sources; it is not a security boundary, because the
-/// PTX ships beside the sources it describes.
+/// It detects changed sources; it is not a security boundary, because the PTX
+/// ships beside the sources it describes.
 pub(super) fn source_digest(project_dir: &Path, prelude: &[u8], arch: &str) -> io::Result<String> {
     let mut files = Vec::new();
     collect_files(project_dir, project_dir, &mut files)?;
@@ -53,7 +40,6 @@ pub(super) fn source_digest(project_dir: &Path, prelude: &[u8], arch: &str) -> i
     Ok(format!("fnv1a64={:016x} arch={arch}\n", hash.finish()))
 }
 
-/// Looks up the prebuilt PTX for `stem` and checks it against `digest`.
 pub(super) fn find_prebuilt(manifest_dir: &Path, stem: &str, digest: &str) -> io::Result<Prebuilt> {
     let directory = manifest_dir.join(PREBUILT_DIR);
     let ptx_path = directory.join(format!("{stem}.ptx"));
@@ -110,8 +96,7 @@ fn collect_files(
     Ok(())
 }
 
-/// `path` relative to `root` with `/` separators, so the digest is the same
-/// on every host.
+/// Uses `/` separators so the digest is the same on every host.
 fn portable_relative_path(root: &Path, path: &Path) -> io::Result<String> {
     let relative = path.strip_prefix(root).map_err(|_| {
         io::Error::other(format!("{} is outside {}", path.display(), root.display()))
@@ -132,8 +117,8 @@ fn portable_relative_path(root: &Path, path: &Path) -> io::Result<String> {
     Ok(portable)
 }
 
-/// 64-bit FNV-1a. Each field is written with its length first, so field
-/// boundaries can't shift between inputs.
+/// Each field is written with its length first, so field boundaries can't
+/// shift between inputs.
 struct Fnv1a64(u64);
 
 impl Fnv1a64 {

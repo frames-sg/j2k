@@ -283,7 +283,6 @@ fn cuda_ht_code_blocks_match_cpu_bytes_with_one_to_three_passes_when_runtime_req
             .encode_ht_code_blocks(jobs)
             .expect("CUDA HT batch encode")
             .expect("CUDA HT batch output");
-        // A batch of one, for some of them.
         for (job, expected) in jobs.iter().zip(&batch).step_by(7) {
             let single = accelerator
                 .encode_ht_code_block(*job)

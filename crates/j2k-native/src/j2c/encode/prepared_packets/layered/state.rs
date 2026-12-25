@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned candidate/location state retained only through budget assignment.
-
 use super::super::super::allocation::checked_element_bytes;
 use super::super::super::{
     bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult,

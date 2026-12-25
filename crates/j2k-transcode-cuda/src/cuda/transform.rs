@@ -79,7 +79,6 @@ pub(crate) fn dispatch_dwt53(
     Err(NOT_WIRED)
 }
 
-/// Map the runtime's local batch timings onto the transcode accelerator type.
 pub(super) fn map_batch_timings(timings: CudaDwt97BatchStageTimings) -> Dwt97BatchStageTimings {
     Dwt97BatchStageTimings {
         pack_upload_us: timings.pack_upload_us,
@@ -257,8 +256,8 @@ pub(crate) fn dispatch_dwt97_batch(
         return Ok((Vec::new(), Dwt97BatchStageTimings::default()));
     };
 
-    // Non-uniform geometry falls back to the per-job path (still correct, but no
-    // staged batch timings), matching Metal's same-geometry batch gating.
+    // Matches Metal's same-geometry batch gating. The per-job path reports no
+    // stage timings.
     let uniform = jobs.iter().all(|job| {
         job.block_cols == first.block_cols
             && job.block_rows == first.block_rows
@@ -342,7 +341,6 @@ pub(crate) fn dispatch_htj2k97_codeblock_batch(
         return Ok((Vec::new(), Dwt97BatchStageTimings::default()));
     };
 
-    // The fused staged kernels require uniform block geometry across the batch.
     let uniform = jobs.iter().all(|job| {
         job.block_cols == first.block_cols
             && job.block_rows == first.block_rows
@@ -355,8 +353,6 @@ pub(crate) fn dispatch_htj2k97_codeblock_batch(
         ));
     }
 
-    // Per-subband inverse step sizes from the shared oracle (same numbers the
-    // CPU oracle and Metal use), plus code-block geometry from the options.
     let inv_delta =
         |sub: J2kSubBandType| -> f32 { (1.0 / htj2k97_subband_delta(options, sub)) as f32 };
     let params = CudaHtj2k97QuantizeParams {

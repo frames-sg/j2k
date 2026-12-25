@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Whether the optional pinned `OpenHTJ2K` library was linked into this build.
 #[must_use]
 pub const fn is_available() -> bool {
     cfg!(have_openhtj2k)
 }
 
-/// Version of the linked `OpenHTJ2K` library.
 #[must_use]
 pub fn version() -> &'static str {
     option_env!("J2K_OPENHTJ2K_VERSION").unwrap_or("unavailable")
 }
 
-/// Directory containing the linked `OpenHTJ2K` library.
 #[must_use]
 pub fn library_path() -> &'static str {
     option_env!("J2K_OPENHTJ2K_LIB_DIR").unwrap_or("unavailable")
 }
 
-/// Decode `request` directly into `out`, whose length must equal the
-/// output's. A region is in full-resolution coordinates and is decoded with
+/// A region is in full-resolution coordinates and is decoded with
 /// `OpenHTJ2K`'s own viewport API, then scaled by `2^reduce`.
 #[cfg_attr(
     have_openhtj2k,

@@ -123,7 +123,6 @@ fn checked_rect_dimensions(name: &str, rect: CudaJ2kRect) -> Result<(u32, u32), 
     Ok((width, height))
 }
 
-/// Absolute band coordinates the output range `start..end` reads.
 fn idwt_band_span(start: u32, end: u32, low_pass: bool) -> (u32, u32) {
     let half = |value: u32| {
         if low_pass {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reuse policy and transient-safe reservation for empty tile workspaces.
-
 use super::DecompositionAllocationPlan;
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::j2c::decode::TileRecords;
@@ -68,10 +66,9 @@ impl ReallocationBudget {
         self.live_bytes
     }
 
-    /// [`Self::reserve`] for storage that starts as zeros. A buffer that
-    /// needs a new allocation is replaced by a zeroed one of `target_len`
-    /// elements (see [`crate::try_zero_fill_decode_elements`]); its old
-    /// contents are dead, so it is released first and never held beside it.
+    /// A buffer that needs a new allocation is replaced by a zeroed one of
+    /// `target_len` elements (see [`crate::try_zero_fill_decode_elements`]); its
+    /// old contents are dead, so it is released first and never held beside it.
     pub(super) fn reserve_zeroed<T: Copy + Default + bytemuck::Zeroable>(
         &mut self,
         values: &mut Vec<T>,

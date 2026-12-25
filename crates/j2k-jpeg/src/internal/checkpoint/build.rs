@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Single-pass checkpoint entropy traversal into caller-selected final storage.
-
 use alloc::vec::Vec;
 
 use super::allocation::try_checkpoint_vec_with_live_budget;
@@ -167,13 +165,9 @@ where
     })
 }
 
-/// The checkpoints of a walk over every MCU of a scan, and the warnings
-/// what follows its last MCU leaves (see `scan_end_warnings`).
 #[derive(Debug)]
 pub(crate) struct WalkedScan<T> {
     pub(crate) checkpoints: Vec<T>,
-    /// [`Warning::MissingEoi`] or [`Warning::ExtraneousData`], or nothing
-    /// when EOI follows the data.
     pub(crate) scan_end: Vec<Warning>,
 }
 

@@ -260,8 +260,7 @@ pub(super) fn read_classic_encoded_code_block(
     })
 }
 
-/// Encodes one run of a classic Tier-1 batch in a single dispatch; the
-/// caller sizes runs so every batch buffer fits one allocation.
+/// Callers size `jobs` so every batch buffer fits one Metal allocation.
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_lines,
@@ -608,9 +607,6 @@ pub(crate) fn encode_classic_tier1_prepared_device_code_blocks_resident(
     })
 }
 
-/// With `host_readback` the output is a pooled shared buffer the CPU reads in
-/// place; [`recycle_resident_ht_tier1_buffers`] returns the result's pooled
-/// buffers to the runtime. Otherwise the output is private.
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_lines,
@@ -767,8 +763,6 @@ pub(crate) fn encode_ht_prepared_device_code_blocks_resident(
     })
 }
 
-/// Waits for `tier1`'s command buffers, then returns its pooled buffers to the
-/// session runtime's pools.
 #[cfg(target_os = "macos")]
 pub(crate) fn recycle_resident_ht_tier1_buffers(
     session: &crate::MetalBackendSession,
@@ -1025,8 +1019,6 @@ fn ht_encoded_block(
     })
 }
 
-/// Waits for `tier1`'s host-readable Tier-1 encode and returns each code
-/// block's encoded bytes borrowed in place from its output.
 #[cfg(target_os = "macos")]
 pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
     tier1: &J2kResidentLosslessHtCodeBlocks,
@@ -1080,8 +1072,8 @@ pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
         .map_err(|source| {
             crate::error::metal_kernel_support_error("HTJ2K encode payload", source)
         })?;
-        // Successful HT statuses expose the exact maximum that the existing
-        // kernel already computes, matching the CUDA HT status contract.
+        // On success `detail` carries the exact maximum computed by the
+        // kernel, matching the CUDA HT status contract.
         required_magnitude_bound = required_magnitude_bound.max(
             j2k_native::htj2k_required_magnitude_bound(u64::from(status.detail), true, 0),
         );

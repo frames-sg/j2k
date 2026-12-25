@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded, backend-neutral HTJ2K GPU job chunk planning.
-
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 

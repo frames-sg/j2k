@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only precinct partitioning for prepared Tier-1 owners.
-
 use alloc::vec::Vec;
 
 use super::super::{

@@ -35,7 +35,6 @@ use staging::{
     Dwt97StagedRowBuffers,
 };
 
-/// A single 9/7 job runs as a batch of one through the canonical kernels.
 pub(crate) fn dispatch_dct_grid_to_dwt97(
     session: &mut MetalTranscodeSession,
     job: DctGridToDwt97Job<'_>,
@@ -150,17 +149,14 @@ pub(super) fn dispatch_dct_grid_to_dwt53_with_runtime(
     })
 }
 
-/// Whether both axes fit the threadgroup-staged kernels; larger components
-/// use the global-memory plane kernels, which compute the same bits.
+/// Larger components use the global-memory plane kernels, which compute the
+/// same bits.
 fn staged_dwt97_supported(width: usize, height: usize) -> bool {
     width <= DWT97_STAGED_MAX_AXIS && height <= DWT97_STAGED_MAX_AXIS
 }
 
-/// Intermediate storage of one canonical 9/7 batch transform.
 enum Dwt97Workspace {
-    /// Deinterleaved row bands for the threadgroup-staged kernels.
     Staged(Dwt97StagedRowBuffers),
-    /// One interleaved plane per item for the global-memory kernels.
     Plane(Buffer),
 }
 
@@ -183,9 +179,6 @@ impl Dwt97Workspace {
         private_f32_buffer(&runtime.device, total).map(Self::Plane)
     }
 
-    /// Encode the canonical IDCT and both lifting passes into `bands`.
-    /// Returns the encode times of the IDCT-plus-row stage and the column
-    /// stage.
     fn encode(
         &self,
         command_buffer: &CommandBufferRef,
@@ -261,7 +254,6 @@ fn dwt97_plane_params(
     })
 }
 
-/// Encode the four in-place lifting steps along rows or columns.
 fn encode_dwt97_plane_lift(
     command_buffer: &CommandBufferRef,
     runtime: &MetalRuntime,

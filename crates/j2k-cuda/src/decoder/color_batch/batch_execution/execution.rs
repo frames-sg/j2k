@@ -24,10 +24,7 @@ use super::super::{
     HostPhaseBudget,
 };
 
-/// Upload chunk size for color entropy decode. Not derived from a measurement.
 pub(super) const COLOR_HT_PAYLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
-/// Images planned and enqueued together per pipelined entropy group. Not
-/// derived from a measurement.
 pub(super) const COLOR_ENTROPY_PIPELINE_GROUP_IMAGES: usize = 4;
 
 /// Profiled batches (`collect_stage_timings`) always take the single-group,
@@ -180,7 +177,6 @@ impl ColorEntropyOwner {
     }
 }
 
-/// Entropy owners for every enqueued group; a non-pipelined batch is one group.
 pub(super) struct ColorEntropyOwners(Vec<ColorEntropyOwner>);
 
 impl ColorEntropyOwners {
@@ -231,7 +227,6 @@ pub(super) struct EnqueuedColorCudaResidentBatch {
     pub(super) payload_upload_us: u128,
 }
 
-/// Where one entropy group's images and HT jobs sit in the whole batch.
 #[derive(Clone, Copy)]
 struct ColorGroupPlacement {
     source_index_base: usize,
@@ -339,10 +334,8 @@ impl ColorEntropyPipeline {
         self.append_group(group)
     }
 
-    /// Enqueues groups of [`COLOR_ENTROPY_PIPELINE_GROUP_IMAGES`] in input
-    /// order, planning the next group while the current one enqueues. After
-    /// the first host planning limit, the remaining groups run without overlap
-    /// so each planner gets the whole remaining budget.
+    /// After the first host planning limit, the remaining groups run without
+    /// overlap so each planner gets the whole remaining budget.
     fn enqueue_groups(
         &mut self,
         session: &mut CudaSession,
@@ -434,8 +427,6 @@ impl ColorEntropyPipeline {
         Ok(())
     }
 
-    /// Enqueues the batched IDWT and transfers ownership of every enqueued
-    /// group to the completion stage.
     fn into_enqueued_batch(
         mut self,
         pools: ColorBatchPools,
@@ -634,7 +625,6 @@ fn enqueue_color_entropy_group(
     })
 }
 
-/// Running HT job totals at the end of each image, in batch order.
 fn color_source_job_ends(
     colors: &[CudaHtj2kColorDecodePlans],
     host_budget: &mut HostPhaseBudget,

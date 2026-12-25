@@ -86,8 +86,6 @@ fn nonrestart_entropy_chunk_mcus(total_mcus: u32) -> u32 {
         .max(1)
 }
 
-/// The packet checkpoints of every MCU walk of the scan, and the warnings
-/// what follows its last MCU leaves.
 pub(super) fn build_fast_entropy_checkpoints(
     decoder: &Decoder<'_>,
     validated_scan: ValidatedScanBytes<'_>,

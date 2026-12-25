@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fixed-size `AArch64` NEON memory operations.
-
 use core::arch::aarch64::{
     int16x8_t, uint16x8_t, uint8x16_t, uint8x16x3_t, uint8x16x4_t, uint8x8_t, uint8x8x3_t,
     vaddq_u8, vdupq_n_u8, vld1_u8, vld1q_s16, vld1q_u8, vld3q_u8, vminq_u8, vqtbl1q_u8, vst1_u8,
@@ -128,7 +126,6 @@ pub(crate) fn store_rgb8x16(
     unsafe { vst3q_u8(dst.as_mut_ptr(), uint8x16x3_t(red, green, blue)) };
 }
 
-/// Load sixteen interleaved RGB pixels as their red, green and blue bytes.
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_rgb8x16(src: &[u8; 48]) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
@@ -213,8 +210,8 @@ pub(crate) fn load_head_window(src: &[u8], len: usize) -> [u8; 16] {
     debug_assert!(len > 0);
     debug_assert!(len <= 16);
     if src.len() >= 16 && (1..16).contains(&len) {
-        // Lane zero is the replicated left edge. Later lanes advance through
-        // the requested prefix and clamp to its final source byte.
+        // Lane zero replicates the left edge, and clamping replicates the
+        // prefix's last byte.
         let window = src
             .first_chunk::<16>()
             .expect("head window load stays within the source row");

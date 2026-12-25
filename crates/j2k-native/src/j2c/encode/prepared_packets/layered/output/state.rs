@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Construction of one progression state across every quality layer.
-
 use super::super::super::super::allocation::checked_add_bytes;
 use super::super::super::super::tier1_allocation::{
     resolution_packet_ownership, subband_precincts_ownership, Tier1PhaseTracker,

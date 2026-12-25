@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region requests decode through prepared plans sized to the region rather
-//! than to whole resolution levels.
-
 use std::{num::NonZeroUsize, sync::Arc};
 
 use j2k::{
@@ -37,8 +34,7 @@ fn empty_large_rgb_codestream(ht: bool) -> Vec<u8> {
     bytes
 }
 
-/// Deterministic samples with smooth gradients, edges, and per-component
-/// variation, so every sub-band carries coefficients.
+/// Gives every sub-band nonzero coefficients.
 fn textured_samples(width: u32, height: u32, components: u32) -> Vec<u8> {
     (0..height)
         .flat_map(|y| (0..width).flat_map(move |x| (0..components).map(move |c| (x, y, c))))
@@ -276,7 +272,6 @@ fn cpu_batch_region_windows_match_single_image_decode_with_three_levels() {
             }
         })
         .collect::<Vec<_>>();
-    // Four components exercise the RGBA plan, with explicit alpha.
     for components in [1_u16, 3, 4] {
         let pixels: Vec<u8> = (0..width * height * u32::from(components))
             .map(|index| {

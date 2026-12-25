@@ -6,7 +6,6 @@
 /// From 2^23 on, every `f32` is a whole number.
 const ALL_WHOLE: f32 = 8_388_608.0;
 
-/// `x` rounded to a whole number, halves to even.
 #[inline(always)]
 pub(crate) fn round_ties_even(x: f32) -> f32 {
     let magnitude = x.abs();
@@ -18,7 +17,6 @@ pub(crate) fn round_ties_even(x: f32) -> f32 {
     }
 }
 
-/// Like `f32::floor`.
 #[inline(always)]
 pub(crate) fn floor(x: f32) -> f32 {
     let nearest = round_ties_even(x);

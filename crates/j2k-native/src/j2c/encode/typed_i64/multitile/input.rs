@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sampling-aware typed tile extraction and borrowed plane views.
-
 use alloc::vec::Vec;
 
 use super::super::super::allocation::{
@@ -16,7 +14,6 @@ use super::super::geometry::sampled_tile_component_axis;
 use super::TypedI64MultiTileRequest;
 use crate::measures::Dimensions;
 
-/// Samples of one tile-component as the caller gives them.
 pub(super) struct TileComponentBytes {
     bytes: Vec<u8>,
     /// In samples.

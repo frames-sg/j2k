@@ -21,7 +21,6 @@ pub(crate) enum RouteDecision {
         expect(dead_code, reason = "the Metal route is constructed only on macOS")
     )]
     MetalKernel,
-    /// CPU entropy decode, then Metal IDCT, upsampling, color, and packing.
     #[cfg_attr(
         not(target_os = "macos"),
         expect(dead_code, reason = "the Metal route is constructed only on macOS")
@@ -90,9 +89,7 @@ impl ExplicitMetalRejection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct JpegMetalCapabilities {
     has_fast_packet: bool,
-    /// Gray8, Rgb8, or Rgba8: the formats the fast-packet kernels emit.
     supports_fast_output_format: bool,
-    /// Any of the six formats some Metal route can emit.
     supports_output_format: bool,
     hybrid: JpegBackendEligibility,
 }
@@ -191,8 +188,6 @@ pub(crate) fn decide_route(
     }
 }
 
-/// Why an explicit Metal request neither fast nor hybrid decode accepts is
-/// rejected.
 fn explicit_metal_rejection(capabilities: JpegMetalCapabilities) -> ExplicitMetalRejection {
     if !capabilities.supports_output_format {
         return ExplicitMetalRejection::UnsupportedOutputFormat;

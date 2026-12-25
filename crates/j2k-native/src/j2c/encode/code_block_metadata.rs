@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validation shared by preencoded and accelerator-produced Tier-1 metadata.
-
 use crate::{EncodedHtJ2kCodeBlock, EncodedJ2kCodeBlock, J2kCodeBlockSegment, J2kCodeBlockStyle};
 
 const MAX_PACKET_CODING_PASSES: u8 = 164;

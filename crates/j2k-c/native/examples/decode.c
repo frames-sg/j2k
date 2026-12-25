@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-/* Decode a JP2/JPH file or raw codestream using only the installed package. */
 #include <j2k.h>
 #include <inttypes.h>
 #include <stdio.h>

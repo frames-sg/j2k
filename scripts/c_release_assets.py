@@ -19,7 +19,6 @@ import sys
 from typing import Sequence
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-# The platforms c-packages.yml builds, with each archive's format.
 PLATFORMS = (
     ("linux-x86_64", "tar.gz"),
     ("linux-aarch64", "tar.gz"),

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public decoded color and packed bitmap value types.
-
 use alloc::vec::Vec;
 
 /// The color space of the image.

@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared GPU test gates.
-
 use std::io::Write as _;
 
-/// Marker emitted when an optional GPU test skips because its require gate is unset.
 pub const GPU_TEST_SKIP_MARKER: &str = "J2K_GPU_TEST_SKIPPED";
 
 /// Environment variable naming a file that collects one `gate<TAB>test` line
 /// per skipped GPU test, so a runner can report how many did not run.
 pub const GPU_TEST_SKIP_LOG_ENV: &str = "J2K_GPU_SKIP_LOG";
 
-/// Returns true when a GPU-gated test should run.
-///
-/// If `required` is false, the test should return after calling this helper.
 /// The skip message is intentionally stable so CI can count skipped GPU tests.
 pub fn gpu_test_gate(required: bool, gate: &'static str, context: &str) -> bool {
     if required {
@@ -23,10 +17,8 @@ pub fn gpu_test_gate(required: bool, gate: &'static str, context: &str) -> bool 
     false
 }
 
-/// Handles a missing GPU device/runtime for a test that already attempted setup.
-///
-/// Returns true when the caller should skip. Panics when the matching require
-/// gate is set, so self-hosted validation fails instead of skipping.
+/// Panics when the matching require gate is set, so self-hosted validation
+/// fails instead of skipping.
 ///
 /// # Panics
 ///
@@ -52,9 +44,8 @@ pub(crate) fn report_gpu_test_skip(gate: &str, context: &str, reason: Option<&st
         .name()
         .filter(|name| *name != "main")
         .unwrap_or(context);
-    // libtest captures `eprintln!` output of passing tests, which is what made
-    // skips silent; a direct stderr write is not captured. A failed write to
-    // stderr has nowhere else to be reported.
+    // libtest captures `eprintln!` output of passing tests but not direct
+    // stderr writes. A failed stderr write cannot be reported elsewhere.
     let _ = writeln!(
         std::io::stderr().lock(),
         "{}",
@@ -76,8 +67,6 @@ pub(crate) fn report_gpu_test_skip(gate: &str, context: &str, reason: Option<&st
     }
 }
 
-/// The human-readable skip line, for example
-/// `SKIPPED: decode::tests::rgb (no Metal runtime; set J2K_REQUIRE_METAL_RUNTIME=1 to require it)`.
 pub(crate) fn skip_line(test: &str, gate: &str, reason: Option<&str>) -> String {
     let what = gate_requirement(gate);
     let why = match reason {

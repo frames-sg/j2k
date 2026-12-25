@@ -6,14 +6,10 @@
 use super::{Contents, Fields, Segment, WriteError};
 use crate::headers::segments::Sot;
 
-/// A marker that stands alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Delimiter {
-    /// SOC, start of codestream (Table A.4).
     StartOfCodestream = 0xFF4F,
-    /// SOD, start of data (Table A.7).
     StartOfData = 0xFF93,
-    /// EOC, end of codestream (Table A.8).
     EndOfCodestream = 0xFFD9,
 }
 
@@ -50,7 +46,6 @@ impl Contents for Sot {
 /// Tile-part lengths (Table A.33) of a codestream with one tile-part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tlm {
-    /// `Ttlm`: the tile.
     pub(crate) tile: u16,
     /// `Ptlm`: the length of the tile-part, the same as in its
     /// [`Sot`].

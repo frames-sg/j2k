@@ -428,7 +428,6 @@ fn file_metadata_reports_the_colour_specification_decoding_applies() {
         Some(&J2kColorSpec::Enumerated { value: 17 })
     );
     assert_eq!(metadata.icc_profile(), None);
-    // A primary ICC box is the profile decoding applies.
     let metadata = primary(&[icc, enumerated]);
     assert_eq!(metadata.icc_profile(), Some(&b"test-icc"[..]));
     assert!(matches!(

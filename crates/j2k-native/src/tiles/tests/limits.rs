@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Coordinates up to 2^32 - 1 and up to 32 levels, against the equations in
-//! 128-bit arithmetic.
-
 use crate::tiles::tests::common::{OwnedTile, Parameters, Random};
 use crate::tiles::{
     ChangeMemory, ChangedOrder, CodeBlockGrid, Cursor, Orientation, Packet, PacketOrder,
@@ -17,7 +14,6 @@ fn ceil(a: i128, b: i128) -> i128 {
     -(-a).div_euclid(b)
 }
 
-/// Both ends of a span, each put through the same equation.
 fn ends(span: Span, equation: impl Fn(i128) -> i128) -> (i128, i128) {
     (equation(span.start().into()), equation(span.end().into()))
 }
@@ -26,13 +22,11 @@ fn wide(span: Span) -> (i128, i128) {
     ends(span, |v| v)
 }
 
-/// One axis of a component.
 #[derive(Clone, Copy)]
 struct Axis {
     tile: Span,
     subsampling: i128,
     levels: u32,
-    /// `PPx` or `PPy`, and xcb or ycb.
     precinct: u32,
     code_block: u32,
 }
@@ -53,7 +47,7 @@ impl Axis {
         })
     }
 
-    /// The first cell and the number of cells, (B-16).
+    /// (B-16).
     fn precincts(self, r: u32) -> (i128, i128) {
         let (start, end) = self.resolution(r);
         let first = start.div_euclid(1 << self.precinct);
@@ -61,7 +55,6 @@ impl Axis {
         (first, if end > start { count } else { 0 })
     }
 
-    /// The position of precinct `index` by the rule in the description.
     fn position(self, r: u32, index: i128) -> i128 {
         let step = self.subsampling << (self.precinct + self.levels - r);
         let start = i128::from(self.tile.start());
@@ -79,7 +72,6 @@ impl Axis {
         }
     }
 
-    /// Checks precinct `index` and its code-blocks in one sub-band.
     fn check(self, r: u32, index: i128, high: bool, precinct: Span, blocks: (u32, u32, &Blocks)) {
         let half = u32::from(r > 0);
         let size = 1 << (self.precinct - half);
@@ -179,7 +171,6 @@ fn check_resolution(tile: Rect, parameters: &Parameters, r: u8) {
     }
 }
 
-/// A span with its ends near 0, near 2^32 or near a power of two between.
 fn span(random: &mut Random) -> Span {
     let mut end = || {
         let near = match random.between(0, 3) {
@@ -199,7 +190,6 @@ fn span(random: &mut Random) -> Span {
     Span::new(start.min(END - 1), end.max(start.min(END - 1) + 1)).unwrap()
 }
 
-/// With 0, 1, 31, 32 or any number of levels.
 fn extreme_parameters(random: &mut Random) -> Parameters {
     let levels = match random.between(0, 5) {
         0 => 0,
@@ -235,7 +225,6 @@ fn geometry_at_the_limits() {
     }
 }
 
-/// Counts that fill 32 and 64 bits, with the last cell not whole.
 #[test]
 fn largest_counts() {
     let tile = Rect::new(0, 0, END, END).unwrap();
@@ -257,13 +246,11 @@ fn largest_counts() {
     let last = Rect::new(start, start, END, END);
     assert_eq!(resolution.precinct((1 << 34) - 1), last);
 
-    // 2^84 precincts in all.
     let tile = OwnedTile::new(tile, vec![Parameters::plain(0, (0, 0)); 16_384], 255);
     let precincts = tile.tile().precinct_count();
     assert_eq!(precincts, 16_384 * u128::from(end * end));
 }
 
-/// All precincts of a tile sorted by their positions, which must be inside.
 fn sorted(tile: &OwnedTile, order: Progression) -> Vec<(u8, u16, u64)> {
     let mut list = Vec::new();
     for (i, parameters) in (0_u16..).zip(&tile.parameters) {
@@ -310,7 +297,6 @@ fn check_orders(tile: &OwnedTile) {
     }
 }
 
-/// Four components each, two of them equal, where that gives not more than 2000 precincts.
 #[test]
 fn positions_at_the_limits() {
     let mut random = Random(9);
@@ -330,7 +316,6 @@ fn positions_at_the_limits() {
     }
 }
 
-/// A step across of 255 * 2^47 with the tile at the end of the grid.
 #[test]
 fn largest_step() {
     for (x0, y0) in [(0, 0), (1, END - 1), (END - 1, 1), (END - 1, END - 1)] {
@@ -347,8 +332,7 @@ fn largest_step() {
     }
 }
 
-/// The first packets of a tile with over 2^69 precincts come at once: this test
-/// would not end if anything went through all precincts.
+/// This test would not end if anything went through all precincts.
 #[test]
 fn huge_tiles_start_quickly() {
     let area = Rect::new(0, 0, END, END).unwrap();

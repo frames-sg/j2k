@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained-owner orchestration for compact preencoded 9/7 HTJ2K images.
-
 use super::allocation::{add_capacity, encode_params_retained_bytes};
 use super::api97::validate_common_image;
 use super::orchestrator::validate_legacy_packet_options;
@@ -222,9 +220,7 @@ impl<'a> Compact97PacketPlan<'a> {
     }
 }
 
-/// The compact route accepts what the packet-input routes accept, except
-/// packet markers and tile-part limits: its packetizer writes plain packets
-/// into one tile-part.
+/// The compact packetizer writes only plain packets in one tile-part.
 fn validate_compact_request(
     image: &PreencodedHtj2k97CompactImage,
     options: &EncodeOptions,

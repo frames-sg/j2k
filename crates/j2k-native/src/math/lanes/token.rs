@@ -5,18 +5,15 @@
 
 use crate::math::lanes::{floor_f32, mul_add, plain};
 
-/// A level of vector instructions. Here there is only [`ScalarSimd`].
 pub(crate) trait Simd: Copy + Send + Sync + 'static {
     /// `a * b + c`, rounded once.
     #[must_use]
     fn mul_add(self, a: f32, b: f32, c: f32) -> f32;
 
-    /// The largest whole number that isn't greater than `x`.
     #[must_use]
     fn floor(self, x: f32) -> f32;
 }
 
-/// The only level without the feature `simd`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ScalarSimd;
 
@@ -40,19 +37,16 @@ impl Simd for ScalarSimd {
     }
 }
 
-/// Stands for what the CPU can do, which without the feature `simd` nobody asks.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Level(ScalarSimd);
 
 impl Level {
-    /// The only level there is.
     #[inline(always)]
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self(ScalarSimd)
     }
 
-    /// The token that `dispatch!` hands out.
     #[inline(always)]
     #[must_use]
     pub(crate) const fn token(self) -> ScalarSimd {
@@ -60,7 +54,6 @@ impl Level {
     }
 }
 
-/// `dispatch!(level, name => expression)`: the value of the expression, in which `name` is the token.
 macro_rules! dispatch {
     ($level:expr, $simd:pat => $value:expr) => {{
         let $simd = $level.token();

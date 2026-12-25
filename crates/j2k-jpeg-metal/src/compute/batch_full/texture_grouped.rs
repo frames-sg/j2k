@@ -76,7 +76,6 @@ fn finish_oldest_pending_texture_group<P: FastSubsampledMetal>(
         .finish::<P>(merged, finish_budget.live_bytes())
 }
 
-/// Keeps at most two groups in flight and leases scratch for the next one.
 /// Never waits for another lease while retaining one: concurrent batches may
 /// each own one of the pool's two slots, so the oldest group finishes first.
 #[cfg(target_os = "macos")]
@@ -99,8 +98,6 @@ fn lease_scratch_for_next_texture_group<'runtime, P: FastSubsampledMetal>(
     runtime.batch_scratch()
 }
 
-/// Checks the caller's texture set against every packet shape before any group
-/// is submitted.
 #[cfg(target_os = "macos")]
 fn check_grouped_texture_output<P: FastSubsampledMetal>(
     output: &crate::MetalBatchTextureOutput,

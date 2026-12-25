@@ -146,9 +146,6 @@ fn checkpoint_plan_applies_the_combined_cap_to_a_missing_eoi_copy() {
     assert_eq!(checkpoints.len(), 1);
 }
 
-/// The walk judges what follows the last MCU as CPU decode does, but leaves
-/// the policy to its caller: a marker that may follow the last MCU in place
-/// of EOI is a warning, and any other marker an error.
 #[test]
 fn checkpoint_plan_reports_a_marker_in_place_of_eoi() {
     // An encoded stream, whose data ends exactly before EOI (unlike

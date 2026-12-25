@@ -48,7 +48,6 @@ OUT_DIR = os.path.join(
     HERE, "..", "..", "crates", "j2k-test-support", "fixtures", "lossless_matrix"
 )
 
-# layout -> (cjpeg color arguments, gray input)
 # layout -> cjpeg color arguments, or (luma sampling, APP14 RGB) for the
 # reference encoder.
 CJPEG_LAYOUTS = {
@@ -71,14 +70,12 @@ CASES = (
     [("gray", 8, p, 0, 0, 67, 45) for p in range(1, 8)]
     + [("gray", 16, p, 0, 0, 67, 45) for p in range(1, 8)]
     + [
-        # Point transforms, restarts, and narrow images.
         ("gray", 8, 1, 3, 0, 67, 45),
         ("gray", 16, 7, 5, 0, 67, 45),
         ("gray", 8, 4, 0, 7, 67, 45),
         ("gray", 16, 6, 0, 4, 67, 45),
         ("gray", 8, 5, 0, 0, 1, 37),
         ("gray", 16, 2, 0, 0, 37, 1),
-        # 12-bit precision.
         ("gray", 12, 1, 0, 0, 67, 45),
     ]
     + [("ycbcr444", 8, p, 0, 0, 33, 17) for p in (1, 4, 5, 6, 7)]
@@ -96,7 +93,6 @@ CASES = (
         ("ycbcr420", 8, 7, 0, 0, 66, 46),
         ("rgb422", 8, 4, 0, 0, 34, 18),
         ("rgb420", 8, 4, 0, 0, 34, 18),
-        # Odd-width 4:2:2 and odd-height 4:2:0.
         ("ycbcr422", 8, 1, 0, 0, 33, 18),
         ("ycbcr420", 16, 1, 0, 0, 34, 17),
     ]
@@ -105,7 +101,6 @@ CASES = (
 
 # Appended after the original cases so their names and bytes stay stable.
 EXTRA_CASES = (
-    # Every precision libjpeg-turbo encodes, with point transforms and restarts.
     [
         ("gray", precision, predictor, point_transform, restart, 67, 45)
         for precision, predictor, point_transform, restart in [
@@ -130,7 +125,6 @@ EXTRA_CASES = (
         ("rgb444", 10, 7, 0, 0, 33, 17),
         ("rgb444", 16, 3, 3, 0, 33, 17),
     ]
-    # Replicated chroma at odd sizes and every whole ratio.
     + [
         ("rgb422", 8, 1, 0, 0, 33, 17),
         ("rgb420", 8, 6, 0, 0, 33, 17),

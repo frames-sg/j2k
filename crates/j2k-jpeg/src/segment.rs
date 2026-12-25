@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public JPEG marker-level utilities.
-
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_vec_with_capacity,
 };
@@ -381,7 +379,6 @@ fn repair_tile_dimensions(
     bytes[repair.payload_offset + 3] = width[0];
     bytes[repair.payload_offset + 4] = width[1];
 
-    // Check all frame headers again after rewriting the dimensions.
     let mut saw_sof = false;
     for segment in iter_segments(bytes) {
         let segment = segment?;
@@ -407,7 +404,6 @@ fn repair_tile_dimensions(
     validate_tile_scan(bytes, first_scan_header(bytes)?, opts)
 }
 
-/// Check restart order up to the first non-restart marker.
 // On x86-64, keeping this loop out of the header parser helps scans
 // with frequent restart markers.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
@@ -529,8 +525,6 @@ impl<'a> Iterator for JpegSegmentIter<'a> {
                         return Some(self.read_standalone_marker());
                     }
                 }
-                // The input ends after the scan's data, inside fill bytes or
-                // not: it has no EOI, as decoding reads it.
                 ScanDataEnd::EndOfInput { .. } => {
                     self.finished = true;
                     return None;
@@ -584,7 +578,6 @@ impl<'a> JpegSegmentIter<'a> {
                 offset: marker_offset,
                 marker,
             }),
-            // The stream's SOI was read first; another is a duplicate.
             0xd8 => Err(JpegError::DuplicateMarker {
                 offset: marker_offset,
                 marker: MarkerKind::Soi,

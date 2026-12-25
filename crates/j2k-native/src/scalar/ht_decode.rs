@@ -48,7 +48,6 @@ pub fn decode_ht_code_block_scalar_until_phase(
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct HtCodeBlockDecodeWorkspace {
-    /// The decoded words of blocks that don't decode straight to samples.
     coefficients: Vec<u32>,
     decoder: HtBlockDecoder,
 }
@@ -67,22 +66,18 @@ impl HtCodeBlockDecodeWorkspace {
         self.coefficients.capacity()
     }
 
-    /// Reserve the memory for the words of blocks of up to `width` by
-    /// `height`, and count what the decoder can allocate for them.
     pub(crate) fn prepare(&mut self, width: u32, height: u32) -> Result<()> {
         let samples = checked_decode_sample_count(width, height)?;
         try_reserve_decode_elements(&mut self.coefficients, samples)?;
         self.decoder.plan(width, height)
     }
 
-    /// Allocate now what the decoder can need for blocks of up to `width` by
-    /// `height`.
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) fn allocate_decoder(&mut self, width: u32, height: u32) -> Result<()> {
         self.decoder.allocate(width, height)
     }
 
-    /// The memory of this workspace, and what is planned for its decoder.
+    /// Includes the decoder's planned memory.
     pub(crate) fn allocated_bytes(&self) -> Result<usize> {
         let words = self.coefficients.capacity().checked_mul(size_of::<u32>());
         words
@@ -179,7 +174,7 @@ pub fn decode_ht_code_block_scalar_with_workspace_midpoint_profiled(
     decode_job_profiled(&job, output, workspace, profile, true)
 }
 
-/// Decode a block. After an error `output` is as it was.
+/// Leaves `output` unchanged on error.
 fn decode_job(
     job: &HtCodeBlockDecodeJob<'_>,
     output: &mut [f32],
@@ -195,8 +190,7 @@ fn decode_job(
     )
 }
 
-/// Decode a block straight to samples, unless an ROI shift has to be undone
-/// first. After an error `output` can have parts of the block.
+/// After an error `output` can have parts of the block.
 #[cfg(any(feature = "parallel", test))]
 pub(crate) fn decode_ht_code_block_to_f32(
     job: &HtCodeBlockDecodeJob<'_>,
@@ -238,7 +232,6 @@ fn decode_job_profiled(
     Ok(())
 }
 
-/// Decode a block to words with `decode`, and turn these into samples.
 fn decode_through_words(
     job: &HtCodeBlockDecodeJob<'_>,
     output: &mut [f32],
@@ -356,8 +349,6 @@ mod tests {
         samples.iter().map(|sample| sample.to_bits()).collect()
     }
 
-    /// Decoding straight to samples gives the samples that decoding to words
-    /// first gives, and leaves everything between the rows alone.
     #[test]
     fn direct_output_matches_the_output_through_words() {
         let (width, height) = (8_u32, 5_u32);
@@ -417,7 +408,6 @@ mod tests {
         let samples: Vec<i32> = (0..8 * 4).map(|index| index % 31 - 15).collect();
         let mut encoded =
             encode_ht_code_block_scalar_with_passes(&samples, 8, 4, 8, 1).expect("encode");
-        // A suffix length that is longer than the segment.
         let [.., before_last, last] = &mut encoded.data[..] else {
             panic!("a cleanup segment has at least two bytes");
         };

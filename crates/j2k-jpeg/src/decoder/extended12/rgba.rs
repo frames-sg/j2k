@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared RGB16-to-RGBA16 projection for 12-bit sequential/progressive decode.
-
 use super::super::{
     allocate_output_buffer_with_live_budget, checked_scratch_len, copy_rgb16_to_rgba16,
     scaled_rect_covering, DecodeOutcome, Decoder, DownscaleFactor, JpegError, Rect,

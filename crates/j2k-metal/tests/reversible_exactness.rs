@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible streams whose header doesn't prove the `f32` 5/3 and colour
-//! transforms exact: the CPU decoder takes them with integers, or checks its
-//! decoded coefficients and switches to integers where they need it. Every
-//! explicit Metal route rejects them, so none reconstructs them in `f32`,
-//! where they may differ from the CPU, nor on the CPU, and automatic
-//! selection returns the CPU's bytes.
+//! Metal needs proof of exact `f32` reconstruction from the header. Only
+//! automatic selection may use the CPU's integer path.
 
 #![cfg(target_os = "macos")]
 
@@ -66,7 +62,6 @@ fn whole(bytes: &[u8]) -> Rect {
     Rect { x: 0, y: 0, w, h }
 }
 
-/// What a route that must reject returned, or `None` for the rejection.
 fn unexpected<T>(result: Result<T, Error>) -> Option<String> {
     match result {
         Err(Error::UnsupportedMetalRequest { reason }) if reason == REJECTION => None,
@@ -75,8 +70,6 @@ fn unexpected<T>(result: Result<T, Error>) -> Option<String> {
     }
 }
 
-/// Every explicit Metal route of `case` in `format`, with what each did
-/// other than reject it.
 fn explicit_route_failures(case: &Case, format: PixelFormat) -> Vec<String> {
     let bytes = &case.bytes[..];
     let whole = whole(bytes);
@@ -127,8 +120,7 @@ fn explicit_route_failures(case: &Case, format: PixelFormat) -> Vec<String> {
                     .decode_request_to_device_with_session(request, &session),
             ),
         );
-        // One request, two identical ones (the repeated route) and two
-        // different ones (the distinct route) of a tile batch.
+        // Cover the single, repeated and distinct tile batch routes.
         for inputs in [
             vec![bytes.to_vec()],
             vec![bytes.to_vec(); 2],
@@ -203,7 +195,6 @@ fn decode_into_buffer(
         .decode_into_metal_with_session(&destination, session)
 }
 
-/// The prepared-batch decoder for each request kind.
 fn prepared_batch_failures(case: &Case) -> Vec<String> {
     use j2k::{prepare_batch, BatchDecodeOptions, DecodeRequest, EncodedImage};
     let source: Arc<[u8]> = Arc::from(case.bytes.as_slice());
@@ -255,9 +246,6 @@ fn explicit_metal_routes_reject_streams_whose_transforms_are_not_proven_exact() 
     assert!(routes > 30, "{routes}");
 }
 
-/// The constructed stream: before the gate, every Metal route above
-/// returned 32772 where the CPU returns 32771. A wide error must not hide
-/// that the error is this one.
 #[test]
 fn metal_rejects_the_lifting_mismatch_construction_the_cpu_decodes_exactly() {
     if !metal_runtime_gate(module_path!()) {
@@ -332,8 +320,6 @@ fn the_metal_hook_route_rejects_streams_whose_transforms_are_not_proven_exact() 
                 }
             }
         }
-        // The same image with a header that proves its transforms decodes on
-        // that route to the CPU's bytes.
         let bytes = rgba_jp2(&source, high_throughput);
         let whole = whole(&bytes);
         let surface = J2kDecoder::new(&bytes)
@@ -352,9 +338,9 @@ fn the_metal_hook_route_rejects_streams_whose_transforms_are_not_proven_exact() 
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Exact operations on prepared images: `j2k` prepares no offset plan for a
-/// stream whose transforms the header doesn't prove, and the Metal batch
-/// decoder rejects the operation as such rather than for the missing plan.
+/// `j2k` prepares no offset plan for a stream whose transforms the header
+/// doesn't prove, and the Metal batch decoder rejects the operation as such
+/// rather than for the missing plan.
 #[test]
 fn exact_metal_operations_reject_streams_whose_transforms_are_not_proven_exact() {
     use j2k::PreparedImageOperation;
@@ -397,8 +383,6 @@ fn exact_metal_operations_reject_streams_whose_transforms_are_not_proven_exact()
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `codestream`, four components, wrapped as a JP2 or JPH file whose last
-/// channel is opacity.
 fn rgba_jp2(codestream: &[u8], high_throughput: bool) -> Vec<u8> {
     let definitions = core::array::from_fn::<_, 4, _>(|channel| j2k::J2kChannelDefinition {
         channel_index: u16::try_from(channel).expect("channel"),
@@ -434,10 +418,8 @@ fn rgba_jp2(codestream: &[u8], high_throughput: bool) -> Vec<u8> {
     .expect("wrap RGBA")
 }
 
-/// Automatic selection takes Metal for large grey HTJ2K and RGB images; for
-/// these, whose transforms the header doesn't prove, it returns the CPU's
-/// bytes. 8-bit, so that the sample the `f32` transforms get wrong, 131 on
-/// the CPU, shows in the output.
+/// 8-bit, so that the sample the `f32` transforms get wrong, 131 on the
+/// CPU, shows in the output.
 #[test]
 fn automatic_selection_returns_the_cpu_decode_of_streams_whose_transforms_are_not_proven_exact() {
     if !metal_runtime_gate(module_path!()) {

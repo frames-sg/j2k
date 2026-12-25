@@ -12,7 +12,6 @@ use crate::DecodeError;
 
 pub(crate) use crate::headers::boxes::{CieLab, EnumeratedColour};
 
-/// One Colour Specification box.
 #[derive(Debug)]
 pub(crate) struct KeptColourSpecification {
     /// `METH`.
@@ -29,9 +28,9 @@ pub(crate) enum ColourSpace {
     Unknown,
 }
 
-/// Append the colour specification of the box, for which `boxes` has room. An
-/// unsupported colour space is an error only in the first one, which decides
-/// about the colours; the others are kept as metadata.
+/// An unsupported colour space is an error only in the first box, which
+/// determines the colours. Later boxes are kept as metadata. `boxes` must
+/// already have room.
 pub(super) fn parse(
     boxes: &mut Jp2BoxContents,
     contents: &[u8],

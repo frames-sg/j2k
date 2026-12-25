@@ -1,9 +1,7 @@
 # HTJ2K fixtures
 
-HTJ2K fixtures shared by the workspace tests.
-
-These fixtures mirror the tiny OpenHTJ2K-derived HTONLY codestream fixtures in
-`crates/j2k-native/fixtures/htj2k/`. They are copied from OpenHTJ2K commit
+The two `ds0` streams and `hifi_ht1_02` mirror the fixtures in
+`crates/j2k-native/fixtures/htj2k/` from OpenHTJ2K commit
 `ffe5acf9f1eedb87c36c3fd2134fdc1ddea5e75f`.
 
 `openhtj2k_ds0_ht_12_b11.j2k` is copied from `ds0_ht_12_b11.j2k`, blob

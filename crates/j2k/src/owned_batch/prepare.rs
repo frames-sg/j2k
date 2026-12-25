@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Concurrent inspection, representability validation, and homogeneous grouping.
-
 use super::{
     run_retained_serial_chunks, size_of, Arc, BatchDecodeOptions, BatchErrorStage, BatchGroupInfo,
     BatchInfrastructureError, BatchItemError, BatchWorker, CpuExecution, EncodedImage,
@@ -17,9 +15,9 @@ use self::image::{
     batch_execution_shape, batch_group_info, prepare_image, reconcile_codec_plan_metadata,
 };
 
-/// Which decoder a preparation serves. Shared preparation keeps every image
-/// a device decoder may execute; the CPU decoder also rejects, per image and
-/// before any decode work, what its own execution cannot hold.
+/// Shared preparation keeps every image a device decoder may execute; the
+/// CPU decoder also rejects, per image and before any decode work, what its
+/// own execution cannot hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PrepareFor {
     AnyDecoder,
@@ -178,12 +176,9 @@ fn regroup_prepared_image(
     Ok((image, info, execution_shape))
 }
 
-/// Prepare inputs one at a time under one operation's controls.
-///
-/// Serial preparation lets the working-memory limit bound the whole call:
-/// each input's native parse and plan construction runs beside the plans
-/// already retained for earlier inputs. Every input that fails a limit or
-/// observes cancellation is an indexed preparation error.
+/// Serial preparation lets the working-memory limit bound the whole call,
+/// because each input's parse and plan construction runs beside the plans
+/// already retained for earlier inputs.
 pub(super) fn prepare_batch_with_control(
     inputs: Vec<EncodedImage>,
     options: BatchDecodeOptions,
@@ -206,7 +201,6 @@ pub(super) fn prepare_batch_with_control(
             live_bytes,
         );
         if let Ok((image, _, _)) = &result {
-            // An unrepresentable count leaves no allowance for later inputs.
             let retained = image
                 .codec_plan()
                 .retained_allocation_bytes()

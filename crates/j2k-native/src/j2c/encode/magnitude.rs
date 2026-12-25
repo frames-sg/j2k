@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HT cleanup-magnitude aggregation before prepared coefficients are consumed.
-
 use super::{
     ht_block_encode, NativeEncodePipelineError, NativeEncodePipelineResult,
     PreparedCodeBlockCoefficients, PreparedEncodeCodeBlock, PreparedEncodeSubband,
@@ -32,7 +30,6 @@ pub(super) fn decomposition_level_for_resolution(
     }
 }
 
-/// `parallel` lets each subband's code blocks be scanned on the Rayon pool.
 pub(super) fn required_ht_magnitude_bound<'a>(
     packets: impl IntoIterator<Item = &'a PreparedResolutionPacket>,
     decomposition_levels: u8,
@@ -73,7 +70,6 @@ pub(super) fn cleanup_magnitude_upper_bound(
     }
 }
 
-/// A code block's largest magnitude, and whether it holds coefficients.
 pub(super) fn code_block_maximum(block: &PreparedEncodeCodeBlock) -> (u64, bool) {
     match &block.coefficients {
         // A u32 maximum vectorizes; widening first does not.

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free coefficient views shared by transformed encode sources.
-
 use super::super::{NativeEncodePipelineError, NativeEncodePipelineResult};
 use crate::j2c::fdwt::PackedSubbandView;
 
@@ -70,7 +68,6 @@ pub(super) trait DwtComponentSource {
         Ok((width, height))
     }
 
-    /// Bytes an encode frees by dropping this source once it has read it.
     /// A borrowed source frees nothing.
     fn owned_bytes(&self) -> NativeEncodePipelineResult<usize> {
         Ok(0)

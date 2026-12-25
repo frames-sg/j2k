@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Transactional checkout growth under the context-wide host authority.
-
 use super::{policy::validate_pinned_upload_staging_len, CudaPinnedUploadOperationGuard};
 use crate::{
     context::PinnedUploadStaging,

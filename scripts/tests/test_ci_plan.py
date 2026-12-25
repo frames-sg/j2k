@@ -290,7 +290,6 @@ class ClassificationTests(unittest.TestCase):
                 self.assertTrue(plan.rust)
                 self.assertTrue(plan.c_api)
 
-        # The prebuilt-package build, its consumer test, and the release wiring.
         for path in (
             "crates/j2k-c/scripts/package.py",
             "crates/j2k-c/scripts/test_package.py",

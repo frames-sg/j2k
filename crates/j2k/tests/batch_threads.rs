@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch decodes called from inside Rayon, or while every thread of the
-//! global Rayon pool waits for them, finish instead of deadlocking. Each
-//! scenario runs under a timeout, so a deadlock fails the test instead of
-//! hanging it. This file is its own test process because one test blocks
-//! every thread of the global pool.
+//! Batch decode must finish inside Rayon and when all global workers are
+//! blocked. The latter test needs an isolated process.
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,7 +25,6 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
 }
 
-/// Distinct 48x48 RGB HTJ2K tiles.
 fn tiles(count: usize) -> Vec<Vec<u8>> {
     (0..count)
         .map(|tile| {
@@ -59,8 +55,8 @@ fn tiles(count: usize) -> Vec<Vec<u8>> {
 const LARGE_SIDE: u32 = 384;
 const LARGE_STRIDE: usize = LARGE_SIDE as usize * 3;
 
-/// A 384x384 RGB HTJ2K tile, large enough that a parallel decode splits
-/// its code blocks and wavelet bands over several threads.
+/// Large enough that a parallel decode splits its code blocks and wavelet
+/// bands over several threads.
 fn large_tile() -> Vec<u8> {
     let pixels = (0..LARGE_SIDE * LARGE_SIDE * 3)
         .map(|index| u8::try_from((index * 13 + index / 97) & 0xff).expect("masked"))
@@ -81,8 +77,6 @@ fn large_tile() -> Vec<u8> {
     .expect("encode large tile")
 }
 
-/// `count` copies of the large tile, workers left to the codec. One job, or
-/// the last claims of a few, may decode in parallel inside the tile.
 fn decode_large(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     let mut outputs = vec![vec![0_u8; LARGE_STRIDE * LARGE_SIDE as usize]; count];
     let mut jobs = outputs
@@ -99,9 +93,6 @@ fn decode_large(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     outputs
 }
 
-/// Every batch shape that may decode in parallel inside the large tile:
-/// one-job and three-job batches, region-scaled batches of one and three
-/// jobs, and a one-image owned batch.
 fn decode_large_shapes(tile: &[u8]) -> [Vec<Vec<u8>>; 5] {
     let mut owned = CpuBatchDecoder::new(BatchDecodeOptions::default());
     [
@@ -113,8 +104,6 @@ fn decode_large_shapes(tile: &[u8]) -> [Vec<Vec<u8>>; 5] {
     ]
 }
 
-/// `count` half-scale regions of the large tile, workers left to the codec:
-/// fewer jobs than cores, so each worker may parallelize its decode.
 fn decode_regions(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     let roi = Rect {
         x: 40,
@@ -142,7 +131,6 @@ fn decode_regions(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     outputs
 }
 
-/// A single-tile decode that never touches a Rayon pool.
 fn serial_reference(tile: &[u8]) -> Vec<u8> {
     let mut decoder = J2kDecoder::new(tile).expect("reference decoder");
     decoder.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
@@ -199,7 +187,6 @@ fn encoded(tiles: &[Vec<u8>]) -> Vec<EncodedImage> {
         .collect()
 }
 
-/// Samples of every group of an owned batch, in group order.
 fn owned_samples(decoder: &mut CpuBatchDecoder, tiles: &[Vec<u8>]) -> Vec<u8> {
     let result = decoder.decode(encoded(tiles)).expect("owned batch");
     assert!(result.errors().is_empty(), "{:?}", result.errors());
@@ -213,8 +200,6 @@ fn owned_samples(decoder: &mut CpuBatchDecoder, tiles: &[Vec<u8>]) -> Vec<u8> {
         .collect()
 }
 
-/// Run `work` on its own thread and fail if it takes longer than two
-/// minutes, so a deadlock fails the test instead of hanging it.
 fn within<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -236,8 +221,6 @@ fn private_pool(threads: usize) -> rayon::ThreadPool {
 
 #[test]
 fn batches_inside_a_pool_larger_than_the_host_match_single_decodes() {
-    // More pool threads than cores used to size the plan above the workers
-    // a session keeps, which failed every batch with `WorkerSlotMissing`.
     let tiles = tiles(cores() + 3);
     let expected = tiles
         .iter()
@@ -323,8 +306,6 @@ fn batches_finish_while_every_global_pool_thread_waits_for_them() {
         .iter()
         .map(|tile| serial_reference(tile))
         .collect::<Vec<_>>();
-    // Batches of a tile large enough to decode in parallel, first while the
-    // global pool is free.
     let large = large_tile();
     let large_expected = decode_large_shapes(&large);
     let done = Arc::new(AtomicBool::new(false));
@@ -336,7 +317,6 @@ fn batches_finish_while_every_global_pool_thread_waits_for_them() {
         std::thread::spawn(move || {
             rayon::broadcast(|_| {
                 waiting.fetch_add(1, Ordering::SeqCst);
-                // Each thread waits for the producer, but never forever.
                 let deadline = Instant::now() + Duration::from_secs(150);
                 while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(1));

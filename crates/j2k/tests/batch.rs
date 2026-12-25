@@ -546,10 +546,8 @@ fn production_batch_decode_reports_first_failing_tile_index() {
     let _: &j2k_core::BatchDecodeError<j2k::J2kError> = &err;
 }
 
-/// Tile batches of reduced regions of an image whose reference-grid origin
-/// is odd at every resolution, classic and HTJ2K (whose RGB regions take the
-/// direct colour plan), write and report what the single-image decoder does:
-/// the reduced samples the region covers on the reference grid.
+/// An odd origin at every resolution exercises rounding on the reduced grid.
+/// HTJ2K RGB regions use the direct color plan.
 #[test]
 fn reduced_tile_regions_of_an_odd_origin_image_match_single_image_decodes() {
     use j2k_test_support::{OPENJPEG_ORIGIN_23X17_AT_3_5, OPENJPH_ORIGIN_23X17_AT_3_5};
@@ -607,8 +605,6 @@ fn reduced_tile_regions_of_an_odd_origin_image_match_single_image_decodes() {
     }
 }
 
-/// A tile of `width` x `height` with `components` 8- or 16-bit samples that
-/// differ per tile, coded with `options`.
 fn varied_tile(
     seed: u32,
     (width, height): (u32, u32),
@@ -653,8 +649,7 @@ fn varied_tile(
     encoded.expect("encode varied tile")
 }
 
-/// Classic 9/7, classic 5/3 and HTJ2K tiles of three sizes, so their decode
-/// times differ and workers finish them unevenly.
+/// Decode times differ, so workers finish tiles unevenly.
 fn heterogeneous_tiles(components: u8, bit_depth: u8) -> Vec<Vec<u8>> {
     let classic_97 = EncodeOptions {
         reversible: false,
@@ -679,7 +674,6 @@ fn heterogeneous_tiles(components: u8, bit_depth: u8) -> Vec<Vec<u8>> {
     tiles
 }
 
-/// Each tile decoded alone, after checking serial and parallel decodes agree.
 fn single_decodes(tiles: &[Vec<u8>], fmt: PixelFormat) -> Vec<(Vec<u8>, usize)> {
     tiles
         .iter()
@@ -714,7 +708,6 @@ fn heterogeneous_batches_keep_order_and_bytes_for_every_worker_shape() {
             let count = workers.unwrap_or(4);
             let job_counts = [1, count.saturating_sub(1).max(1), count, count + 1, 24];
             for job_count in job_counts {
-                // Uneven: each job takes the next tile, so sizes and codecs mix.
                 let order = (0..job_count)
                     .map(|job| (job * 5 + job / 3) % tiles.len())
                     .collect::<Vec<_>>();
@@ -904,10 +897,8 @@ fn deep_rgb_htj2k(precision: u8) -> Vec<u8> {
     bytes
 }
 
-/// The batch's reduced-region RGB route plans no stream above 20 bits,
-/// whose level shift `f32` may not hold, and decodes it as the
-/// single-image decoder does: to the same bytes at 21 to 24 bits, and to
-/// the same refusal above 24, where that decoder takes no 8-bit output.
+/// Above 20 bits the level shift can exceed `f32` precision, ruling out the
+/// streaming route.
 #[test]
 fn region_scaled_rgb_batch_of_deep_samples_matches_the_single_image_decode() {
     let roi = Rect {

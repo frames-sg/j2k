@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Consuming, fallible packetized-tile to tile-part ownership transition.
-
 use alloc::vec::Vec;
 
 use super::{encoded_tile_parts_retained_bytes, EncodedTilePart};

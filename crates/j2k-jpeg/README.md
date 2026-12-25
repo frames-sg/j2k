@@ -6,29 +6,27 @@
 [![Documentation](https://docs.rs/j2k-jpeg/badge.svg)](https://docs.rs/j2k-jpeg)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Inspect, decode, and encode JPEG. The decoder's output matches
-libjpeg-turbo's byte for byte, except that `Gray8` from an RGB-stored JPEG can
-differ by one level. It handles baseline, extended, and progressive
-JPEG at 8 and 12 bits and lossless (SOF3) JPEG at 2 to 16 bits, in grayscale,
-YCbCr, RGB, CMYK, and YCCK. It decodes whole images, regions, and 1/2, 1/4,
-or 1/8 scale, and `JpegBatchDecoder` decodes batches of 8-bit JPEGs into dense
-RGB8 arrays. The encoders write 8-bit baseline JPEG with standard or optimized
-Huffman tables, 12-bit extended JPEG, and lossless JPEG. There are also
-helpers for TIFF tiles that share a `JPEGTables` header
-(`prepare_tiff_jpeg_tile`) and for ICC profiles in APP2 segments.
+Decode full images, regions, and 1/2, 1/4, or 1/8 scale on `x86_64` or
+`aarch64`. `JpegBatchDecoder` groups 8-bit inputs into dense RGB8 arrays.
+Output matches libjpeg-turbo except for RGB to `Gray8` rounding, which can
+differ by one level.
 
-Arithmetic coding, hierarchical JPEG, four-component lossless JPEG, and
-sampling factors that don't divide the largest factor are not supported.
-Decoding is strict by default: a file that needs recovery is an error unless
-you turn strictness off with `DecodeOptions::with_strict(false)`. The crate
-builds only for `x86_64` and `aarch64` targets.
+| Operation | JPEG support |
+| --- | --- |
+| Decode | 8-bit baseline, 8- or 12-bit extended and progressive DCT, and 2–16-bit lossless SOF3. |
+| Encode | 8-bit baseline with standard or optimized Huffman tables, 12-bit extended, and lossless. |
+| Color | Grayscale, YCbCr, RGB, CMYK, and YCCK. Four-component lossless input is unsupported. |
 
-For JPEG 2000, use [`j2k`](https://crates.io/crates/j2k). To convert JPEG to
-HTJ2K without decoding to pixels, use
-[`j2k-transcode`](https://crates.io/crates/j2k-transcode).
-[`j2k-jpeg-cuda`](https://crates.io/crates/j2k-jpeg-cuda) and
-[`j2k-jpeg-metal`](https://crates.io/crates/j2k-jpeg-metal) run JPEG on the
-GPU.
+Strict decoding rejects files requiring recovery. Use
+`DecodeOptions::with_strict(false)` for supported recoveries. Arithmetic
+coding, hierarchical JPEG, and sampling factors that do not divide the
+largest factor remain unsupported.
+
+Use `prepare_tiff_jpeg_tile` for shared TIFF `JPEGTables` and the ICC helpers
+for APP2 segments. See [`j2k`](https://crates.io/crates/j2k) for JPEG 2000,
+[`j2k-transcode`](https://crates.io/crates/j2k-transcode) for JPEG to HTJ2K,
+and [CUDA](https://crates.io/crates/j2k-jpeg-cuda) or
+[Metal](https://crates.io/crates/j2k-jpeg-metal) for GPU support.
 
 ## Usage
 

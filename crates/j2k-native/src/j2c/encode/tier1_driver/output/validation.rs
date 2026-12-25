@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed accelerator provenance around shared code-block metadata validation.
-
 use super::super::super::code_block_metadata::{
     validate_accelerated_classic_code_block, validate_accelerated_ht_job_output,
 };

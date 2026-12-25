@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared by the tests: a random number generator, random tiles, and the
-//! definitions of Annex B in their plainest form.
-
 use crate::tiles::{Component, ComponentParameters, Rect, Tile};
 use std::prelude::rust_2021::*;
 use std::vec;
 
-/// A small generator (a linear congruential one, upper bits used) so that every
-/// run has the same cases.
 pub(crate) struct Random(pub u64);
 
 impl Random {
-    /// A number from `low` to `high`, both included.
     pub(crate) fn between(&mut self, low: u32, high: u32) -> u32 {
         self.0 = self
             .0
@@ -27,7 +21,6 @@ impl Random {
     }
 }
 
-/// The parameters of a component in a form that owns its precinct sizes.
 #[derive(Clone, Debug)]
 pub(crate) struct Parameters {
     pub(crate) xrsiz: u8,
@@ -39,8 +32,6 @@ pub(crate) struct Parameters {
 }
 
 impl Parameters {
-    /// Without subsampling, with code-blocks of 64 by 64 and the same precinct
-    /// size at all resolution levels.
     pub(crate) fn plain(levels: u8, precinct: (u8, u8)) -> Self {
         Self {
             xrsiz: 1,
@@ -78,14 +69,12 @@ impl Parameters {
     }
 }
 
-/// A rectangle of at least one point that ends at most at `end`.
 pub(crate) fn random_area(random: &mut Random, end: u32) -> Rect {
     let (x0, y0) = (random.between(0, end - 1), random.between(0, end - 1));
     let (x1, y1) = (random.between(x0 + 1, end), random.between(y0 + 1, end));
     Rect::new(x0, y0, x1, y1).unwrap()
 }
 
-/// A tile that owns its components.
 #[derive(Clone, Debug)]
 pub(crate) struct OwnedTile {
     pub(crate) area: Rect,
@@ -105,8 +94,6 @@ impl OwnedTile {
         }
     }
 
-    /// Up to five components with different numbers of levels. Some are equal to
-    /// the one before.
     pub(crate) fn random(random: &mut Random, end: u32) -> Self {
         let area = random_area(random, end);
         let mut parameters: Vec<Parameters> = Vec::new();

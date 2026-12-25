@@ -3,12 +3,9 @@
 //! Entropy-coded bit streams with JPEG-LS bit stuffing (T.87 A.1): after a
 //! `0xFF` byte, the next byte carries a zero bit and seven data bits.
 
-/// Why a bit read failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadError {
-    /// The segment ended before the bits were available.
     Truncated,
-    /// A unary prefix was longer than the code allows.
     InvalidCode,
 }
 
@@ -56,7 +53,6 @@ impl<'a> BitReader<'a> {
         self.cache &= low_mask(self.bits);
     }
 
-    /// Read `count` bits (at most 32), most significant first.
     pub(crate) fn read_bits(&mut self, count: u32) -> Result<u32, ReadError> {
         if count == 0 {
             return Ok(0);
@@ -76,8 +72,6 @@ impl<'a> BitReader<'a> {
         Ok(self.read_bits(1)? == 1)
     }
 
-    /// Count zero bits up to and including the next one bit. Fails if more
-    /// than `max_zeros` zeros precede it.
     pub(crate) fn read_unary(&mut self, max_zeros: u32) -> Result<u32, ReadError> {
         let mut zeros = 0_u32;
         loop {
@@ -104,8 +98,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Unread bits left in the segment, counting a byte after `0xFF` as seven
-    /// bits. A complete segment leaves only its final padding, under 8 bits.
+    /// A complete segment leaves only its final padding, under 8 bits.
     pub(crate) fn remaining_bits(&self) -> usize {
         let mut remaining = self.bits as usize;
         let mut last_ff = self.last_ff;
@@ -117,7 +110,6 @@ impl<'a> BitReader<'a> {
     }
 }
 
-/// Writes bits with JPEG-LS bit stuffing.
 pub(crate) struct BitWriter {
     out: Vec<u8>,
     /// The low `bits` bits are pending, most significant first.
@@ -127,7 +119,6 @@ pub(crate) struct BitWriter {
 }
 
 impl BitWriter {
-    /// Append entropy-coded data to `out`.
     pub(crate) const fn new(out: Vec<u8>) -> Self {
         Self {
             out,
@@ -145,7 +136,6 @@ impl BitWriter {
         }
     }
 
-    /// Append the low `count` bits of `value` (`count` at most 32).
     pub(crate) fn put(&mut self, value: u32, count: u32) {
         if count == 0 {
             return;
@@ -182,8 +172,7 @@ impl BitWriter {
         self.last_ff = byte == 0xFF;
     }
 
-    /// End a segment: pad the last byte with zero bits, and follow a final
-    /// `0xFF` with a zero byte so no marker can be misread.
+    /// A final `0xFF` is followed by a zero byte so no marker can be misread.
     pub(crate) fn finish_segment(&mut self) {
         if self.bits > 0 {
             let capacity = self.capacity();
@@ -198,7 +187,7 @@ impl BitWriter {
         self.last_ff = false;
     }
 
-    /// The output so far. Call [`Self::finish_segment`] first.
+    /// Call [`Self::finish_segment`] first.
     pub(crate) const fn bytes_mut(&mut self) -> &mut Vec<u8> {
         &mut self.out
     }

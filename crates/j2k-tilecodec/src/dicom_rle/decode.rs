@@ -13,7 +13,6 @@ pub(super) enum Conformance {
     Lenient,
 }
 
-/// Segment offsets from a validated RLE header.
 struct Header {
     offsets: [usize; MAX_SEGMENTS],
     count: usize,
@@ -21,7 +20,6 @@ struct Header {
 }
 
 impl Header {
-    /// Byte range of segment `index` within the frame.
     fn segment_range(&self, index: usize, frame_len: usize) -> (usize, usize) {
         let start = self.offsets[index];
         let end = if index + 1 < self.count {
@@ -77,8 +75,7 @@ pub(super) fn decode_frame(
     Ok(report)
 }
 
-/// Validate the header against the frame length and the layout's segment
-/// count. Unused offsets are reported, not rejected, so that the caller
+/// Unused offsets are reported, not rejected, so that the caller
 /// decides by conformance.
 fn parse_header(input: &[u8], expected_segments: usize) -> Result<Header, TileCodecError> {
     let Some(header) = input.first_chunk::<HEADER_LEN>() else {
@@ -141,21 +138,17 @@ fn parse_header(input: &[u8], expected_segments: usize) -> Result<Header, TileCo
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SegmentEnd {
-    /// The data ended once the rows were complete, apart from padding.
     Exact,
-    /// Lenient decoding discarded data after the rows were complete.
     Overlong,
 }
 
 struct Segment<'a> {
     data: &'a [u8],
-    /// Offset of `data` within the frame, for error positions.
     frame_offset: usize,
     is_last: bool,
 }
 
 impl Segment<'_> {
-    /// Decode the segment into `slots`, one byte per pixel.
     fn decode<'s, I>(
         &self,
         slots: &mut I,
@@ -172,8 +165,6 @@ impl Segment<'_> {
                     if conformance == Conformance::Lenient
                         && truncated.available.len() >= slots.len() =>
                 {
-                    // A literal run cut off by the end of the segment that
-                    // still completes the rows.
                     for (&byte, slot) in truncated.available.iter().zip(slots) {
                         *slot = byte;
                     }
@@ -205,9 +196,8 @@ impl Segment<'_> {
         }
     }
 
-    /// The segment ran out of data before its rows were complete. For the
-    /// last segment that means the frame is truncated; an earlier segment
-    /// is bounded by the next offset, so it is malformed.
+    /// An earlier segment is bounded by the next offset, so its early end is
+    /// malformed data.
     fn ended_early(&self) -> TileCodecError {
         if self.is_last {
             truncated_input_at(self.frame_offset + self.data.len(), "DICOM RLE segment")

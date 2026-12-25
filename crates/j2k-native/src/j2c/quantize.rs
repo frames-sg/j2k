@@ -1,8 +1,3 @@
-//! Quantization in the encoder.
-//!
-//! Coefficients of the 5/3 wavelet stay whole numbers. Those of the 9/7 wavelet
-//! are divided by a step that depends on the sub-band, and rounded towards 0.
-
 use alloc::vec::Vec;
 
 use crate::math::{dispatch, floor_f32, log2_f32, pow2i, round_f32, Level};
@@ -14,7 +9,6 @@ use crate::{
 /// Largest exponent the 5-bit irreversible QCD/QCC step field stores.
 const MAX_STEP_EXPONENT: u16 = 31;
 
-/// A quantization step as the encoder computes it, before it is packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ComputedStepSize {
     pub(crate) exponent: u16,
@@ -47,8 +41,7 @@ fn subband_scale_for_step_index(
 }
 
 impl ComputedStepSize {
-    /// Compute the JPEG 2000 irreversible step size:
-    /// `Δ = 2^(R_b - exponent) × (1 + mantissa / 2048)`.
+    /// Equation E-3, `Δ = 2^(R_b - exponent) × (1 + mantissa / 2048)`.
     #[expect(
         clippy::trivially_copy_pass_by_ref,
         reason = "the stable codec boundary borrows shared Copy metadata used across nested calls"
@@ -59,8 +52,6 @@ impl ComputedStepSize {
         base * (1.0 + f32::from(self.mantissa) / 2048.0)
     }
 
-    /// Round a step to its stored exponent/mantissa pair, or `None` when the
-    /// rounded pair needs an exponent outside the 5-bit QCD/QCC field.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the floored log2 of a finite positive f32 lies within -150..=127"
@@ -94,8 +85,6 @@ impl ComputedStepSize {
         })
     }
 
-    /// Round a step to its stored pair, saturating at the coarsest or finest
-    /// step the 5-bit exponent can store.
     fn from_delta(range_bits: u8, delta: f32) -> Self {
         Self::try_from_delta(range_bits, delta).unwrap_or_else(|| {
             if log2_f32(delta) >= f32::from(range_bits) {
@@ -113,10 +102,8 @@ impl ComputedStepSize {
     }
 }
 
-/// Unrounded irreversible step for QCD/QCC position `index`, including the
-/// band's synthesis-norm weight and the validated component weight. Invalid
-/// global/orientation multipliers are treated as one for the compatibility
-/// step-query API.
+/// Invalid global and orientation multipliers count as one for the
+/// compatibility step-query API.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "narrow the complete product once at the existing f32 quantization boundary"
@@ -149,7 +136,6 @@ fn irreversible_step_delta(
     let orientation = subband_scale_for_step_index(subband_scales, index);
     let scaled = base * scale;
     let oriented = scaled * orientation;
-    // A unit norm weight leaves `oriented` exact, preserving earlier steps.
     let normed = oriented * norm_weight;
     let weighted = normed * weight;
     if scaled.is_normal() && oriented.is_normal() && normed.is_normal() && weighted.is_normal() {
@@ -208,10 +194,6 @@ pub fn irreversible_quantization_step_for_subband(
     }
 }
 
-/// The steps of all sub-bands if the caller has not chosen any.
-///
-/// With the 9/7 wavelet a sub-band whose errors count more in the image has a
-/// smaller step. With the 5/3 wavelet there are only exponents.
 #[cfg(test)]
 pub(crate) fn step_sizes_of_levels(
     bit_depth: u8,
@@ -228,10 +210,6 @@ pub(crate) fn step_sizes_of_levels(
     )
 }
 
-/// Compute quantization step sizes with an irreversible 9-7 scale multiplier.
-///
-/// A scale of 1.0 preserves the quality-first default. Larger scales coarsen
-/// the irreversible quantizer while keeping the same subband gain relationship.
 #[cfg(test)]
 pub(crate) fn compute_step_sizes_with_irreversible_scale(
     bit_depth: u8,
@@ -250,8 +228,6 @@ pub(crate) fn compute_step_sizes_with_irreversible_scale(
     )
 }
 
-/// Compute quantization step sizes with global and per-subband irreversible
-/// 9/7 scale multipliers.
 #[cfg(test)]
 pub(crate) fn compute_step_sizes_with_irreversible_profile(
     bit_depth: u8,
@@ -330,15 +306,12 @@ pub(crate) fn append_step_sizes_with_irreversible_profile(
     }
 }
 
-/// Decomposition levels implied by a QCD/QCC step or profile row length.
 fn levels_for_band_count(bands: usize) -> EncodeResult<u8> {
     u8::try_from(bands.saturating_sub(1) / 3).map_err(|_| EncodeError::InvalidInput {
         what: "quantization profile band count exceeds the supported decomposition levels",
     })
 }
 
-/// Return whether every profile multiplier is exactly one, which keeps the
-/// original quantization markers.
 pub(crate) fn profile_is_unity(profile: &[Vec<f32>]) -> bool {
     profile
         .iter()
@@ -346,12 +319,9 @@ pub(crate) fn profile_is_unity(profile: &[Vec<f32>]) -> bool {
         .all(|weight| weight.to_bits() == 1.0_f32.to_bits())
 }
 
-/// Replace one component's steps with its profile-weighted steps.
-///
-/// Weights multiply the unrounded step, and every band of a non-unity profile
-/// must be representable. A tiny or huge weight, or a global scale that would
-/// clamp some steps and not others, is rejected rather than silently changing
-/// the profile's ratios.
+/// Weights multiply the unrounded step. Every band of a non-unity profile must
+/// be representable, since clamping only some would silently change the
+/// profile's ratios.
 pub(crate) fn apply_component_profile(
     steps: &mut [ComputedStepSize],
     bit_depth: u8,
@@ -395,12 +365,10 @@ pub(crate) fn apply_component_profile(
     Ok(())
 }
 
-/// First and last positive finite f32 scales whose rounded weighted steps
-/// fit both QCD/QCC and the coding mode's exponent limit. An inverted interval
-/// means the bands have no common
-/// admissible scale. With no active profile, include the saturated default
-/// steps of a `levels`-level decomposition at scale one and stop once every
-/// band has reached its coarsest step. Profile rows carry their own band count.
+/// An inverted interval means the bands have no common admissible scale. With
+/// no active profile, include the saturated default steps of a `levels`-level
+/// decomposition at scale one and stop once every band has reached its
+/// coarsest step. Profile rows carry their own band count.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "rate-search scales are f32; the widened saturation calculation is bounded before narrowing"
@@ -483,7 +451,7 @@ pub(crate) fn quantization_scale_bounds(
     }
 }
 
-/// Compatibility helper: an invalid starting scale is left for encode to reject.
+/// An invalid `start` is returned unchanged for encode to reject.
 pub(crate) fn profile_scale_ceiling(
     bit_depth: u8,
     guard_bits: u8,
@@ -548,8 +516,8 @@ fn d97_synthesis_norm(subband: J2kSubBandType, level: u8) -> f64 {
     (tabulated..usize::from(level)).fold(libm::sqrt(energy), |norm, _| norm * 2.0)
 }
 
-/// Subband and level of QCD/QCC position `index` in a `levels`-level
-/// decomposition: LL, then HL, LH and HH from the coarsest level to the finest.
+/// QCD/QCC order is LL, then HL, LH and HH from the coarsest level to the
+/// finest.
 fn qcd_band(index: usize, levels: u8) -> (J2kSubBandType, u8) {
     if index == 0 {
         return (J2kSubBandType::LowLow, levels);
@@ -728,7 +696,6 @@ pub(crate) fn quantize_subband(
     quantized
 }
 
-/// Fallible counterpart used by the allocation-bounded native encode path.
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "the stable codec boundary borrows shared Copy metadata used across nested calls"
@@ -761,8 +728,6 @@ pub(crate) fn try_quantize_subband(
     Ok(quantized)
 }
 
-/// How a subband's coefficients quantize: rounded when reversible, otherwise
-/// a deadzone quantizer of step `delta`, or all zero without a positive step.
 #[derive(Clone, Copy)]
 pub(crate) enum Quantizer {
     Round,
@@ -783,14 +748,11 @@ impl Quantizer {
         }
     }
 
-    /// Append the quantized `coefficients` to `quantized`.
     pub(crate) fn extend(self, quantized: &mut Vec<i32>, coefficients: &[f32]) {
         self.extend_with(quantized, coefficients, false);
     }
 
-    /// Quantize a rectangular block from a packed subband into `quantized`
-    /// (which must be empty with enough reserved capacity) under a single SIMD
-    /// dispatch, returning the maximum coefficient magnitude.
+    /// `quantized` must be empty with enough reserved capacity.
     #[expect(
         clippy::redundant_closure,
         reason = "the closures carry #[inline(always)], which a function item's Fn shim lacks"
@@ -837,8 +799,6 @@ impl Quantizer {
         }
     }
 
-    /// [`Self::extend`], splitting large subbands across the pool when
-    /// `parallel`.
     #[expect(
         clippy::redundant_closure,
         reason = "the closures carry #[inline(always)], which a function item's Fn shim lacks"
@@ -874,7 +834,6 @@ fn round_sample(coefficient: f32) -> i32 {
     round_f32(coefficient) as i32
 }
 
-/// Deadzone quantization: `sign(c) * floor(|c| / delta)`.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::inline_always,
@@ -948,7 +907,6 @@ fn fill_packed_block_at<S: crate::math::Simd>(
     Some(maximum)
 }
 
-/// The loop of [`extend_quantized`] at the dispatched SIMD level.
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
@@ -965,7 +923,6 @@ fn quantize_at<S: crate::math::Simd>(
     }
 }
 
-/// Smaller subbands quantize on one thread.
 #[cfg(feature = "parallel")]
 const PARALLEL_QUANTIZE_SAMPLES: usize = 1 << 16;
 
@@ -1057,7 +1014,6 @@ mod tests {
 
     #[test]
     fn irreversible_magnitudes_are_divided_and_rounded_down() {
-        // A step of 1, and one of 2.5 (Equation E-3).
         for (exponent, mantissa, delta, expected) in [
             (8, 0, 1.0, [10, -5, 0, 0, -7]),
             (7, 512, 2.5, [4, -2, 0, 0, -3]),
@@ -1086,10 +1042,8 @@ mod tests {
     #[test]
     fn default_steps_have_one_entry_for_each_sub_band() {
         let steps = step_sizes_of_levels(8, 3, true, 1);
-        // Three for each level, and LL.
         let exponents: Vec<_> = steps.iter().map(|step| step.exponent).collect();
         assert_eq!(exponents, [8, 9, 9, 10, 9, 9, 10, 9, 9, 10]);
-        // The 5/3 wavelet only has exponents.
         assert!(steps.iter().all(|step| step.mantissa == 0));
 
         for levels in 0..=5 {
@@ -1100,11 +1054,12 @@ mod tests {
         }
     }
 
-    /// One-level 9/7 synthesis norms relative to LL, the smallest: HL/LH, HH.
+    /// One-level 9/7 weights divide the LL synthesis norm by the HL/LH and HH
+    /// norms, respectively.
     const ONE_LEVEL_DETAIL_WEIGHTS: [f32; 2] = [0.971_983, 0.944_752];
 
-    /// Decoder deltas of a one-level LL, HL, LH, HH step set at `base`, the LL
-    /// delta, checked to the 11-bit mantissa's relative precision.
+    /// `base` is the LL delta. The tolerance covers the 11-bit mantissa's
+    /// relative precision.
     fn assert_one_level_deltas(steps: &[ComputedStepSize], base: f32) {
         let [high_low, high_high] = ONE_LEVEL_DETAIL_WEIGHTS;
         let expected = [
@@ -1125,7 +1080,6 @@ mod tests {
     #[test]
     fn irreversible_steps_match_decoder_qcd_contract() {
         let steps = step_sizes_of_levels(8, 1, false, 2);
-        // LL has the smallest one-level norm and keeps the unweighted step.
         assert_eq!((steps[0].exponent, steps[0].mantissa), (10, 0));
         assert_one_level_deltas(&steps, 0.25);
     }
@@ -1220,7 +1174,6 @@ mod tests {
         ] {
             assert_eq!(ComputedStepSize::try_from_delta(8, delta), None, "{delta}");
         }
-        // Without a profile, out-of-range steps saturate instead of panicking.
         for (delta, expected) in [
             (1e-20, finest),
             (0.0, finest),
@@ -1271,7 +1224,6 @@ mod tests {
             assert_eq!(at(pow2i(-40)), finest, "bit depth {bit_depth}");
             assert_eq!(at(pow2i(60)), coarsest, "bit depth {bit_depth}");
         }
-        // A 38-bit step of 2^33 is stored exactly rather than saturated.
         let step = ComputedStepSize::try_from_delta(38, pow2i(33)).unwrap();
         assert_eq!((step.exponent, step.mantissa), (5, 0));
         assert_eq!(step.delta(38), pow2i(33));
@@ -1339,7 +1291,6 @@ mod tests {
             steps,
             compute_step_sizes_with_irreversible_scale(8, 2, false, 2, 1024.0)
         );
-        // Unity bands of an active profile must also stay representable.
         assert!(profiled_ll_delta(0.25, 4096.0).is_err());
     }
 
@@ -1400,7 +1351,6 @@ mod tests {
         assert!(ceiling > 1.0 && ceiling.to_bits() != ceiling.round().to_bits());
         assert!(representable(ceiling));
         assert!(!representable(ceiling.next_up()));
-        // An out-of-range start is returned for encode to reject.
         assert_eq!(profile_scale_ceiling(8, 2, 1e9, scales, &profile), 1e9);
     }
 

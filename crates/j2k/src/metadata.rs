@@ -48,8 +48,7 @@ pub struct J2kReferenceGrid {
 }
 
 impl J2kReferenceGrid {
-    /// The grid of `image`, a native image at any resolution of a
-    /// full-resolution image of `image_size`.
+    /// `image_size` is the full-resolution size even when `image` is reduced.
     pub(crate) fn of_native(image: &j2k_native::Image<'_>, image_size: (u32, u32)) -> Self {
         let (tile_origin, tile_size) = image.tile_grid();
         Self {
@@ -143,8 +142,6 @@ impl J2kReferenceGrid {
     }
 }
 
-/// [`J2kReferenceGrid::reduced_area`] on one axis: the first reduced sample,
-/// relative to the reduced image's `ceil(origin / d)`, and the count.
 fn area_axis(start: u32, length: u32, origin: u32, denominator: u64) -> (u32, u32) {
     let origin = u64::from(origin);
     let start = origin + u64::from(start);

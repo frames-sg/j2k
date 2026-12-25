@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public output-buffer routing for full, scaled, and region decodes.
-
 use super::{
     additional_decode_scratch_bytes, ensure_decodable_rect, jpeg_profile_stages_enabled,
     output_format_from_parts, scaled_dimensions, scaled_rect_covering, validate_buffer,
@@ -283,7 +281,6 @@ impl Decoder<'_> {
         })
     }
 
-    /// [`Self::decode_region_into`] with caller-owned scratch.
     pub(crate) fn decode_region_into_with_scratch(
         &self,
         pool: &mut ScratchPool,

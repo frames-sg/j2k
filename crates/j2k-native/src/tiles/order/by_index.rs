@@ -7,16 +7,11 @@ use super::changes::Sent;
 use super::Packet;
 use crate::tiles::tile::Tile;
 
-/// The state of the four nested loops.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct IndexWalk {
     limits: Limits,
-    /// Whether the outer loop is the one over layers (LRCP).
     layer_first: bool,
-    /// The next packet, if its precinct is less than `precincts`.
     at: Packet,
-    /// Precincts of the present component and resolution level; `None` before
-    /// they have been counted.
     precincts: Option<u64>,
 }
 
@@ -51,8 +46,6 @@ impl IndexWalk {
         }
     }
 
-    /// How many packets the innermost loop gives: none if this layer has been
-    /// sent before.
     fn count(&self, tile: &Tile, sent: Sent) -> u64 {
         let Packet {
             layer,
@@ -67,8 +60,6 @@ impl IndexWalk {
         }
     }
 
-    /// The first precinct of the next component, or of the next turn of an
-    /// outer loop. `None` at the end of the outermost.
     fn next_loop(&self) -> Option<Packet> {
         let Limits {
             layer_start,

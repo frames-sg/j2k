@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Private capability and memory boundaries for CPU SIMD kernels.
-
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon_memory;
 

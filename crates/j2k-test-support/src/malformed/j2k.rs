@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 / HTJ2K codestream mutations that keep headers parseable and
-//! damage what the GPU kernels read: code-block payloads, HT cleanup segment
-//! parts (`MagSgn`, MEL, VLC, and the `Scup` suffix length), refinement bytes,
-//! and packet headers. Truncation, length-field, header-field, splice, and
-//! whole-file bit-flip mutations cover the rest.
-
 use std::ops::Range;
 
 use super::{
@@ -27,38 +21,25 @@ const CAP: u8 = 0x50;
 const PLT: u8 = 0x58;
 const TLM: u8 = 0x55;
 
-/// One marker segment: the offset of its `0xFF` byte and its exclusive end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkerSegment {
-    /// Marker code (the byte after `0xFF`).
     pub code: u8,
-    /// Offset of the `0xFF` byte.
     pub at: usize,
-    /// Exclusive end of the segment.
     pub end: usize,
 }
 
-/// One tile-part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TilePart {
-    /// Offset of the `SOT` marker.
     pub sot: usize,
-    /// Tile-part header marker segments after `SOT`.
     pub header: Vec<MarkerSegment>,
-    /// Packet data after `SOD`.
     pub body: Range<usize>,
 }
 
-/// Marker layout of a raw codestream or a JP2/JPH file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct J2kLayout {
-    /// Offset of `SOC`.
     pub codestream_start: usize,
-    /// Exclusive end of the codestream (after `EOC` when present).
     pub codestream_end: usize,
-    /// Main-header marker segments.
     pub main_header: Vec<MarkerSegment>,
-    /// Tile-parts in codestream order.
     pub tile_parts: Vec<TilePart>,
 }
 
@@ -78,7 +59,6 @@ fn codestream_bounds(bytes: &[u8]) -> Option<(usize, usize)> {
     if bytes.get(..2) == Some(&[0xff, SOC]) {
         return Some((0, bytes.len()));
     }
-    // JP2/JPH box walk to the `jp2c` box.
     let mut at = 0usize;
     while at + 8 <= bytes.len() {
         let length = be32(bytes, at)?;
@@ -134,9 +114,6 @@ fn marker_segments_until(
 }
 
 impl J2kLayout {
-    /// Parse the marker layout, or `None` when the input is not a
-    /// well-formed codestream with nonzero-length tile-parts or a final
-    /// tile-part running to `EOC`.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let (start, end) = codestream_bounds(bytes)?;
@@ -168,7 +145,6 @@ impl J2kLayout {
         })
     }
 
-    /// Main-header and tile-part-header segments with `code`.
     fn segments(&self, code: u8) -> impl Iterator<Item = &MarkerSegment> {
         self.main_header
             .iter()
@@ -184,7 +160,6 @@ impl J2kLayout {
             .collect()
     }
 
-    /// Whether COD or CAP signals HT block coding.
     #[must_use]
     pub fn is_htj2k(&self, bytes: &[u8]) -> bool {
         self.segments(CAP).next().is_some()
@@ -196,32 +171,22 @@ impl J2kLayout {
     }
 }
 
-/// Byte ranges the GPU kernels read, from the CPU's prepared plan of the
-/// unmodified seed. Offsets are absolute in the seed bytes.
+/// Offsets are absolute in the seed bytes.
 #[derive(Clone, Debug, Default)]
 pub struct J2kTargets {
-    /// Every code-block payload fragment (classic) or HT cleanup range.
     pub payloads: Vec<Range<usize>>,
-    /// HT cleanup segments, each ending in the 12-bit Scup suffix length.
     pub ht_cleanup: Vec<Range<usize>>,
-    /// HT SigProp/MagRef refinement ranges.
     pub ht_refinement: Vec<Range<usize>>,
 }
 
-/// A valid seed input and what to aim at.
 #[derive(Clone, Debug)]
 pub struct J2kSeed {
-    /// Unique name without `/`.
     pub name: String,
-    /// Seed bytes.
     pub bytes: Vec<u8>,
-    /// Payload ranges from the prepared plan; empty when the seed has none.
     pub targets: J2kTargets,
 }
 
 impl J2kSeed {
-    /// A seed with targets, dropping ranges that do not fit `bytes`.
-    ///
     /// # Panics
     ///
     /// Panics when `name` contains `/`, which would break case ids.
@@ -248,45 +213,27 @@ impl J2kSeed {
     }
 }
 
-/// Mutation families. The `Payload*` and `Ht*` families keep every header
-/// and packet header intact so the decode reaches the kernels.
+/// The `Payload*` and `Ht*` families keep every header and packet header
+/// intact so the decode reaches the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum J2kMutation {
-    /// The unmodified seed.
     Identity,
-    /// Flip 1-8 bits inside code-block payloads.
     PayloadBitFlip,
-    /// Set 1-4 payload bytes to boundary or random values.
     PayloadByteSet,
-    /// Replace one whole payload with random bytes.
     PayloadBlockRandom,
-    /// Fill one whole payload with a constant.
     PayloadBlockFill,
-    /// Damage one byte in each of many payloads.
     PayloadMany,
-    /// Rewrite the 12-bit Scup suffix length at the end of a cleanup segment.
     HtScup,
-    /// Damage the MEL stream at the start of the cleanup suffix.
     HtMel,
-    /// Damage the VLC stream at the end of the cleanup suffix.
     HtVlc,
-    /// Damage the `MagSgn` stream at the start of the cleanup segment.
     HtMagSgn,
-    /// Damage `SigProp`/`MagRef` refinement bytes.
     HtRefinement,
-    /// Flip bits in packet-header bytes (tile body outside payloads).
     PacketHeaderBitFlip,
-    /// Flip bits anywhere in tile-part bodies.
     TileBodyBitFlip,
-    /// Truncate, optionally re-terminating with `EOC`.
     Truncate,
-    /// Edit `Psot`, a marker length, or packet-length markers.
     LengthField,
-    /// Edit SIZ, COD, QCD, CAP, COC, QCC, or RGN fields.
     HeaderField,
-    /// Delete, duplicate, or insert a run inside a tile body.
     Splice,
-    /// Flip 1-16 bits anywhere in the file.
     FileBitFlip,
 }
 
@@ -341,7 +288,6 @@ impl J2kMutation {
         Self::FileBitFlip,
     ];
 
-    /// Stable name used in case ids.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -394,8 +340,6 @@ impl J2kMutation {
     }
 }
 
-/// Generate `count` cases over `seeds`: first one identity case per seed,
-/// then the weighted schedule, round-robin across seeds.
 #[must_use]
 pub fn j2k_cases(seeds: &[J2kSeed], count: usize) -> Vec<MalformedCase> {
     let layouts = seeds
@@ -417,14 +361,11 @@ pub fn j2k_cases(seeds: &[J2kSeed], count: usize) -> Vec<MalformedCase> {
     )
 }
 
-/// Cases that once showed a GPU decoder accepting an input the CPU rejects.
-/// Their indices lie past the default case counts, so every run adds them
-/// to its schedule ([`j2k_regression_cases`]).
+/// These cases lie beyond the default run length, so [`j2k_regression_cases`]
+/// always schedules them.
 ///
-/// In all five a classic code-block claims coding passes but holds no data.
-/// The CPU rejects the block: it claims more passes than its bit-planes
-/// hold, or its passes fail the style's termination and segmentation checks
-/// on an empty segment. Metal's classic kernel read it as an empty block.
+/// Each classic block declares passes without data. Excess passes or failed
+/// termination and segmentation checks make the block invalid.
 pub const J2K_REGRESSION_CASE_IDS: &[&str] = &[
     "j2k/file-all_modes_gray_97_j2k/header-field/8601",
     "j2k/file-all_modes_gray_97_j2k/header-field/17883",
@@ -433,7 +374,6 @@ pub const J2K_REGRESSION_CASE_IDS: &[&str] = &[
     "j2k/fuzz-classic_gray1_j2c/payload-bitflip/10297",
 ];
 
-/// The cases of [`J2K_REGRESSION_CASE_IDS`] whose seeds are in `seeds`.
 #[must_use]
 pub fn j2k_regression_cases(seeds: &[J2kSeed]) -> Vec<MalformedCase> {
     J2K_REGRESSION_CASE_IDS
@@ -442,7 +382,6 @@ pub fn j2k_regression_cases(seeds: &[J2kSeed]) -> Vec<MalformedCase> {
         .collect()
 }
 
-/// Regenerate the case named `id` from `seeds`.
 #[must_use]
 pub fn j2k_case_by_id(seeds: &[J2kSeed], id: &str) -> Option<MalformedCase> {
     let (codec, seed_name, mutation, index) = parse_case_id(id)?;
@@ -652,7 +591,6 @@ fn mutate_cleanup_part(
         CleanupPart::Vlc => (cleanup.end - 2).saturating_sub(6).max(suffix_start)..cleanup.end - 1,
     };
     if region.is_empty() {
-        // Empty MagSgn or MEL: damage the whole suffix instead.
         let count = rng.range_inclusive(1, 4);
         flip_bits_in_range(bytes, suffix_start..cleanup.end - 2, count, rng);
         return;
@@ -740,7 +678,6 @@ fn nudge(value: usize, rng: &mut SplitMix64) -> usize {
 fn mutate_length_field(bytes: &mut [u8], layout: &J2kLayout, rng: &mut SplitMix64) {
     match rng.below(4) {
         0 => {
-            // Psot.
             if let Some(part) = rng.pick(&layout.tile_parts) {
                 let at = part.sot + 6;
                 let psot = be32(bytes, at).unwrap_or(0);
@@ -748,7 +685,6 @@ fn mutate_length_field(bytes: &mut [u8], layout: &J2kLayout, rng: &mut SplitMix6
             }
         }
         1 => {
-            // Packet-length and tile-length markers, when present.
             let lengths = layout
                 .segments(PLT)
                 .chain(layout.segments(TLM))
@@ -764,7 +700,6 @@ fn mutate_length_field(bytes: &mut [u8], layout: &J2kLayout, rng: &mut SplitMix6
             }
         }
         _ => {
-            // A main or tile-part header marker length.
             let segments = layout
                 .main_header
                 .iter()
@@ -802,19 +737,16 @@ fn mutate_header_field(bytes: &mut [u8], layout: &J2kLayout, rng: &mut SplitMix6
     match code {
         SIZ => mutate_siz(bytes, &segment, rng),
         COD => match rng.below(6) {
-            // Decomposition levels.
             0 => set_byte(
                 bytes,
                 at + 9,
                 *rng.pick(&[0, 1, 6, 15, 32, 33, 255]).expect("levels"),
             ),
-            // Code-block width/height exponents.
             1 => set_byte(
                 bytes,
                 at + 10 + rng.below(2),
                 *rng.pick(&[0, 1, 4, 5, 8, 9, 15]).expect("xcb"),
             ),
-            // Code-block style bits, including HT and mixed mode.
             2 => {
                 let bit = *rng
                     .pick(&[0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80])
@@ -823,30 +755,25 @@ fn mutate_header_field(bytes: &mut [u8], layout: &J2kLayout, rng: &mut SplitMix6
                     *style ^= bit;
                 }
             }
-            // Wavelet transform.
             3 => set_byte(
                 bytes,
                 at + 13,
                 *rng.pick(&[0, 1, 2, 255]).expect("transform"),
             ),
-            // Layers.
             4 => write_be16(
                 bytes,
                 at + 6,
                 *rng.pick(&[0, 2, 255, 0xffff]).expect("layers"),
             ),
-            // MCT.
             _ => set_byte(bytes, at + 8, *rng.pick(&[0, 1, 2]).expect("mct")),
         },
         QCD => {
             if rng.chance(1, 3) {
-                // Guard bits and quantization style.
                 let sqcd = bytes.get(at + 4).copied().unwrap_or(0);
                 let guard = u8::try_from(rng.below(8)).expect("3-bit guard") << 5;
                 let style = *rng.pick(&[0, 1, 2, sqcd & 0x1f]).expect("style");
                 set_byte(bytes, at + 4, guard | style);
             } else {
-                // One subband exponent/mantissa byte.
                 let start = at + 5;
                 if start < segment.end {
                     let target = start + rng.below(segment.end - start);
@@ -872,7 +799,6 @@ fn mutate_siz(bytes: &mut [u8], segment: &MarkerSegment, rng: &mut SplitMix64) {
     let components = be16(bytes, at + 38).unwrap_or(0);
     match rng.below(5) {
         0 | 1 if components > 0 => {
-            // Component precision and signedness.
             let component = rng.below(components);
             let precision = *rng
                 .pick(&[0x00, 0x07, 0x0b, 0x0f, 0x10, 0x87, 0x8f, 0x1f, 0x25, 0x7f])
@@ -880,19 +806,18 @@ fn mutate_siz(bytes: &mut [u8], segment: &MarkerSegment, rng: &mut SplitMix64) {
             set_byte(bytes, at + 40 + 3 * component, precision);
         }
         2 if components > 0 => {
-            // Sampling factors.
             let component = rng.below(components);
             let offset = at + 41 + 3 * component + rng.below(2);
             set_byte(bytes, offset, *rng.pick(&[0, 2, 3, 255]).expect("sampling"));
         }
         3 => {
-            // Image or tile size.
+            // The eight SIZ fields cover both sizes and origins for the image
+            // and tile grid.
             let field = at + 6 + 4 * rng.below(8);
             let value = be32(bytes, field).unwrap_or(0);
             write_be32(bytes, field, nudge(value, rng));
         }
         _ => {
-            // Component count.
             write_be16(bytes, at + 38, nudge(components, rng));
         }
     }
@@ -933,9 +858,6 @@ fn splice(bytes: &[u8], layout: &J2kLayout, rng: &mut SplitMix64) -> Vec<u8> {
     out
 }
 
-/// The checked-in decode fuzz seeds of `j2k` and `j2k-native` as seeds
-/// without targets. Every file is read; a missing directory fails loudly.
-///
 /// # Panics
 ///
 /// Panics when a corpus directory cannot be read.
@@ -980,7 +902,6 @@ mod tests {
 
     fn tiny_codestream() -> Vec<u8> {
         let mut bytes = vec![0xff, 0x4f];
-        // SIZ with one component.
         let mut siz = vec![0xff, 0x51, 0x00, 41, 0, 0];
         for value in [8u32, 8, 0, 0, 8, 8, 0, 0] {
             siz.extend_from_slice(&value.to_be_bytes());

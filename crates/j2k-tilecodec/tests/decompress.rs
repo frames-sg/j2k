@@ -87,9 +87,6 @@ fn lzw_codec_decodes_tiff_early_change_payloads() {
     assert_eq!(out, source);
 }
 
-/// Whether weezl consumes all of `encoded` in one call without reaching the
-/// end-of-information code: the final code then still sits in its bit buffer
-/// and only a further call, with no input left, completes the stream.
 fn lzw_end_code_pending_after_last_byte(encoded: &[u8], decoded_len: usize) -> bool {
     let mut decoder = weezl::decode::Decoder::with_tiff_size_switch(BitOrder::Msb, 8);
     let mut out = vec![0_u8; decoded_len + 1];
@@ -97,7 +94,6 @@ fn lzw_end_code_pending_after_last_byte(encoded: &[u8], decoded_len: usize) -> b
     result.consumed_in == encoded.len() && matches!(result.status, Ok(weezl::LzwStatus::Ok))
 }
 
-/// Deterministic short TIFF LZW streams and their sources.
 fn short_lzw_streams() -> impl Iterator<Item = (u32, u32, Vec<u8>, Vec<u8>)> {
     (1_u32..=96).flat_map(|length| {
         (0_u32..8).map(move |seed| {
@@ -139,8 +135,7 @@ fn lzw_codec_finishes_streams_whose_last_codes_are_buffered() {
 
 #[test]
 fn lzw_codec_rejects_every_prefix_that_loses_data_as_truncated() {
-    // Finishing buffered codes after the input ends must not accept a stream
-    // cut short. A cut that only loses end-code bits still fills the output,
+    // A cut that only loses end-code bits still fills the output,
     // which libtiff reads, so it must decode exactly.
     let mut complete_without_end_code = 0;
     for (length, seed, source, encoded) in short_lzw_streams() {
@@ -161,9 +156,6 @@ fn lzw_codec_rejects_every_prefix_that_loses_data_as_truncated() {
     assert!(complete_without_end_code > 0, "no cut kept every data code");
 }
 
-/// MSB-first TIFF LZW codes that spell `source` one literal at a time,
-/// widening codes as a TIFF decoder grows its table, optionally ending with
-/// the end-of-information code.
 fn literal_lzw_stream(source: &[u8], end_code: bool) -> Vec<u8> {
     const CLEAR: u32 = 256;
     const END: u32 = 257;

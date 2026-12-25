@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Capacity-accounted completion owners shared by deferred codec sessions.
-
 use core::ops::{Index, IndexMut};
 
 use j2k_core::{try_batch_reserve_for_push, BatchInfrastructureError};

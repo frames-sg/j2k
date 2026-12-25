@@ -6,7 +6,7 @@ use core::num::NonZeroU32;
 
 use super::SegmentError;
 
-/// A rectangle of grid points or samples. The ends are exclusive.
+/// The ends are exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Rect {
     /// The leftmost column.
@@ -20,35 +20,28 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    /// The number of columns.
     #[must_use]
     pub(crate) const fn width(&self) -> u32 {
         self.x1.saturating_sub(self.x0)
     }
 
-    /// The number of rows.
     #[must_use]
     pub(crate) const fn height(&self) -> u32 {
         self.y1.saturating_sub(self.y0)
     }
 }
 
-/// The image area and the tiles in one direction of the reference grid. The
-/// standard gives every rule twice, for X and for Y; here it is written once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Axis {
-    /// `XOsiz` or `YOsiz`.
     pub(crate) image_start: u32,
     /// `Xsiz` or `Ysiz`, above `image_start`.
     pub(crate) image_end: u32,
     /// `XTOsiz` or `YTOsiz`, below `image_end`.
     pub(crate) tile_start: u32,
-    /// `XTsiz` or `YTsiz`.
     pub(crate) tile_size: NonZeroU32,
 }
 
 impl Axis {
-    /// Checks that tiles have a size and that they start before the image ends.
     pub(crate) fn new(
         (image_start, image_end): (u32, u32),
         tile_start: u32,

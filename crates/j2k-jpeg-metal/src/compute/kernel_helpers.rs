@@ -33,10 +33,6 @@ pub(super) struct FastDecodeEntropyInputs<'a, P> {
 }
 
 #[cfg(target_os = "macos")]
-/// Bind the shared fast-decode entropy kernel inputs at slots 0-16: entropy
-/// bytes, the three component planes, the family params struct, the three
-/// quantization tables, the per-component DC/AC Huffman table pairs, and the
-/// three layout-specific auxiliary buffers for slots 14-16.
 pub(super) fn bind_fast_decode_entropy_inputs<P: GpuAbi>(
     encoder: &ComputeCommandEncoderRef,
     inputs: &FastDecodeEntropyInputs<'_, P>,
@@ -81,8 +77,6 @@ pub(super) fn fast_packet_huffman_tables<P: FastSubsampledPacket>(
     )
 }
 
-/// Bind the shared three-plane pack kernel layout at slots 0-4: the component
-/// planes, the packed output buffer, and the pack params struct.
 pub(super) fn bind_three_plane_pack<P: GpuAbi>(
     encoder: &ComputeCommandEncoderRef,
     planes: [Option<&Buffer>; 3],

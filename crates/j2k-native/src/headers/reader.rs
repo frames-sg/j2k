@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reads big-endian fields from the front of a byte slice.
-
-/// The bytes that are still to be read, and how many there were at the start.
-///
-/// Every method gives `None` when the bytes run out and then leaves the
-/// reader as it was.
+/// Reads return `None` when the bytes run out and leave the reader unchanged.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Reader<'a> {
     rest: &'a [u8],
@@ -20,12 +15,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The number of bytes read so far.
     pub(crate) const fn used(&self) -> usize {
         self.total.saturating_sub(self.rest.len())
     }
 
-    /// Everything that has not been read.
     pub(crate) const fn rest(&self) -> &'a [u8] {
         self.rest
     }

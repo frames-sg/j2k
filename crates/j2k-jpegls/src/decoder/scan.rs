@@ -10,7 +10,6 @@ use crate::golomb;
 use crate::info::InterleaveMode;
 use crate::markers::{next_marker, Scan, RST0};
 
-/// Why a line failed to decode; the caller adds the scan and line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineError {
     Truncated,
@@ -26,8 +25,6 @@ impl From<ReadError> for LineError {
     }
 }
 
-/// Decode one scan into `sink`, checking its restart markers and that no
-/// entropy-coded data is left over.
 pub(crate) fn decode_scan(
     data: &[u8],
     scan: &Scan,
@@ -119,7 +116,6 @@ fn decode_line(
     Ok(())
 }
 
-/// Decode one line of one component (`ILV` 0 or 1).
 fn decode_component_line(
     state: &mut ScanState,
     reader: &mut BitReader<'_>,
@@ -140,7 +136,6 @@ fn decode_component_line(
     Ok(())
 }
 
-/// Decode one line of all components, one pixel at a time (`ILV` 2).
 fn decode_sample_interleaved_line(
     state: &mut ScanState,
     reader: &mut BitReader<'_>,
@@ -198,8 +193,7 @@ fn checked_error(error: i64, range: i32) -> Result<i32, LineError> {
         .ok_or(LineError::Invalid)
 }
 
-/// Decode a run length (T.87 A.7.1). Returns the run length and whether the
-/// run reached the end of the line.
+/// Decode a run length (T.87 A.7.1).
 fn decode_run_length(
     state: &mut ScanState,
     reader: &mut BitReader<'_>,
@@ -226,8 +220,6 @@ fn decode_run_length(
     Ok((length, false))
 }
 
-/// Decode a run and its interruption sample in one component. Returns the
-/// number of samples decoded.
 fn decode_run(
     state: &mut ScanState,
     reader: &mut BitReader<'_>,
@@ -256,7 +248,6 @@ fn decode_run(
     Ok(length + 1)
 }
 
-/// Decode a run over whole pixels and its interruption pixel (`ILV` 2).
 fn decode_pixel_run(
     state: &mut ScanState,
     reader: &mut BitReader<'_>,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sixteen-bit channel-layout conversion for native decoded samples.
-
 use crate::backend::{ColorSpace, DecodedComponents as NativeDecodedComponents, Image, RawBitmap};
 use crate::J2kError;
 use core::ops::Range;
@@ -29,13 +27,9 @@ pub(in crate::decode) fn write_components_u16_output(
     )
 }
 
-/// Whether a region decode of `image` to `fmt` may stream its rows through
-/// [`super::U16RowSink`]: they carry the samples `decode_native_region` packs (see
-/// `Image::streamed_rows_native_precision`: every component has one
-/// precision of at most 24 bits), which `U16Conversion` converts to the
-/// bytes [`write_u16_output`] writes from those packed samples, and
-/// `fmt` is a layout the image's color space maps to. Images that fail any
-/// of these keep the native-bit-depth planes, with their output or error.
+/// Streaming needs a compatible color layout and one precision of at most 24
+/// bits across all components. `U16Conversion` must match [`write_u16_output`]
+/// on packed native samples.
 pub(in crate::decode) fn rows_match_native_u16(image: &Image<'_>, fmt: PixelFormat) -> bool {
     image.streamed_rows_native_precision().is_some()
         && matches!(
@@ -45,19 +39,12 @@ pub(in crate::decode) fn rows_match_native_u16(image: &Image<'_>, fmt: PixelForm
         )
 }
 
-/// The bytes the planes route charges at least when it packs `image`'s
-/// native samples for a 16-bit `fmt` (see [`super::planes_pack_floor`]),
-/// when a region decode of `image` may stream its rows to `fmt` instead
-/// (see [`rows_match_native_u16`]).
 pub(in crate::decode) fn u16_rows_pack_floor(image: &Image<'_>, fmt: PixelFormat) -> Option<usize> {
     let precision = image.streamed_rows_native_precision()?;
     rows_match_native_u16(image, fmt)
         .then(|| super::planes_pack_floor(image, usize::from(precision).div_ceil(8)))
 }
 
-/// Whether a 16-bit region decode of `roi` of `image` to `fmt` streams its
-/// rows (see [`rows_match_native_u16`] and [`super::region_rows_preferred`])
-/// rather than packing the region's native samples.
 pub(in crate::decode) fn region_rows_preferred_u16(
     image: &Image<'_>,
     fmt: PixelFormat,
@@ -71,7 +58,6 @@ pub(in crate::decode) fn region_rows_preferred_u16(
         })
 }
 
-/// Write `planes`, each `dims` in size, to `out` from its first byte.
 pub(super) fn write_planes_u16(
     color_space: &ColorSpace,
     has_alpha: bool,
@@ -85,8 +71,6 @@ pub(super) fn write_planes_u16(
     write_plane_rows_u16(color_space, has_alpha, planes, dims, rows, out, stride, fmt)
 }
 
-/// Write rows `rows` of `planes`, each `dims` in size, to `out` from its
-/// first byte, as [`write_planes_u16`] writes those rows of whole planes.
 #[expect(
     clippy::too_many_arguments,
     reason = "the row-range writer keeps the planes' layout, the rows and the output layout explicit"
@@ -137,9 +121,6 @@ pub(in crate::decode) fn write_plane_rows_u16(
     }
 }
 
-/// Rows `rows` of `plane`, `width` samples each, written from the first row
-/// of `out` on, at the CPU's SIMD level, as the conversion rounds every
-/// sample (see [`j2k_native::at_simd_level`]).
 fn write_component_rows_u16(
     plane: &j2k_native::ComponentPlane<'_>,
     out: &mut [u8],
@@ -247,34 +228,24 @@ fn write_color_component_rows_u16(
     );
 }
 
-/// How [`U16Conversion`] turns a rounded sample into its output. Every kind
-/// rounds and clamps through [`j2k_native::round_clamped_native`], whose low
-/// bits hold the clamped value's two's complement, so a signed component
-/// differs from an unsigned one of the same kind only in its bounds.
+/// Every kind rounds and clamps through [`j2k_native::round_clamped_native`],
+/// whose low bits hold the clamped value's two's complement, so a signed
+/// component differs from an unsigned one of the same kind only in its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum U16Kind {
     /// Unsigned 8 bits: the byte times 257, which is its widened value.
     Byte,
-    /// Unsigned components of fewer than 8 bits: the byte's widened value
-    /// from the table.
     Table,
-    /// Signed components, unsigned ones of 9 to 16 bits, and deeper
-    /// components clamped to 16: the low 16 bits.
     Wide,
 }
 
-/// Converts the decoded samples of one component of `bit_depth` bits to
-/// 16-bit output: rounded, clamped to the component's signed or unsigned
-/// range, and to 16 bits past 16 (two's complement when signed), and, for
-/// at most 8 unsigned bits, clamped to a byte and widened across the 16-bit
-/// range as [`write_u16_output`] widens native 8-bit samples. The choices
-/// are made once per plane.
+/// Unsigned components of at most 8 bits widen across the 16-bit range as
+/// [`write_u16_output`] widens native 8-bit samples. Components deeper than 16
+/// bits clamp to 16, as two's complement when signed.
 #[derive(Debug, PartialEq)]
 struct U16Conversion {
     kind: U16Kind,
-    /// The component's range, or the byte's for at most 8 unsigned bits.
     bounds: (f32, f32),
-    /// The widened value of each byte for the table kinds.
     widened: [u16; 256],
 }
 
@@ -306,7 +277,6 @@ impl U16Conversion {
         }
     }
 
-    /// Hand `writer` this conversion as a closure of its kind.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::inline_always,
@@ -336,11 +306,8 @@ impl U16Conversion {
 }
 
 impl U16Conversion {
-    /// [`Self::visit`] for integer samples to which `addend` is still to be
-    /// added: each sample plus `addend`, clamped to the bounds, maps as the
-    /// same sample in `f32` rounds and clamps, so the output is the same.
-    /// The sample is clamped before the addition, which then can't
-    /// overflow.
+    /// Must match [`Self::visit`] on `sample + addend`. Clamping before the
+    /// addition prevents overflow.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -373,8 +340,6 @@ impl U16Conversion {
     }
 }
 
-/// The `f32` bounds of a [`U16Conversion`], integers of at most 16 bits,
-/// as integers.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the bounds are integers of at most 16 bits"
@@ -383,12 +348,10 @@ fn integer_bounds((min, max): (f32, f32)) -> (i32, i32) {
     (min as i32, max as i32)
 }
 
-/// Writes rows of integer samples with a [`U16Conversion`]'s closure.
 trait U16IntegerWriter {
     fn write(self, convert: impl Fn(i32) -> u16);
 }
 
-/// One component's integer samples into a row of 16-bit gray pixels.
 struct GrayIntegerWriter<'s, 'd> {
     src: &'s [i32],
     dst: &'d mut [u8],
@@ -407,8 +370,6 @@ impl U16IntegerWriter for GrayIntegerWriter<'_, '_> {
     }
 }
 
-/// Write one gray component's integer `rows` to `out` from its first byte
-/// as Gray16, as [`write_planes_u16`] writes the same samples in `f32`.
 pub(super) fn write_integer_gray_rows_u16(
     rows: IntegerGrayRows<'_>,
     out: &mut [u8],
@@ -431,12 +392,10 @@ pub(super) fn write_integer_gray_rows_u16(
     )
 }
 
-/// Writes rows of samples with a [`U16Conversion`]'s closure.
 trait U16Writer {
     fn write(self, convert: impl Fn(f32) -> u16);
 }
 
-/// One component's samples into one channel of interleaved pixels.
 struct ChannelWriter<'s, 'd> {
     src: &'s [f32],
     dst: &'d mut [u8],
@@ -482,8 +441,6 @@ fn write_channel<const PIXEL: usize>(
     }
 }
 
-/// Three components' samples into the first three channels of interleaved
-/// pixels, one pixel at a time.
 struct PixelWriter<'s, 'd> {
     src: [&'s [f32]; 3],
     dst: &'d mut [u8],
@@ -535,8 +492,6 @@ pub(in crate::decode) fn write_u16_output(
     write_u16_output_rows(color_space, has_alpha, raw, rows, out, stride, fmt)
 }
 
-/// Write rows `rows` of `raw` to `out` from its first row, as
-/// [`write_u16_output`] writes those rows of the whole bitmap.
 pub(in crate::decode) fn write_u16_output_rows(
     color_space: &ColorSpace,
     has_alpha: bool,
@@ -648,7 +603,6 @@ struct U16ChannelRows<'src, 'out> {
     src: &'src [u8],
     bytes_per_sample: u8,
     bit_depth: u8,
-    /// Whether each source channel is signed.
     signed: [bool; 4],
     source_channels: usize,
     layout: U16ChannelLayout,
@@ -718,7 +672,6 @@ fn opaque_alpha_u16(bytes_per_sample: usize, bit_depth: u8) -> u16 {
     }
 }
 
-/// Whether each channel of `raw`'s pixels is signed (the first four).
 fn channel_signedness(raw: &RawBitmap) -> [bool; 4] {
     core::array::from_fn(|channel| {
         raw.component_signed
@@ -744,17 +697,12 @@ fn output_u16_sample(
     }
 }
 
-/// The 16-bit output of a native sample of more than two little-endian
-/// bytes, from an image deeper than 16 bits: its value clamped to the
-/// 16-bit range, as two's complement when `signed`. This is what
-/// [`U16Conversion`] writes for the sample's decoded value, and what scaled
-/// decodes, which convert component planes, always wrote.
+/// This is what [`U16Conversion`] writes for the sample's decoded value.
 fn clamped_wide_sample(bytes: &[u8], signed: bool) -> u16 {
     let len = bytes.len().min(8);
     let mut le = [0_u8; 8];
     le[..len].copy_from_slice(&bytes[..len]);
     if signed {
-        // Sign-extend from the sample's top byte.
         let unused = 64 - 8 * len;
         let value = (i64::from_le_bytes(le) << unused) >> unused;
         let clamped = value.clamp(i64::from(i16::MIN), i64::from(i16::MAX));
@@ -763,10 +711,8 @@ fn clamped_wide_sample(bytes: &[u8], signed: bool) -> u16 {
     u16::try_from(u64::from_le_bytes(le)).unwrap_or(u16::MAX)
 }
 
-/// The 16-bit output of a one-byte native sample: a signed sample's value
-/// as 16-bit two's complement, as [`U16Conversion`] writes it, and an
-/// unsigned one widened across the 16-bit range by `widened` (see
-/// [`widened_u8_samples`]).
+/// A signed sample's value as 16-bit two's complement, as [`U16Conversion`]
+/// writes it.
 fn byte_sample_as_u16(sample: u8, signed: bool, widened: &[u16; 256]) -> u16 {
     if signed {
         return u16::from_le_bytes(i16::from(i8::from_le_bytes([sample])).to_le_bytes());
@@ -788,7 +734,6 @@ fn widened_u8_samples(bit_depth: u8) -> [u16; 256] {
     })
 }
 
-/// `signed` holds whether each of the pixels' channels is signed.
 fn convert_or_copy_u16(
     src: &[u8],
     bytes_per_sample: u8,
@@ -843,8 +788,6 @@ mod tests {
         write_integer_gray_rows_u16, ChannelWriter, IntegerGrayRows, PixelWriter, U16Conversion,
     };
 
-    /// The per-sample conversion the component-plane writers used before
-    /// they converted a plane at a time.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -976,9 +919,6 @@ mod tests {
         }
     }
 
-    /// One-byte native samples, as `decode_native` packs components of at
-    /// most 8 bits (two's complement when signed), convert as their decoded
-    /// values do: a signed one keeps its value as 16-bit two's complement.
     #[test]
     fn narrow_native_samples_convert_as_their_decoded_values_do() {
         for bit_depth in 1..=8_u8 {
@@ -1057,8 +997,7 @@ mod tests {
         assert_eq!(opaque_alpha_u16(3, 20), u16::MAX);
     }
 
-    /// Integer samples around every edge a conversion clamps at, and past
-    /// the `f32` range.
+    /// Cover clamp boundaries and integers beyond the exact range of `f32`.
     fn integer_samples(bit_depth: u8) -> Vec<i32> {
         let edge = 1_i64 << bit_depth.min(30);
         let mut samples: Vec<i32> = [
@@ -1083,9 +1022,6 @@ mod tests {
         samples
     }
 
-    /// Integer rows convert to the bytes the `f32` conversion writes for
-    /// the values the decoder hands it: each sample rounded to `f32`, its
-    /// level shift added.
     #[test]
     #[expect(
         clippy::cast_precision_loss,
@@ -1142,8 +1078,6 @@ mod tests {
         }
     }
 
-    /// Rows go to their places `stride` bytes apart, and a short output or
-    /// samples that don't fill the rectangle fail instead of writing.
     #[test]
     fn integer_gray_rows_keep_their_stride_and_bounds() {
         let samples: Vec<i32> = (-6..6).collect();

@@ -10,14 +10,12 @@ use j2k_core::{try_host_vec_with_capacity, BatchInfrastructureError, HostAllocat
 use crate::decoder::DEFAULT_MAX_DECODE_BYTES;
 use crate::error::JpegError;
 
-/// Shared allowance for every batch-owned vector and deep warning owner.
 pub(super) const JPEG_BATCH_METADATA_ALLOWANCE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Authoritative codec-domain allowance used by one planning decoder or by
-/// all concurrently active worker claims in aggregate.
+/// Applies to one planning decoder or to all active worker claims in
+/// aggregate.
 pub(super) const JPEG_CODEC_HOST_CAP_BYTES: usize = DEFAULT_MAX_DECODE_BYTES;
 
-/// Maximum checked JPEG batch live set: one codec domain plus metadata.
 const _: [(); 1] =
     [(); (JPEG_CODEC_HOST_CAP_BYTES <= usize::MAX - JPEG_BATCH_METADATA_ALLOWANCE_BYTES) as usize];
 pub(super) const JPEG_BATCH_HOST_CAP_BYTES: usize =
@@ -65,8 +63,7 @@ pub(super) struct BatchMetadataLayout {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BatchPlan {
-    /// Workers that claim jobs as they finish earlier ones; any worker may
-    /// decode any job, so each is charged for the batch's largest.
+    /// Any worker may decode any job, so each is charged for the batch's largest.
     pub(super) worker_count: usize,
     pub(super) live_bytes: usize,
     pub(super) metadata_bytes: usize,

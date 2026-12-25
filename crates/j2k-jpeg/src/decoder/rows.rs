@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-oriented decode entry points and component-row routing.
-
 use super::{
     checked_scratch_len, ensure_decodable_rect, jpeg_downscale, scaled_rect_covering, ColorSpace,
     ComponentRowWriter, CroppedWriter, DecodeOutcome, Decoder, Downscale, DownscaleFactor,
@@ -78,7 +76,6 @@ impl Decoder<'_> {
 
         let width = self.info.dimensions.0 as usize;
         let scratch_bytes = self.prepare_decode_workspace(pool, 0)?;
-        // Samples up to 8 bits stream as bytes; 9- to 16-bit samples as u16.
         match (self.info.color_space, plan.bit_depth > 8) {
             (_, _) if !(2..=16).contains(&plan.bit_depth) => Err(JpegError::UnsupportedBitDepth {
                 depth: plan.bit_depth,

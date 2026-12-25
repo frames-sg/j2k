@@ -6,27 +6,22 @@
 [![Documentation](https://docs.rs/j2k-jpeg-metal/badge.svg)](https://docs.rs/j2k-jpeg-metal)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-Decode JPEG into Metal memory on an Apple GPU, and encode baseline and
-lossless JPEG from Metal buffers. An explicit `BackendRequest::Metal` decode
-accepts every JPEG and request the CPU decoder in
-[`j2k-jpeg`](https://crates.io/crates/j2k-jpeg) accepts (whole images, regions,
-and 1/2, 1/4, or 1/8 scale) and returns the same bytes. Anything else is an
-error before any Metal work; there is no CPU fallback. Baseline encode runs
-entirely on the GPU. Lossless encode writes the same bytes as
-`j2k_jpeg::encode_jpeg_lossless`.
+Decode JPEG into Metal buffers on macOS. Explicit `BackendRequest::Metal`
+supports the same requests as [`j2k-jpeg`](https://crates.io/crates/j2k-jpeg),
+including regions and reductions of 1/2, 1/4, and 1/8. Unsupported requests
+fail before GPU work starts.
 
-Sequential 8-bit JPEGs in YCbCr 4:2:0, 4:2:2, or 4:4:4, or RGB 4:4:4, decode
-entirely on the GPU. Other JPEGs are entropy-decoded on the CPU and finished
-on the GPU, which runs at about CPU speed for a single image and slower for
-lossless JPEG; that pays off when the pixels are used on the GPU. `Auto` keeps
-single images on the CPU and uses Metal only for large batches of same-shape
-4:2:0 or 4:2:2 tiles.
+Eligible sequential 8-bit YCbCr (4:2:0, 4:2:2, or 4:4:4) and RGB 4:4:4 images
+decode entirely on the GPU. Other inputs use CPU entropy decoding followed
+by Metal reconstruction. `Auto` keeps single images on CPU and selects
+Metal for large compatible batches of 4:2:0 or 4:2:2 tiles.
 
-Metal needs macOS. On other platforms the crate builds, and Metal requests
-return `Error::MetalUnavailable`. The buffer and texture APIs take
-[`objc2-metal`](https://crates.io/crates/objc2-metal) types, not `metal-rs`.
-The API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+Baseline encoding runs on Metal. Lossless encoding matches
+`j2k_jpeg::encode_jpeg_lossless`. The buffer and texture APIs use
+[`objc2-metal`](https://crates.io/crates/objc2-metal). Other platforms
+return `Error::MetalUnavailable` for Metal requests.
+
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
 ## Usage
 

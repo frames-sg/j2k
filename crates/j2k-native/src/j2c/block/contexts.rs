@@ -10,14 +10,11 @@
 
 use crate::j2c::mq::MqContext;
 
-/// The first and the last row of every column.
 pub(crate) const TOP_ROW: u64 = 0x1111_1111_1111_1111;
 pub(crate) const BOTTOM_ROW: u64 = TOP_ROW << 3;
-/// Shift from the first to the last column of a word.
 const LAST_COLUMN: u32 = 60;
 
-/// States of all contexts. Positions 0 to 15 are the significance codes that
-/// [`Labels`] produces, of which nine occur.
+/// Positions 0 to 15 are [`Labels`] codes, of which nine occur.
 pub(crate) type Contexts = [MqContext; 32];
 /// Labels 14 to 16 of Table D.4: the first refinement without and with
 /// significant neighbours, and later ones.
@@ -36,7 +33,6 @@ pub(crate) const INITIAL: Contexts = {
     contexts
 };
 
-/// Significance and sign of the coefficients of one word.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Signs {
     pub(crate) significant: u64,
@@ -54,13 +50,11 @@ impl Signs {
 /// right. The word in the middle is not used.
 pub(crate) type Around = [[Signs; 3]; 3];
 
-/// Bits of the upper neighbours, for a word and the one above it.
 #[inline(always)]
 fn upper(word: u64, above: u64) -> u64 {
     word << 1 & !TOP_ROW | above >> 3 & TOP_ROW
 }
 
-/// Bits of the lower neighbours, for a word and the one below it.
 #[inline(always)]
 fn lower(word: u64, below: u64) -> u64 {
     word >> 1 & !BOTTOM_ROW | below << 3 & BOTTOM_ROW
@@ -100,7 +94,6 @@ impl Neighbours {
         }
     }
 
-    /// Adds the neighbours inside the word.
     #[inline(always)]
     pub(crate) fn with(&self, significant: u64) -> Self {
         let up = upper(significant, 0) | self.v[0];
@@ -117,8 +110,7 @@ impl Neighbours {
         }
     }
 
-    /// Coefficients with at least one significant neighbour, which are the ones
-    /// whose label in Table D.1 is not 0.
+    /// Exactly the coefficients whose label in Table D.1 is not 0.
     #[inline(always)]
     pub(crate) fn any(&self) -> u64 {
         let [h0, h1] = self.h;
@@ -128,15 +120,13 @@ impl Neighbours {
     }
 }
 
-/// Bit by bit, whether at least two of four inputs are set.
 #[inline(always)]
 fn two_of([a, b, c, d]: [u64; 4]) -> u64 {
     a & b | c & d | (a | b) & (c | d)
 }
 
-/// The label of Table D.1 for every coefficient, as a 4-bit code spread over
-/// four words. The codes are not the numbers printed in the table but chosen to
-/// be cheap to compute. Code 0 is label 0.
+/// Table D.1 labels as 4-bit codes spread over four words, renumbered to be
+/// cheap to compute. Code 0 is label 0.
 #[derive(Clone, Copy)]
 pub(crate) struct Labels([u64; 4]);
 
@@ -231,10 +221,8 @@ static SIGN_RULES: [u8; 16] = {
     rules
 };
 
-/// Signs of the horizontal and vertical neighbours in other words.
 #[derive(Clone, Copy)]
 pub(crate) struct NeighbourSigns {
-    /// Positive and negative horizontal ones, then vertical ones.
     outside: [u64; 4],
 }
 
@@ -256,7 +244,6 @@ impl NeighbourSigns {
         }
     }
 
-    /// Context position and `XORbit` for the sign of the coefficient at `at`.
     #[inline(always)]
     pub(crate) fn rule(&self, word: Signs, at: u32) -> (usize, u32) {
         let [h_plus, h_minus, v_plus, v_minus] = self.outside;

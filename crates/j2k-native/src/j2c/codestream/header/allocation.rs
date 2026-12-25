@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate allocation accounting for main-header marker metadata.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -100,8 +98,6 @@ impl HeaderMarkerBudget {
         Ok(())
     }
 
-    /// Make room for one more element in `values`, doubling its capacity
-    /// when it is full, up to `max_len` elements.
     pub(super) fn try_reserve_one_more<T>(
         &mut self,
         values: &mut Vec<T>,
@@ -216,8 +212,6 @@ pub(super) fn try_extend_progression_changes(
     Ok(())
 }
 
-/// The packet lengths the main header's PLM segments list, in order (see
-/// [`count_plm_packet_lengths`]).
 pub(super) fn try_collect_plm_packet_lengths(
     mut segments: Vec<PlmSegment<'_>>,
     tile_parts: &BitCursor<'_>,
@@ -236,8 +230,7 @@ pub(super) fn try_collect_plm_packet_lengths(
             beyond_count = true;
         }
     })?;
-    // The count walked the same lengths, so this holds; were it not to, the
-    // index would outgrow what the budget allowed for.
+    // Both walks must agree or the index could exceed its budget.
     if beyond_count || packet_lengths.len() != packet_count {
         return Err(ValidationError::ImageTooLarge.into());
     }

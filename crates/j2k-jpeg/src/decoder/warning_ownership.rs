@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible ownership transfer for parsed and entropy-scan warnings.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{
@@ -147,8 +145,6 @@ mod tests {
             .expect("merged owner remains under the planned peak");
     }
 
-    /// A header vector without spare capacity merges with both warnings the
-    /// end of a scan can leave.
     #[test]
     fn warning_merge_fits_a_full_header_vector_and_every_scan_end_warning() {
         let extraneous = Warning::ExtraneousData {

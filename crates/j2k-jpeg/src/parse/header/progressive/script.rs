@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Heap-free cross-scan progressive coefficient-state validation.
-
 use crate::error::{JpegError, ProgressiveScanStateError};
 use crate::parse::scan::ParsedScan;
 use crate::parse::sof::ParsedSof;

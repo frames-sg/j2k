@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded-scratch decode of large exact-native colour groups.
-//!
-//! Each chunk is written into the next unused tail of one dense destination.
 //! Chunks before the last complete before the next one starts, so their
 //! scratch returns to the session cache; only the final chunk stays pending.
 

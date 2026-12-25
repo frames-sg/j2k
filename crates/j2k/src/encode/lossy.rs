@@ -18,7 +18,6 @@ use crate::{J2kEncodeDispatchReport, J2kError};
 mod candidates;
 use self::candidates::{CpuCandidates, LossyCandidates};
 
-/// Error contexts of CPU lossy encodes, shared with reused-transform candidates.
 const LOSSY_ENCODE_CONTEXT: &str = "native JPEG 2000 lossy encode failed";
 const LOSSY_ROI_ENCODE_CONTEXT: &str = "native JPEG 2000 lossy ROI encode failed";
 
@@ -107,8 +106,7 @@ pub(super) fn encode_cpu_lossy_with_roi_regions(
     })
 }
 
-/// CPU lossy encode at the target's selected scale; `roi_regions` selects the
-/// ROI encoder. Rate and PSNR searches share one colour transform and DWT
+/// Rate and PSNR searches share one colour transform and DWT
 /// across candidates, each byte-identical to an independent encode.
 pub(super) fn encode_cpu_lossy_targeted(
     samples: J2kLossySamples<'_>,
@@ -149,7 +147,6 @@ pub(super) fn encode_lossy_targeted(
     }
 }
 
-/// Resolve the entire admissible interval before encoding any rate candidate.
 fn quantization_scale_bounds(
     samples: J2kLossySamples<'_>,
     options: &J2kLossyEncodeOptions,
@@ -182,16 +179,11 @@ const START_LOG_SCALE: f64 = 2.42;
 const START_RATE_EXPONENT: f64 = -0.8;
 const UNTRANSFORMED_LOG_SCALE: f64 = 0.8;
 
-/// Every probe is a full encode at one global scale, the first one at the rate
-/// model's guess. Until the target is bracketed, the next scale extrapolates
-/// the last two (log scale, log bytes) points, up after a probe that is too
-/// large and down after one that is too small; once it is bracketed, it
-/// interpolates inside the bracket, bisecting whenever the bracket fails to
-/// halve. The first probe within 1% of the target is returned as encoded, as is
-/// the finest admissible scale when it fits and the coarsest when it is too
-/// large but within the size allowance. After `psnr_iteration_budget`
-/// bracketed probes, the probe closest to the target within the allowance is
-/// re-encoded so the result is always the final encode.
+/// Every probe runs a full encode. Extrapolate in log scale and log bytes until
+/// bracketed. Bisect if interpolation fails to halve the bracket. Accept the
+/// first probe within 1% or a qualifying endpoint. When `psnr_iteration_budget`
+/// runs out, re-encode the closest admissible probe so only the final encode
+/// escapes.
 pub(super) fn encode_lossy_to_byte_target(
     samples: J2kLossySamples<'_>,
     options: &J2kLossyEncodeOptions,
@@ -230,7 +222,6 @@ pub(super) fn encode_lossy_to_byte_target(
                     quantization_scale: scale,
                 });
             }
-            // Accelerator candidates keep the final encode of the selected scale.
             drop(codestream);
             return encode_selected_byte_target_scale(
                 candidates,
@@ -296,8 +287,6 @@ pub(super) fn encode_lossy_to_byte_target(
     }
 }
 
-/// The final encode of a byte-target search's selected scale, which must still
-/// fit the size allowance.
 fn encode_selected_byte_target_scale(
     candidates: &mut impl LossyCandidates,
     scale: f32,
@@ -315,7 +304,6 @@ fn encode_selected_byte_target_scale(
     })
 }
 
-/// The first probe's log scale under the rate model.
 fn start_log_scale(samples: J2kLossySamples<'_>, target_bytes: u64) -> f64 {
     let count =
         f64::from(samples.width) * f64::from(samples.height) * f64::from(samples.components);
@@ -371,7 +359,6 @@ pub(super) fn encode_lossy_to_psnr_target(
         // A failed initial quality measurement is not a proof that every
         // coarser candidate fails: reconstructed PSNR need not be monotonic.
     }
-    // Always inspect the admissible endpoint if no probe has met the target.
     if best_scale.is_none() && high < scale_ceiling {
         high = scale_ceiling;
         let codestream = candidates.encode_candidate(high)?;

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked scratch and launch planning for staged CUDA baseline JPEG encode.
-
 use super::CudaJpegBaselineEncodeParams;
 use crate::{error::CudaError, kernels::CudaLaunchGeometry};
 
-/// Threads per precompute CTA. The kernel's `PRECOMPUTE_LANES` must match:
-/// one CTA computes one MCU, with one thread per sample and per coefficient
-/// of each block.
+/// The kernel's `PRECOMPUTE_LANES` must match: one CTA computes one MCU, with
+/// one thread per sample and per coefficient of each block.
 const PRECOMPUTE_THREADS: u32 = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,7 +122,6 @@ mod tests {
         let plan = checked_staged_encode_plan(&[params(3, 2, 3), params(1, 1, 2)])
             .expect("checked staged encode plan");
 
-        // First tile: 6 MCUs * 4 blocks. Second: 2 MCUs * 1 block.
         assert_eq!(plan.total_mcus, 8);
         assert_eq!(plan.coefficient_bytes, (6 * 4 + 2) * 64 * 4);
         assert_eq!(plan.precompute_geometry.grid(), (8, 1, 1));

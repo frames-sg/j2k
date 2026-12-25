@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Host-staged Metal HT Tier-1 batches and candidate-set projection.
-
 use j2k_metal_support::dispatch_1d_pipeline;
 
 use crate::metal_types::prelude::*;

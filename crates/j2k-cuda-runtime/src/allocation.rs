@@ -32,8 +32,6 @@ pub(crate) fn try_vec_from_slice<T: Copy>(source: &[T]) -> Result<Vec<T>, CudaEr
     Ok(HostPhaseBudget::new(CUDA_HOST_VECTOR).try_vec_from_slice(source)?)
 }
 
-/// Grow `values` by `additional` while its whole capacity stays under the
-/// host cap, checked before the allocator is asked and on what it returns.
 pub(crate) fn try_vec_reserve<T>(values: &mut Vec<T>, additional: usize) -> Result<(), CudaError> {
     let existing = j2k_core::host_capacity_bytes::<T>(values.capacity());
     HostPhaseBudget::with_live_bytes(CUDA_HOST_VECTOR, existing)?

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HT/classic payload traversal and checked flattened-plan sizing.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 

@@ -13,43 +13,32 @@ use crate::j2c::block::raw_bits::RawReader;
 use crate::j2c::block::style::{max_passes, plane_of, planes_of, PassKind};
 use crate::j2c::block::{Error, Orientation, Style};
 
-/// What to do about data that no encoder produces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Return an error for a wrong segmentation symbol and for invalid bit
-    /// stuffing in raw segments. Stuffing is invalid if the byte after 0xFF has
-    /// its top bit set or is missing. It only counts once the passes that are
-    /// decoded have taken the last bit of the 0xFF byte.
+    /// Stuffing is invalid if the byte after 0xFF has its top bit set or is
+    /// missing. It only counts once the passes that are decoded have taken the
+    /// last bit of the 0xFF byte.
     #[default]
     Strict,
-    /// Carry on. Wrong segmentation symbols are counted, and the bit after a
-    /// 0xFF byte in a raw segment is skipped whatever its value.
     Lenient,
 }
 
-/// What the coding of a code-block depends on, other than its data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Block {
     /// Columns, 1 to 1024.
     pub(crate) width: usize,
     /// Rows, 1 to 1024. The area is at most 4096.
     pub(crate) height: usize,
-    /// The sub-band.
     pub(crate) orientation: Orientation,
-    /// The code-block style.
     pub(crate) style: Style,
 }
 
-/// The coded data of a code-block.
-///
-/// `S` gives the codeword segments in order: anything that can be turned into an
-/// iterator of [`Segment`]. For a slice, use `slice.iter().copied()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Coded<S> {
     /// Coded magnitude bit-planes: Mb minus the missing ones that the packet
     /// header signals (B.10.5). The first pass codes bit `bitplanes - 1`.
     pub(crate) bitplanes: u8,
-    /// Coding passes to decode. The segments may hold more.
+    /// The segments may hold more.
     pub(crate) passes: u8,
     /// The codeword segments, which must end where
     /// [`Style::terminates_after`] says. Only the last one may end earlier. No
@@ -57,24 +46,19 @@ pub(crate) struct Coded<S> {
     pub(crate) segments: S,
 }
 
-/// A codeword segment: the data between two terminations of the coder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Segment<'a> {
-    /// The bytes, joined over all packets that contribute to the segment.
+    /// Joined over all contributing packets.
     pub(crate) data: &'a [u8],
-    /// The number of coding passes in it, at least 1.
+    /// At least 1.
     pub(crate) passes: u8,
 }
 
-/// Is told when each coding pass begins and ends, for example to measure the time
-/// it takes. `()` does nothing.
 pub(crate) trait PassObserver {
-    /// A coding pass is about to be decoded.
     #[inline(always)]
     fn begin(&mut self) {}
 
-    /// The pass has been decoded, including the segmentation symbol. `raw` tells
-    /// whether it bypassed the arithmetic coder.
+    /// Called after any segmentation symbol has been decoded.
     #[inline(always)]
     fn end(&mut self, kind: PassKind, raw: bool) {
         let _ = (kind, raw);
@@ -83,17 +67,14 @@ pub(crate) trait PassObserver {
 
 impl PassObserver for () {}
 
-/// Decodes code-blocks. Its buffers are kept between blocks.
 #[derive(Default)]
 pub(crate) struct BlockDecoder {
     grid: Grid,
-    /// The 1 bits of each decoded bit-plane, from the highest down.
+    /// From the highest bit-plane down.
     planes: Vec<u64>,
-    /// Number of the lowest of them.
     lowest: u32,
 }
 
-/// Which bit-planes a decoded block has, and what was wrong with its data.
 #[cfg_attr(
     not(test),
     expect(
@@ -114,17 +95,13 @@ pub(crate) struct Decoded<'a> {
     expect(dead_code, reason = "only tests ask, as explained at the struct")
 )]
 impl Decoded<'_> {
-    /// The lowest decoded bit-plane if it is the same for all coefficients,
-    /// which is so after a cleanup pass. Without any passes it is the number of
-    /// bit-planes.
+    /// Uniform after a cleanup pass.
     #[must_use]
     pub(crate) fn uniform_lowest_plane(&self) -> Option<u8> {
         self.unfinished.is_none().then_some(self.lowest)
     }
 
-    /// The lowest bit-plane in which the coefficient was decoded. That is
-    /// Mb - Nb(u, v) in Equations (E-6) and (E-8). Returns `None` outside the
-    /// block.
+    /// Mb - Nb(u, v) in Equations (E-6) and (E-8).
     #[must_use]
     pub(crate) fn lowest_plane(&self, x: usize, y: usize) -> Option<u8> {
         let shape = self.grid.shape;
@@ -141,14 +118,12 @@ impl Decoded<'_> {
         Some(self.lowest + u8::from(coded_last >> at & 1 == 0))
     }
 
-    /// The number of wrong segmentation symbols, always 0 in strict mode.
     #[must_use]
     pub(crate) fn wrong_segmentation_symbols(&self) -> u8 {
         self.wrong_symbols
     }
 }
 
-/// Symbols from the arithmetic decoder.
 struct Arithmetic<'a> {
     decoder: MqDecoder<'a>,
     contexts: Contexts,
@@ -225,7 +200,6 @@ impl RunSymbols for Arithmetic<'_> {
     }
 }
 
-/// Symbols that bypass the arithmetic coder.
 struct Raw<'a>(RawReader<'a>);
 
 impl Symbols for Raw<'_> {
@@ -256,7 +230,6 @@ impl Symbols for Raw<'_> {
 }
 
 impl BlockDecoder {
-    /// Creates a decoder without allocating.
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
@@ -266,8 +239,6 @@ impl BlockDecoder {
         }
     }
 
-    /// The most that [`prepare`](Self::prepare) makes the decoder hold in total,
-    /// in bytes. Returns `None` for an invalid size or more than 63 bit-planes.
     #[must_use]
     pub(crate) fn workspace_bytes(width: usize, height: usize, max_bitplanes: u8) -> Option<usize> {
         let shape = Shape::new(width, height).ok()?;
@@ -280,13 +251,7 @@ impl BlockDecoder {
     /// any of them does not allocate afterwards. That does not hold for a block
     /// that is larger in one direction, even if its area is smaller.
     ///
-    /// The size must be valid for a block. Memory that is already reserved is
-    /// kept.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidSize`], [`Error::TooManyBitplanes`] if there are more than
-    /// 63, or [`Error::OutOfMemory`].
+    /// The size must be valid for a block.
     pub(crate) fn prepare(
         &mut self,
         width: usize,
@@ -301,16 +266,13 @@ impl BlockDecoder {
         Ok(())
     }
 
-    /// The memory that the decoder holds, in bytes.
     #[must_use]
     pub(crate) fn allocated_bytes(&self) -> usize {
         self.grid.allocated_bytes() + self.planes.capacity() * size_of::<u64>()
     }
 
-    /// Decodes a block into `out`, whose rows are `stride` samples apart.
-    ///
-    /// The samples hold the decoded bits at their true positions with zeros
-    /// below them, so reconstruction (E.1.1.2) is left to the caller. See
+    /// The samples hold the decoded bits at their true positions with zeros below
+    /// them, so reconstruction (E.1.1.2) is left to the caller. See
     /// [`Decoded::lowest_plane`].
     ///
     /// A segment that ends early is continued with 1 bits (D.4.1), in both modes.
@@ -331,12 +293,8 @@ impl BlockDecoder {
         self.decode_observed(block, coded, mode, out, stride, &mut ())
     }
 
-    /// Like `decode`, and tells `observer` about each pass.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `decode`. The observer is not told about the end of a pass
-    /// that fails.
+    /// Pass errors skip the end notification. A raw segment's stuffing check can
+    /// fail after its passes have already been reported.
     #[cfg(test)]
     pub(crate) fn decode_observed<'a, T: Sample>(
         &mut self,
@@ -372,21 +330,13 @@ impl BlockDecoder {
         })
     }
 
-    /// Writes the samples of rows `4 * number` to `4 * number + 3`, as far as the
-    /// block that was decoded last has them, to the start of `out`.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn write_stripe<T: Sample>(&self, number: usize, out: &mut [T], stride: usize) {
         assemble(&self.grid, &self.planes, self.lowest, number, out, stride);
     }
 
-    /// The part of `decode` that needs the data. The samples stay
-    /// in the decoder until the next block, for
-    /// [`write_stripe`](Self::write_stripe). Returns the number of wrong
-    /// segmentation symbols.
-    ///
-    /// # Errors
-    ///
-    /// The same as for `decode`, after which there is no block to write.
+    /// The samples stay in the decoder until the next block, for
+    /// [`write_stripe`](Self::write_stripe).
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn decode_planes<'a>(
         &mut self,
@@ -416,7 +366,6 @@ impl BlockDecoder {
         self.decode_passes(block, passes, segments, mode, observer)
     }
 
-    /// Decodes all passes and returns the number of wrong segmentation symbols.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     fn decode_passes<'a>(
         &mut self,
@@ -488,7 +437,6 @@ impl BlockDecoder {
         Ok(wrong_symbols)
     }
 
-    /// The state and the words of the bit-plane that a pass works on.
     #[inline]
     fn pass_state(&mut self, pass: u32) -> (&mut Grid, &mut [u64]) {
         let words = self.grid.shape.words();

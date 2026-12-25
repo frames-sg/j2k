@@ -129,8 +129,6 @@ fn referenced_htj2k_component_prepares_observed_classic_and_ht_steps() {
     ));
 }
 
-/// A 96 x 64 classic grayscale image in 32 x 32 tiles, 3 x 2 of them, and
-/// the coefficients of one tile.
 const MERGE_TILES: usize = 6;
 const MERGE_TILE_COEFFICIENTS: usize = 32 * 32;
 
@@ -176,7 +174,6 @@ fn kinds(plan: &PreparedDirectGrayscalePlan) -> String {
         .collect()
 }
 
-/// The band ids of the inverse transforms and stores, in step order.
 fn reconstruction_bands(plan: &PreparedDirectGrayscalePlan) -> Vec<j2k_native::J2kDirectBandId> {
     plan.steps
         .iter()
@@ -226,7 +223,6 @@ fn merged_tile_tier1_groups_stop_at_their_coefficient_limit() {
         format!("{}{}", "T".repeat(14), "IISIIS").repeat(MERGE_TILES / 2)
     );
 
-    // A limit below one tile still takes a tile per group.
     let mut single = tiled_classic_gray_plan(Some((32, 32)));
     merge_tile_tier1_steps_within(&mut single, 1).expect("merge tile Tier-1 steps singly");
     assert_eq!(single.classic_groups.len(), MERGE_TILES);

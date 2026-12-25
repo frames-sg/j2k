@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Malformed-input robustness harness for explicit CUDA JPEG 2000 / HTJ2K
-//! decodes.
-//!
-//! Each case is a deterministic mutation of a valid seed (see
-//! `j2k_test_support::malformed`). Every call must return `Ok` with a
-//! CUDA-resident surface or a typed error within the time limits, must not
-//! panic, must keep the session's device memory bounded, and must leave the
-//! session able to decode known-good images exactly as the CPU does. Every
-//! result is compared with the CPU decode of the same request: CUDA must
-//! decode exactly what the CPU decodes, to the same bytes, except inputs it
-//! rejects as unsupported. The batch test also decodes a valid image beside
-//! each malformed one and compares it with the CPU.
+//! Explicit CUDA must match the CPU on supported inputs, return typed errors
+//! within the timeout and keep the session usable. A valid batch neighbor
+//! detects cross-image corruption. Keep device memory bounded.
 //!
 //! ```text
 //! cargo test --profile gpu-quick -p j2k-cuda --features cuda-runtime \
 //!   --test malformed_input -- --ignored --nocapture
 //! ```
-//!
 //! Without a CUDA device, or without the `cuda-runtime` feature and real
 //! kernels, the tests fail rather than skip.
 
@@ -42,7 +32,6 @@ use j2k_test_support::malformed::{
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
 const DEFAULT_BATCH_CASES: usize = 800;
-/// Seeds the session check decodes after errors and periodically.
 const HEALTH_SEEDS: &[&str] = &[
     "gen-ht-rgb8-53",
     "gen-classic-rgb8-97",
@@ -50,8 +39,6 @@ const HEALTH_SEEDS: &[&str] = &[
     "gen-classic-gray8-53",
 ];
 
-/// Host-side rejections run before any kernel sees the malformed bytes; the
-/// rest come from, or after, device work.
 fn error_stage(error: &Error) -> ErrorStage {
     match error {
         Error::Decode(_)
@@ -67,8 +54,8 @@ fn error_stage(error: &Error) -> ErrorStage {
     }
 }
 
-/// The variant plus the innermost source message, which names the failing
-/// kernel or driver status for runtime errors.
+/// For runtime errors, the innermost source names the failing kernel or driver
+/// status.
 fn error_kind(error: &Error) -> String {
     let mut detail = error.to_string();
     let mut source = std::error::Error::source(error);
@@ -79,8 +66,6 @@ fn error_kind(error: &Error) -> String {
     short_label(&format!("{error:?}"), &detail)
 }
 
-/// `reached_device` comes from the session's kernel-launch counter, so it
-/// is exact for every outcome.
 fn error_report(error: &Error, launched: bool) -> CaseReport {
     let report = CaseReport::error(
         error_kind(error),
@@ -94,12 +79,10 @@ fn error_report(error: &Error, launched: bool) -> CaseReport {
     }
 }
 
-/// The reason, when `error` is one CUDA documents as unsupported input.
 fn unsupported_reason(error: &Error) -> Option<String> {
     error.is_unsupported().then(|| error_kind(error))
 }
 
-/// What the GPU returned for one batch input that failed.
 fn failed_output(error: &Error, failed_as_group: bool) -> GpuOutput {
     let unsupported = if failed_as_group {
         Some(format!(
@@ -208,8 +191,6 @@ fn surface_bytes(surface: &Surface) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("download CUDA surface: {error}"))
 }
 
-/// A finding when an explicit CUDA request produced a surface that did not
-/// come from CUDA decode.
 fn fallback_finding(surface: &Surface) -> Option<String> {
     (surface.backend_kind() != BackendKind::Cuda
         || surface.residency() != SurfaceResidency::CudaResidentDecode
@@ -302,8 +283,6 @@ struct Batch {
 }
 
 impl Batch {
-    /// What the batch returned for input `index`. `None` when the input is
-    /// in no group, error, or group error.
     fn output_of(result: &CudaBatchDecodeResult, index: usize) -> Option<GpuOutput> {
         if let Some(error) = result.errors().iter().find(|error| error.index == index) {
             let unsupported =
@@ -335,7 +314,6 @@ impl Batch {
         ))
     }
 
-    /// What happened to input 0, the malformed one.
     fn malformed_report(result: &CudaBatchDecodeResult, launched: bool) -> CaseReport {
         let mut report = match Self::output_of(result, 0) {
             None => {

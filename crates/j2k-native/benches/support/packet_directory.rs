@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Repeated regions through the existing component-output API.
-
 use criterion::{measurement::WallTime, BatchSize, BenchmarkGroup, Criterion, Throughput};
 use j2k_native::{
     encode, CpuDecodeParallelism, DecodeSettings, DecodedComponents, DecoderContext, EncodeOptions,
@@ -59,8 +57,6 @@ fn control<'a, 'ctx>(
         .unwrap()
 }
 
-/// One mode and region: the image every automatic decode reuses, and the
-/// pool the decodes run on.
 struct Case<'s, 'a> {
     name: String,
     bytes: &'a [u8],

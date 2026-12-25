@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Compact packetization accelerator acceptance, failure, and fallback behavior.
-
 use super::*;
 use crate::J2kPacketizationProgressionOrder;
 

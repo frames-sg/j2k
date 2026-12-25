@@ -40,8 +40,7 @@ fn decode_native(codestream: &[u8], parallelism: CpuDecodeParallelism) -> Vec<u8
         .data
 }
 
-/// Unsigned samples of the first component, clamped to its range as native
-/// output is.
+/// Clamped to the component range to match native output.
 fn decode_with_adapter(codestream: &[u8], adapter: &mut dyn HtCodeBlockDecoder) -> Vec<f32> {
     let image = Image::new(codestream, &DecodeSettings::default()).expect("parse codestream");
     let mut context = DecoderContext::default();
@@ -124,9 +123,7 @@ fn early_stopped_code_blocks_decode_exactly_on_the_exact_integer_path() {
     );
 }
 
-/// An adapter with only the original classic hooks, which return decoded
-/// magnitudes without a reconstruction rule. It records how many jobs reach
-/// it and how many of them need the midpoint.
+/// Classic hooks return magnitudes without specifying a reconstruction rule.
 #[derive(Default)]
 struct LegacyClassicAdapter {
     jobs: usize,
@@ -177,14 +174,11 @@ impl HtCodeBlockDecoder for LegacyClassicAdapter {
     }
 }
 
-/// Declines every hook, so the native decoder falls back per code block.
 struct DecliningAdapter;
 
 impl HtCodeBlockDecoder for DecliningAdapter {}
 
-/// Models an adapter compiled against the previous meaning of
-/// `_with_midpoint(false)`: it handles reversible blocks but returns their
-/// decoded magnitudes without the newly required reversible midpoint.
+/// Models an adapter that omits the required midpoint for reversible blocks.
 #[derive(Default)]
 struct StaleMidpointOverride {
     jobs: usize,

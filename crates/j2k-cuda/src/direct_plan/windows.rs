@@ -23,7 +23,6 @@ pub(super) fn window_region_plan(
 ) -> Result<(), Error> {
     let band_count =
         owners.subbands.len() + owners.classic_subbands.len() + owners.idwt_steps.len();
-    // Full absolute rectangle of every band, before any window is applied.
     let mut full = host_budget.try_vec_with_capacity_named(band_count * 4 + 1, WINDOW_EXTENTS)?;
     for step in &owners.idwt_steps {
         full.extend([
@@ -78,8 +77,6 @@ pub(super) fn window_region_plan(
     Ok(())
 }
 
-/// Lays every HT and classic sub-band out over its window and records the
-/// window's absolute rectangle in `extents`.
 fn window_tier1_bands(
     owners: &mut CudaPlanOwners,
     required: &RequiredBandRegions,
@@ -156,8 +153,6 @@ fn block_range<B>(blocks: &mut [B], start: u32, count: u32) -> Option<&mut [B]> 
     blocks.get_mut(start..start.checked_add(count as usize)?)
 }
 
-/// Band-local window covering `required` and every retained block, clamped to
-/// the band; the blocks are rebased into it.
 fn window_blocks<B>(
     required: Option<RequiredBandRegion>,
     blocks: &mut [B],

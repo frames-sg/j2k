@@ -34,7 +34,6 @@ fn is_executable_busy(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::ExecutableFileBusy
 }
 
-/// Path to the cargo binary driving this xtask invocation.
 pub(crate) fn cargo() -> OsString {
     #[cfg(all(test, unix))]
     if let Some(program) = TEST_CARGO_PROGRAM.with(|program| program.borrow().clone()) {

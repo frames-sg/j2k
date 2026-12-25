@@ -959,7 +959,6 @@ fn fill_rgb_row_pair_from_420_neon_top_only(
     }
 }
 
-/// Store both eight-pixel halves of an upsampled chroma vector.
 #[inline]
 #[target_feature(enable = "neon")]
 fn write_full_420_rgb_chunk(

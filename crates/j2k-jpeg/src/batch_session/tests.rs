@@ -134,9 +134,6 @@ fn exact_header_template_preserves_warnings_across_distinct_payloads() {
     }
 }
 
-/// A lenient decode caches a header whose reserved Adobe transform it read as
-/// libjpeg-turbo does. A later strict call that matches the template refuses
-/// it before decoding, exactly as a fresh parse would; lenient calls reuse it.
 #[test]
 fn exact_header_template_applies_each_calls_reserved_adobe_policy() {
     let jpeg = j2k_test_support::with_adobe_transform(JPEG_BASELINE_420_16X16, 7);
@@ -181,14 +178,12 @@ fn exact_header_template_applies_each_calls_reserved_adobe_policy() {
     }
 }
 
-/// The outputs and outcomes of [`decode_clean_then_cut_tile`]'s two tiles.
 struct CleanAndCut {
     clean: Vec<u8>,
     cut: Vec<u8>,
     outcomes: Vec<DecodeOutcome>,
 }
 
-/// `JPEG_BASELINE_420_16X16` twice, the second copy cut `cut` bytes short.
 fn decode_clean_then_cut_tile(cut: usize) -> Result<CleanAndCut, JpegError> {
     assert_eq!(
         &JPEG_BASELINE_420_16X16[JPEG_BASELINE_420_16X16.len() - 2..],
@@ -320,8 +315,6 @@ fn repeated_batches_reuse_the_serial_planning_context_decode_cache() {
     }
 }
 
-/// Planning charges each job for the storage every worker slot keeps,
-/// except the planning context that the job itself parses into.
 #[test]
 fn planning_charges_every_worker_slot_except_the_planning_context() {
     const JOBS: usize = 6;

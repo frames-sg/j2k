@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG entropy checkpoint facade and reusable lazy checkpoint cache.
-
 #[cfg(test)]
 use alloc::vec::Vec;
 

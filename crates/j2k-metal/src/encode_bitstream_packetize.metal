@@ -202,9 +202,9 @@ inline uint j2k_bit_width(uint value) {
     return value == 0u ? 0u : 32u - clz(value);
 }
 
-// The widest cleanup magnitude among a tile's coded HT blocks. Only the
-// resident codestream assembly needs it, so it is measured here rather than
-// in the single-thread packetization loops every encode route runs.
+// Only the resident codestream assembly needs it, so it is measured here
+// rather than in the single-thread packetization loops every encode route
+// runs.
 inline uint j2k_packet_cleanup_magnitude_bits(device const J2kPacketBlock *blocks, uint block_count) {
     uint widest = 0u;
     for (uint idx = 0u; idx < block_count; ++idx) {
@@ -232,8 +232,6 @@ inline uint j2k_ht_cap_magnitude_parameter(uint cleanup_magnitude_bits) {
     return 31u;
 }
 
-// `blocks` and `packet_params` are the tile's packetization inputs; HT tiles
-// read them for the CAP magnitude bound.
 kernel void j2k_assemble_lossless_classic_codestream(
     device const uchar *tile_data [[buffer(0)]],
     device const J2kPacketEncodeStatus *tile_status [[buffer(1)]],
@@ -401,8 +399,6 @@ struct J2kBatchedPacketEncodeJob {
     uint scratch_node_capacity;
 };
 
-// `packet_blocks` and `packet_jobs` are the batch's packetization inputs; HT
-// tiles read them for the CAP magnitude bound.
 kernel void j2k_assemble_lossless_codestream_batched(
     device const uchar *tile_data [[buffer(0)]],
     device const J2kPacketEncodeStatus *tile_status [[buffer(1)]],
@@ -836,12 +832,9 @@ inline bool j2k_packet_encode_classic_segment_lengths_resident(
     return writer.failed == 0u;
 }
 
-// Lays out a tag tree (T.800 B.10.2) over width x height leaves, at least 1 x 1, with the
-// levels one behind the other from the leaves up to the root. Sets the size and the number of
-// the first node of each level and how many levels there are. Returns the number of nodes.
-//
-// The arrays need one entry more than the longer side has to be halved, rounding up, to get
-// to 1.
+// Tag tree (T.800 B.10.2), at least 1 x 1, with the levels from the leaves up
+// to the root. The arrays need one entry more than the longer side has to be
+// halved, rounding up, to get to 1.
 inline uint j2k_tag_tree_layout(
     uint width,
     uint height,

@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Each restart interval reads only its own entropy bytes.
-//!
-//! The CPU reader stops at a restart marker: Huffman lookahead past it is
-//! padded with one bits and extra bits past it are a decode error. These
-//! streams give the all-ones bit string a code in both Huffman tables, so a
-//! restart interval with no bytes decodes on the CPU to a block of zero
-//! coefficients. A kernel that reads on into the next interval decodes that
-//! interval's coefficients instead and reports success.
+//! An empty interval gets all-ones Huffman lookahead on the CPU. These tables map
+//! that padding to zero coefficients. Reading past the restart marker silently
+//! substitutes the next interval's coefficients.
 
 use super::*;
 
@@ -21,7 +16,6 @@ enum Family {
 impl Family {
     const ALL: [Self; 3] = [Self::Fast444, Self::Fast422, Self::Fast420];
 
-    /// Luma sampling factors as the SOF byte; chroma is always 1x1.
     const fn luma_sampling(self) -> u8 {
         match self {
             Self::Fast444 => 0x11,
@@ -73,7 +67,6 @@ fn restart_jpeg(family: Family, intervals: &[bool]) -> Vec<u8> {
         0x11,
         0x00,
     ]);
-    // One code of one bit and two of two bits.
     let mut code_counts = [0_u8; 16];
     code_counts[0] = 1;
     code_counts[1] = 2;
@@ -127,7 +120,6 @@ fn surface_bytes(surface: Result<Option<Surface>, Error>, what: &str) -> Vec<u8>
         .into_owned()
 }
 
-/// Full-image decode through the family's single-image kernel.
 fn metal_full(runtime: &MetalRuntime, family: Family, jpeg: &[u8]) -> Vec<u8> {
     let decoder = CpuDecoder::new(jpeg).expect("CPU decoder");
     let fmt = PixelFormat::Rgb8;
@@ -148,7 +140,6 @@ fn metal_full(runtime: &MetalRuntime, family: Family, jpeg: &[u8]) -> Vec<u8> {
     surface_bytes(surface, "full decode")
 }
 
-/// Region decode through the family's single-image region kernel.
 fn metal_region(
     runtime: &MetalRuntime,
     family: Family,
@@ -174,7 +165,6 @@ fn metal_region(
     surface_bytes(surface, "region decode")
 }
 
-/// The decoded value of every pixel of MCU `index`, when they all agree.
 fn mcu_value(rgb: &[u8], family: Family, mcu_count: usize, index: usize) -> Option<u8> {
     let (mcu_width, mcu_height) = family.mcu_size();
     let (mcu_width, mcu_height) = (usize::from(mcu_width), usize::from(mcu_height));

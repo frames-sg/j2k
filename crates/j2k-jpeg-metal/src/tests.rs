@@ -767,9 +767,6 @@ fn mixed_family_jpegs_16x16() -> Vec<Vec<u8>> {
     ]
 }
 
-/// Batches the fast-packet batch kernels cannot share (mixed sampling
-/// families, restart-coded 4:2:2, grayscale, CMYK) decode into one reusable
-/// buffer through per-tile hybrid decode.
 #[cfg(target_os = "macos")]
 #[test]
 fn rgb8_decoder_batch_decodes_mixed_sampling_into_one_buffer() {

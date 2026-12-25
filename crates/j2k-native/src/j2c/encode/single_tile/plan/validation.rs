@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Non-allocating request checks plus fallible component-sampling materialization.
-
 use crate::j2c::encode::{
     raw_pixel_bytes_per_sample, reversible_encode_needs_integers, validate_code_block_geometry,
     validate_common_encode_options, validate_component_sample_info,

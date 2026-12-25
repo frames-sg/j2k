@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual-capacity accounting for parsed-to-prepared decoder construction.
-
 use alloc::vec::Vec;
 #[cfg(test)]
 use core::mem::size_of;
@@ -14,11 +12,10 @@ use crate::entropy::huffman::{HuffmanLookupRequirement, PreparedHuffmanTables};
 use crate::error::JpegError;
 use crate::parse::tables::{HuffmanTableRole, RawHuffmanTable};
 
-/// One live-byte ledger for the entire parsed-to-prepared handoff.
-///
 /// Every retained vector reserve updates `live_bytes` with the allocator's
 /// reported capacity before the next reserve starts. `context_bytes` lets
-/// budgeted context-cache growth share the same total without double counting.
+/// budgeted context-cache growth share the same total without double
+/// counting.
 #[derive(Debug)]
 pub(in crate::decoder) struct PreparedConstructionBudget {
     external_live_bytes: usize,

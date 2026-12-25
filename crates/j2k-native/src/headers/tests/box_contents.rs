@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The contents of the boxes of clauses I.5.1 to I.5.3.6.
-
 use crate::headers::boxes::{
     check_signature, Association, BitsPerComponent, BoxError, ChannelDefinition,
     ChannelDefinitions, ChannelKind, ChannelMapping, ChannelMappings, CieLab, ColourMethod,
@@ -217,7 +215,6 @@ fn palette_rows(palette: Palette<'_>) -> Vec<Vec<u64>> {
 
 #[test]
 fn palette() {
-    // Two entries of three columns: 8 bits, 10 bits and 38 bits signed.
     let bytes = hex("0002 03 07 09 A5 \
          01 0203 0405060708 \
          FF FFFF FFFFFFFFFF");

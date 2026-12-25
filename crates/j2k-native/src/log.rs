@@ -1,6 +1,3 @@
-//! Messages for the `log` crate, which a build has only with the feature
-//! `logging`.
-
 macro_rules! log_message {
     ($level:ident: $($message:tt)+) => {{
         #[cfg(feature = "logging")]

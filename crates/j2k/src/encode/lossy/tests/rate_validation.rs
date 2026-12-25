@@ -10,9 +10,7 @@ use super::super::{
 use super::single_pixel_samples;
 use crate::{BackendErrorKind, J2kEncodeValidation};
 
-/// A deterministic synthetic size curve that, like the CPU candidates, lets the
-/// byte search return the probe it selects instead of encoding it again, so
-/// these tests count the search's probes alone.
+/// Reuses the terminal probe so the tests count only search probes.
 struct DeterministicCurve<F>(F);
 
 impl<F: FnMut(f32) -> Result<Vec<u8>, J2kError>> LossyCandidates for DeterministicCurve<F> {
@@ -45,7 +43,6 @@ fn byte_target_accepts_first_under_limit_candidate_after_large_overshoot() {
     )
     .expect("an under-limit candidate is reachable");
 
-    // The budget-exhausted search re-encodes its closest fitting scale.
     assert!(attempt.quantization_scale > 1.0);
     assert_eq!(attempt.codestream.len(), 300);
     assert_eq!(scales.last(), Some(&attempt.quantization_scale));
@@ -158,7 +155,6 @@ fn byte_target_revalidates_the_final_stateful_encode() {
         &options,
         1_000,
         &mut |scale: f32| {
-            // A stateful encoder: every scale fits once, then grows.
             let len = if scale <= 1.0 {
                 1_600
             } else if fitted.contains(&scale.to_bits()) {

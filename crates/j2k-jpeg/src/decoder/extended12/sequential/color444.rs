@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct sequential 12-bit 4:4:4 rendering.
-
 use super::super::super::{DecodeOutcome, Decoder, DownscaleFactor, JpegError, Rect};
 use super::super::sampling::validate_extended12_color444_plan;
 use super::super::writers::{write_extended12_rgb_block_region, Extended12RgbProjection};

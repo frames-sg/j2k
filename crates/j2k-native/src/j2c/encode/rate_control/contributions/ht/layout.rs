@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validated HT cleanup/refinement layout shared by contribution builders.
-
 use super::super::super::super::{
     bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult,
 };

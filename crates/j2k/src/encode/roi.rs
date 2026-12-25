@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lossless and lossy ROI encode orchestration.
-
 use alloc::{string::ToString, vec::Vec};
 use j2k_core::Unsupported;
 use j2k_native::EncodeRoiRegion as NativeEncodeRoiRegion;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Freshly allocated decode-output routing with external-owner accounting.
-
 use alloc::vec::Vec;
 
 use crate::allocation::checked_add_allocation_bytes;

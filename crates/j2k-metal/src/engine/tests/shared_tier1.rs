@@ -159,11 +159,8 @@ fn shared_classic_tier1_reports_failure_against_its_own_group_and_source() {
     assert_eq!(actual, expected);
 }
 
-/// One group's plans and their shared output dimensions.
 type PlanGroup<'a> = (&'a [Arc<PreparedDirectColorPlan>], (u32, u32));
 
-/// Submits each group into its own destination through the shared dispatch,
-/// waits, and returns the decoded bytes of every group.
 fn decode_groups(
     runtime: &Arc<MetalRuntime>,
     groups: &[PlanGroup<'_>],

@@ -16,7 +16,6 @@ use std::{io, path::Path, process::ExitCode};
 
 use args::{Command, DecodeArgs};
 
-/// Which command contract an invocation follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flavor {
     /// Invoked as `opj_decompress`: that tool's exit status (1 for every
@@ -27,7 +26,6 @@ pub(crate) enum Flavor {
     J2kDecode,
 }
 
-/// The program name that selects the `opj_decompress` interface.
 pub(crate) const OPJ_DECOMPRESS: &str = "opj_decompress";
 
 /// Run one `opj_decompress` command line, without the program name.
@@ -96,8 +94,8 @@ fn help(flavor: Flavor) -> ExitCode {
     }
 }
 
-/// The option summary. It names no "vX.Y.Z" version: Cantaloupe reads
-/// `opj_decompress -h` for one and stops passing `-quiet` below 2.2.
+/// It names no "vX.Y.Z" version: Cantaloupe reads `opj_decompress -h` for one
+/// and stops passing `-quiet` below 2.2.
 fn help_text(flavor: Flavor) -> String {
     format!(
         "This is the j2k {version} decoder with the opj_decompress interface.\n\
@@ -164,9 +162,8 @@ fn read_input(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Write the finished image in one pass, so a path linked to `/dev/stdout`
-/// or a pipe works; a regular file left partly written is removed, as
-/// `opj_decompress` removes a failed output.
+/// Write in one pass so `/dev/stdout` links and pipes work. Like
+/// `opj_decompress`, remove a partly written regular file on failure.
 fn write_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let result = std::fs::write(path, bytes);
     if let Err(error) = result {

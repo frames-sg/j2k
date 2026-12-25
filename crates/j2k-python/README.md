@@ -3,14 +3,12 @@
 > JPEG 2000 and HTJ2K pixels and wavelets for PyTorch and NumPy, from
 > [J2K](https://github.com/frames-sg/j2k)
 
-`j2k` decodes JPEG 2000 and HTJ2K images into tensors that keep the image's
-own sample type (`uint8`, `uint16` or `int16`). It decodes batches for
-training, regions at reduced resolution and raw wavelet coefficients, and it
-encodes on the CPU. A GPU build decodes straight into PyTorch CUDA or MPS
-memory. Batches can also contain 8-bit JPEG files, and the JPEG-LS and RLE
-frames of DICOM files decode and encode as bytes. The codec is written in
-Rust. NumPy and PyTorch are optional: you need them only for `to_numpy()` and
-`to_torch()`.
+`j2k` decodes JPEG 2000 and HTJ2K into `uint8`, `uint16` or `int16` tensors.
+It handles batches, regions, reductions and raw wavelet coefficients, and
+encodes on the CPU. GPU builds decode directly into PyTorch CUDA or MPS
+memory. Batches may also contain 8-bit JPEG files. JPEG-LS and DICOM RLE
+frames decode and encode as bytes. NumPy and PyTorch are optional and used
+only by `to_numpy()` and `to_torch()`.
 
 ## Install
 
@@ -20,8 +18,7 @@ pip install j2k            # or "j2k[torch]" / "j2k[numpy]"
 
 PyPI has wheels for CPython 3.11 and later on Linux x86-64 (manylinux 2.28,
 CPU) and Apple Silicon macOS (CPU and MPS). For CUDA or another platform,
-build from source with Rust (rustup installs the pinned toolchain) and
-maturin:
+build with Rust and maturin; rustup installs the pinned toolchain:
 
 ```sh
 git clone https://github.com/frames-sg/j2k && cd j2k
@@ -86,13 +83,13 @@ decoder = j2k.Decoder(device="cuda:0")          # or "cuda", "mps"
 image = decoder.decode(data).to_torch()         # never passes through host memory
 ```
 
-GPU calls block until the GPU work and its status checks finish. A device the
-wheel wasn't built with raises `ValueError`, and a GPU decoder never falls
-back to the CPU. On CUDA the decoder holds the device's primary context and
-decodes into a tensor PyTorch allocated; `"cuda"` binds PyTorch's current
-device when the decoder is created. On MPS each group is decoded into a new
-Metal buffer on the system default GPU and handed over as DLPack device
-`(8, 0)`; `"mps:0"` means `"mps"`.
+GPU calls block through completion and status checks. An unavailable device
+raises `ValueError`; GPU decoders never fall back to the CPU.
+
+CUDA holds the device's primary context and decodes into a PyTorch-allocated
+tensor. `"cuda"` binds PyTorch's current device when the decoder is created.
+MPS decodes each group into a new Metal buffer on the system default GPU and
+exports DLPack device `(8, 0)`; `"mps:0"` means `"mps"`.
 
 | | CPU | CUDA | MPS |
 | --- | --- | --- | --- |
@@ -112,9 +109,9 @@ always run on the CPU.
 
 ## Decoding
 
-`Decoder(*, layout="nchw", workers=None, strict=True, device="cpu", partial=False)`. One
-image is `[C, H, W]` (NCHW) or `[H, W, C]` (NHWC); batches add a leading `N`.
-`workers=None` uses every core.
+`Decoder(*, layout="nchw", workers=None, strict=True, device="cpu",
+partial=False)`. One image is `[C, H, W]` (NCHW) or `[H, W, C]` (NHWC);
+batches add a leading `N`. `workers=None` uses every core.
 
 - `decode(data, *, region=None, reduction=0)` returns one `Tensor` or raises
   `ValueError`; `data` can also be an `ImageRequest`.
@@ -134,16 +131,15 @@ image is `[C, H, W]` (NCHW) or `[H, W, C]` (NHWC); batches add a leading `N`.
   signedness, and samples deeper than 16 bits. `decode_srgb8` handles ICC
   and palette images; `inspect` still describes the rest.
 
-Every decode, inspection and planning call takes `bytes` or any
-one-dimensional, C-contiguous buffer of unsigned bytes (`bytearray`,
-`memoryview`, `mmap.mmap`, `array.array("B")`, a `uint8` NumPy array). Other
-item formats and non-buffers raise `TypeError`; other layouts raise
-`BufferError`. `inspect`, `plan_region`, `decode_srgb8`, `decode_wavelets` and
-`decode_rgb` read `bytes` and read-only maps (`access=mmap.ACCESS_READ`, or a
-`memoryview` of one) in place, and copy any other buffer first. `decode`,
-batch inputs, `ImageRequest` and prepared batches keep their own copy. A
-mapped file must not change or shrink during a call: that can cause errors or
-wrong pixels, and truncation raises `SIGBUS`.
+Decode, inspection and planning accept `bytes` or a one-dimensional,
+C-contiguous unsigned-byte buffer: `bytearray`, `memoryview`, `mmap.mmap`,
+`array.array("B")` or a `uint8` NumPy array. Other item formats and
+non-buffers raise `TypeError`; other layouts raise `BufferError`.
+
+`inspect`, `plan_region`, `decode_srgb8`, `decode_wavelets` and `decode_rgb`
+read `bytes` and read-only maps in place and copy other buffers first.
+`decode`, batch inputs, `ImageRequest` and prepared batches retain a copy. Do
+not change or shrink a mapped file during a call; truncation raises `SIGBUS`.
 
 ### JPEG input
 
@@ -202,11 +198,12 @@ only.
 
 A `Batch` has `groups`, `errors` (`(input_index, message)` pairs) and
 `group_errors` (`([source_indices], message)` pairs). Successful groups are
-returned even when others fail, so check both lists. A `BatchGroup` has
-`tensor`, `source_indices`, `decoded_rects`, `warnings`, `recovered`,
-`precision`, `signed`, `color` (`"Gray"`, `"Rgb"`, `"Rgba"`), `alpha`
-(`"None"`, `"Straight"`, `"Premultiplied"`) and `layout`. A `PreparedBatch`
-has `group_count` and `errors`.
+returned even when others fail, so check both error lists.
+
+A `BatchGroup` has `tensor`, `source_indices`, `decoded_rects`, `warnings`,
+`recovered`, `precision`, `signed`, `color` (`"Gray"`, `"Rgb"`, `"Rgba"`),
+`alpha` (`"None"`, `"Straight"`, `"Premultiplied"`) and `layout`. A
+`PreparedBatch` has `group_count` and `errors`.
 
 Allocation and scheduling failures raise instead of returning a partial
 result. JPEG output and the decoder's worker storage share the codec's 512 MiB
@@ -263,16 +260,17 @@ Both methods are CPU-only and JPEG 2000-only.
 
 ### Inspecting images
 
-`inspect(data)` returns a dict read from the headers: `width`, `height`,
-`components`, `bit_depth`, `signed`, `resolution_levels`,
-`decomposition_levels`, `max_reduction`, the tile size and `tiles_x` by
-`tiles_y` grid, the reference-grid origins (`image_x0`, `image_y0`,
-`tile_x0`, `tile_y0`), the main header's `quality_layers`,
-`progression_order` and code-block size, and per-component
-`component_precision`, `component_signed` and `component_sampling`.
-`color_specification` (`"none"`, `"enumerated"`, `"icc"`, `"unknown"`)
-describes the first COLR box, which decoding applies, with its
-`enumerated_colorspace` (16 is sRGB) or `icc_profile` bytes.
+`inspect(data)` reads header metadata:
+
+- geometry in `width`, `height`, `tile_width`, `tile_height`, `tiles_x`,
+  `tiles_y`, `image_x0`, `image_y0`, `tile_x0` and `tile_y0`;
+- `components`, `bit_depth`, `signed`, `resolution_levels`,
+  `decomposition_levels` and `max_reduction`;
+- `quality_layers`, `progression_order`, code-block size,
+  `component_precision`, `component_signed` and `component_sampling`;
+- `color_specification` (`"none"`, `"enumerated"`, `"icc"`, `"unknown"`)
+  for the applied first COLR box, with `enumerated_colorspace` (16 is sRGB)
+  or `icc_profile` bytes.
 
 `max_reduction` is the deepest reduction every tile and component supports.
 Tile-part COD/COC markers can make it lower than `decomposition_levels`, so
@@ -414,11 +412,7 @@ image = np.frombuffer(pixels, dtype="<u2").reshape(rows, columns)
   segment's rows or nonzero unused header offsets, as some encoders write
   them, and emits a `RecoveredImageWarning` saying what it accepted.
 
-## Tests and versioning
-
-From a clone, `python -m unittest discover -s crates/j2k-python/tests -v`
-runs the tests. `J2K_REQUIRE_CUDA=1` or `J2K_REQUIRE_METAL=1` makes the GPU
-tests fail instead of skip when the build or device is missing.
+## Versioning
 
 Patch releases keep this API. Before 1.0, a minor release may change it; the
 [release notes](https://github.com/frames-sg/j2k/releases) say how.

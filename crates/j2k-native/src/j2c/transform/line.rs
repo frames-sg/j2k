@@ -15,7 +15,7 @@ use crate::j2c::transform::{same_length, Error, Parity, Sample};
 use crate::j2c::transform::{ALPHA, BETA, DELTA, GAMMA, KAPPA};
 use crate::math::Simd;
 
-/// Factors of the inverse 9-7 lifting steps in order, steps 3 to 6 of Equation (F-7).
+/// Steps 3 to 6 of Equation (F-7), in order.
 pub(crate) const INVERSE_97: [f32; 4] = [-DELTA, -GAMMA, -BETA, -ALPHA];
 
 /// The filters along a line of two samples or more.
@@ -91,13 +91,10 @@ fn run_inverse_97<S: Simd>(
 /// stands for many of them.
 #[derive(Clone, Copy)]
 pub(crate) enum Lone {
-    /// Inverse.
     Halve,
-    /// Forward.
     Double,
 }
 
-/// Applies [`Lone`] to every sample if the coordinate is odd.
 #[inline(always)]
 pub(crate) fn lone_53<S: Simd, T: Sample>(simd: S, first: Parity, row: &mut [T], lone: Lone) {
     if first == Parity::Odd {
@@ -114,7 +111,6 @@ pub(crate) fn lone_53<S: Simd, T: Sample>(simd: S, first: Parity, row: &mut [T],
     }
 }
 
-/// Halves every sample if the coordinate is odd.
 #[inline(always)]
 pub(crate) fn halve_lone_97(first: Parity, row: &mut [f32]) {
     if first == Parity::Odd {
@@ -124,7 +120,6 @@ pub(crate) fn halve_lone_97(first: Parity, row: &mut [f32]) {
     }
 }
 
-/// The two rows of separate samples in the order in which their samples take turns.
 #[inline(always)]
 fn in_turn<T>(first: Parity, low: T, high: T) -> (T, T) {
     match first {
@@ -133,7 +128,6 @@ fn in_turn<T>(first: Parity, low: T, high: T) -> (T, T) {
     }
 }
 
-/// Checks that a line can be made of these many low-pass and high-pass samples.
 #[inline(always)]
 fn check_split(first: Parity, low: usize, high: usize, len: usize) -> Result<(), Error> {
     let (a, b) = in_turn(first, low, high);
@@ -141,8 +135,8 @@ fn check_split(first: Parity, low: usize, high: usize, len: usize) -> Result<(),
     same_length(b, &[len / 2])
 }
 
-/// Inverse 5-3 filter in place, for a line with its low-pass samples at even and its
-/// high-pass samples at odd coordinates (F.3.8.1). `first` is the first coordinate.
+/// Inverse 5-3 filter in place (F.3.8.1). `first` is the parity of the first
+/// coordinate.
 #[inline(always)]
 pub(crate) fn inverse_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: &mut [T]) {
     match line.len() {
@@ -152,7 +146,7 @@ pub(crate) fn inverse_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: 
     }
 }
 
-/// Forward 5-3 filter in place (F.4.8.1). Undone by [`inverse_line_53`].
+/// Forward 5-3 filter in place (F.4.8.1).
 #[inline(always)]
 pub(crate) fn forward_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: &mut [T]) {
     match line.len() {
@@ -173,7 +167,7 @@ pub(crate) fn inverse_line_97<S: Simd>(simd: S, first: Parity, line: &mut [f32],
     }
 }
 
-/// Makes one line of a low-pass and a high-pass row: one row of Figure F.8.
+/// One row of Figure F.8.
 #[inline(always)]
 pub(crate) fn interleave<S: Simd, T: Sample>(
     simd: S,
@@ -214,7 +208,6 @@ pub(crate) fn interleave<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// [`interleave`] and [`inverse_line_53`] in one pass.
 #[inline(always)]
 pub(crate) fn inverse_row_53<S: Simd, T: Sample>(
     simd: S,
@@ -236,11 +229,8 @@ pub(crate) fn inverse_row_53<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// [`interleave`] and [`inverse_line_97`] in one pass.
-///
-/// `row_gain` multiplies every sample at the end. In a two-dimensional transformation
-/// this can be the scaling step of the vertical filter, which is then free of charge:
-/// [`KAPPA`] or `high_gain`. `None` leaves it out.
+/// [`interleave`] and [`inverse_line_97`] in one pass. `row_gain` folds in the
+/// scaling step of the vertical filter, [`KAPPA`] or `high_gain`.
 #[inline(always)]
 pub(crate) fn inverse_row_97<S: Simd>(
     simd: S,

@@ -21,8 +21,6 @@ fn fixture(width: u32, height: u32, components: u16, precision: u8, ht: bool) ->
     seeded_fixture(width, height, components, precision, ht, 0)
 }
 
-/// A fixture whose samples differ for every `seed`: the same size, other
-/// coded bytes.
 fn seeded_fixture(
     width: u32,
     height: u32,
@@ -115,7 +113,6 @@ fn retained_session_replaces_a_panicked_worker_and_decodes_again() {
             > 0
     );
 
-    // Inject a panic at the same retained-worker boundary used by decode_prepared.
     let error = super::super::run_retained_chunks(
         session.workers.get_mut().expect("session workers"),
         &mut [()],
@@ -312,8 +309,6 @@ fn cpu_prepare_rejects_plans_over_the_bound_without_a_streamed_route() {
         u8_samples(reference.groups(), 0)
     );
 
-    // Shared preparation keeps the image for device decoders; the CPU
-    // decoder still rejects it before decoding.
     let shared = prepare_batch(inputs(), single_worker_options()).expect("shared prepare");
     assert_eq!(shared.errors(), &[] as &[IndexedBatchError]);
     assert_eq!(
@@ -331,7 +326,6 @@ fn cpu_prepare_rejects_plans_over_the_bound_without_a_streamed_route() {
     ));
 }
 
-/// `codestream` as JP2 in `color`, with `channel_definitions` in a cdef box.
 fn wrap_jp2(
     codestream: &[u8],
     color: j2k_core::Colorspace,
@@ -360,9 +354,8 @@ fn identity_rgb_channel_definitions() -> [crate::J2kChannelDefinition; 3] {
     })
 }
 
-/// `codestream` with the image area and tile grid moved to `origin` on
-/// both axes. A multiple of every code-block and DWT alignment keeps the
-/// same coded samples.
+/// An `origin` that is a multiple of every code-block and DWT alignment keeps
+/// the same coded samples.
 fn with_siz_origin(codestream: &[u8], origin: u32) -> Arc<[u8]> {
     let mut bytes = codestream.to_vec();
     assert_eq!(&bytes[..4], &[0xff, 0x4f, 0xff, 0x51], "SOC then SIZ");
@@ -411,7 +404,6 @@ fn gray8_and_rgb8_images_whose_region_decode_cannot_stream_keep_the_plan_route()
             .decode_prepared(&decoder.prepare(inputs()).expect("prepare plans"))
             .expect("decode plans"),
     );
-    // Moved, wrapped and plain images decode the same samples.
     let samples = |index: usize| {
         reference
             .iter()
@@ -449,7 +441,6 @@ fn gray8_and_rgb8_images_whose_region_decode_cannot_stream_keep_the_plan_route()
         assert_eq!(streamed, reference);
     }
 
-    // Over the bound, only the images that stream their rows are admitted.
     let _bound = PlannedBound::hold(0);
     let bounded = decoder.prepare(inputs()).expect("prepare under the bound");
     assert!(planned_bytes(&bounded)
@@ -522,7 +513,8 @@ fn cpu_batch_streams_large_rgb8_and_gray8_plans_below_the_decode_bound() {
                 "input {index}: {execution:?}"
             );
         }
-        // 12-bit output has no streamed route and stays within the bound.
+        // The streaming threshold applies only to 8-bit output. This 12-bit
+        // plan still fits the memory bound.
         assert_eq!(streamed[5], planned[5], "{layout:?}");
         let output = decoder
             .decode_prepared(&streamed_route)
@@ -534,8 +526,7 @@ fn cpu_batch_streams_large_rgb8_and_gray8_plans_below_the_decode_bound() {
 
 #[test]
 fn cpu_batch_streams_rgb8_images_whose_plans_pass_the_default_threshold() {
-    // About 14 bytes of plan per 8-bit sample: 1.4 MiB of RGB8 output
-    // plans several MiB, over the default threshold.
+    // The RGB8 plan exceeds the default streaming threshold.
     let rgb = classic_rgb8(704, 704);
     let rgb12 = classic_fixture(704, 704, 3, 12);
     let inputs = || {
@@ -558,7 +549,6 @@ fn cpu_batch_streams_rgb8_images_whose_plans_pass_the_default_threshold() {
     let output = decoder.decode_prepared(&prepared).expect("decode");
     assert_eq!(output.errors(), &[] as &[IndexedBatchError]);
 
-    // The streamed samples equal the plan route's.
     let _threshold = StreamAbove::hold(usize::MAX);
     let planned_route = decoder.prepare(inputs()).expect("prepare plans");
     assert!(matches!(
@@ -598,13 +588,9 @@ fn a_lone_gray8_image_decodes_its_plan_and_gray8_images_in_flight_stream() {
 
 #[derive(Debug, Clone, Copy)]
 enum Pattern {
-    /// Copies of one image.
     Copies(usize),
-    /// Four different images.
     Distinct,
-    /// One image twice and two others: `[a, b, a, c]`.
     Mixed,
-    /// One image twice around another: `[a, b, a]`.
     AroundOne,
 }
 
@@ -631,9 +617,6 @@ fn groups_whose_images_stream_never_stage_and_others_stage_at_one_worker() {
         };
         // Prepared on this thread, where the threshold override applies.
         let batch_preparer = CpuBatchDecoder::new(single_worker_options());
-        // Copies, distinct and mixed images stream at every worker count, on
-        // a pool of that many threads when there are several; the codec's
-        // own count and a lone image keep their threads.
         for (workers, pattern, pool) in [
             (Some(1), Pattern::Copies(4), None),
             (Some(1), Pattern::Distinct, None),
@@ -650,7 +633,6 @@ fn groups_whose_images_stream_never_stage_and_others_stage_at_one_worker() {
             (None, Pattern::Copies(4), None),
         ] {
             let label = format!("gray {is_gray}, {workers:?} workers, {pattern:?}");
-            // Plans that do not stream stage at one worker, as before.
             let mut plan_decoder = CpuBatchDecoder::new(single_worker_options());
             let planned = batch_preparer
                 .prepare(inputs(pattern))
@@ -712,7 +694,6 @@ fn htj2k_groups_stream_with_one_or_two_workers() {
     assert!(planned_bytes(&prepared)
         .iter()
         .all(|(_, execution)| matches!(execution, CpuExecution::StreamedRowsOrPlan { .. })));
-    // HTJ2K gains nothing from the staged route's back-to-back code-blocks.
     for (workers, pool) in [(1, None), (2, Some(2))] {
         let mut decoder = CpuBatchDecoder::new(BatchDecodeOptions {
             workers: NonZeroUsize::new(workers),
@@ -734,8 +715,7 @@ fn htj2k_groups_stream_with_one_or_two_workers() {
 fn streamed_groups_from_a_locked_parallel_iterator_never_wait_on_the_stream_pool() {
     // A Rayon worker waiting in the stream pool's `install` runs its own
     // pool's queued items meanwhile; one that held this lock and ran an item
-    // taking it would wait for itself. From Rayon workers, streamed images
-    // decode serially on the batch's own threads instead.
+    // taking it would wait for itself.
     use rayon::prelude::*;
     use std::sync::{mpsc, Mutex};
     use std::time::Duration;
@@ -795,12 +775,9 @@ fn explicit_worker_counts_set_the_policy_of_images_decoded_one_at_a_time() {
     use super::super::cpu_execute::image_policy;
     let workers = NonZeroUsize::new;
     let serial = Some(CpuDecodeParallelism::Serial);
-    // Several images: streamed ones in the pool of two or more threads, and
-    // plans serial; one worker decodes serially.
     assert_eq!(image_policy(3, true, workers(1)), (false, serial));
     assert_eq!(image_policy(3, true, workers(2)), (true, serial));
     assert_eq!(image_policy(3, false, workers(2)), (false, serial));
-    // A lone image and automatic workers keep the scheduler's choice.
     assert_eq!(image_policy(1, true, workers(2)), (false, None));
     assert_eq!(image_policy(3, true, None), (false, None));
 }
@@ -811,10 +788,8 @@ fn batch_images_share_the_stream_pool_only_when_they_fill_it() {
     let limit = crate::batch::allocation::generic_batch_worker_limit();
     // The session's workers, and so its stream pool, stop at the limit.
     let cases = [
-        // Workers claim images as they finish others, so as many images as
-        // workers are in flight while any remain: eight images on 2, 3, 4,
-        // 6 or 8 workers, five on 4 and three on 2 keep an image in flight
-        // for every thread of the pool.
+        // Workers claim images as they finish others, so at least one image
+        // per worker keeps the pool full while any remain unclaimed.
         (8, 2, true),
         (8, 3, true),
         (8, 4, true),
@@ -822,7 +797,6 @@ fn batch_images_share_the_stream_pool_only_when_they_fill_it() {
         (8, 8, true),
         (5, 4, true),
         (3, 2, true),
-        // Two images on 18 workers: fewer images in flight than threads.
         (2, 18, false),
         (3, 4, false),
     ];
@@ -839,8 +813,8 @@ fn batch_images_share_the_stream_pool_only_when_they_fill_it() {
 #[test]
 fn images_far_above_their_group_mean_keep_the_lone_rings() {
     use super::super::cpu_execute::shared_ring_bytes;
-    // Seven crops of about the same coded size share the rings; one noise
-    // image of the same shape with 3.7 times their bytes keeps its own.
+    // Coded bytes of seven similar crops and one noise image of the same
+    // shape.
     let crops = [
         3_585_095, 3_622_220, 3_720_453, 3_745_469, 3_787_355, 3_807_463, 3_648_167,
     ];
@@ -849,7 +823,6 @@ fn images_far_above_their_group_mean_keep_the_lone_rings() {
     let limit = shared_ring_bytes(group.into_iter());
     assert!(crops.iter().all(|&bytes| bytes <= limit), "{limit}");
     assert!(13_840_854 > limit, "{limit}");
-    // A uniform group shares them all, half again above the mean at most.
     assert_eq!(shared_ring_bytes([100, 100, 100].into_iter()), 150);
     assert_eq!(shared_ring_bytes([90, 100, 110, 160].into_iter()), 172);
     assert_eq!(shared_ring_bytes(core::iter::empty()), 0);
@@ -882,7 +855,6 @@ fn plans_beyond_the_flattening_cap_decode_one_image_at_a_time() {
             .map(|bytes| EncodedImage::full(Arc::clone(bytes)))
             .collect::<Vec<_>>()
     };
-    // Small plans that do not stream: one worker stages them.
     let decoder = CpuBatchDecoder::new(single_worker_options());
     let prepared = decoder.prepare(inputs()).expect("prepare plans");
     assert!(planned_bytes(&prepared)
@@ -895,8 +867,8 @@ fn plans_beyond_the_flattening_cap_decode_one_image_at_a_time() {
         .sum::<usize>();
     let needed = classic_flattened_metadata_bytes(3, payloads);
     let mut reference = None;
-    // At the cap the plans stage; one byte below it each decodes on its
-    // own, where flattening them would have failed the batch.
+    // Flattening above the cap would fail the batch, so each plan decodes on
+    // its own.
     for (cap, staged) in [(needed, true), (needed - 1, false), (0, false)] {
         let _cap = FlattenedCap::hold(cap);
         let mut decoder = CpuBatchDecoder::new(single_worker_options());
@@ -952,8 +924,6 @@ fn planned_images_among_streamed_ones_keep_the_group_worker_policy() {
             .map(|(_, execution)| execution.streams())
             .collect::<Vec<_>>();
         assert_eq!(streams, [true, false, true], "gray {is_gray}");
-        // `[a, b, a]`: `b` decodes its plan without nested parallelism, as
-        // the group's other plans would, and in the pool of two threads.
         for workers in [1, 2] {
             let label = format!("gray {is_gray}, {workers} workers");
             let mut decoder = CpuBatchDecoder::new(BatchDecodeOptions {
@@ -978,10 +948,6 @@ fn planned_images_among_streamed_ones_keep_the_group_worker_policy() {
     }
 }
 
-/// 16-bit Gray and RGB images whose plans pass the per-decode bound stream
-/// their rows instead of being rejected, unsigned and signed and in both
-/// layouts, to the samples their plans write; within the bound they keep
-/// their plans.
 #[test]
 fn sixteen_bit_plans_over_the_bound_stream_to_the_planned_samples() {
     let signed_gray12 = {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Transactional profile-summary recording.
-
 use alloc::string::String;
 use core::cmp::Ordering;
 
@@ -433,7 +431,6 @@ impl ProfileSummary {
     }
 }
 
-/// Records a string row using only configured labels and timing metrics.
 #[cfg(any(feature = "std", test))]
 pub(crate) fn record_timing_summary_str(
     summary: &mut ProfileSummary,

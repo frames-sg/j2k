@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//
-// Batch parity (Gap B): the CUDA same-geometry 9/7 batch must produce the exact
-// same bands as the per-job CUDA 9/7 path (the same canonical binary32 kernels
-// with per-item offsets; every operation is an explicitly rounded PTX
-// instruction, so no --fmad setting can fuse or split them), and must report
-// real (non-zero) staged batch timings.
-//
-// Compiled only with `cuda-runtime`; asserts only on the CUDA runner.
+// The batch and per-job kernels use explicitly rounded PTX instructions, so
+// `--fmad` cannot change the result.
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_test_support::cuda_runtime_gate;
 use j2k_transcode::accelerator::{DctGridToDwt97Job, DctToWaveletStageAccelerator};
 use j2k_transcode_cuda::CudaDctToWaveletStageAccelerator;
 
-/// Deterministic small f64 DCT coefficients, varied per job by `salt`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the synthetic coefficient is reduced modulo 23 before exact f64 conversion"
@@ -66,7 +59,6 @@ fn cuda_dwt97_batch_matches_per_job_and_reports_stage_timings_when_required() {
 
     assert_eq!(batch.len(), jobs.len());
 
-    // The batched staged kernels must match the single-job path bit-for-bit.
     for (job, batched) in jobs.iter().zip(batch.iter()) {
         let per_job = CudaDctToWaveletStageAccelerator::new_explicit()
             .dct_grid_to_dwt97(*job)

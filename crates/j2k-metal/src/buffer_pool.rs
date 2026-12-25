@@ -20,9 +20,6 @@ pub use diagnostics::{MetalBufferPoolDiagnostics, MetalBufferPoolsDiagnostics};
 pub(crate) use state::PooledBuffer;
 use state::{PoolLimits, PoolState};
 
-/// Bytes of completed buffers each of a runtime's pools keeps for reuse on
-/// `device`: an eighth of its recommended working set, clamped to
-/// [256 MiB, 1 GiB] and to its largest buffer.
 pub(crate) fn pool_retained_bytes_for_device(device: &Device) -> usize {
     PoolLimits::private_for_device(device).retained_bytes()
 }
@@ -84,7 +81,6 @@ fn record_shared_buffer_pool_miss_for_test() {
     SHARED_BUFFER_POOL_MISSES.with(|misses| misses.set(misses.get() + 1));
 }
 
-/// Bytes the shared buffer pool retains on `device`.
 pub(crate) fn shared_retained_bytes_for_device(device: &Device) -> usize {
     PoolLimits::shared_for_device(device).retained_bytes()
 }

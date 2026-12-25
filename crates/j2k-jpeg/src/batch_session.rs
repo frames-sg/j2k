@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Persistent JPEG batch decode session.
-
 use alloc::vec::Vec;
 use j2k_core::{BatchInfrastructureError, PixelFormat, TileBatchOptions};
 use std::sync::Mutex;
@@ -40,11 +38,9 @@ type BatchResultSlot<T> = j2k_core::BatchResultSlot<T, JpegError>;
 
 /// Reusable JPEG tile-batch runtime for WSI viewport loops.
 ///
-/// The session keeps one decoder context and scratch pool per active worker
-/// across calls. Planning counts retained worker storage against the codec
-/// memory allowance and evicts it only when a new request would exceed that
-/// allowance. Callers continue to own compressed inputs and
-/// decoded output buffers.
+/// Planning charges retained worker contexts and scratch pools against the
+/// codec memory allowance. Changing the worker count can release retained
+/// storage. Callers own the compressed inputs and decoded output buffers.
 #[derive(Debug)]
 pub struct JpegBatchSession {
     options: TileBatchOptions,
@@ -515,8 +511,6 @@ impl JpegBatchSession {
     }
 }
 
-/// Workers a batch that leaves the worker count to the codec may use: one
-/// per core, the size of a batch pool.
 fn available_tile_batch_workers() -> usize {
     scheduler::batch_pool_threads()
 }

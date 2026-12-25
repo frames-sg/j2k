@@ -16,20 +16,13 @@ use super::{
 use crate::j2c::fdwt::PackedSubbandView;
 use crate::measures::BlockCoder;
 
-/// The most magnitude bitplanes a code block's coefficients can carry in
-/// 32-bit storage.
 const MAX_I32_CODED_BITPLANES: u8 = 31;
 
-/// Storage of a quantized subband's coefficients and of its code blocks.
 trait QuantizedCoefficient: Copy + Send + Sync {
-    /// Allocation label of the prepared code-block coefficients.
     const CODE_BLOCK_WHAT: &'static str;
 
-    /// Scale the coefficient by the ROI maxshift, refusing a result the
-    /// storage cannot hold.
     fn shift_roi(&mut self, roi_shift: u8) -> Result<(), &'static str>;
 
-    /// The prepared code-block owner of `values`.
     fn code_block(values: Vec<Self>) -> super::PreparedCodeBlockCoefficients;
 }
 
@@ -116,10 +109,8 @@ fn apply_roi_maxshift_encode_for_session<T: QuantizedCoefficient>(
     Ok(())
 }
 
-/// Scale one 32-bit coefficient by the ROI maxshift.
-///
-/// The coded-bitplane limit is checked per block-coding mode, not per storage
-/// width. A subband whose shifted coefficients may need more than
+/// The coded-bitplane limit is checked per block-coding mode, not per
+/// storage width. A subband whose shifted coefficients may need more than
 /// [`MAX_I32_CODED_BITPLANES`] is widened to 64 bits before the shift, so a
 /// value that would still lose high bits or change sign here is refused
 /// rather than wrapped.
@@ -219,13 +210,12 @@ pub(super) fn prepare_subband(
         .map_err(NativeEncodePipelineError::into_encode_error)
 }
 
-/// A subband's transform coefficients.
 #[derive(Clone, Copy)]
 pub(super) enum SubbandSamples<'a> {
     /// Row-major samples, as the stage hooks take them.
     Contiguous(&'a [f32]),
-    /// Rows of a packed transform plane. Only an accelerator that declines
-    /// every stage gets these: each code block quantizes from the rows.
+    /// Only an accelerator that declines every stage gets these: each code
+    /// block quantizes from the rows.
     Packed(PackedSubbandView<'a, f32>),
 }
 
@@ -346,8 +336,6 @@ pub(super) fn prepare_subband_for_session(
     )
 }
 
-/// A 64-bit copy of a quantized subband, charged beside the 32-bit one it is
-/// made from.
 fn widen_quantized_subband(
     quantized: &[i32],
     quantized_bytes: usize,
@@ -362,8 +350,6 @@ fn widen_quantized_subband(
     Ok((widened, widened_bytes))
 }
 
-/// Apply the ROI maxshift to a quantized subband, then split it into code
-/// blocks of the same storage.
 fn shift_and_prepare_code_blocks<T: QuantizedCoefficient>(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -589,18 +575,11 @@ fn try_quantize_subband(
     Ok((quantized, actual_bytes))
 }
 
-/// Waking the pool for a band smaller than this costs more than its few code
-/// blocks take on one thread (two 64x64 blocks: about 30 us serial against
-/// 35-80 us on ten M4 threads); four blocks already gain.
+/// Bands smaller than this stay on one thread to avoid a pool wake-up.
 #[cfg(feature = "parallel")]
 const MIN_PARALLEL_BAND_SAMPLES: usize = 4 * 64 * 64;
 
-/// Cleanup-only HT blocks of a single-layer codestream quantize from the
-/// packed band into a worker's buffer and are encoded at once, so their
-/// coefficients never make a round trip through memory; Tier-1 then takes the
-/// payloads as preencoded, with the exact magnitude bound. `None` when the
-/// workers' scratch does not fit the cap, so success never depends on it.
-/// Bands under `MIN_PARALLEL_BAND_SAMPLES` are coded on the calling thread.
+/// Tier-1 needs the preencoded payloads and exact magnitude bound.
 fn try_prepare_encoded_ht_blocks(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -616,7 +595,6 @@ fn try_prepare_encoded_ht_blocks(
         .ok_or_else(|| {
             NativeEncodePipelineError::arithmetic_overflow("prepared code-block count")
         })?;
-    // As in the Tier-1 driver, a worker past the block count holds no scratch.
     #[cfg(feature = "parallel")]
     let parallel = parallel
         && (request.width as usize).saturating_mul(request.height as usize)
@@ -704,7 +682,6 @@ fn try_prepare_encoded_ht_blocks(
     )))
 }
 
-/// The largest output the band's blocks can retain, summed.
 fn preencoded_output_bound(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -721,13 +698,9 @@ fn preencoded_output_bound(
     })
 }
 
-/// A preencoded HT block and its largest magnitude.
 type PreencodedHtBlock = NativeEncodePipelineResult<(crate::EncodedHtJ2kCodeBlock, u64)>;
-/// One worker's block buffer and, once it has coded a block, HT workspace.
 type PreencodeState = (Vec<i32>, Option<ht_block_encode::HtEncodeWorkspace>);
 
-/// Fill every slot with its encoded block, on `workers` workers when
-/// `parallel`.
 fn fill_preencoded_slots(
     slots: &mut [Option<PreencodedHtBlock>],
     workers: usize,
@@ -739,7 +712,7 @@ fn fill_preencoded_slots(
         use rayon::prelude::*;
         // One buffer and workspace per worker, as in the Tier-1 driver: a
         // state per Rayon split would rebuild the 20 KiB reservoirs many
-        // times. Small batches keep slower cores from holding the band up.
+        // times. Small batches avoid a long-running fixed tail.
         let batch = (slots.len() / (4 * workers)).clamp(1, 8);
         let batches = std::sync::Mutex::new(slots.chunks_mut(batch).enumerate());
         (0..workers).into_par_iter().with_max_len(1).for_each(|_| {
@@ -761,7 +734,6 @@ fn fill_preencoded_slots(
     }
 }
 
-/// Origin and size of code block `index` of the band.
 fn preencoded_block_span(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -784,8 +756,6 @@ fn preencoded_block_span(
     Ok((x0, y0, width, height))
 }
 
-/// Quantize code block `index` from the packed band into the worker's buffer
-/// and encode it at once.
 fn encode_preencoded_ht_block(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -828,9 +798,8 @@ fn encode_preencoded_ht_block(
     Ok((block, u64::from(maximum)))
 }
 
-/// Split a subband into code blocks, each filled by `fill(x0, y0, width,
-/// height, block)` with its row-major quantized samples. `source_bytes` are
-/// the bytes the fill reads from while the blocks are built.
+/// The fill callback writes quantized samples in row-major order. Its input
+/// remains live while the blocks are built.
 fn prepare_code_blocks<T: QuantizedCoefficient>(
     request: &F32SubbandEncodeRequest<'_, '_>,
     plan: F32SubbandPlan,
@@ -985,7 +954,6 @@ fn code_block_shapes_for_session(
         [encoded_bytes],
         "fused HT code-block shape owners",
     )?;
-    // The blocks at the right and at the bottom get what is left.
     for y in 0..blocks_down {
         for x in 0..blocks_across {
             code_blocks.push(PreparedEncodeCodeBlock {

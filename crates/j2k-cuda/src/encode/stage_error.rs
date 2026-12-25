@@ -2,7 +2,6 @@
 
 use j2k::{J2kEncodeStageError, J2kEncodeStageResult};
 
-/// Result used throughout the CUDA implementation of the shared encode-stage SPI.
 pub(super) type CudaStageResult<T> = J2kEncodeStageResult<T>;
 
 pub(super) const fn arithmetic_overflow(what: &'static str) -> J2kEncodeStageError {

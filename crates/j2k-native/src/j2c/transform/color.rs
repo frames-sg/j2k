@@ -10,31 +10,22 @@ use crate::math::Simd;
 /// Coefficients of the inverse ICT, Equations (G-12) to (G-14).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct InverseIct {
-    /// Factor of the third component in the first output.
     pub(crate) red_from_cr: f32,
-    /// Factor of the second component in the second output.
     pub(crate) green_from_cb: f32,
-    /// Factor of the third component in the second output.
     pub(crate) green_from_cr: f32,
-    /// Factor of the second component in the third output.
     pub(crate) blue_from_cb: f32,
 }
 
-/// Coefficients of the forward ICT, Equations (G-9) to (G-11). Every output has the
-/// factors of the first, second and third input.
+/// Equations (G-9) to (G-11). Each array holds the factors of the first,
+/// second and third input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ForwardIct {
-    /// First output, Equation (G-9).
     pub(crate) y: [f32; 3],
-    /// Second output, Equation (G-10).
     pub(crate) cb: [f32; 3],
-    /// Third output, Equation (G-11).
     pub(crate) cr: [f32; 3],
 }
 
-/// Inverse RCT (G.2.2) and level shift (G.1.2) of three components in place.
-///
-/// `shift[i]` is added to component `i` at the end.
+/// Inverse RCT (G.2.2), then level shift (G.1.2).
 #[inline(always)]
 pub(crate) fn inverse_rct<S: Simd, T: Sample>(
     simd: S,
@@ -82,9 +73,7 @@ pub(crate) fn forward_rct<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// Inverse ICT (G.3.2) and level shift (G.1.2) of three components in place.
-///
-/// `shift[i]` is added to component `i` at the end.
+/// Inverse ICT (G.3.2), then level shift (G.1.2).
 #[inline(always)]
 pub(crate) fn inverse_ict<S: Simd>(
     simd: S,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-component DWT-band preparation under the retained transform budget.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{
@@ -57,7 +55,7 @@ struct SubbandSlot {
 
 /// Prepare every component's packets, dropping each source once its code
 /// blocks are prepared: they own their samples, so a source taken by value
-/// frees its coefficients there. Returns the bytes those drops freed.
+/// frees its coefficients there.
 pub(super) fn prepare_component_packets<S: DwtComponentSource>(
     request: &ComponentPacketRequest<'_, '_>,
     plan: &mut SingleTilePlan,
@@ -434,9 +432,8 @@ fn prepare_detail_band(
     )
 }
 
-/// Prepare one DWT subband, dynamically bumping its reversible 5/3 quantization
-/// exponent when actual lifting coefficients exceed the nominal dynamic-range
-/// bitplane count (e.g., high-contrast edges or overlays after multi-level 5/3).
+/// High-contrast edges or overlays after multi-level 5/3 can exceed the
+/// nominal dynamic-range bitplane count.
 #[expect(
     clippy::too_many_arguments,
     reason = "reversible exponent reconciliation sits directly at the subband preparation boundary"
@@ -570,7 +567,6 @@ fn dwt_band_max_abs_i32(band: DwtBandView<'_>) -> u32 {
     maximum
 }
 
-/// `parallel` lets the code blocks be scanned on the Rayon pool.
 fn prepared_subband_max_abs(subband: &PreparedEncodeSubband, parallel: bool) -> u64 {
     let blocks = &subband.code_blocks;
     let block_maximum = |block| code_block_maximum(block).0;

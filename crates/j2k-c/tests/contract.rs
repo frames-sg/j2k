@@ -152,7 +152,6 @@ fn concurrent_classic_and_htj2k_handles_own_input_and_preserve_pixels_and_paddin
     // SAFETY: The library returns a static NUL-terminated string.
     let version = unsafe { std::ffi::CStr::from_ptr(j2k_version()) };
     assert_eq!(version.to_str(), Ok(env!("CARGO_PKG_VERSION")));
-    // Separate handles may be used concurrently; each thread owns one.
     std::thread::scope(|scope| {
         for ht in [false, true] {
             scope.spawn(move || decode_full_and_region(ht));
@@ -584,19 +583,16 @@ fn batch_baseline_parity_for_supported_fixtures() {
                 let stride = row_bytes + 7;
                 let length = stride * (height - 1) + row_bytes;
 
-                // (a) native j2k_decoder_decode_full_into
                 let mut native_out = vec![0xAA; length];
                 let (status, text) = handle.decode(true, &options_full, &mut native_out, stride);
                 assert_eq!(status, J2K_OK, "{text}");
                 assert_padding_intact(&native_out, stride, row_bytes, height, 0xAA);
 
-                // (b) batch decode_into with default full-image options
                 let mut full_out = vec![0xBB; length];
                 let (status, text) = handle.decode(false, &options_full, &mut full_out, stride);
                 assert_eq!(status, J2K_OK, "{text}");
                 assert_padding_intact(&full_out, stride, row_bytes, height, 0xBB);
 
-                // (c) forced batch region options {x:0, y:0, width:W, height:H}
                 let options_region = J2kCDecodeOptions {
                     x: 0,
                     y: 0,
@@ -629,8 +625,8 @@ fn uniform_and_mixed_component_subsampling_fixtures() {
 
     let width = 17_u32;
     let height = 13_u32;
-    let subsampled_samples = usize::try_from(width.div_ceil(2) * height.div_ceil(2)).unwrap(); // 9 * 7 = 63
-    let full_samples = usize::try_from(width * height).unwrap(); // 17 * 13 = 221
+    let subsampled_samples = usize::try_from(width.div_ceil(2) * height.div_ceil(2)).unwrap();
+    let full_samples = usize::try_from(width * height).unwrap();
 
     let d_sub1: Vec<u8> = (0..subsampled_samples)
         .map(|i| u8::try_from((i * 37 + 11) % 256).unwrap())
@@ -653,7 +649,6 @@ fn uniform_and_mixed_component_subsampling_fixtures() {
     };
     let decode_options = J2kCDecodeOptions::default();
 
-    // (a) One component at 2x2
     let planes_1c = [EncodeComponentPlane {
         data: &d_sub1,
         x_rsiz: 2,
@@ -669,7 +664,6 @@ fn uniform_and_mixed_component_subsampling_fixtures() {
     assert_eq!(status, J2K_UNSUPPORTED);
     assert!(canary_1c.iter().all(|&b| b == 0xA5));
 
-    // (b) Three components all at 2x2
     let planes_3c = [
         EncodeComponentPlane {
             data: &d_sub1,
@@ -697,7 +691,6 @@ fn uniform_and_mixed_component_subsampling_fixtures() {
     assert_eq!(status, J2K_UNSUPPORTED);
     assert!(canary_3c.iter().all(|&b| b == 0xA5));
 
-    // (c) Mixed-sampling parity case (comp 0 at 1x1, others at 2x2)
     let planes_mixed = [
         EncodeComponentPlane {
             data: &d_full,
@@ -770,7 +763,6 @@ fn wrapped_and_four_component_codestreams_reject_native_route_and_preserve_batch
         ..Default::default()
     };
 
-    // 1. JP2-wrapped codestream
     let jp2_bytes = j2k_test_support::wrap_codestream_jp2(&raw_rgb, 32, 24, 3, 8, 16);
     let handle_jp2 = Handle::open(&jp2_bytes, None);
     let (status, text) = handle_jp2.try_layout_native(&options_full).unwrap_err();
@@ -799,7 +791,6 @@ fn wrapped_and_four_component_codestreams_reject_native_route_and_preserve_batch
 
     assert_rows_match(&full_out, &region_out, stride, row_bytes, height);
 
-    // 2. JPH-wrapped codestream
     let raw_ht = support::encode(&rgb_pixels, 32, 24, 3, 8, false, true);
     let jph_bytes = j2k::wrap_j2k_codestream(&raw_ht, j2k::J2kFileWrapOptions::jph()).unwrap();
     let handle_jph = Handle::open(&jph_bytes, None);
@@ -823,7 +814,6 @@ fn wrapped_and_four_component_codestreams_reject_native_route_and_preserve_batch
 
     assert_rows_match(&full_out, &region_out, stride, row_bytes, height);
 
-    // 3. 4-component raw codestream
     let p0: Vec<u8> = (0..32 * 24)
         .map(|i| u8::try_from((i * 17) % 256).unwrap())
         .collect();
@@ -881,8 +871,8 @@ fn wrapped_and_four_component_codestreams_reject_native_route_and_preserve_batch
     assert_eq!(status, J2K_UNSUPPORTED, "{text}");
     assert!(canary.iter().all(|&b| b == 0xA5));
 
-    // Raw 4-component input lacks channel definitions, so decode_into rejects it
-    // as J2K_UNSUPPORTED on both full and region options without touching the buffer.
+    // Raw 4-component input lacks channel definitions, so decode_into rejects
+    // it.
     let mut full_4c = vec![0xBB_u8; 1024];
     let (status_full, _) = handle_4c.decode(false, &options_full, &mut full_4c, 128);
     let mut region_4c = vec![0xCC_u8; 1024];
@@ -899,7 +889,6 @@ fn wrapped_and_four_component_codestreams_reject_native_route_and_preserve_batch
     assert!(full_4c.iter().all(|&b| b == 0xBB));
     assert!(region_4c.iter().all(|&b| b == 0xCC));
 
-    // 4. 4-channel RGBA wrapped codestream with channel definitions (successful batch decode)
     let rgba_pixels: Vec<u8> = (0..32 * 24)
         .flat_map(|i| {
             [
@@ -976,11 +965,8 @@ fn wrapped_and_four_component_codestreams_reject_native_route_and_preserve_batch
     );
 }
 
-/// The batch route keeps `j2k_decoder_decode_into`'s guarantee that a failed
-/// decode leaves caller memory untouched, even when the header is valid and the
-/// failure happens inside the tile data. In contrast,
-/// `j2k_decoder_decode_full_into` streams directly into the caller's buffer on
-/// eligible inputs and writes rows before hitting the corrupt tail.
+/// `j2k_decoder_decode_into` preserves caller memory on failure.
+/// `j2k_decoder_decode_full_into` can write rows before a corrupt tail fails.
 #[test]
 fn decode_into_leaves_the_output_untouched_when_the_payload_is_corrupt() {
     let (encoded, _) = support::gray_fixture(true);
@@ -1005,10 +991,8 @@ fn decode_into_leaves_the_output_untouched_when_the_payload_is_corrupt() {
         "decode_into wrote to the output buffer before reporting the corrupt payload"
     );
 
-    // Discriminating case: on a single-worker 512x512 16-bit HTJ2K gray
-    // codestream, the core whole-image route streams rows directly into the
-    // caller's buffer and writes partial output before failing on the corrupt
-    // tail, whereas decode_into keeps the batch contract and leaves it untouched.
+    // This single-worker HTJ2K case streams rows before it reaches the corrupt
+    // tail.
     let large_pixels = samples(512, 512, 1, 16);
     let mut large_corrupt = support::encode(&large_pixels, 512, 512, 1, 16, false, true);
     let large_sod = large_corrupt

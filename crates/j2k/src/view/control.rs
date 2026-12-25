@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Controls carried by one decode operation, separate from reusable source facts.
-
 use alloc::sync::Arc;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +37,6 @@ impl J2kCancellationToken {
         Arc::clone(&self.flag)
     }
 
-    /// Identity of the shared flag: equal exactly for clones of one token.
     pub(crate) fn flag_ptr(&self) -> *const AtomicBool {
         Arc::as_ptr(&self.flag)
     }

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only subband and code-block distribution into precinct owners.
-
 use alloc::vec::Vec;
 
 use super::geometry::{

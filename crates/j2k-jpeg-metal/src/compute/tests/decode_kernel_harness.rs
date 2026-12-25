@@ -1,24 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG decode kernel harness.
-//!
-//! Correctness: every Metal consumer of the shared `decode_block` and IDCT
-//! routines must match the CPU decoder bit for bit on entropy-stress fixtures:
-//! all three samplings, quality 50 to 100, noise that forces long Huffman
-//! codes, large magnitudes and 0xFF stuffing, odd dimensions, restart
-//! intervals, batch 1 and 16, and every batch operation and output kind.
-//!
-//! Profiling (`#[ignore]`d): GPU time per decode stage for the buffer-output
-//! batch kernels. Probe variants replace `decode_idct_deposit_block` with a
-//! body that stops after Huffman decoding, coefficient materialization, or the
-//! IDCT, so successive differences split the fused kernel's time. Setting
-//! `J2K_JPEG_HARNESS_BASELINE_SHADERS` to a directory holding another copy of
-//! the shader files A/Bs those kernels against the in-tree ones in one process.
-//!
-//! ```sh
-//! J2K_REQUIRE_METAL_RUNTIME=1 cargo test --profile gpu-quick -p j2k-jpeg-metal --lib \
-//!     -- decode_kernel_harness --include-ignored --nocapture --test-threads=1
-//! ```
+//! Use identical entropy-stress fixtures across kernels. Each probe stops one
+//! stage later so adjacent timings isolate work inside the fused kernel.
 
 use super::*;
 use crate::compute::command::gpu_time;
@@ -73,9 +56,7 @@ impl Sampling {
 
 #[derive(Clone, Copy, Debug)]
 enum Content {
-    /// The shared GPU benchmark image (sawtooth ramps, sharp edges).
     Bench,
-    /// Smooth gradients plus ±16 noise: photographic high-frequency detail.
     Textured,
     /// Uniform noise: long AC codes, large magnitudes, frequent 0xFF stuffing.
     Noise,
@@ -293,8 +274,6 @@ fn cpu_rgb(jpeg: &[u8], op: batch::BatchOp) -> Vec<u8> {
         .0
 }
 
-/// Describes how `actual` differs from `expected` without dumping megabytes:
-/// the mismatch count, the rows involved, and the first differing sample.
 fn pixel_mismatch(
     label: &str,
     actual: &[u8],
@@ -521,10 +500,8 @@ fn single_decodes_match_cpu_on_entropy_stress_fixtures() {
     assert_no_mismatches(&failures);
 }
 
-/// Marks a 3-component JPEG as RGB with an Adobe APP14 segment (transform 0),
-/// so its components decode without the YCbCr conversion. A leading JFIF
-/// APP0 is dropped: JFIF means YCbCr whatever the Adobe transform, as in
-/// libjpeg-turbo.
+/// JFIF implies YCbCr whatever the Adobe transform, as in libjpeg-turbo, so a
+/// leading APP0 is dropped.
 fn with_adobe_rgb_transform(jpeg: &[u8]) -> Vec<u8> {
     const APP14_ADOBE_RGB: [u8; 16] = [
         0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00, 0x00,
@@ -622,9 +599,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Prints input and output SHA-256 of the
-/// `wsi_tile_batch_rgba_textures` 4:4:4 benchmark workloads through the
-/// component-plane route and the direct texture kernels, plus the CPU oracle.
 #[test]
 #[ignore = "hash probe; run explicitly with --include-ignored --nocapture"]
 fn fast444_texture_route_output_hashes() {
@@ -690,7 +664,6 @@ fn fast444_texture_route_output_hashes() {
     }
 }
 
-/// A generated 256x256 benchmark JPEG, as `benches/compare.rs` encodes it.
 fn generated_bench_jpeg(
     sampling: jpeg_encoder::SamplingFactor,
     restart_interval: Option<u16>,
@@ -708,9 +681,6 @@ fn generated_bench_jpeg(
     jpeg
 }
 
-/// Decodes 64 tiles of `bytes` three times on one session, as the
-/// `wsi_tile_batch_rgb` one-shot and retained-session rows do, and returns the
-/// concatenated RGB output of each batch.
 fn retained_tile_batches(bytes: &[u8]) -> Vec<Vec<u8>> {
     use j2k_core::TileBatchDecodeSubmit as _;
 
@@ -742,8 +712,6 @@ fn retained_tile_batches(bytes: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Decodes 16 resident RGBA textures of `bytes`, as the batch-16
-/// `wsi_tile_batch_rgba_textures` rows do, and reads them back.
 fn texture_batch16(session: &crate::MetalBackendSession, bytes: &[u8]) -> Vec<u8> {
     let decoders = (0..16)
         .map(|_| crate::Decoder::new(bytes).expect("Metal decoder"))
@@ -769,11 +737,6 @@ fn texture_batch16(session: &crate::MetalBackendSession, bytes: &[u8]) -> Vec<u8
     textures
 }
 
-/// Prints input and output SHA-256 of the generated
-/// 256x256 `wsi_tile_batch_rgb` workloads (64 tiles; three batches on one
-/// session, as in the one-shot and retained-session rows) and the batch-16
-/// `wsi_tile_batch_rgba_textures` workloads, each checked against the CPU
-/// decoder. A/B comparisons run it once per arm.
 #[test]
 #[ignore = "hash probe; run explicitly with --include-ignored --nocapture"]
 fn tile_and_texture_batch_output_hashes() {
@@ -824,12 +787,6 @@ fn tile_and_texture_batch_output_hashes() {
     println!("input_corpus_sha256 {}", sha256_hex(&corpus));
 }
 
-// ---------------------------------------------------------------------------
-// Stage profile
-// ---------------------------------------------------------------------------
-
-/// The shader files of `dir` in `SHADER_SOURCE` order, after the constants
-/// `build.rs` renders from `j2k_codec_math::jpeg`.
 fn read_shader_dir(dir: &std::path::Path) -> String {
     let constants = include_str!(concat!(env!("OUT_DIR"), "/jpeg_codec_math.metal"));
     std::iter::once(constants.to_string())
@@ -842,10 +799,10 @@ fn read_shader_dir(dir: &std::path::Path) -> String {
 
 const PRODUCTION_HELPER: &str = "inline bool decode_idct_deposit_block(";
 
-/// Replaces `decode_idct_deposit_block` for the buffer-output kernels. Every
-/// stage consumes the same bits as production, except stage 0, which decodes
-/// nothing and measures launch, checkpoint setup and the pack pass. Stages 2
-/// and 3 fold their whole result into one stored byte so it cannot be elided.
+/// Stage 0 skips entropy decoding to isolate launch and checkpoint setup.
+/// Other stages consume production bits. Stages 2 and 3 fold the result into
+/// one byte to prevent dead-code elimination. The pack pass is measured
+/// separately.
 const PROBE_HELPER: &str = r"
 inline bool decode_idct_deposit_block(
     thread BitReader &br,
@@ -899,7 +856,6 @@ inline bool decode_idct_deposit_block(
 /// column is decode-kernel time alone; `full - decode` is the pack pass.
 const PROFILED_PACK_KERNELS: [&str; 2] = ["jpeg_pack_420_rgb_batch", "jpeg_pack_422_rgb_batch"];
 
-/// Stage of a probe build. `Decode` keeps the production decode kernel.
 #[derive(Clone, Copy)]
 enum ProbeStage {
     Launch,
@@ -953,7 +909,6 @@ fn probe_source(source: &str, stage: ProbeStage) -> String {
     let at = source
         .find(PRODUCTION_HELPER)
         .expect("shader source defines decode_idct_deposit_block");
-    // Match the production helper's Huffman table address space.
     let table_param = &source[at..][..source[at..]
         .find("PreparedHuffman &dc_table")
         .expect("helper takes a DC table")];
@@ -998,9 +953,8 @@ fn median(mut samples: Vec<f64>) -> f64 {
     samples[samples.len() / 2]
 }
 
-/// Times `run` on every runtime. Samples are taken round-robin so GPU clock
-/// ramping affects all variants alike; the first `PROFILE_WARMUP` rounds are
-/// discarded.
+/// Samples are taken round-robin so GPU clock ramping affects all variants
+/// alike.
 fn profile_runtimes(
     runtimes: &[&MetalRuntime],
     mut run: impl FnMut(&MetalRuntime),
@@ -1103,7 +1057,6 @@ fn print_full_and_baseline(times: &[StageTime], jpegs: &[Arc<[u8]>]) {
     );
 }
 
-/// Resident texture batches for every sampling.
 fn texture_profile_specs() -> Vec<FixtureSpec> {
     let spec = |sampling, side| FixtureSpec {
         sampling,
@@ -1165,7 +1118,7 @@ fn profile_specs() -> Vec<FixtureSpec> {
 
 /// Runs one buffer batch in a loop for a CPU sampling profiler, for example
 /// `xcrun xctrace record --template 'Time Profiler' --launch -- <test binary>
-/// host_overhead_loop --include-ignored --exact`.
+/// host_overhead_loop --include-ignored`.
 #[test]
 #[ignore = "host-overhead profiling loop; run under a sampling profiler"]
 fn host_overhead_loop() {
@@ -1312,7 +1265,6 @@ fn profile_texture_batches(current: &MetalRuntime, baseline: Option<&MetalRuntim
             PROFILE_BATCH,
         )
         .expect("texture output");
-        // Variants: component planes, direct kernels, then the baseline shaders.
         let mut variants = vec![(current, true), (current, false)];
         variants.extend(baseline.map(|runtime| (runtime, true)));
         let run_variant = |(runtime, planes): (&MetalRuntime, bool)| {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JP2/JPH wrapper and codestream consistency validation.
-
 use crate::error::{FormatError, Result};
 use crate::headers::BitDepth;
 

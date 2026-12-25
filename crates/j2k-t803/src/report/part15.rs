@@ -11,29 +11,21 @@ use super::{
     ReportStatus,
 };
 
-/// Part 15 code-block set declared by the selected codestream.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HtCodeBlockSetMode {
-    /// Every code block uses HT coding.
     HtOnly,
-    /// HT coding is declared, but classic coding remains permitted.
     HtDeclared,
-    /// Classic and HT code blocks may be mixed.
     Mixed,
 }
 
-/// Whether Part 15 evidence is a formal ETS result or extended project evidence.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Part15EvidenceClassification {
-    /// Selected from an official T.803 Part 15 ETS/BSET.
     Formal,
-    /// Project-defined non-ETS coverage.
     Extended,
 }
 
-/// CAP, CPF, COD, and SIZ facts parsed from a selected HTJ2K codestream.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -41,73 +33,43 @@ pub enum Part15EvidenceClassification {
     reason = "the booleans preserve independently auditable CAP, COD, and transform facts"
 )]
 pub struct Part15CodestreamEvidence {
-    /// Raw `Pcap` value.
     pub pcap: u32,
-    /// Raw `Ccap15` value.
     pub ccap15: u16,
-    /// Declared HT code-block set.
     pub mode: HtCodeBlockSetMode,
-    /// Whether multiple HT sets are advertised.
     pub multiple_ht_sets: bool,
-    /// Whether region-of-interest coding is advertised.
     pub roi: bool,
-    /// Whether heterogeneous HT sets are advertised.
     pub heterogeneous: bool,
-    /// Whether irreversible HT coding is advertised.
     pub ht_irreversible: bool,
-    /// Magnitude bound parsed from `Ccap15`.
     pub bmagb: u8,
-    /// Number of quality layers declared by COD.
     pub quality_layers: u8,
-    /// Whether COD selects HT block coding by default.
     pub default_ht_block_coding: bool,
-    /// Whether COD permits mixed classic/HT block coding.
     pub default_mixed_block_coding: bool,
-    /// CPF profile words in codestream order.
     pub corresponding_profile_words: Vec<u16>,
-    /// Whether COD selects the reversible 5/3 wavelet transform.
     pub reversible: bool,
-    /// SIZ component count.
     pub component_count: u16,
 }
 
-/// Formal selection and parsed codestream facts for one Part 15 comparison.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part15CaseEvidence {
-    /// Formal or extended evidence classification.
     pub classification: Part15EvidenceClassification,
-    /// BSET, compliance-class, MMAGB, BMAGB, and tolerance selection.
     pub selection: Part15CaseMetadata,
-    /// Shared production-parser CAP/CPF/COD/SIZ facts.
     pub codestream: Part15CodestreamEvidence,
 }
 
-/// Representative native HT Tier-1 coverage axis.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NativeHtCoverageAxis {
-    /// HT cleanup without refinement.
     CleanupOnly,
-    /// HT SigProp/MagRef refinement.
     Refinement,
-    /// HTONLY codestream capability.
     HtOnly,
-    /// MIXED codestream capability.
     Mixed,
-    /// Reversible 5/3 transform.
     Reversible,
-    /// Irreversible 9/7 transform.
     Irreversible,
-    /// One-component grayscale output.
     Grayscale,
-    /// Multi-component colour output.
     Color,
-    /// More than one quality layer.
     Multilayer,
-    /// Smallest BMAGB in the selected formal matrix.
     MinimumBmagb,
-    /// Largest BMAGB in the selected formal matrix.
     MaximumBmagb,
 }
 
@@ -125,31 +87,21 @@ const REQUIRED_NATIVE_HT_AXES: [NativeHtCoverageAxis; 11] = [
     NativeHtCoverageAxis::MaximumBmagb,
 ];
 
-/// One official passing case proving one native HT coverage axis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeHtCoverageCase {
-    /// Axis proved by this case.
     pub axis: NativeHtCoverageAxis,
-    /// Stable official comparison identifier.
     pub case_id: String,
 }
 
-/// Derived representative native HT Tier-1 coverage for one adapter IUT.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeHtCoverageEvidence {
-    /// Smallest BMAGB selected by the formal matrix.
     pub selected_bmagb_min: u8,
-    /// Largest BMAGB selected by the formal matrix.
     pub selected_bmagb_max: u8,
-    /// BMAGB values reached by passing accelerator-assisted HT cases.
     pub observed_bmagb: Vec<u8>,
-    /// First passing official case proving each covered axis, sorted by axis.
     pub coverage: Vec<NativeHtCoverageCase>,
-    /// Required axes not proved by any passing accelerator-assisted case.
     pub missing_axes: Vec<NativeHtCoverageAxis>,
-    /// Result derived from `missing_axes`.
     pub status: ReportStatus,
 }
 

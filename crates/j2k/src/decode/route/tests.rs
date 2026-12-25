@@ -36,7 +36,6 @@ fn request(fmt: PixelFormat, budget: usize, parallelism: CpuDecodeParallelism) -
     }
 }
 
-/// The floor the native decoder plans for the planes of `bytes` at `scale`.
 fn floor(bytes: &[u8], scale: Downscale) -> usize {
     let image = image_at_scale(bytes, DecodeSettings::default(), scale).expect("image");
     image
@@ -144,10 +143,8 @@ fn full_planes_floor_accounts_live_planning_owners_without_changing_estimate() {
     ));
 }
 
-/// A 16-bit decode streams when the planes decode or the pack of its native
-/// samples, which holds every `f32` plane besides them, would pass the
-/// budget. With small tiles and 16-bit samples the pack charges more than
-/// the decode.
+/// For small tiles the 16-bit pack can exceed the decode budget even when the
+/// component planes fit.
 #[test]
 fn sixteen_bit_output_streams_when_its_planes_or_their_pack_pass_the_budget() {
     let (width, height) = (96_u32, 80_u32);
@@ -185,14 +182,12 @@ fn sixteen_bit_output_streams_when_its_planes_or_their_pack_pass_the_budget() {
     );
 }
 
-/// A native decoder context for `parallelism`.
 fn context<'a>(parallelism: CpuDecodeParallelism) -> DecoderContext<'a> {
     let mut context = DecoderContext::default();
     context.set_cpu_decode_parallelism(parallelism);
     context
 }
 
-/// `image` decoded on `route` into a tight `fmt` buffer.
 fn decode_on(
     image: &Image<'_>,
     parallelism: CpuDecodeParallelism,
@@ -213,13 +208,8 @@ fn decode_on(
     out
 }
 
-/// A tile whose coarse resolutions are empty while finer ones are not (a
-/// one-sample tile row or column at an odd position, with two levels)
-/// streams like any other, as the region IDWTs reconstruct it from its first
-/// level with samples: the planes floor plans it, a budget of zero puts
-/// every output on the streamed route, and that route writes what the planes
-/// route writes under a raised budget. (These images are too small for any
-/// budget but zero to stream them: their header estimate stays far below.)
+/// At an odd origin a one-sample tile edge can disappear at coarse resolutions.
+/// Start reconstruction at the first nonempty level.
 #[test]
 fn tiles_with_empty_coarse_levels_stream_past_the_budget() {
     let gray: &[u8] = include_bytes!(
@@ -291,7 +281,6 @@ fn tiles_with_empty_coarse_levels_stream_past_the_budget() {
     }
 }
 
-/// The output rectangles of an image's tiles cover it once, at every scale.
 #[test]
 fn tile_rects_cover_the_output_once() {
     let bytes = codestream(
@@ -324,9 +313,6 @@ fn tile_rects_cover_the_output_once() {
     }
 }
 
-/// A tiled image that streams decodes its tiles on several workers when the
-/// decode may use the pool and has a busy tile for each worker, and as one
-/// region otherwise.
 #[test]
 fn tiled_images_stream_tiles_at_once_on_the_pool() {
     let bytes = codestream(
@@ -347,7 +333,6 @@ fn tiled_images_stream_tiles_at_once_on_the_pool() {
         request(PixelFormat::Rgb8, 0, CpuDecodeParallelism::Serial),
     );
     assert_eq!(serial, FullImageRoute::StreamedRegion);
-    // 8 x 8 tiles are too small to decode on their own.
     let auto = full_image_route(
         &image,
         request(PixelFormat::Rgb8, 0, CpuDecodeParallelism::Auto),
@@ -355,9 +340,8 @@ fn tiled_images_stream_tiles_at_once_on_the_pool() {
     assert_eq!(auto, FullImageRoute::StreamedRegion);
 }
 
-/// Eight 512 x 512 tiles whose tile-parts take turns in the codestream, one
-/// RPCL packet each, stream tile by tile at once at half resolution on four
-/// threads: the layout the forced-route tests check that route with.
+/// One RPCL packet per tile-part forces the decoder to handle interleaved
+/// tiles.
 #[test]
 fn interleaved_tile_parts_stream_tiles_at_once() {
     let options = EncodeOptions {
@@ -392,8 +376,8 @@ fn interleaved_tile_parts_stream_tiles_at_once() {
     );
 }
 
-/// Tiles at once take the calling thread and every pool thread, and need a
-/// tile for each that keeps them busy, of a size worth its own decode.
+/// Count the calling thread as a worker when checking how many tiles can run at
+/// once.
 #[test]
 fn tiles_at_once_need_a_busy_tile_for_every_worker() {
     let grid = |tiles: usize, side: u32| vec![(0, 0, side, side); tiles];
@@ -401,11 +385,9 @@ fn tiles_at_once_need_a_busy_tile_for_every_worker() {
     assert_eq!(workers(32, 18), Some(19));
     assert_eq!(workers(256, 18), Some(19));
     assert_eq!(workers(32, 6), Some(7));
-    // Fewer tiles than workers, or rounds that leave a fifth of them idle.
     assert_eq!(workers(16, 18), None);
     assert_eq!(workers(16, 6), None);
     assert_eq!(workers(20, 18), None);
-    // One thread decodes tiles one after another.
     assert_eq!(workers(100, 1), None);
     // Small tiles, or so many that reparsing the tile headers dominates.
     assert_eq!(super::tile_workers(&grid(32, 128), 6), None);
@@ -413,8 +395,6 @@ fn tiles_at_once_need_a_busy_tile_for_every_worker() {
     assert_eq!(workers(2048, 6), None);
 }
 
-/// Without a fixed budget, tiny reduced, gray and tiled images and small
-/// full-resolution images keep the planes.
 #[test]
 fn the_default_streams_where_streaming_measured_faster() {
     let options = |use_ht_block_coding| EncodeOptions {
@@ -450,7 +430,6 @@ fn the_default_streams_where_streaming_measured_faster() {
     for parallelism in [CpuDecodeParallelism::Serial, CpuDecodeParallelism::Auto] {
         for scale in [Downscale::Half, Downscale::Quarter] {
             for fmt in [PixelFormat::Rgb8, PixelFormat::Rgba8, PixelFormat::Gray8] {
-                // 48 x 40 and 24 x 20 outputs are below 256 x 256.
                 assert_eq!(
                     default(&classic, scale, fmt, 3, parallelism),
                     FullImageRoute::Planes,
@@ -471,8 +450,6 @@ fn the_default_streams_where_streaming_measured_faster() {
                 FullImageRoute::Planes
             );
         }
-        // 96 x 80 samples are far below a megapixel, tiled or not, and below
-        // the smallest gray image that streams.
         for bytes in [classic.as_slice(), ht.as_slice(), tiled.as_slice()] {
             assert_eq!(
                 default(bytes, Downscale::None, PixelFormat::Rgb8, 3, parallelism),
@@ -496,8 +473,6 @@ fn the_default_streams_where_streaming_measured_faster() {
     }
 }
 
-/// Decoding the tiles at once on several workers writes the bytes the planes
-/// write, at every scale, into padded rows, and only the image's bytes.
 #[test]
 fn tiles_at_once_write_the_planes_bytes() {
     let bytes = codestream(
@@ -546,8 +521,6 @@ fn tiles_at_once_write_the_planes_bytes() {
     }
 }
 
-/// A codestream cut short fails the same way however many workers decode
-/// its tiles: with the error of the first tile that fails.
 #[test]
 fn tiles_at_once_report_the_first_failing_tile() {
     let bytes = codestream(
@@ -585,18 +558,13 @@ fn tiles_at_once_report_the_first_failing_tile() {
     }
 }
 
-/// Full-resolution classic images stream from 4 coded bits per pixel on 1
-/// to 11 pool threads from 512 x 512 samples and on larger pools too below
-/// 2^19 samples; at fewer bits per pixel from 4096 x 2048 samples on pools
-/// of up to 6 threads, and of 12 or more from 0.8 bits per pixel.
 #[test]
 fn full_resolution_images_stream_when_tier1_bound() {
     use super::full_resolution_streams;
     let mosaic = 4096 * 2048;
-    // 11 MB lossless and 2.2 MB at 2 bits per pixel.
     assert!(full_resolution_streams(mosaic, 11_104_128, 6));
-    // At 2 bits per pixel on one thread and on small and large pools, but
-    // not on the 7 to 11 threads where one pool reader holds the decode back.
+    // At intermediate pool sizes a single synthesis reader can leave workers
+    // idle.
     for threads in [1, 2, 6, 12, 18] {
         assert!(
             full_resolution_streams(mosaic, 2_246_803, threads),
@@ -615,8 +583,6 @@ fn full_resolution_images_stream_when_tier1_bound() {
             "{threads}"
         );
     }
-    // 5428 x 4460 at 1.5 bits per pixel streams on one thread, 2896 x 2896
-    // at 1.5 keeps the planes on any pool.
     assert!(full_resolution_streams(5428 * 4460, 4_553_929, 1));
     for threads in [1, 6, 18] {
         assert!(
@@ -630,8 +596,6 @@ fn full_resolution_images_stream_when_tier1_bound() {
             "{threads}"
         );
     }
-    // 768 x 512 at 9.6 and 512 x 512 at 6.6 bits per pixel stream on any
-    // pool, 4096 x 1024 at 5.9 only below 12 threads.
     for threads in [1, 2, 6, 12, 18] {
         assert!(
             full_resolution_streams(768 * 512, 472_804, threads),
@@ -645,12 +609,9 @@ fn full_resolution_images_stream_when_tier1_bound() {
     assert!(full_resolution_streams(4096 * 1024, 3_114_650, 1));
     assert!(full_resolution_streams(4096 * 1024, 3_114_650, 6));
     assert!(!full_resolution_streams(4096 * 1024, 3_114_650, 12));
-    // No pool threads at all decide as before: from a megapixel at 4 bits per
-    // pixel or more, never at fewer.
     assert!(full_resolution_streams(mosaic, 11_104_128, 0));
     assert!(!full_resolution_streams(768 * 512, 472_804, 0));
     assert!(!full_resolution_streams(5428 * 4460, 4_553_929, 0));
-    // Below 512 x 512, and 512 x 512 tiles at 2 bits per pixel.
     for threads in [1, 6] {
         assert!(!full_resolution_streams(500 * 500, 250_000, threads));
         assert!(!full_resolution_streams(512 * 384, 118_125, threads));
@@ -658,9 +619,6 @@ fn full_resolution_images_stream_when_tier1_bound() {
     }
 }
 
-/// Large low-rate images keep the planes below 0.8 bits per pixel on 12+
-/// pool threads while keeping their streamed route on 1 to 6 threads and
-/// the planes on 7 to 11.
 #[test]
 fn low_rate_full_resolution_streams_on_a_large_pool_when_tier1_bound() {
     use super::full_resolution_streams;
@@ -680,14 +638,12 @@ fn low_rate_full_resolution_streams_on_a_large_pool_when_tier1_bound() {
             "3996x2160 at 0.57 bpp on {threads} threads"
         );
     }
-    // Shared-reader pools below the synthesis split are unchanged.
     for threads in [1, 2, 6] {
         assert!(
             full_resolution_streams(flat_4k, 781_228, threads),
             "{threads}"
         );
     }
-    // Pools of 7 to 11 threads already kept low-rate images on the planes.
     for threads in [7, 10, 11] {
         assert!(
             !full_resolution_streams(full_4k, 1_041_682, threads),
@@ -708,9 +664,6 @@ fn low_rate_full_resolution_streams_on_a_large_pool_when_tier1_bound() {
     ));
 }
 
-/// Reduced decodes stream from a 1024 x 512 output on any pool, HTJ2K on two
-/// threads or more and on one from 1/4; smaller classic outputs from
-/// 256 x 256 on 2 to 11 pool threads and from 512 x 256 on one.
 #[test]
 fn reduced_decodes_stream_when_large_or_on_a_mid_sized_pool() {
     use super::reduced_streams;
@@ -722,7 +675,6 @@ fn reduced_decodes_stream_when_large_or_on_a_mid_sized_pool() {
             assert!(!reduced_streams(small, scale, true, threads), "{threads}");
         }
     }
-    // On one thread HTJ2K streams at 1/4 and 1/8, not at 1/2.
     assert!(!reduced_streams(4 * large, half, true, 1));
     assert!(reduced_streams(large, quarter, true, 1));
     assert!(reduced_streams(large, Downscale::Eighth, true, 1));
@@ -733,23 +685,16 @@ fn reduced_decodes_stream_when_large_or_on_a_mid_sized_pool() {
     for threads in [12, 18] {
         assert!(!reduced_streams(small, half, false, threads), "{threads}");
     }
-    // 256 x 256 streams on 6 threads, 192 x 128 keeps the planes; on one
-    // thread from 512 x 256.
     assert!(reduced_streams(256 * 256, half, false, 6));
     assert!(!reduced_streams(192 * 128, half, false, 6));
     assert!(reduced_streams(512 * 256, Downscale::Eighth, false, 1));
     assert!(!reduced_streams(small, half, false, 1));
     assert!(!reduced_streams(256 * 256, half, false, 1));
-    // No pool threads at all decide as before.
     assert!(reduced_streams(large, half, false, 0));
     assert!(!reduced_streams(large, quarter, true, 0));
     assert!(!reduced_streams(512 * 256, Downscale::Eighth, false, 0));
 }
 
-/// Gray images stream at full resolution from 2896 x 2896 on 2 to 11 pool
-/// threads and on larger pools from 5792 x 5792, untiled at full resolution
-/// only; on one thread untiled from 1024 x 1024 and reduced from 512 x 256,
-/// tiled or not.
 #[test]
 fn large_gray_images_stream() {
     use super::gray_streams;
@@ -783,7 +728,6 @@ fn large_gray_images_stream() {
             "{threads}"
         );
     }
-    // One thread: 1024 x 1024 and larger, and reduced outputs from 512 x 256.
     assert!(gray_streams(1024 * 1024, false, false, 1));
     assert!(!gray_streams(1024 * 512, false, false, 1));
     for tiled in [false, true] {
@@ -793,15 +737,13 @@ fn large_gray_images_stream() {
     }
 }
 
-/// `bytes`, a one-tile codestream, claiming a `width` x `height` image and
-/// tile. Headers only: the route reads them and plans the planes from them.
+/// Route selection needs only the headers, so the declared dimensions can
+/// exceed the fixture's packet data.
 fn claiming(bytes: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
     let bytes = rewrite_siz(bytes, &[6, 22], |_| width);
     rewrite_siz(&bytes, &[10, 26], |_| height)
 }
 
-/// The default route of `bytes`, an image of `components`, at `scale` into
-/// RGB8 or Gray8 on one thread, as if the codestream were `coded_bytes` long.
 fn one_thread_route(
     bytes: &[u8],
     components: u16,
@@ -816,8 +758,6 @@ fn one_thread_route(
     one_thread_route_to(bytes, components, scale, coded_bytes, fmt)
 }
 
-/// [`one_thread_route`] into `fmt`: the same with
-/// `CpuDecodeParallelism::Serial` and on a pool of one thread.
 fn one_thread_route_to(
     bytes: &[u8],
     components: u16,
@@ -849,10 +789,6 @@ fn one_thread_route_to(
     serial
 }
 
-/// On one thread the default streams large low-rate and mid-sized classic
-/// RGB images, gray images from a megapixel, reduced and tiled images and
-/// HTJ2K images from 1/4, and keeps HTJ2K images at full resolution and 1/2,
-/// HTJ2K gray images and small images on the planes.
 #[test]
 fn one_thread_streams_wherever_streaming_is_nearly_as_fast() {
     use FullImageRoute::{Planes, StreamedRegion};
@@ -871,7 +807,6 @@ fn one_thread_streams_wherever_streaming_is_nearly_as_fast() {
         codestream(1, &options(true)),
     );
     let full = Downscale::None;
-    // RGB at 2 and 1.5 bits per pixel, and at 6.
     let mosaic = claiming(&classic, (4096, 2048));
     assert_eq!(
         one_thread_route_to(&mosaic, 3, full, 2_246_803, PixelFormat::Rgba8),
@@ -887,8 +822,6 @@ fn one_thread_streams_wherever_streaming_is_nearly_as_fast() {
     assert_eq!(one_thread_route(&mid, 3, full, 589_824), StreamedRegion);
     let small = claiming(&classic, (512, 384));
     assert_eq!(one_thread_route(&small, 3, full, 147_456), Planes);
-    // HTJ2K keeps the planes at full resolution and at 1/2, and streams
-    // from 1/4.
     let ht_mosaic = claiming(&ht, (4096, 2048));
     assert_eq!(one_thread_route(&ht_mosaic, 3, full, 12_236_468), Planes);
     assert_eq!(
@@ -899,7 +832,6 @@ fn one_thread_streams_wherever_streaming_is_nearly_as_fast() {
         one_thread_route(&ht_mosaic, 3, Downscale::Quarter, 2_249_731),
         StreamedRegion
     );
-    // Reduced classic outputs from 512 x 256.
     for scale in [Downscale::Quarter, Downscale::Eighth] {
         assert_eq!(
             one_thread_route(&mosaic, 3, scale, 2_246_803),
@@ -911,7 +843,6 @@ fn one_thread_streams_wherever_streaming_is_nearly_as_fast() {
         one_thread_route(&mid, 3, Downscale::Eighth, 589_824),
         Planes
     );
-    // Gray: classic from a megapixel and reduced, HTJ2K never.
     let gray_square = claiming(&gray, (1024, 1024));
     assert_eq!(
         one_thread_route(&gray_square, 1, full, 196_608),
@@ -931,10 +862,6 @@ fn one_thread_streams_wherever_streaming_is_nearly_as_fast() {
     );
 }
 
-/// On one thread a tiled classic image streams its tiles one after another
-/// at full resolution from 256 x 256 tiles, gray or RGB, and an HTJ2K one
-/// from 512 x 512 tiles, or from 256 x 256 into 16 bits. A reduced classic
-/// decode streams by its output's size whatever the tiles.
 #[test]
 fn one_thread_streams_tiles_from_256_x_256() {
     let encoded = |components: u16, (width, height): (u32, u32), tile: u32, ht: bool| {
@@ -975,7 +902,6 @@ fn one_thread_streams_tiles_from_256_x_256() {
         one_thread_route(&ht, 3, Downscale::None, ht.len()),
         FullImageRoute::StreamedRegion
     );
-    // 16-bit outputs: HTJ2K tiles from 256 x 256.
     let ht = encoded(3, (1024, 512), 256, true);
     for fmt in [PixelFormat::Rgb16, PixelFormat::Rgba16] {
         assert_eq!(
@@ -989,8 +915,6 @@ fn one_thread_streams_tiles_from_256_x_256() {
         one_thread_route_to(&ht, 3, Downscale::None, ht.len(), PixelFormat::Rgb16),
         FullImageRoute::Planes
     );
-    // A 512 x 256 output of 128 x 128 tiles streams, a full-resolution
-    // decode of them keeps the planes.
     let bytes = flat(3, (1024, 512), 128);
     assert_eq!(
         one_thread_route(&bytes, 3, Downscale::Half, bytes.len()),
@@ -1002,8 +926,6 @@ fn one_thread_streams_tiles_from_256_x_256() {
     );
 }
 
-/// Images of more than 8 bits and signed images stream at 16 bits and into
-/// native component planes once their planes pass the budget.
 #[test]
 fn deep_and_signed_images_stream_past_the_budget() {
     let (width, height) = (64_u32, 48_u32);
@@ -1068,8 +990,7 @@ fn deep_and_signed_images_stream_past_the_budget() {
     }
 }
 
-/// `bytes` with the SIZ fields at `fields` (byte offsets from the marker)
-/// rewritten by `rewrite`.
+/// `fields` are byte offsets from the SIZ marker.
 fn rewrite_siz(bytes: &[u8], fields: &[usize], rewrite: impl Fn(u32) -> u32) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
     let siz = bytes
@@ -1084,12 +1005,8 @@ fn rewrite_siz(bytes: &[u8], fields: &[usize], rewrite: impl Fn(u32) -> u32) -> 
     bytes
 }
 
-/// A region decode into native component planes packs its rows into planes
-/// it allocates before decoding only when the region decode streams them,
-/// by the check the full-image floor makes: an image of more than four
-/// components, or with image and tile offsets, keeps the planes route
-/// however large it is, whose decode meets the budget before it allocates
-/// image-sized buffers, and the rows decode refuses it.
+/// Native output must check streaming eligibility before allocating whole-image
+/// planes for unsupported geometry.
 #[test]
 fn native_region_rows_only_for_images_whose_region_decodes_stream() {
     let options = EncodeOptions {
@@ -1099,9 +1016,7 @@ fn native_region_rows_only_for_images_whose_region_decodes_stream() {
     let rgb = codestream(3, &options);
     // The whole image and its tile one tile further on.
     let translated = rewrite_siz(&rgb, &[6, 10, 14, 18, 30, 34], |value| value + 128);
-    // One 8192 x 8192 tile, whose native planes alone pass the budget: an
-    // image of these components prefers its streamed rows. Headers only;
-    // nothing here decodes its packets.
+    // Native planes alone exceed the budget. Only the headers need to parse.
     let claimed = |components| {
         let bytes = codestream(components, &options);
         rewrite_siz(&bytes, &[6, 10, 22, 26], |_| 8192)
@@ -1150,9 +1065,6 @@ fn native_region_rows_only_for_images_whose_region_decodes_stream() {
     }
 }
 
-/// On one thread a 16-bit output streams from 512 x 512 samples whatever the
-/// coding, untiled or in tiles of 256 x 256 or more, where an 8-bit one of
-/// a full-resolution HTJ2K image keeps the planes.
 #[test]
 fn one_thread_streams_sixteen_bit_outputs_from_512_x_512() {
     use FullImageRoute::{Planes, StreamedRegion};
@@ -1177,7 +1089,6 @@ fn one_thread_streams_sixteen_bit_outputs_from_512_x_512() {
         );
     }
     assert_eq!(one_thread_route(&ht_mosaic, 3, full, 2_249_731), Planes);
-    // 1.5 bits per pixel below 4096 x 2048, and 512 x 512 at 6.
     let square = claiming(&classic, (2896, 2896));
     assert_eq!(
         one_thread_route_to(&square, 3, full, 1_579_087, PixelFormat::Rgb16),
@@ -1198,7 +1109,6 @@ fn one_thread_streams_sixteen_bit_outputs_from_512_x_512() {
         one_thread_route_to(&gray_ht_square, 1, full, 1_114_149, PixelFormat::Gray16),
         StreamedRegion
     );
-    // The reduced output counts: 1/2 of 1024 x 512 is below 512 x 512.
     let strip = claiming(&ht, (1024, 512));
     assert_eq!(
         one_thread_route_to(&strip, 3, Downscale::Half, 1_000_000, PixelFormat::Rgb16),
@@ -1206,11 +1116,8 @@ fn one_thread_streams_sixteen_bit_outputs_from_512_x_512() {
     );
 }
 
-/// `bytes`, a one-tile codestream of one coding style with the largest
-/// precincts, as a `width` x `height` image whose packets are all empty: its
-/// main header with the image and tile resized, then one tile-part of a zero
-/// byte per packet. It decodes to mid-level samples whatever its size,
-/// without a code-block to decode.
+/// One zero byte per empty packet produces mid-level samples without requiring
+/// code-block data.
 fn with_empty_packets(bytes: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
     let (mut end, mut levels, mut components) = (2, None, None);
     while bytes[end..end + 2] != [0xff, 0x90] {
@@ -1242,8 +1149,6 @@ fn with_empty_packets(bytes: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
     out
 }
 
-/// The default request for a full-resolution decode of `bytes`, an image of
-/// `components`, into `fmt` with `parallelism`.
 fn default_request(
     bytes: &[u8],
     components: u16,
@@ -1260,8 +1165,6 @@ fn default_request(
     }
 }
 
-/// A wide, shallow RGB image of one 5/3 level in 1024 x 4 code-blocks
-/// without a multiple-component transform, of `width` x `height`.
 fn wide_and_shallow(width: u32, height: u32) -> Vec<u8> {
     let options = EncodeOptions {
         num_decomposition_levels: 1,
@@ -1273,11 +1176,8 @@ fn wide_and_shallow(width: u32, height: u32) -> Vec<u8> {
     with_empty_packets(&codestream(3, &options), (width, height))
 }
 
-/// A wide, shallow image whose planes fit the decode budget while its
-/// streamed rows' line buffers do not (8,388,608 x 1 RGB) is preferred for
-/// streaming on one thread and on a pool of six threads. Its stream is
-/// refused by the budget before it decodes, and the decode then runs on the
-/// planes and writes their bytes.
+/// Row buffers scale with width. A single wide row can exhaust the streaming
+/// budget even when whole planes fit.
 #[test]
 fn a_preferred_stream_past_the_budget_decodes_on_the_planes() {
     use CpuDecodeParallelism::{Auto, Serial};
@@ -1325,7 +1225,6 @@ fn a_preferred_stream_past_the_budget_decodes_on_the_planes() {
         )
         .unwrap_or_else(|error| panic!("{fmt:?}: {error:?}"));
         assert!(out == planes, "{fmt:?}");
-        // The decoder's own full-image decode, on one thread and on the pool.
         for parallelism in [Some(crate::CpuDecodeParallelism::Serial), None] {
             let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
             if let Some(parallelism) = parallelism {
@@ -1339,9 +1238,6 @@ fn a_preferred_stream_past_the_budget_decodes_on_the_planes() {
     }
 }
 
-/// A wide, shallow image whose streamed rows fit the budget keeps its
-/// preferred stream on one thread, and the stream writes the planes' bytes:
-/// 65,536 x 4 RGB into 16 bits, and 1,048,576 x 8 RGB at a low rate.
 #[test]
 fn a_wide_image_whose_stream_fits_streams() {
     use CpuDecodeParallelism::Serial;
@@ -1360,8 +1256,6 @@ fn a_wide_image_whose_stream_fits_streams() {
     }
 }
 
-/// Rows of `components` 8-bit samples of a `width` x `height` image with
-/// edges and texture.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "each sample keeps the low byte of its pattern on purpose"
@@ -1377,12 +1271,6 @@ fn textured(components: u16, (width, height): (u32, u32)) -> Vec<u8> {
         .collect()
 }
 
-/// On one thread the decoder's default full-image and reduced decodes of
-/// each kind of image that streams there write the planes' bytes: mid-sized
-/// RGB, gray from a megapixel, RGB and gray in tiles of 256 x 256, reduced
-/// RGB untiled and in tiles, reduced gray, HTJ2K RGB at 1/4, and HTJ2K RGB
-/// into 16 bits untiled and in tiles of 256 x 256 (large low-rate RGB in
-/// `a_wide_image_whose_stream_fits_streams`).
 #[test]
 fn one_thread_default_streams_write_the_planes_bytes() {
     let encoded = |components: u16, size: (u32, u32), tile: Option<u32>, ht: bool| {
@@ -1444,10 +1332,7 @@ fn one_thread_default_streams_write_the_planes_bytes() {
     }
 }
 
-/// Tiles whose share of the decode budget cannot hold them decode again once
-/// the other workers finish, alone with the whole budget: a share of one
-/// KiB refuses every tile on four workers, and the decode still writes the
-/// planes route's bytes.
+/// A tile can use the whole budget once its peers finish.
 #[test]
 fn tiles_their_share_refuses_decode_alone_afterwards() {
     use super::tiles::{decode_tiles_into, REFUSED_TILES, TILE_SHARE_OVERRIDE};
@@ -1531,10 +1416,6 @@ fn tiles_their_share_refuses_decode_alone_afterwards() {
     }
 }
 
-/// On a pool, a `Gray16` output of an untiled HTJ2K gray image of 512 x 512
-/// samples or more streams on x86-64 and keeps the planes on other targets
-/// (see `SIXTEEN_BIT_HTJ2K_GRAY_STREAMS_ON_POOLS`); a smaller or reduced
-/// image, and an 8-bit output, keep the planes everywhere.
 #[test]
 fn sixteen_bit_htj2k_gray_streams_on_pools_on_x86_64() {
     use FullImageRoute::{Planes, StreamedRegion};

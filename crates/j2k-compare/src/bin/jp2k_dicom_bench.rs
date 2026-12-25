@@ -1,26 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native-bit-depth decode throughput for DICOM-style JPEG 2000 / HTJ2K frames.
-//!
-//! Usage: `jp2k_dicom_bench <file-or-dir> [...]`
-//!
-//! Each codestream is parsed and decoded to native component planes, the way a
-//! DICOM viewer decodes one frame, first with serial code-block decode and then
-//! with the default internal parallelism. A final row decodes every input
-//! concurrently with one frame per worker, as a multi-frame series decode does.
-//!
-//! Environment:
-//! - `J2K_DICOM_BENCH_REPEATS`: timed repeats per row (default 15).
-//! - `J2K_DICOM_BENCH_RAW_DIR`: directory of `<stem>.RAW` little-endian
-//!   reference samples; matching inputs must decode to identical bytes.
-//! - `J2K_DICOM_BENCH_THREADS`: workers for the series row (default: all cores).
-//! - `J2K_DICOM_BENCH_SERIES_REPEAT`: times each input repeats in the series row
-//!   (default 8).
-//! - `J2K_DICOM_BENCH_MODE`: `serial`, `parallel`, or `series` to time only one
-//!   kind of row (for profiling); default runs all three.
-//! - `J2K_DICOM_BENCH_REUSE_DECODER=1`: time repeated decodes through one
-//!   decoder instead of parsing each frame into a new one.
-
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -173,8 +152,7 @@ fn verify(input: &Input, raw_dir: Option<&Path>) -> Result<&'static str, String>
         return Ok("no-reference");
     };
     let decoded = decode_once(&input.bytes, CpuDecodeParallelism::Auto)?;
-    // Reference files store interleaved samples; single-plane inputs compare
-    // directly and multi-plane inputs are interleaved first.
+    // Reference files store interleaved samples.
     let decoded = if let [plane] = decoded.planes() {
         plane.data().to_vec()
     } else {

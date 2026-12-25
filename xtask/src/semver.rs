@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Release-version and reviewed public-API compatibility gates.
-
 mod compatibility;
 mod review;
 

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch metadata, prepared-decoder, and plan-owner accounting.
-
 use crate::{batch, plan_owner_ledger::PlanOwnerLedger, Decoder, Error};
 
 pub(super) struct Rgb8BatchBuildContext {

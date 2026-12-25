@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Property-based tests: the parser must never panic on arbitrary bytes,
-//! must always return a typed `JpegError`, and must not consume unbounded
-//! memory for crafted headers.
-
 use j2k_jpeg::Decoder;
 use proptest::prelude::*;
 
@@ -12,8 +8,6 @@ proptest! {
 
     #[test]
     fn inspect_never_panics_on_arbitrary_bytes(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
-        // The contract is "never panic, always a Result". We don't care if it
-        // is Ok or Err — only that it returns.
         let _ = Decoder::inspect(&bytes);
     }
 
@@ -29,7 +23,6 @@ proptest! {
         bytes in proptest::collection::vec(any::<u8>(), 0..256)
     ) {
         if let Err(e) = Decoder::inspect(&bytes) {
-            // Parse errors on arbitrary bytes are never API-misuse errors —
             // `is_api_misuse` variants require caller-visible structures that
             // parsing alone cannot construct.
             prop_assert!(!e.is_api_misuse());

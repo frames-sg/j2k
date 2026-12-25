@@ -10,15 +10,10 @@ use crate::headers::view::View;
 /// loops from the outside in: layer, resolution level, component, position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProgressionOrder {
-    /// 0: layer, resolution level, component, position.
     Lrcp = 0,
-    /// 1: resolution level, layer, component, position.
     Rlcp = 1,
-    /// 2: resolution level, position, component, layer.
     Rpcl = 2,
-    /// 3: position, component, resolution level, layer.
     Pcrl = 3,
-    /// 4: component, position, resolution level, layer.
     Cprl = 4,
 }
 
@@ -35,7 +30,6 @@ impl ProgressionOrder {
     }
 }
 
-/// Reads a number of layers: 16 bits, but only 1 to 255 are accepted.
 pub(super) fn layer_count(field: [u8; 2]) -> Option<u8> {
     match field {
         [0, count] if count > 0 => Some(count),
@@ -46,20 +40,12 @@ pub(super) fn layer_count(field: [u8; 2]) -> Option<u8> {
 /// Progression order change (Table A.32).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Poc<'a> {
-    /// The progressions in the order in which they apply. There is at least
-    /// one.
+    /// There is at least one.
     pub(crate) changes: ProgressionChanges<'a>,
 }
 
 impl<'a> Poc<'a> {
-    /// Reads the segment of an image with `component_count` (`Csiz`)
-    /// components.
-    ///
-    /// # Errors
-    ///
-    /// [`SegmentError::Poc`] if `Lpoc` does not stand for a positive number of
-    /// whole progressions or goes beyond the data, or if a progression is not
-    /// valid. A `CEpoc` of 0 is not taken as 256.
+    /// A `CEpoc` of 0 is not taken as 256.
     pub(crate) fn parse(
         bytes: &'a [u8],
         component_count: u16,
@@ -73,23 +59,18 @@ impl<'a> Poc<'a> {
     }
 }
 
-/// One progression of a [`Poc`]. Starts are inclusive and ends exclusive;
-/// layers always start at 0.
+/// Starts are inclusive and ends exclusive; layers always start at 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProgressionChange {
-    /// `RSpoc`: the first resolution level.
     pub(crate) resolution_start: u8,
-    /// `REpoc`: the end of the resolution levels, above the start. It can be
-    /// above the number of levels.
+    /// `REpoc`. It can be above the number of levels.
     pub(crate) resolution_end: u8,
     /// `CSpoc`: the first component, which exists.
     pub(crate) component_start: u16,
-    /// `CEpoc`: the end of the components, above the start. It can be above
-    /// the number of components.
+    /// Above the start. May exceed the number of components.
     pub(crate) component_end: u16,
     /// `LYEpoc`: the end of the layers, 1 to 255.
     pub(crate) layer_end: u8,
-    /// `Ppoc`: the order of the packets.
     pub(crate) order: ProgressionOrder,
 }
 
@@ -114,13 +95,11 @@ impl ProgressionChange {
     }
 }
 
-/// The progressions of a [`Poc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProgressionChanges<'a> {
     records: Records<'a>,
 }
 
-/// The records by the size of their component indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Records<'a> {
     Short(&'a [[u8; 7]]),
@@ -143,7 +122,6 @@ impl<'a> ProgressionChanges<'a> {
     }
 }
 
-/// `bytes` as records of `N` bytes, if nothing is left over.
 fn whole_records<const N: usize>(bytes: &[u8]) -> Option<&[[u8; N]]> {
     let (records, left_over) = bytes.as_chunks();
     left_over.is_empty().then_some(records)
@@ -167,7 +145,6 @@ impl View for ProgressionChanges<'_> {
     }
 }
 
-/// Reads a progression order.
 pub(super) fn progression_order(reader: &mut Reader<'_>) -> Option<ProgressionOrder> {
     reader.u8().and_then(ProgressionOrder::from_byte)
 }

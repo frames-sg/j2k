@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Component-plan assembly from parsed decomposition storage.
-
 use super::{
     count_classic_code_blocks, count_ht_code_blocks, ClassicPayloadCollector, ComponentParameters,
     DecodeAllocationBudget, DecodingError, DirectPlanUnsupportedReason, HtCodeBlockPayloadRanges,

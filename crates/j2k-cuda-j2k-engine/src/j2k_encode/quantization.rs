@@ -170,7 +170,6 @@ impl crate::J2kCudaEngine<'_> {
     }
 }
 
-/// Validates `jobs` against `samples` and returns their total coefficient count.
 fn quantize_regions_coefficient_count(
     samples: &CudaDeviceBuffer,
     jobs: &[CudaJ2kQuantizeSubbandRegionJob],

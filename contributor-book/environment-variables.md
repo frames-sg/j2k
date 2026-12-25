@@ -1,10 +1,8 @@
 # Environment variables
 
-Variables read by tests, CI, benchmarks, and xtask. Variables that change how
-the library behaves at run time, such as the profiling switches, are in the
-user guide's [Environment variables](../book/environment-variables.md). None
-of the variables here are part of the stable API; they change when the tools
-do.
+This page lists variables for tests, CI, benchmarks, and xtask. Runtime library
+variables are in the user guide's [Environment variables](../book/environment-variables.md).
+These tooling variables are not stable API.
 
 Conventions:
 

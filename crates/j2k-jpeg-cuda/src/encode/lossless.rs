@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA lossless (SOF3) JPEG encode of a CUDA-resident image.
-
 #[cfg(feature = "cuda-runtime")]
 use j2k_core::PixelFormat;
 #[cfg(feature = "cuda-runtime")]
@@ -105,7 +103,6 @@ pub fn encode_jpeg_lossless_from_cuda_buffer(
     Err(crate::Error::CudaUnavailable)
 }
 
-/// Adapter errors raised inside the engine's table callback.
 #[cfg(feature = "cuda-runtime")]
 struct DeviceEncodeError(crate::Error);
 

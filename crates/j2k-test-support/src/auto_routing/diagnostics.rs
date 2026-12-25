@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inputs for the routing benchmarks' diagnostic groups, which are not
-//! written to the routing evidence.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,16 +11,10 @@ const SOC: [u8; 2] = [0xff, 0x4f];
 const SOT: [u8; 2] = [0xff, 0x90];
 const COM: [u8; 2] = [0xff, 0x64];
 const JP2_SIGNATURE: [u8; 12] = [0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a];
-/// Largest sibling file the distinct-batch diagnostics read.
 const MAX_SIBLING_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Return `input` with a COM marker segment holding `tag` added to its
-/// codestream's main header.
-///
 /// The segment goes before the first SOT, so the variant decodes to the same
-/// pixels but is a codestream no decoder has seen. `input` is a raw
-/// codestream or a JP2/JPH file. In a file, the segment goes
-/// into the codestream of its `jp2c` box, whose length grows to match.
+/// pixels but is a codestream no decoder has seen.
 ///
 /// # Errors
 ///
@@ -78,8 +69,6 @@ fn codestream_with_comment(codestream: &[u8], tag: u64) -> Result<Vec<u8>, Strin
     Ok(variant)
 }
 
-/// One top-level box: where it starts, its header length, and its total
-/// length, which runs to the end of the file when the box says so.
 struct BoxSpan {
     start: usize,
     header: usize,
@@ -169,22 +158,15 @@ fn file_with_comment(file: &[u8], tag: u64) -> Result<Vec<u8>, String> {
     Err("file has no jp2c box".to_string())
 }
 
-/// Distinct sibling files of a decode workload chosen for a diagnostic batch.
 #[derive(Debug, Default)]
 pub struct AutoRoutingSiblings {
-    /// Accepted siblings, by path, in file-name order.
     pub inputs: Vec<(PathBuf, Vec<u8>)>,
-    /// Why each other candidate was passed over.
     pub skipped: Vec<String>,
 }
 
-/// Read up to `count` siblings of `workload`: regular files with its
-/// extension in its directory, by file name, whose bytes differ from the
-/// workload's and from each other and which `accept` takes.
-///
 /// Siblings are not pinned by the manifest, so any that cannot be read, that
-/// repeat an earlier input, or that `accept` refuses are skipped with a
-/// reason rather than failing the run.
+/// repeat an earlier input, or that `accept` refuses are skipped with a reason
+/// rather than failing the run.
 ///
 /// # Errors
 ///

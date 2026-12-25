@@ -13,8 +13,6 @@ use crate::headers::View;
 use crate::reader::BitCursor;
 use crate::try_reserve_decode_elements;
 
-/// Read POC of an image with `csiz` components. Its progression changes may
-/// take `max_owned_bytes`.
 pub(crate) fn poc_marker(
     reader: &mut BitCursor<'_>,
     csiz: u16,
@@ -30,7 +28,6 @@ pub(crate) fn poc_marker(
     Ok(changes)
 }
 
-/// Read POC as [`poc_marker`] does, but leave its changes in the codestream.
 pub(crate) fn check_poc_marker<'a>(
     reader: &mut BitCursor<'a>,
     csiz: u16,

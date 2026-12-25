@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared baseline JPEG entropy-writing primitives.
-
 use alloc::vec::Vec;
 
 use crate::adapter::{JpegBaselineHuffmanTable, JPEG_BASELINE_ZIGZAG};
@@ -47,7 +45,6 @@ const PACKED_AC_SLOT_MASK: usize = PACKED_AC_ENTRY_COUNT - 1;
 /// Coefficient-residue bits stored above a token's four-bit zero run.
 #[cfg(target_arch = "aarch64")]
 pub(crate) const PACKED_AC_TOKEN_COEFFICIENT_MASK: u16 = PACKED_AC_INDEX_MASK;
-/// Exact packed-table slot reserved for the JPEG ZRL control symbol.
 #[cfg(target_arch = "aarch64")]
 pub(crate) const PACKED_AC_TOKEN_ZRL: u16 = PACKED_AC_ZRL_INDEX << 4;
 
@@ -198,7 +195,6 @@ impl BitWriter {
         })
     }
 
-    /// A writer that starts with `capacity` bytes and grows up to `max_bytes`.
     pub(crate) fn try_with_capacity(
         capacity: usize,
         max_bytes: usize,
@@ -212,8 +208,6 @@ impl BitWriter {
         })
     }
 
-    /// Append the code of `symbol` followed by the low `value_len` bits of
-    /// `value_bits`; a symbol absent from `table` is an error.
     pub(crate) fn write_huffman_value(
         &mut self,
         table: &JpegBaselineHuffmanTable,
@@ -344,9 +338,8 @@ impl BitReservoir {
             return Ok(self);
         }
 
-        // Fill the reservoir exactly, emit one whole word, then retain the
-        // remaining low bits. This writes fewer, wider chunks than draining a
-        // partially filled reservoir before every crossing code.
+        // Emitting only whole words writes fewer, wider chunks than draining a
+        // partial reservoir before every crossing code.
         let overflow = total - 64;
         let prefix_len = len - overflow;
         self.current = (self.current << prefix_len) | (code >> overflow);
@@ -1226,8 +1219,7 @@ mod tests {
             // fallback while preserving the same predictor and entropy bytes.
             check_token_block(&guarded_four_tokens, 511);
 
-            // Every valid row mask is exercised in every row. Row zero has
-            // only seven AC lanes because its first lane is the separate DC.
+            // Row zero has only seven AC lanes because its first lane is DC.
             for affected_row in 0..8 {
                 let mask_limit = if affected_row == 0 { 128 } else { 256 };
                 for row_mask in 0..mask_limit {

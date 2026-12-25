@@ -97,7 +97,6 @@ pub(crate) struct J2kPackParams {
     pub(crate) max_values: [f32; 4],
     pub(crate) u8_scales: [f32; 4],
     pub(crate) u16_scales: [f32; 4],
-    /// Bit `c` is set when channel `c` stores signed samples.
     pub(crate) signed_mask: u32,
 }
 
@@ -267,8 +266,8 @@ const _: () = {
     assert!(size_of::<J2kRepeatedIdwtSingleDecompositionParams>() == 27 * size_of::<u32>());
 };
 
-/// One lifting step of the original per-step 9/7 kernels, now used only by
-/// the full-grid reference oracle in the lifting parity tests.
+/// The full-grid reference in the parity tests uses separate 9/7 lifting
+/// steps.
 #[cfg(all(test, target_os = "macos"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -279,9 +278,9 @@ pub(crate) struct J2kIdwt97StepParams {
     pub(crate) _reserved1: u32,
 }
 
-/// All four lifting steps of one 9/7 axis; mirrors `J2kIdwt97LiftSteps` in
-/// `idwt.metal`. `first_parity` is the parity step 0 updates; later steps
-/// alternate. `high_pass_bits` carries the vertical high-pass scale.
+/// Mirrors `J2kIdwt97LiftSteps` in `idwt.metal`. `first_parity` is the parity
+/// step 0 updates; later steps alternate. `high_pass_bits` carries the
+/// vertical high-pass scale.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -454,7 +453,6 @@ pub(crate) struct J2kRepeatedStoreParams {
     pub(crate) output_y: u32,
     pub(crate) addend: f32,
     pub(crate) batch_count: u32,
-    /// See [`J2kStoreParams::round_centered`].
     pub(crate) round_centered: u32,
 }
 
@@ -585,8 +583,7 @@ pub(crate) struct J2kZeroRect {
     pub(crate) stride: u32,
 }
 
-/// Which Tier-1 statuses `j2k_flag_failed_statuses` reads; mirrors
-/// `J2kFailedStatusScanParams` in `buffer_ops.metal`.
+/// Mirrors `J2kFailedStatusScanParams` in `buffer_ops.metal`.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -597,8 +594,7 @@ pub(crate) struct J2kFailedStatusScanParams {
     pub(crate) reserved: u32,
 }
 
-/// The pixel bytes of an image group, relative to its first row; mirrors
-/// `J2kZeroImageRowsParams` in `buffer_ops.metal`.
+/// Mirrors `J2kZeroImageRowsParams` in `buffer_ops.metal`.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -624,8 +620,6 @@ pub(crate) struct J2kBandCells {
     pub(crate) reserved: u32,
 }
 
-/// A stacked grayscale group's final store applied by its last wavelet level;
-/// mirrors `J2kStackedGrayStoreParams` in `idwt_store.metal`.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -644,8 +638,7 @@ pub(crate) struct J2kStackedGrayStoreParams {
     pub(crate) reserved: u32,
 }
 
-/// Blocks per SIMD group for the cooperative HT VLC kernels; mirrors
-/// `J2kHtVlcDispatchParams` in `ht_cleanup_simd.metal`.
+/// Mirrors `J2kHtVlcDispatchParams` in `ht_cleanup_simd.metal`.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy)]

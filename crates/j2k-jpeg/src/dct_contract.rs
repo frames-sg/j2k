@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public coefficient-domain contracts shared by validation and encoding.
-
 use thiserror::Error;
 
 /// JPEG DCT entropy coding mode represented by a coefficient-domain image.

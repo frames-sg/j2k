@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Generators of samples and coded blocks, and the comparison with the reference.
-
 use super::annex_c::Row;
 use super::annex_f::{self, Sample};
 use super::{reference, Rng};
@@ -9,7 +7,6 @@ use crate::j2c::ht::{Block, Decoder};
 use std::prelude::rust_2021::*;
 use std::{format, vec};
 
-/// An owned `crate::j2c::ht::Block`.
 #[derive(Clone, Debug)]
 pub(crate) struct Coded {
     pub(crate) width: usize,
@@ -49,20 +46,15 @@ impl Coded {
     }
 }
 
-/// Kinds of content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Zero,
     Sparse,
     Dense,
-    /// Sizes change slowly from sample to sample.
     Smooth,
     Noisy,
-    /// Only the largest magnitude.
     Extreme,
-    /// Zero or the largest magnitude.
     Mixed,
-    /// Magnitudes of 1.
     Ones,
     /// Magnitudes that give long runs of 1 bits in the `MagSgn` bit-stream.
     Ff,
@@ -80,7 +72,6 @@ pub(crate) const KINDS: [Kind; 9] = [
     Kind::Ff,
 ];
 
-/// Samples with magnitudes below `2^planes`.
 pub(crate) fn samples(
     rng: &mut Rng,
     kind: Kind,
@@ -120,8 +111,6 @@ pub(crate) fn samples(
         .collect()
 }
 
-/// Codes samples with the literal encoder. The cleanup pass is at bit-plane `plane` of
-/// `planes`; `above` more bit-planes are said to be missing.
 #[expect(
     clippy::too_many_arguments,
     reason = "every test varies other ones of them"
@@ -165,7 +154,6 @@ pub(crate) fn code(
     }
 }
 
-/// A random block of the given size.
 pub(crate) fn random_coded(rng: &mut Rng, size: (usize, usize)) -> Coded {
     let kind = KINDS[rng.below(KINDS.len() as u64) as usize];
     let planes = 1 + rng.below(31) as u32;
@@ -189,8 +177,8 @@ pub(crate) fn random_coded(rng: &mut Rng, size: (usize, usize)) -> Coded {
     )
 }
 
-/// The two kinds of `f32` output, from the words W and the number of bit-planes Mb, with every
-/// product in the order that the decoder has to use.
+/// The two kinds of `f32` output, with every product in the order that the
+/// decoder has to use.
 pub(crate) fn to_f32(word: u32, bitplanes: u8, step: f32, midpoint: bool) -> f32 {
     let shift = 31 - u32::from(bitplanes);
     let magnitude = word & 0x7FFF_FFFF;
@@ -207,7 +195,6 @@ pub(crate) fn to_f32(word: u32, bitplanes: u8, step: f32, midpoint: bool) -> f32
     }
 }
 
-/// Words turned into samples for the encoder, where bit p of a magnitude belongs to bit-plane p.
 pub(crate) fn at_true_places(words: &[u32], bitplanes: u8) -> Vec<u32> {
     words
         .iter()
@@ -220,10 +207,8 @@ pub(crate) const STEPS: [f32; 10] = [
     0.37, 1.0, 0.75, 7.3e-5, 1.1e-44, 3.0e-39, 1.7e-38, 9.0e33, 3.3e38, -0.37,
 ];
 
-/// What is written between lines before the decoder runs.
 const OUTSIDE: u32 = 0xDEAD_BEEF;
 
-/// Checks all three outputs of the decoder against `want`, words or a rejection.
 pub(crate) fn compare_with(
     decoder: &mut Decoder,
     coded: &Coded,
@@ -239,7 +224,6 @@ pub(crate) fn compare_with(
     let mut out = vec![OUTSIDE; size];
     let got = decoder.decode(&block, &mut out, stride);
     assert_eq!(got.is_ok(), want.is_some(), "{got:?} {w}x{h}");
-    // The cleanup pass and the refinement passes in two steps, and the second one twice.
     let mut first = vec![OUTSIDE; size];
     let cleanup_only = Block {
         passes: block.passes.min(1),
@@ -298,8 +282,6 @@ pub(crate) fn compare_with(
     }
 }
 
-/// Compares the crate with the reference in every respect. Returns whether the block was
-/// decoded.
 pub(crate) fn compare(decoder: &mut Decoder, coded: &Coded, gap: usize) -> bool {
     let want = coded.reference().ok().map(|out| out.words);
     let step = STEPS[(coded.cleanup.iter().map(|&b| usize::from(b)).sum::<usize>()) % STEPS.len()];

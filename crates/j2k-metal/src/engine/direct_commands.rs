@@ -129,9 +129,8 @@ impl DecodeHybridSplitCommandBuffers {
         self.mct_pack.commit();
     }
 
-    /// Fail when a stage before the final `mct_pack` command buffer did not
-    /// complete. A failed stage leaves stale planes that the final stage still
-    /// packs. Call this once `mct_pack`, committed last, has completed.
+    /// Call after `mct_pack`, committed last, has completed. A failed earlier
+    /// stage leaves stale planes that the final stage still packs.
     pub(super) fn ensure_earlier_stages_completed(&self) -> Result<(), Error> {
         [
             &self.idwt_interleave,

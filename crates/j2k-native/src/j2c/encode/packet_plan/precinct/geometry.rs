@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked JPEG 2000 resolution/subband precinct geometry.
-
 use super::super::super::{
     NativeEncodePipelineError, NativeEncodePipelineResult, PreparedEncodeSubband,
     PreparedResolutionPacket, SubBandKind,

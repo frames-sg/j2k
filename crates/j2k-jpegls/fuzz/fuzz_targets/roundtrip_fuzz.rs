@@ -6,9 +6,6 @@ use j2k_jpegls::{
 };
 use libfuzzer_sys::fuzz_target;
 
-// The invariant: any samples the encoder accepts decode back exactly when
-// lossless and within NEAR otherwise. The first bytes choose the
-// parameters; the rest are samples.
 fuzz_target!(|data: &[u8]| {
     let Some((&[bits, near, shape, interleave, restart], samples)) = data.split_first_chunk::<5>()
     else {

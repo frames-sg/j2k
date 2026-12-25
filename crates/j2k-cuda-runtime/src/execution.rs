@@ -331,8 +331,9 @@ impl CudaContext {
         }
     }
 
-    /// Synchronize before selecting `error`; if synchronization itself fails,
-    /// select that completion failure instead.
+    /// Return `error` after synchronization. If synchronization fails,
+    /// `CudaError::CompletionFailed` retains both errors. A poisoned context
+    /// skips synchronization and preserves the primary diagnostic.
     #[doc(hidden)]
     pub fn error_after_synchronize(&self, error: CudaError) -> CudaError {
         if self.inner.resource_lifetimes_poisoned() {
@@ -349,14 +350,12 @@ impl CudaContext {
         }
     }
 
-    /// Synchronize before returning `error`; if synchronization itself fails,
-    /// return that completion failure instead.
+    /// Return the result of [`Self::error_after_synchronize`] as an `Err`.
     #[doc(hidden)]
     pub fn synchronize_then_error<T>(&self, error: CudaError) -> Result<T, CudaError> {
         Err(self.error_after_synchronize(error))
     }
 
-    /// Preload a bundled CUDA kernel module and return its metadata handle.
     #[cfg(test)]
     pub(crate) fn preload_kernel_module(
         &self,

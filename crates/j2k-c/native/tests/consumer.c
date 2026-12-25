@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-/* A real C translation unit checks the installed header against the shared ABI. */
 #include <j2k.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +26,6 @@ _Static_assert(sizeof(j2k_jpegls_encode_options) == 40, "JPEG-LS encode options 
 _Static_assert(sizeof(j2k_rle_layout) == 32, "DICOM RLE layout");
 _Static_assert(sizeof(j2k_rle_report) == 16, "DICOM RLE report layout");
 
-/* Copies each row after the previous one; stops after stop_after rows. */
 typedef struct rows {
     uint8_t bytes[768];
     size_t filled;
@@ -74,7 +72,6 @@ int main(int argc, char **argv) {
     REQUIRE(j2k_decoder_component_info(decoder, 0, &component, &error) == J2K_OK);
     REQUIRE(component.precision == 8 && component.is_signed == 0);
     REQUIRE(component.sampling_x == 1 && component.sampling_y == 1);
-    /* A raw codestream carries no colour specification and so no ICC profile. */
     j2k_color_info color = J2K_COLOR_INFO_INIT;
     REQUIRE(j2k_decoder_color_info(decoder, &color, &error) == J2K_OK);
     REQUIRE(color.specification == J2K_COLOR_NONE && color.specifications == 0);
@@ -106,7 +103,6 @@ int main(int argc, char **argv) {
         for (size_t x = 7; x < 11; ++x) REQUIRE(padded[y * 11 + x] == 0xA5);
     }
 
-    /* Rows stream the full image in decode_into's layout, in order. */
     j2k_output_info row_layout = J2K_OUTPUT_INFO_INIT;
     REQUIRE(j2k_decoder_row_info(decoder, NULL, &row_layout, &error) == J2K_OK);
     REQUIRE(row_layout.width == 32 && row_layout.height == 24 && row_layout.row_bytes == 32);
@@ -120,7 +116,6 @@ int main(int argc, char **argv) {
     REQUIRE(error.code == J2K_STOPPED && stopped.next_y == 3);
     REQUIRE(j2k_decoder_decode_rows(decoder, NULL, 0, NULL, NULL, NULL, &error) == J2K_INVALID_ARGUMENT);
 
-    /* Additive exact operations preserve ABI-1 native output and token ownership. */
     /* Preparation is optional: an unprepared decoder prepares its source under
      * the operation's working limit and keeps only a successful preparation. */
     j2k_operation_options operation = J2K_OPERATION_OPTIONS_INIT;
@@ -129,7 +124,7 @@ int main(int argc, char **argv) {
     REQUIRE(j2k_decoder_plan_region(decoder, &operation, &plan, &error) == J2K_RESOURCE_LIMIT);
     operation.max_working_memory_bytes = UINT64_C(8) << 20;
     REQUIRE(j2k_decoder_plan_region(decoder, &operation, &plan, &error) == J2K_OK);
-    REQUIRE(j2k_decoder_prepare_operations(decoder, &error) == J2K_OK); /* already prepared */
+    REQUIRE(j2k_decoder_prepare_operations(decoder, &error) == J2K_OK);
     REQUIRE(j2k_decoder_plan_region(decoder, &operation, &plan, &error) == J2K_OK);
     REQUIRE(plan.output.buffer_bytes == 768 && plan.route == J2K_ROUTE_NATIVE_CPU);
     uint8_t exact[768];
@@ -157,7 +152,6 @@ int main(int argc, char **argv) {
     REQUIRE(decoder == NULL);
     REQUIRE(j2k_decoder_close(&decoder, NULL) == J2K_OK);
 
-    /* Encode the decoded pixels as JPH and decode them again, on own threads. */
     j2k_encode_options encode = J2K_ENCODE_OPTIONS_INIT;
     encode.width = 32; encode.height = 24; encode.components = 1; encode.bit_depth = 8;
     encode.flags = J2K_ENCODE_HTJ2K | J2K_ENCODE_FILE;
@@ -178,7 +172,6 @@ int main(int argc, char **argv) {
     REQUIRE(file_bytes == NULL && file_length == 0);
     j2k_buffer_free(NULL, 0);
 
-    /* Lossy to a rate target, as a JP2 file with an ICC profile, reporting the result. */
     static const uint8_t profile[] = "test-icc-profile";
     const double rate[] = {2.0};
     j2k_encode_params params = J2K_ENCODE_PARAMS_INIT;
@@ -211,7 +204,6 @@ int main(int argc, char **argv) {
     REQUIRE(j2k_encode(pixels, sizeof(pixels), &encode, &params, &file_bytes, &file_length, NULL, &error) == J2K_UNSUPPORTED);
     REQUIRE(file_bytes == NULL && file_length == 0 && error.message[0] != '\0');
 
-    /* JPEG-LS: near-lossless encode, inspect, and decode with a padded stride. */
     j2k_jpegls_encode_options jpegls = J2K_JPEGLS_ENCODE_OPTIONS_INIT;
     jpegls.width = 32; jpegls.height = 24; jpegls.components = 1; jpegls.bit_depth = 8; jpegls.near = 2;
     uint8_t *jpegls_bytes = NULL;
@@ -237,7 +229,6 @@ int main(int argc, char **argv) {
     REQUIRE(j2k_jpegls_encode(pixels, sizeof(pixels), &jpegls, &jpegls_bytes, &jpegls_length, &error) == J2K_INVALID_ARGUMENT);
     REQUIRE(jpegls_bytes == NULL && jpegls_length == 0);
 
-    /* DICOM RLE: a 16-bit frame round trip, strict and lenient. */
     j2k_rle_layout rle = J2K_RLE_LAYOUT_INIT;
     rle.rows = 24; rle.columns = 16; rle.samples_per_pixel = 1; rle.bits_allocated = 16;
     uint8_t *rle_bytes = NULL;

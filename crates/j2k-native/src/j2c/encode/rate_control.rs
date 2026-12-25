@@ -1,18 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Multi-layer rate-control model and focused assignment/contribution modules.
-
 use super::{bitplane_encode, CodeBlockStyle, Vec};
 
 mod assignment;
-#[cfg(test)]
-pub(super) use assignment::{
-    assign_classic_segment_layers_by_slope, assign_ht_segment_layers_by_budget,
-};
 pub(super) use assignment::{assign_segment_layers, enforce_segment_layer_monotonicity};
 mod contributions;
-#[cfg(test)]
-pub(super) use contributions::ht_layer_contributions;
 pub(super) use contributions::{
     classic_layer_contributions_accounted, classic_unbudgeted_segment_layers_accounted,
     ht_layer_contributions_accounted, ht_segment_count, ht_segment_rate,
@@ -73,38 +65,6 @@ struct ClassicLayerBudgetAllocator {
 }
 
 impl ClassicLayerBudgetAllocator {
-    #[cfg(test)]
-    fn new(cumulative_targets: &[u64], layer_count: usize) -> Result<Self, &'static str> {
-        if cumulative_targets.is_empty() {
-            return Ok(Self {
-                cumulative_targets: Vec::new(),
-                cumulative_used: Vec::new(),
-            });
-        }
-        if cumulative_targets.len() != layer_count {
-            return Err("quality layer byte target count must match quality layer count");
-        }
-        crate::encode_rules::validate_quality_layer_targets(cumulative_targets)
-            .map_err(crate::encode_rules::EncodeRuleError::reason)?;
-        let mut targets = Vec::new();
-        targets
-            .try_reserve_exact(cumulative_targets.len())
-            .map_err(|_| "classic PCRD target allocation failed")?;
-        targets.extend(
-            cumulative_targets
-                .iter()
-                .map(|&target| target.saturating_add(classic_rate_target_tolerance(target))),
-        );
-        let mut used = Vec::new();
-        used.try_reserve_exact(layer_count)
-            .map_err(|_| "classic PCRD usage allocation failed")?;
-        used.resize(layer_count, 0);
-        Ok(Self {
-            cumulative_targets: targets,
-            cumulative_used: used,
-        })
-    }
-
     fn is_budgeted(&self) -> bool {
         !self.cumulative_targets.is_empty()
     }

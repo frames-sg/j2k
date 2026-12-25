@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Baseline entropy-category validation for caller-supplied coefficients.
-
 use super::JpegDctImageError;
 use crate::adapter::JpegBaselineSampling;
 use crate::baseline_entropy::magnitude;

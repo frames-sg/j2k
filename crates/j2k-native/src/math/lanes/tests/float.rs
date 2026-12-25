@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `f32x8` against plain loops over arrays.
-
 use super::common::{assert_bits, assert_same, every_level, hard_sums, numbers, panics, vectors};
 use crate::math::lanes::{f32x8, simd_lift_mirror, simd_lift_predict, simd_lift_update, Simd};
 use std::array::from_fn;
@@ -21,7 +19,6 @@ fn stored<S: Simd>(vector: f32x8<S>) -> [f32; 8] {
     lanes
 }
 
-/// Vectors with special numbers, each with one of `others` as its partner.
 fn pairs() -> Vec<([f32; 8], [f32; 8])> {
     let vectors = vectors(&numbers(), 2000);
     let mut pairs = Vec::new();

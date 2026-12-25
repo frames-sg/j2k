@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Live-owner accounting and fallible allocation for native decode outputs.
-
 use alloc::vec::Vec;
 
 use crate::color::{

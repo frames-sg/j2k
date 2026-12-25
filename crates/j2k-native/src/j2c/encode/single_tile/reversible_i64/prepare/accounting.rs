@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible owner allocation and retained-capacity checks for exact-i64 packets.
-
 use alloc::vec::Vec;
 
 use super::{component_planes_retained_bytes, PacketTreeContext};

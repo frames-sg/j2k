@@ -12,12 +12,10 @@ use crate::headers::View;
 use crate::reader::BitCursor;
 use crate::try_reserve_decode_elements;
 
-/// Read QCD.
 pub(crate) fn qcd_marker(reader: &mut BitCursor<'_>) -> Result<ComponentQuantization> {
     owned_quantization(&read_segment(reader, Qcd::parse)?.quantization)
 }
 
-/// Read QCC of an image with `csiz` components: the component and its steps.
 pub(crate) fn qcc_marker(
     reader: &mut BitCursor<'_>,
     csiz: u16,

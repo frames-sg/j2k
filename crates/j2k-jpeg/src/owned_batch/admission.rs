@@ -32,10 +32,10 @@ pub(super) fn admit(
             cap,
         });
     }
-    // Every component sample in lossless coding, or block's initial DC value
-    // in DCT coding, needs at least one Huffman bit. This deliberately weak
-    // lower bound rejects impossible headers without guessing a compression
-    // ratio or allocating storage proportional to the claimed geometry.
+    // Each lossless component sample, or each DCT block's initial DC value,
+    // needs at least one Huffman bit. This weak lower bound rejects impossible
+    // headers without guessing a compression ratio or allocating for the
+    // claimed geometry.
     let unit = if info.sof_kind == SofKind::Lossless {
         1
     } else {

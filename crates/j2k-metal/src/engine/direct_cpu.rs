@@ -145,7 +145,6 @@ pub(super) fn decode_classic_jobs_on_pool(
             }
         }
         let (mut rest, mut consumed) = (output, base);
-        // `rows` keeps its capacity for the next group, which clears it.
         for (run, range) in &rows {
             let skip = range.start.checked_sub(consumed).ok_or_else(invalid)?;
             let (_, tail) = rest.split_at_mut_checked(skip).ok_or_else(invalid)?;

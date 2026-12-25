@@ -54,8 +54,6 @@ use self::validation::{
     StackedColorBatchPreflight,
 };
 
-/// The level shift the inverse MCT adds back to each component: half the
-/// sample range for unsigned samples, none for signed ones, as on the CPU.
 #[cfg(target_os = "macos")]
 pub(super) fn mct_level_shifts(bit_depths: [u8; 3], signed: bool) -> [f32; 3] {
     bit_depths.map(|bit_depth| {
@@ -188,8 +186,6 @@ pub(super) fn encode_prepared_direct_color_plan_in_command_buffer(
     surface
 }
 
-/// Each component's first classic group, decoded by the GPU and the CPU pool
-/// together when the request runs Tier-1 on Metal and allows the split.
 #[cfg(target_os = "macos")]
 fn split_classic_first_groups(
     request: &mut DirectColorPlanRequest<'_>,
@@ -207,11 +203,7 @@ fn split_classic_first_groups(
     )
 }
 
-/// Encodes an MCT RGB8 `request` whose components each end in a last wavelet
-/// level and an identity store of the whole plane: the steps before each last
-/// level, then one kernel that synthesizes the three last levels and writes
-/// RGB8, so the float planes are never written. `None` encodes nothing; a
-/// plan without three components is an error on either route.
+/// `None` encodes nothing.
 #[cfg(target_os = "macos")]
 fn try_encode_fused_mct_rgb8_color_plan(
     request: &mut DirectColorPlanRequest<'_>,
@@ -303,10 +295,8 @@ fn try_encode_fused_mct_rgb8_color_plan(
     .map(Some)
 }
 
-/// One buffer holding the cell maps of the three components' high-pass
-/// sub-bands, HL, LH, HH per component, after a leading covered cell that a
-/// sub-band zeroed as usual reads for every sample; `None` when every
-/// sub-band was zeroed as usual.
+/// Holds each component's HL, LH and HH cell maps after a leading covered
+/// cell, which a sub-band without a map reads for every sample.
 #[cfg(target_os = "macos")]
 fn fused_band_cells(
     runtime: &MetalRuntime,
@@ -513,8 +503,6 @@ pub(super) struct StackedDirectComponentPlaneBatchRequest<'a, 'p> {
     pub(super) scratch_buffers: &'a mut Vec<DirectScratchBuffer>,
 }
 
-/// A dense grayscale group that a stacked batch's last wavelet level may
-/// write directly, with the group pack's sample conversion.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(super) struct StackedGrayOutput<'a> {
@@ -526,12 +514,9 @@ pub(super) struct StackedGrayOutput<'a> {
     pub(super) u16_scale: f32,
 }
 
-/// The result of [`encode_stacked_direct_gray_batch`].
 #[cfg(target_os = "macos")]
 pub(super) enum StackedGrayBatch {
-    /// The batch produced its final plane for the caller to pack.
     Plane(StackedDirectComponentPlane),
-    /// The last wavelet level already wrote the requested output.
     Stored,
 }
 
@@ -542,9 +527,6 @@ pub(super) fn encode_stacked_direct_component_plane_batch(
     encode_stacked_component_plane(request, None)
 }
 
-/// Like [`encode_stacked_direct_component_plane_batch`], but lets the last
-/// wavelet level store a grayscale group straight into `output` when the
-/// plan allows it.
 #[cfg(target_os = "macos")]
 pub(super) fn encode_stacked_direct_gray_batch(
     request: StackedDirectComponentPlaneBatchRequest<'_, '_>,
@@ -553,8 +535,6 @@ pub(super) fn encode_stacked_direct_gray_batch(
     encode_stacked_component(request, None, Some(output))
 }
 
-/// Like [`encode_stacked_direct_component_plane_batch`], but reads classic
-/// coefficients that a dispatch shared with other groups already decoded.
 #[cfg(target_os = "macos")]
 pub(super) fn encode_stacked_direct_component_plane_batch_with_shared_tier1(
     request: StackedDirectComponentPlaneBatchRequest<'_, '_>,

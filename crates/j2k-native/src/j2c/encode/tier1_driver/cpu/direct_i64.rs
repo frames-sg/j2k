@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Serial classic Tier-1 handoff for prepared i64 coefficient owners.
-
 use super::super::super::allocation::checked_add_bytes;
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{

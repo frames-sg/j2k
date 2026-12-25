@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Codec-owned resident Metal group submission.
-
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
 
@@ -16,15 +14,12 @@ use super::{
 };
 use super::{BatchDecodeOptions, Error, MetalBatchDecoder, MetalBatchGroup, PreparedBatchGroup};
 
-/// One homogeneous output group as resident submission sees it: the images of
-/// a prepared batch group, or exact operations prepared for the device.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(super) struct ResidentGroupView<'g> {
     pub(super) info: &'g BatchGroupInfo,
     pub(super) source_indices: &'g [usize],
     images: GroupImages<'g>,
-    /// The exact-operation group whose shared cancellation token applies.
     operations: Option<&'g PreparedDeviceOperationGroup>,
 }
 
@@ -35,7 +30,6 @@ enum GroupImages<'g> {
     Operations(&'g [PreparedDeviceOperation]),
 }
 
-/// One image of a [`ResidentGroupView`].
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(super) enum GroupImage<'g> {
@@ -69,8 +63,6 @@ impl<'g> From<&'g PreparedDeviceOperationGroup> for ResidentGroupView<'g> {
 
 #[cfg(target_os = "macos")]
 impl<'g> ResidentGroupView<'g> {
-    /// Stop before allocating or committing a cancelled operation group.
-    /// Prepared batches carry no cancellation.
     pub(super) fn check_cancelled(self) -> Result<(), Error> {
         self.operations
             .map_or(Ok(()), PreparedDeviceOperationGroup::check_cancelled)
@@ -138,10 +130,9 @@ impl<'g> GroupImage<'g> {
         }
     }
 
-    /// Whether the image stores only part of its decoded level. Referenced
-    /// plans then keep whole-level coefficient and IDWT windows unless pruned
-    /// to their stores; at full resolution on large images those exceed
-    /// Metal's buffer cap.
+    /// Referenced plans for partial stores keep whole-level coefficient and
+    /// IDWT windows unless pruned, which exceeds Metal's buffer cap on large
+    /// full-resolution images.
     pub(super) fn stores_a_region(self) -> bool {
         match self {
             Self::Prepared(image) => matches!(
@@ -152,7 +143,6 @@ impl<'g> GroupImage<'g> {
         }
     }
 
-    /// Whether the image is the whole source at full resolution.
     pub(super) fn is_full_resolution_image(self) -> bool {
         match self {
             Self::Prepared(image) => image.request() == DecodeRequest::Full,
@@ -176,7 +166,6 @@ impl<'g> GroupImage<'g> {
         }
     }
 
-    /// The native decoder's settings for the image's own strictness.
     pub(super) fn native_settings(self) -> j2k_native::DecodeSettings {
         j2k_native::DecodeSettings {
             strict: self.decode_settings().is_strict(),
@@ -184,7 +173,6 @@ impl<'g> GroupImage<'g> {
         }
     }
 
-    /// Resolution levels the image's decode discards.
     pub(super) fn reduction_levels(self) -> u8 {
         match self {
             Self::Prepared(image) => {
@@ -194,7 +182,6 @@ impl<'g> GroupImage<'g> {
         }
     }
 
-    /// Whether the image's prepared plan covers more than one tile.
     pub(super) fn is_multi_tile(self) -> bool {
         match (self.htj2k_plan(), self.classic_plan()) {
             (Some(plan), _) => plan.geometry().tiles().len() > 1,
@@ -203,8 +190,8 @@ impl<'g> GroupImage<'g> {
         }
     }
 
-    /// Persistent plan-cache identity: exact operations never share a key with
-    /// their source's own prepared plan.
+    /// Exact operations never share a key with their source's own prepared
+    /// plan.
     pub(super) fn plan_cache_key(
         self,
         fmt: PixelFormat,
@@ -232,17 +219,13 @@ impl<'g> GroupImage<'g> {
     }
 }
 
-/// Direct plans of one prepared group.
 #[cfg(target_os = "macos")]
 pub(super) enum GroupPlans {
     Gray(Vec<Arc<crate::engine::PreparedDirectGrayscalePlan>>),
     Color(Vec<Arc<crate::engine::PreparedDirectColorPlan>>),
-    /// A group with a tiled image whose images don't fit one command
-    /// buffer, decoded a run at a time.
     Budgeted(super::budget::BudgetedGroup),
 }
 
-/// A resident group whose output is allocated and plans resolved.
 #[cfg(target_os = "macos")]
 pub(super) struct PreparedResidentGroup<'g> {
     pub(super) group: ResidentGroupView<'g>,
@@ -250,8 +233,6 @@ pub(super) struct PreparedResidentGroup<'g> {
     plans: GroupPlans,
     allocation: CodecOwnedMetalGroupDestination,
     metadata: MetalResidentGroupMetadata,
-    /// CPU workers for automatic Tier-1 on this group, from the options it
-    /// was prepared with.
     automatic_cpu_workers: Option<std::num::NonZeroUsize>,
 }
 
@@ -334,8 +315,6 @@ impl MetalBatchDecoder {
         })
     }
 
-    /// The group's plans: one command buffer of them, or, for a group with
-    /// a tiled image that doesn't fit the device budget, runs of them.
     #[cfg(target_os = "macos")]
     pub(super) fn prepared_group_plans(
         &mut self,
@@ -354,12 +333,10 @@ impl MetalBatchDecoder {
         }
     }
 
-    /// Submits resident groups together with `extra` color work. Compatible
-    /// color groups, including the extra ones, decode their classic Tier-1 in
-    /// one shared dispatch. Budgeted groups decode first, a run at a time,
-    /// before any other group's command buffer holds its memory. A
-    /// session-fatal failure returns `Err` after retiring every committed
-    /// group.
+    /// Compatible color groups, including `extra`, share one classic Tier-1
+    /// dispatch. Budgeted groups decode first, before any other group's
+    /// command buffer holds its memory. A session-fatal failure returns `Err`
+    /// after retiring every committed group.
     #[cfg(target_os = "macos")]
     pub(super) fn submit_resident_groups(
         &mut self,
@@ -448,9 +425,7 @@ impl MetalBatchDecoder {
         Ok((submitted, extra_results))
     }
 
-    /// Decodes the budgeted groups of `groups`, a run at a time, returning
-    /// each one's completed submission at its position. A session-fatal
-    /// failure returns `Err`; nothing is left in flight.
+    /// A session-fatal failure returns `Err`; nothing is left in flight.
     #[cfg(target_os = "macos")]
     fn decode_budgeted_resident_groups(
         &self,

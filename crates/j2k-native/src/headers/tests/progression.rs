@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! POC: Table A.32.
-
 use crate::headers::segments::{Poc, ProgressionChange, ProgressionOrder, SegmentError};
 use crate::headers::View;
 use std::format;

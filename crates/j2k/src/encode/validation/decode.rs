@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained-capacity decode and typed error mapping for generated output.
-
 use alloc::{string::String, vec::Vec};
 
 use j2k_native::{
@@ -22,7 +20,6 @@ fn validation_image<'a>(
 
 // This intentionally receives the `Vec`: validation budgets its retained
 // allocation capacity before passing the initialized bytes to the parser.
-// `additional_retained_bytes` are caller allocations that stay live meanwhile.
 pub(super) fn decode_native_for_validation(
     codestream: &Vec<u8>,
     additional_retained_bytes: usize,
@@ -39,7 +36,6 @@ pub(super) fn decode_native_for_validation(
         .map_err(|source| validation_decode_error(source, context))
 }
 
-// See `decode_native_for_validation` for the `Vec` ownership contract.
 pub(super) fn decode_native_components_for_validation(
     codestream: &Vec<u8>,
     context: &'static str,

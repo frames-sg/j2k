@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! frames-sg/j2k#333: when a resolution is one sample tall at an odd row, the
-//! reversible 5/3 inverse transform divides that lone sample by two with
-//! floor division on Metal, as the CPU does since #332. Multiplying it by 0.5
-//! left half values that rounded up.
+//! A lone high-pass row in reversible 5/3 synthesis needs floor division
+//! by two. Rounding a half sample during output can change the result.
 
 use super::*;
 use j2k_test_support::{NONZERO_ORIGIN_GRAY8_53X2, NONZERO_ORIGIN_GRAY8_53X2_TILE0};

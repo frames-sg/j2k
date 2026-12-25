@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch surface outputs reuse a pooled buffer only after every surface that
-//! referenced it has been dropped.
-
 use super::*;
 
 /// Four 512x256 tiles: 1.5 MiB of RGB output, above the pooling threshold.
@@ -144,15 +141,12 @@ fn reused_output_buffer_is_cleared_before_it_is_handed_out_again() {
             .expect("pooled output bytes")
     };
 
-    // Stand in for a decoded image: every byte of the pooled output is set.
     let first = runtime.surface_output_buffer(bytes).expect("first output");
     let first_address = address(&first);
     crate::buffers::checked_fill_buffer_u8(&first, first.length(), 0xA5, "previous image")
         .expect("fill previous image");
     drop(first);
 
-    // A smaller request reuses the same allocation, cleared to its full length
-    // rather than only to the bytes this caller asked for.
     let second = runtime
         .surface_output_buffer(bytes / 2)
         .expect("second output");
@@ -182,9 +176,6 @@ fn small_outputs_are_allocated_per_call() {
     assert_matches_cpu(&second, &small, "small batch");
 }
 
-/// Prints input and output SHA-256 of the retained-session
-/// `wsi_tile_batch_rgb` workloads over three consecutive 64-tile batches, so
-/// later batches write a reused pooled buffer, against the CPU decoder.
 #[test]
 #[ignore = "hash probe; run explicitly with --include-ignored --nocapture"]
 fn retained_session_output_hashes() {

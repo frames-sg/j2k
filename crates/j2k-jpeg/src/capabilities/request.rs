@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode-operation and backend request contracts.
-
 use crate::Rect;
 use j2k_core::{BackendRequest, Downscale, PixelFormat};
 

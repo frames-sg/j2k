@@ -1,24 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact reversible transforms for tiles whose headers don't prove the
-//! `f32` transforms exact.
+//! Reversible transforms need exact integer intermediates. If the header cannot
+//! prove the ±2^24 bound for `f32`, check decoded coefficients after Tier-1.
+//! They still convert exactly, so an integer IDWT needs no second decode. Check
+//! the colour transform separately.
 //!
-//! The `f32` reversible transforms are exact while every value they compute
-//! is an integer of magnitude at most 2^24, so they run whenever a bound
-//! shows that. Most headers do (see `reversible_range`). For a tile whose
-//! header doesn't, each component's bound is computed again from its decoded
-//! coefficients, after Tier-1 and before its IDWT. A component that bound
-//! doesn't cover runs its IDWT in integers from the same coefficients, which
-//! convert exactly, and a tile whose sample bounds don't cover its colour
-//! transform runs that in integers too, at the end of the decode. Nothing is
-//! decoded twice.
-//!
-//! The row-streamed region IDWT reads its bands a row at a time, so it
-//! bounds each level from the rows it has read, before every row, and
-//! switches a level and every finer one to integers once that bound passes
-//! the `f32` range (see `idwt::lines_exact`). Its colour transform is
-//! checked row by row where the rows stream to a sink, and per tile from the
-//! samples written where they go to planes.
+//! Streaming checks each level as rows arrive (see `idwt::lines_exact`). Check
+//! colour bounds per row for sinks and per tile for planes.
 
 use alloc::vec::Vec;
 use core::{mem::size_of, ops::Range};
@@ -36,9 +24,6 @@ use crate::error::{DecodingError, Result, ValidationError};
 use crate::tiles::Rect;
 use crate::{try_reserve_decode_elements, HtCodeBlockDecoder};
 
-/// Reserve one new exact-sample sidecar against every owner already live for
-/// `storage`, then keep its actual capacity in the structural baseline for
-/// the rest of the tile.
 fn reserve_wide_samples(
     records: &mut TileRecords<'_>,
     wide: &mut Vec<i64>,
@@ -57,20 +42,15 @@ fn reserve_wide_samples(
     Ok(())
 }
 
-/// Set by tests to keep the samples of every integer component that a
-/// colour transform follows, and to run those tiles' transform in integers,
-/// whatever the samples' bounds. Tile workers read it, so it is shared by
-/// every thread; it changes no decoded sample. Tests set it through
-/// [`keeping_wide_samples`], one at a time.
+/// Tile workers read it, so it is shared by every thread; it changes no
+/// decoded sample.
 #[cfg(test)]
 static KEEP_WIDE_SAMPLES: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Serializes the tests that set [`KEEP_WIDE_SAMPLES`].
 #[cfg(test)]
 static KEEP_WIDE_SAMPLES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Run `decode` with [`KEEP_WIDE_SAMPLES`] set, while no other test sets it.
 #[cfg(test)]
 pub(crate) fn keeping_wide_samples<R>(decode: impl FnOnce() -> R) -> R {
     struct Reset;
@@ -97,23 +77,15 @@ const fn keep_wide_samples() -> bool {
     false
 }
 
-/// How a component's row-streamed IDWT checks its transform values.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LineCheck {
-    /// The levels its header proves exact, which need no check, when its
-    /// levels bound what they read and switch to integers.
     pub(crate) checked: Option<reversible_range::HeaderLevels>,
     /// Whether the inverse RCT follows it, which needs its samples past
     /// 2^24 exactly.
     pub(crate) colour: bool,
-    /// Whether its levels may lift in `i32` lanes instead, unchecked (see
-    /// [`integer_lanes`]), where their windows allow it.
     pub(crate) lanes: bool,
 }
 
-/// How component `component_index` of `tile` checks its streamed IDWT: a
-/// reversible component of a tile that needs the data check, from the first
-/// level its header doesn't prove exact, unless it lifts in `i32` lanes.
 pub(crate) fn line_check(tile: &TileToDecode<'_>, component_index: usize) -> LineCheck {
     let info = tile.components.get(component_index);
     let checked = info
@@ -126,25 +98,18 @@ pub(crate) fn line_check(tile: &TileToDecode<'_>, component_index: usize) -> Lin
     }
 }
 
-/// Whether component `info` of `tile` may run its inverse 5/3 transform in
-/// `i32` lanes (see `idwt::integer`) with no data check: its header bounds
-/// every value within `i32`, and no inverse RCT follows. The RCT runs in
-/// `f32`, so its tiles would turn every row into values before it; on an
-/// Apple M5 Max that made 8-bit RGB images decode up to 5% slower with a
-/// worker per core, and they keep the `f32` transforms.
+/// The header bounds every value within `i32`, so these lanes need no data
+/// check. RCT tiles keep their `f32` transforms.
 pub(crate) fn integer_lanes(tile: &TileToDecode<'_>, info: &ComponentParameters) -> bool {
     lanes_enabled() && !tile_applies_rct(tile) && reversible_range::header_fits_i32(info)
 }
 
-/// Set by tests to keep every component off the `i32` lanes, so that the
-/// `f32` transforms and their data check run as they would without them.
 /// Tile workers read it, so it is shared by every thread; it changes no
-/// decoded sample. Tests set it through [`with_integer_lanes`].
+/// decoded sample.
 #[cfg(test)]
 static INTEGER_LANES_OFF: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Serializes the tests that choose whether components take the lanes.
 #[cfg(test)]
 static INTEGER_LANES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -155,8 +120,6 @@ std::thread_local! {
     static HOLDS_INTEGER_LANES_LOCK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Run `decode` with the `i32` lanes on or off, while no other test
-/// chooses, then restore the choice made before.
 #[cfg(test)]
 pub(crate) fn with_integer_lanes<R>(on: bool, decode: impl FnOnce() -> R) -> R {
     use core::sync::atomic::Ordering;
@@ -196,11 +159,6 @@ const fn lanes_enabled() -> bool {
     true
 }
 
-/// Whether the inverse RCT of a streamed row, whose first three
-/// components' rows are `rows`, with their integers where their last level
-/// runs in integers and the bounds their reconstructions give, must run in
-/// integers: neither the bounds nor the rows' own largest magnitudes show
-/// the `f32` transform exact.
 pub(crate) fn streamed_rct_needs_integers(
     rows: [&[f32]; 3],
     integers: [Option<&[i32]>; 3],
@@ -223,8 +181,6 @@ pub(crate) fn streamed_rct_needs_integers(
     !rct_fits([largest(0), largest(1), largest(2)])
 }
 
-/// Whether bounds on the samples of a tile's first three components show
-/// its `f32` inverse RCT exact.
 pub(crate) fn bounds_fit_rct(bounds: &[Option<u64>]) -> bool {
     match bounds {
         [Some(y), Some(cb), Some(cr), ..] => rct_fits([*y, *cb, *cr]),
@@ -232,15 +188,11 @@ pub(crate) fn bounds_fit_rct(bounds: &[Option<u64>]) -> bool {
     }
 }
 
-/// Whether a streamed row whose last level runs in integers keeps those
-/// integers for the inverse RCT: `f32` can't hold some of its samples.
 #[cfg(feature = "parallel")]
 pub(crate) fn row_keeps_integers(integers: &[i32]) -> bool {
     keep_wide_samples() || idwt::past_f32(idwt::largest_integer_magnitude(integers))
 }
 
-/// Keep `integers` in `out` as their bits, which [`integer_bits`] reads
-/// back.
 #[cfg(feature = "parallel")]
 pub(crate) fn store_integer_bits(integers: &[i32], out: &mut [f32]) {
     for (out, &value) in out.iter_mut().zip(integers) {
@@ -248,7 +200,6 @@ pub(crate) fn store_integer_bits(integers: &[i32], out: &mut [f32]) {
     }
 }
 
-/// The integers [`store_integer_bits`] kept in `row`.
 #[cfg(feature = "parallel")]
 pub(crate) use crate::math::stored_i32_bits as integer_bits;
 
@@ -267,12 +218,8 @@ pub(crate) fn round_integer_bits(row: &mut [f32]) {
     }
 }
 
-/// What a checked component's streamed IDWT writes into its plane: a bound
-/// on its samples and, when the inverse RCT follows and a row holds samples
-/// `f32` can't, every row of `rect` as integers, for the transform after
-/// them. Rows written before that one hold samples `f32` holds, and are read
-/// back from the plane. While the last level runs in `f32`, its rows take
-/// their bound from the reconstruction rather than from a pass over them.
+/// While the last level runs in `f32`, its rows take their bound from the
+/// reconstruction rather than from a pass over them.
 #[derive(Debug)]
 pub(crate) struct StreamedSamples {
     component: usize,
@@ -280,18 +227,13 @@ pub(crate) struct StreamedSamples {
     /// The rows and columns the reconstruction writes, on the plane's grid.
     rect: Rect,
     largest: u64,
-    /// Whether `largest` is the reconstruction's bound rather than the
-    /// samples' own largest magnitude.
     estimated: bool,
     wide: Vec<i64>,
     /// The live budget at the start of this component. Stored and pooled
     /// readers have allocated everything else already; on-demand readers
     /// replace this with their current storage budget when the sidecar grows.
     budget: DecodeAllocationBudget,
-    /// Whether the row reader already put `wide` in storage's live baseline.
     wide_charged: bool,
-    /// Rows of `rect` written so far, and of those, the first ones, written
-    /// while the last level ran in `f32`.
     rows: usize,
     float_rows: usize,
 }
@@ -317,10 +259,8 @@ impl StreamedSamples {
         }
     }
 
-    /// Bound the rows written in `f32` once every row is written, with
-    /// `bound`, the reconstruction's bound on its rows while its last level
-    /// runs in `f32`, or else from the plane, `plane_width` samples a row
-    /// over `region`, whose rows hold them exactly.
+    /// Call after the last row. `bound` covers only rows written while the
+    /// last level ran in `f32`, and the plane holds those rows exactly.
     pub(crate) fn close(
         &mut self,
         bound: Option<u64>,
@@ -347,8 +287,7 @@ impl StreamedSamples {
         Ok(())
     }
 
-    /// Take the next row of `rect` before it is written into `plane`, the
-    /// samples of `region` with rows `plane_width` apart.
+    /// Call before the row is written into `plane`, which covers `region`.
     pub(crate) fn take_row(
         &mut self,
         row: &idwt::StreamedRow<'_>,
@@ -397,8 +336,6 @@ impl StreamedSamples {
         Ok(())
     }
 
-    /// Reserve the integers of every row of `rect`, and take the rows
-    /// written before this one back from the plane.
     fn start_wide(
         &mut self,
         (plane, plane_width): (&[f32], usize),
@@ -427,8 +364,6 @@ impl StreamedSamples {
         Ok(())
     }
 
-    /// Put a sidecar not already charged by its row reader in the structural
-    /// baseline before it moves into the tile's deferred colour transform.
     fn charge_wide(&mut self, records: &mut TileRecords<'_>) -> Result<()> {
         if self.wide_charged || self.wide.capacity() == 0 {
             return Ok(());
@@ -449,14 +384,10 @@ impl StreamedSamples {
     }
 }
 
-/// Whether `tile` takes the `f32` reversible transforms though its header
-/// doesn't prove them exact, so that its decoded coefficients are checked
-/// before each component's transform.
 pub(crate) fn tile_needs_data_check(tile: &TileToDecode<'_>) -> bool {
     reversible_range::tile_reversible_route(tile) == reversible_range::ReversibleRoute::DataChecked
 }
 
-/// A tile whose inverse RCT runs in integers.
 #[derive(Debug)]
 pub(crate) struct ExactRctTile {
     pub(crate) tile: u32,
@@ -467,7 +398,6 @@ pub(crate) struct ExactRctTile {
 }
 
 impl ExactRctTile {
-    /// Row `range` of each component's wide samples, where it has them.
     pub(crate) fn wide_rows(&self, range: &Range<usize>) -> Result<[Option<&[i64]>; 3]> {
         let mut rows = [None; 3];
         for (row, wide) in rows.iter_mut().zip(&self.wide) {
@@ -482,21 +412,14 @@ impl ExactRctTile {
     }
 }
 
-/// The sample bounds of a tile's first three components as their
-/// transforms finish, and their samples `f32` can't hold, for the colour
-/// transform after them.
 #[derive(Default)]
 pub(super) struct TileSampleBounds {
     bounds: [Option<u64>; 3],
-    /// Which bounds are a streamed reconstruction's rather than the
-    /// samples' own largest magnitudes, which the planes then hold.
     estimated: [bool; 3],
     wide: [Vec<i64>; 3],
 }
 
 impl TileSampleBounds {
-    /// Record what a checked component's streamed IDWT wrote, whose samples
-    /// must cover the tile's MCT rectangle when it keeps them as integers.
     pub(super) fn record_streamed(
         &mut self,
         samples: StreamedSamples,
@@ -525,8 +448,6 @@ impl TileSampleBounds {
         Ok(())
     }
 
-    /// Records that `tile` transforms its colour in integers when its
-    /// sample bounds don't show the `f32` transform exact.
     pub(super) fn finish(
         mut self,
         tile: &TileToDecode<'_>,
@@ -569,9 +490,8 @@ impl TileSampleBounds {
         Ok(())
     }
 
-    /// Replace the bounds a streamed reconstruction gave by the largest
-    /// magnitudes of the samples in the planes, over the tile's MCT
-    /// rectangle, which they hold exactly.
+    /// Replaces estimated reconstruction bounds with the largest magnitudes in
+    /// the planes, which hold those samples exactly.
     fn tighten(
         &mut self,
         tile: &TileToDecode<'_>,
@@ -606,9 +526,6 @@ impl TileSampleBounds {
     }
 }
 
-/// The IDWT of component `component_index` of a tile that needs the data
-/// check: in `f32` when the bound from its decoded coefficients shows that
-/// exact, else in integers. Records the component's sample bound.
 #[expect(
     clippy::too_many_arguments,
     reason = "the checked IDWT takes idwt::apply's inputs and the tile's bounds"
@@ -674,12 +591,10 @@ pub(super) fn apply_idwt(
     Ok(())
 }
 
-/// The bound on component `component_index`'s reconstructed samples from its
-/// decoded coefficients, or `None` when it doesn't show the `f32` IDWT
-/// exact. Bands are scanned from the coarsest level up until the bound is
-/// `tight_enough`, and the header bounds stand in for the levels not scanned
-/// yet: the coarse levels alone often prove the transform, and they hold
-/// few coefficients.
+/// Bands are scanned from the coarsest level up until the bound is
+/// `tight_enough`, and the header bounds stand in for the levels not
+/// scanned yet: the coarse levels alone often prove the transform, and they
+/// hold few coefficients.
 fn data_sample_bound(
     records: &TileRecords<'_>,
     component_index: usize,
@@ -720,8 +635,7 @@ fn data_sample_bound(
     }
 }
 
-/// The largest coefficient magnitude of sub-band `index`. The coefficients
-/// are integers of at most 24 bits (see
+/// The coefficients are integers of at most 24 bits (see
 /// `ComponentParameters::needs_integer_decoding`).
 fn band_max(records: &TileRecords<'_>, index: usize) -> Result<u64> {
     let range = records.sub_bands[index].coefficients.clone();
@@ -741,10 +655,7 @@ fn largest_output_sample(workspace: &TileWorkspace) -> Option<u64> {
         .then(|| largest_magnitude(&output.samples_f32))
 }
 
-/// The IDWT of component `component_index` in integers. Returns the largest
-/// sample magnitude, and when a colour transform follows and `f32` can't
-/// hold every sample, the samples over the tile's MCT rectangle. The `f32`
-/// output the store reads holds every sample rounded once.
+/// The `f32` output holds every sample rounded once.
 fn exact_idwt(
     tile: &TileToDecode<'_>,
     records: &mut TileRecords<'_>,
@@ -802,14 +713,11 @@ fn exact_idwt(
     Ok((largest, wide))
 }
 
-/// Hand the integer IDWT output's buffer back for the next exact component.
 fn output_samples_returned(workspace: &mut TileWorkspace, mut samples: Vec<i64>) {
     samples.clear();
     workspace.reconstructed.samples_i64 = samples;
 }
 
-/// The samples of the IDWT output `samples`, which covers
-/// `workspace.reconstructed.area`, over the tile's MCT rectangle, row by row.
 fn wide_samples(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,

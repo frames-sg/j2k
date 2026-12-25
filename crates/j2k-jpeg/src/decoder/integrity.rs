@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pixel-integrity policy shared by CPU decode and coefficient consumers.
-
 use alloc::vec::Vec;
 
 use super::{DecodeOutcome, Decoder, Rect};
@@ -22,11 +20,8 @@ const fn converts_colour(component_count: usize) -> bool {
     matches!(component_count, 3 | 4)
 }
 
-/// `options` with only the colour hints that apply to the frame.
-///
-/// `ColorTransform` overrides apply only to three-component frames. An ignored
-/// RGB or YCbCr hint cannot establish CMYK versus YCCK interpretation, so a
-/// four-component frame keeps automatic detection.
+/// `ColorTransform` overrides apply only to three-component frames. An RGB or
+/// YCbCr hint cannot distinguish CMYK from YCCK.
 fn applicable_hints(options: DecodeOptions, component_count: usize) -> DecodeOptions {
     if component_count == 3 {
         options
@@ -80,16 +75,12 @@ impl DecodeIntegrity {
         }
     }
 
-    /// Reject an unresolved interpretation among header warnings before any
-    /// output is allocated, for a parsed header or a cached header template.
     pub(super) fn validate_header_warnings(self, warnings: &[Warning]) -> Result<(), JpegError> {
         warnings
             .iter()
             .try_for_each(|warning| self.validate_interpretation(warning))
     }
 
-    /// Whether a reserved Adobe transform leaves the colour interpretation to
-    /// the libjpeg-turbo default: a colour frame without an applicable hint.
     fn defaults_interpretation(self) -> bool {
         self.converts_colour && self.options.color_transform() == ColorTransform::Auto
     }
@@ -201,7 +192,6 @@ impl Decoder<'_> {
         })
     }
 
-    /// Validate a completed coefficient decode before it is published.
     pub(crate) fn validate_completed_warnings(
         &self,
         warnings: &[Warning],
@@ -216,8 +206,6 @@ mod tests {
     use super::*;
     use crate::error::TableKind;
 
-    /// Data after a scan's last MCU other than fill and EOI needs recovery:
-    /// strict decoding refuses it and lenient decoding reports a recovery.
     #[test]
     fn extraneous_data_after_the_last_mcu_needs_recovery() {
         for warning in [
@@ -300,9 +288,6 @@ mod tests {
                 ColorTransform::ForceYCbCr,
             ] {
                 let hinted = options.with_color_transform(hint);
-                // Strict refuses libjpeg-turbo's guess; lenient makes it and
-                // reports recovery. Three-component hints resolve the
-                // interpretation outright; four-component frames ignore them.
                 for components in [3, 4] {
                     let result = DecodeIntegrity::sequential(hinted, components)
                         .validate(core::slice::from_ref(&ambiguous));

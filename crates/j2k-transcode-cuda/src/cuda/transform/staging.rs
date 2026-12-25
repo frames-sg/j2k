@@ -6,7 +6,6 @@ use super::super::{
     Dwt97TwoDimensional, HostPhaseBudget, ReversibleDwt53FirstLevel,
 };
 
-/// Flatten `&[[i16; 64]]` into the contiguous `&[i16]` the runtime job expects.
 pub(super) fn flatten_blocks(blocks: &[[i16; 64]]) -> &[i16] {
     blocks.as_flattened()
 }
@@ -26,8 +25,6 @@ pub(super) fn bands_to_first_level(
     }
 }
 
-/// Append the job's `[[f64; 8]; 8]` natural-order DCT blocks to a contiguous
-/// `f32` coefficient buffer (row-major within block) the runtime kernels consume.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the CUDA kernel ABI intentionally consumes f32 DCT coefficients"
@@ -42,13 +39,10 @@ pub(super) fn append_f64_blocks_to_f32(blocks: &[[[f64; 8]; 8]], out: &mut Vec<f
     }
 }
 
-/// Append natural-order dequantized i16 DCT blocks directly to the contiguous
-/// i16 coefficient buffer the runtime kernels consume.
 pub(in crate::cuda) fn append_i16_blocks(blocks: &[[i16; 64]], out: &mut Vec<i16>) {
     out.extend_from_slice(flatten_blocks(blocks));
 }
 
-/// Flatten one job's DCT blocks into a fresh contiguous `f32` buffer.
 pub(super) fn flatten_f64_blocks_to_f32(
     blocks: &[[[f64; 8]; 8]],
     budget: &mut HostPhaseBudget,

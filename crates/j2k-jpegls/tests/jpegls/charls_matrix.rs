@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode and encode against the `CharLS` fixture matrix.
-
 use super::support::{decoded_samples, matrix_case, matrix_cases, MatrixCase, Source};
 use j2k_jpegls::{
     encode_jpegls, Decoder, InterleaveMode, JpegLsEncodeValidation, PresetCodingParameters,
@@ -36,8 +34,6 @@ fn matrix_covers_the_dicom_parameter_space() {
     assert!(cases.iter().any(|case| case.source == Source::Dicom));
 }
 
-/// Every codestream decodes to `CharLS`'s reference exactly, through both the
-/// owned and the byte-buffer API.
 #[test]
 fn decoder_matches_charls_for_every_case() {
     for case in matrix_cases() {
@@ -68,8 +64,6 @@ fn decoder_matches_charls_for_every_case() {
             case.name
         );
 
-        // A padded stride leaves the padding untouched and the samples in
-        // the same byte layout as the reference.
         let row_bytes = info.row_bytes().expect("row size");
         let stride = row_bytes + 3;
         let rows = usize::try_from(case.height).expect("height");
@@ -119,8 +113,6 @@ fn strip_default_preset(case: &MatrixCase, codestream: &[u8]) -> Vec<u8> {
     [&codestream[..at], &codestream[at + 15..]].concat()
 }
 
-/// For the same samples and parameters, j2k-jpegls writes the same bytes
-/// as `CharLS 2.4.2`, apart from LSE segments that restate the defaults.
 #[test]
 fn encoder_output_is_byte_identical_to_charls() {
     let mut compared = 0;
@@ -145,8 +137,6 @@ fn encoder_output_is_byte_identical_to_charls() {
     assert!(compared >= 45, "only {compared} CharLS cases compared");
 }
 
-/// The real-world DICOM vector decodes exactly, and re-encoding its samples
-/// reproduces its codestream apart from the default-valued LSE segment.
 #[test]
 fn dicom_vector_round_trips() {
     let case = matrix_case("MR_small_jpeg_ls_lossless");
@@ -198,7 +188,6 @@ fn inspect_reports_scans_restarts_and_presets() {
     assert_eq!(custom.scans[0].parameters, expected);
 }
 
-/// Skipping validation does not change the output bytes.
 #[test]
 fn skipping_validation_returns_the_same_codestream() {
     for name in ["g12_mixed_near3", "rgb8_mixed_ilv2", "g8_mixed_restart5"] {

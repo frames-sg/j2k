@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! DICOM RLE Lossless frames (transfer syntax 1.2.840.10008.1.2.5). Samples
-//! cross the boundary as the native frame: `bits_allocated / 8` bytes per
-//! sample, little-endian, in the requested planar configuration.
+//! DICOM RLE Lossless frames (transfer syntax 1.2.840.10008.1.2.5).
 
 use pyo3::{prelude::*, types::PyBytes};
 
@@ -31,7 +29,6 @@ fn layout(
     .map_err(value_error)
 }
 
-/// Describe what a lenient decode accepted, or `None` for a conformant frame.
 fn leniency(report: j2k_tilecodec::DicomRleDecodeReport) -> Option<String> {
     if report.is_conformant() {
         return None;

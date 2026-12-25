@@ -6,8 +6,6 @@ use crate::parse::allocation::ParsedMetadataBudget;
 use super::definitions::{for_each_dht_definition, TableKey};
 use super::{HuffmanTables, HuffmanValues, RawHuffmanTable};
 
-/// Defines each Huffman table of a DHT payload, validated by
-/// [`for_each_dht_definition`].
 pub(crate) fn parse_dht(
     payload: &[u8],
     payload_offset: usize,

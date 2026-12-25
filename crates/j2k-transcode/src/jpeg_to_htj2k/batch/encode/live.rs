@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained-owner measurements for sequential batch encode admission.
-
 use super::super::super::live_budget::{dwt53_retained_bytes, dwt97_retained_bytes};
 use super::super::{
     Float97BatchTile, HostLiveBudget, IntegerBatchTile, JpegToHtj2kError,

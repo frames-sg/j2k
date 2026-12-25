@@ -4,8 +4,9 @@
 //!
 //! This covers the codestreams DICOM stores under the JPEG-LS lossless
 //! (1.2.840.10008.1.2.4.80) and near-lossless (1.2.840.10008.1.2.4.81)
-//! transfer syntaxes: 2 to 16 bits per sample, any number of components, all
-//! three interleave modes, restart intervals, and preset coding parameters.
+//! transfer syntaxes. It supports 2–16 bits per sample, 1–255 components,
+//! all three interleave modes, restart intervals, and preset parameters.
+//! Line- and sample-interleaved scans carry at most four components.
 //!
 //! [`Decoder::inspect`] reads the headers without decoding. [`Decoder`]
 //! decodes to interleaved samples whatever the file's interleave mode:

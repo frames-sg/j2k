@@ -49,7 +49,6 @@ PYDICOM_VERSION = "2.4.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "..", "..", "crates", "j2k-tilecodec", "tests", "fixtures", "dicom_rle")
 
-# Bundled RLE files and the uncompressed original when pydicom ships one.
 # The two-frame SC_rgb variants are left out to keep the fixtures small.
 REAL_FILES = [
     ("MR_small_RLE.dcm", "MR_small.dcm"),
@@ -97,8 +96,7 @@ def synthetic_cases():
     ]
     cases.append(("gray8_5x7_mixed", 5, 7, 1, 8, sum(mixed, [])))
 
-    # Runs of 128, 129 (128 plus a one-byte remainder), 130, 256 and 257
-    # bytes, and literal stretches longer than 128.
+    # Lengths 129 and 257 leave one byte after the 128-byte runs.
     long_runs = [
         runs_row([(7, 129), (8, 130), (9, 2), (10, 1), (11, 38)]),
         runs_row([(20, 256), (21, 1), (22, 1), (23, 42)]),
@@ -111,7 +109,6 @@ def synthetic_cases():
     literal = [((x * 7) + 3 * y) % 251 for y in range(2) for x in range(261)]
     cases.append(("gray8_2x261_literal", 2, 261, 1, 8, literal))
 
-    # Constant high bytes and varying low bytes, and the reverse.
     gray16 = [(y << 12) | (x * 977 + y) & 0xFFF for y in range(4) for x in range(9)]
     cases.append(("gray16_4x9_ramp", 4, 9, 1, 16, gray16))
 

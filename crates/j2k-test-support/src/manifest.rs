@@ -2,12 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// Resolves a manifest row path, with suffix-based relocation fallback.
-///
 /// # Errors
 ///
-/// Returns an error when the path cannot be canonicalized, when suffix relocation
-/// is ambiguous, or when no matching relocated path exists under the supplied roots.
+/// Returns an error when the path cannot be canonicalized, when suffix
+/// relocation is ambiguous, or when no matching relocated path exists under
+/// the supplied roots.
 pub fn canonicalize_manifest_row_path(
     raw_path: &str,
     base: &Path,
@@ -47,8 +46,6 @@ pub fn canonicalize_manifest_row_path(
     }
 }
 
-/// Returns the index for a required manifest column.
-///
 /// # Errors
 ///
 /// Returns an error when the named column is absent.
@@ -65,8 +62,6 @@ pub fn optional_manifest_column(headers: &[&str], name: &str) -> Option<usize> {
     headers.iter().position(|header| *header == name)
 }
 
-/// Returns a manifest field by index.
-///
 /// # Errors
 ///
 /// Returns an error when the field index is outside the row.
@@ -83,12 +78,10 @@ pub fn manifest_field<'a>(
         .ok_or_else(|| format!("{manifest_label} row {row_number} is missing {name:?} field"))
 }
 
-/// Returns a trimmed optional manifest field value.
-///
 /// # Errors
 ///
-/// Returns an error when the field index is outside the row or the value contains a control
-/// character.
+/// Returns an error when the field index is outside the row or the value
+/// contains a control character.
 pub fn manifest_optional_value(
     fields: &[&str],
     manifest_label: &str,

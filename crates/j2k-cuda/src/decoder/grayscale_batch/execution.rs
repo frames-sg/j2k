@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grayscale CUDA execution orchestration.
-
 use super::completion::{finish_submitted_grayscale_batch, finish_synchronous_grayscale_batch};
 use super::preparation::{grayscale_owner_budget, prepare_grayscale_batch, PreparedGrayscaleBatch};
 use super::store::store_grayscale_batch;

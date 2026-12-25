@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Optional local NDPI passthrough coverage.
-//!
-//! Set `J2K_NDPI_PATH=/path/to/slide.ndpi` to run this test against a
-//! local slide. The test reads TIFF directories and compressed JPEG payloads;
-//! it does not decode the whole-slide image. Set `J2K_NDPI_TILE_LIMIT=0`
-//! to validate every JPEG payload in the container.
+//! Set `J2K_NDPI_PATH=/path/to/slide.ndpi` to run this test against a local
+//! slide. Set `J2K_NDPI_TILE_LIMIT=0` to validate every JPEG payload in the
+//! container.
 
 use j2k_core::{CodedUnitLayout, Colorspace, Info as CoreInfo};
 use j2k_jpeg::{

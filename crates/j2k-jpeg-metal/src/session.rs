@@ -61,7 +61,6 @@ impl MetalBackendSession {
             .get_or_init_runtime(|device| compute::MetalRuntime::new_with_device(device.clone()))
     }
 
-    /// The runtime if it has been initialized, without initializing it.
     pub(crate) fn initialized_runtime(
         &self,
     ) -> Option<&Result<compute::MetalRuntime, MetalSupportError>> {
@@ -234,8 +233,8 @@ impl SessionState {
             final_completed_capacity,
         )?;
 
-        // All fallible reservations are complete. Moving elements into admitted
-        // replacements and pushing one slot cannot allocate at these capacities.
+        // All capacity is reserved, so the moves and push below cannot
+        // allocate.
         if let Some(mut queued) = growth.queued.take() {
             debug_assert!(queued.capacity() > self.queued.len());
             queued.append(&mut self.queued);

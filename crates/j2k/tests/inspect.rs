@@ -679,8 +679,6 @@ fn malformed_marker_reports_its_codestream_offset() {
     assert!(error.to_string().contains(&format!("offset {offset}")));
 }
 
-/// `codestream` with `segment` right after its SIZ, and the offset of the
-/// segment's length field.
 fn with_segment_after_siz(codestream: &[u8], segment: &[u8]) -> (Vec<u8>, usize) {
     let siz = codestream
         .windows(2)
@@ -697,9 +695,6 @@ fn with_segment_after_siz(codestream: &[u8], segment: &[u8]) -> (Vec<u8>, usize)
     (patched, siz_end + 2)
 }
 
-/// A malformed main-header segment of a raw codestream is a codestream
-/// header error that names the segment's offset and fault, not a JP2 box
-/// error.
 #[test]
 fn malformed_main_header_segments_are_codestream_header_errors() {
     let codestream = classic_lossless_codestream();

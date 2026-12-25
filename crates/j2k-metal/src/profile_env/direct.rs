@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded typed fields for direct and hybrid Metal profiling rows.
-
 use std::{cell::RefCell, fmt};
 
 use j2k_core::PixelFormat;

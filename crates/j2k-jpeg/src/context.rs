@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared decode context for tile-oriented workloads.
-
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_reserve_for_len_with_live_budget,
 };
@@ -204,9 +202,8 @@ impl DecoderContext {
         ))
     }
 
-    /// Clone a prepared sequential decoder template whose complete validated
-    /// header prefix matches `input`. Bytes after the first entropy offset stay
-    /// input-specific and are checked by the normal entropy decoder.
+    /// Bytes after the first entropy offset stay input-specific and are checked
+    /// by the normal entropy decoder.
     pub(crate) fn clone_cached_sequential_template(
         &mut self,
         input: &[u8],
@@ -290,7 +287,6 @@ impl DecoderContext {
         table
     }
 
-    /// The compiled table for `raw`, from the cache or compiled into it.
     /// Returned by reference so callers clone only the immutable Arc handle.
     #[cfg(test)]
     pub(crate) fn resolve_huffman_table_with_live_budget(

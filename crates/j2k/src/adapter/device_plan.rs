@@ -150,19 +150,11 @@ impl DeviceDecodePlan {
     }
 }
 
-/// The samples of `grid`'s image reduced by `denominator` that a decode of
-/// region `rect` of the full-resolution image covers, in reduced image
-/// coordinates: those whose footprints overlap the samples `rect` holds on
-/// the grid decodes write.
-///
-/// That grid is the reference grid itself when `grid.output_sampling` is
-/// `(1, 1)`. Otherwise it is the grid of the components that all share that
-/// sampling `r` (ITU-T T.800 B.2): on an axis, `rect` holds the component
-/// samples `[ceil((origin + x) / r), ceil((origin + x + w) / r))`, which can
-/// be none, and the image spans `[ceil(origin / r), ceil((origin + size) /
-/// r))`. A reduction by `s` spans `[ceil(o / s), ceil(e / s))` of that grid's
-/// `[o, e)` (B.5). For an image of sampling `(1, 1)` whose origin is a
-/// multiple of `denominator` this is [`Rect::scaled_covering`].
+/// Region edges start in full-resolution coordinates. For shared sampling `r`,
+/// T.800 B.2 maps each axis to `[ceil((origin + x)/r), ceil((origin + x +
+/// w)/r))`. This interval can be empty. Apply B.5 reduction on the component
+/// grid and include samples whose footprints overlap the region. With unit
+/// sampling and an aligned origin, [`Rect::scaled_covering`] suffices.
 pub(crate) fn reference_grid_covering(
     grid: J2kReferenceGrid,
     rect: Rect,
@@ -194,7 +186,6 @@ pub(crate) fn reference_grid_covering(
     Rect { x, y, w, h }
 }
 
-/// One axis of a region of an image on the reference grid.
 struct Axis {
     start: u32,
     length: u32,
@@ -204,14 +195,11 @@ struct Axis {
 }
 
 impl Axis {
-    /// [`reference_grid_covering`] on this axis: the first reduced sample,
-    /// counted from the reduced image's first, and the count.
     fn covering(&self, denominator: u32) -> (u32, u32) {
         let sampling = u64::from(self.sampling.max(1));
         let denominator = u64::from(denominator.max(1));
         let origin = u64::from(self.origin);
         let start = origin + u64::from(self.start);
-        // The image and the region on the grid decodes write.
         let grid_first = origin.div_ceil(sampling);
         let grid_end = (origin + u64::from(self.size)).div_ceil(sampling);
         let grid_start = start.div_ceil(sampling);
@@ -241,8 +229,7 @@ mod tests {
         Rect { x, y, w, h }
     }
 
-    /// The geometry of T.803 `p1_01`: a 122x99 image at reference-grid
-    /// origin (5, 128) whose one component is sampled every second column.
+    /// Geometry of T.803 `p1_01`.
     fn p1_01() -> J2kReferenceGrid {
         J2kReferenceGrid {
             image_origin: (5, 128),
@@ -304,8 +291,6 @@ mod tests {
         assert_eq!(plan.source_dims(), (122, 99));
     }
 
-    /// An image whose decodes write its image area keeps the reference-grid
-    /// covering of its regions.
     #[test]
     fn unit_sampling_keeps_the_reference_grid_covering() {
         let grid = J2kReferenceGrid {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The marker segments that the encoder's parameters ask for.
-
 use core::num::{NonZeroU32, NonZeroU8};
 
 use super::{CodestreamHeaderValues, TilePartData};
@@ -19,8 +17,7 @@ use crate::j2c::encode::EncodeProgressionOrder;
 use crate::measures::BlockCoder;
 use crate::{EncodeError, EncodeResult};
 
-/// Pass the main header to `out`, from SOC to the last RGN. PLM, PPM and TLM
-/// follow it.
+/// Excludes PLM, PPM and TLM, which follow.
 pub(super) fn main_header(
     header_values: &CodestreamHeaderValues,
     step_sizes: &[(u16, u16)],
@@ -69,7 +66,6 @@ pub(super) fn main_header(
     Ok(())
 }
 
-/// The bytes that [`main_header`] gives.
 pub(super) fn main_header_len(
     header_values: &CodestreamHeaderValues,
     step_sizes: &[(u16, u16)],
@@ -79,7 +75,6 @@ pub(super) fn main_header_len(
     Ok(len)
 }
 
-/// Pass the TLM of a tile-part of `length` bytes to `out`.
 pub(super) fn tile_part_length(
     tile: &TilePartData<'_>,
     length: u32,
@@ -89,7 +84,6 @@ pub(super) fn tile_part_length(
     Ok(Tlm { tile, length }.write(out)?)
 }
 
-/// Pass the SOT of a tile-part of `length` bytes to `out`.
 pub(super) fn tile_part_start(
     tile: &TilePartData<'_>,
     length: u32,
@@ -105,7 +99,6 @@ pub(super) fn tile_part_start(
 }
 
 fn size<I>(header_values: &CodestreamHeaderValues, components: I) -> EncodeResult<Siz<I>> {
-    // A tile without a size of its own is the whole image.
     let tile_size = |tile: u32, image: u32| {
         NonZeroU32::new(if tile == 0 { image } else { tile }).ok_or(EncodeError::InvalidInput {
             what: "image width and height must not be zero",
@@ -196,7 +189,6 @@ fn coding_style(
     }
 }
 
-/// `step_sizes` as pairs of exponent and mantissa.
 fn quantization<'a>(
     header_values: &CodestreamHeaderValues,
     step_sizes: &'a [(u16, u16)],

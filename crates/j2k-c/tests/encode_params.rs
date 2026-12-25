@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parameterized encoding and colour inspection through the exported C ABI.
 //! The shim only translates fields, so each encode must equal the codec's own
 //! output for the options the fields describe.
 
@@ -40,7 +39,6 @@ fn message(error: &J2kCError) -> String {
         .into_owned()
 }
 
-/// What `j2k_encode` returned: its status, bytes, report, and diagnostic.
 struct Outcome {
     status: u32,
     bytes: Vec<u8>,
@@ -114,7 +112,6 @@ fn lossy(samples: &[u8], options: J2kLossyEncodeOptions) -> j2k::EncodedLossyJ2k
     encode_j2k_lossy(input, &options.with_cpu_only_backend()).unwrap()
 }
 
-/// Whether `bytes` contains the two-byte marker `code`.
 fn has_marker(bytes: &[u8], code: u16) -> bool {
     bytes.windows(2).any(|pair| pair == code.to_be_bytes())
 }
@@ -632,7 +629,6 @@ fn colour_inspection_reports_the_specification_decoding_applies() {
     assert_eq!(&copied[..profile.len()], profile);
     assert_eq!(copied[profile.len()..], [0; 4]);
 
-    // A later ICC box is preserved but not applied.
     let codestream = encode(&samples, &rgb_options(0), None).bytes;
     let colors = [
         J2kFileColorSpec::Infer,
@@ -655,6 +651,5 @@ fn colour_inspection_reports_the_specification_decoding_applies() {
     );
     assert_eq!(handle.icc_profile(&mut copied), J2K_INVALID_ARGUMENT);
 
-    // A raw codestream has no colour specification.
     assert_eq!(Handle::open(&codestream).color(), J2kCColorInfo::default());
 }

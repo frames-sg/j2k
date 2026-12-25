@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Irreversible (9/7) integer output must match the CPU byte for byte. The CPU
-//! rounds each centered sample ties-to-even and only then adds the unsigned
-//! level shift (`round_ties_even_then_add`). Adding the shift first costs one
-//! bit of f32 precision, so `k + 0.5 - ulp` becomes a tie and rounds up: Metal
-//! was one code value high on roughly ten samples per million. Integer output
-//! of wider samples, including their scaling to `U8`, must match it too, as
-//! must the output of 5/3 components with scalar quantization, whose
-//! coefficients dequantize to fractions.
+//! Adding the level shift before rounding can turn a value just below a half into
+//! a tie. Round centered samples to nearest, ties to even, as on the CPU.
+//! Scalar-quantized 5/3 can also produce fractions.
 
 use super::*;
 
@@ -158,9 +153,6 @@ fn compare(label: &str, cpu: &[u8], metal: &[u8], failures: &mut Vec<String>) {
     }
 }
 
-/// Compare the CPU and explicit Metal output of `bytes` for every pixel
-/// format of its component count, through full, region and half-resolution
-/// single decodes and a full-image tile batch.
 fn compare_requests(
     label: &str,
     bytes: &[u8],
@@ -235,8 +227,6 @@ fn explicit_metal_irreversible_integer_output_matches_cpu_rounding() {
 
 const WIDE_SIZE: u32 = 128;
 
-/// A 9/7 image of `bit_depth` (9 to 16) bit samples: ramps with noise, every
-/// sample in two native-endian bytes.
 fn lossy_wide_fixture(components: u16, bit_depth: u8, ht: bool) -> Vec<u8> {
     let span = 1_u32 << bit_depth;
     let channels = u32::from(components);
@@ -273,10 +263,9 @@ fn lossy_wide_fixture(components: u16, bit_depth: u8, ht: bool) -> Vec<u8> {
     .unwrap_or_else(|error| panic!("encode {bit_depth}-bit 9/7 fixture: {error}"))
 }
 
-/// `U8` output of a 9- to 16-bit sample `x` is `round(x / max * 255)`, which
-/// lands within `1 / (2 * max)` of a half for some codes; f32 rounding there
-/// must agree with the CPU. A lossless image holding every code value once,
-/// in each component, checks all of them.
+/// `U8` output of a 9- to 16-bit sample `x` is `round(x / max * 255)`,
+/// which lands within `1 / (2 * max)` of a half for some codes; f32
+/// rounding there must agree with the CPU.
 #[test]
 fn metal_u8_output_scales_every_code_value_like_the_cpu() {
     if !should_run_metal_runtime() {
@@ -291,7 +280,6 @@ fn metal_u8_output_scales_every_code_value_like_the_cpu() {
         for components in [1_u16, 3] {
             let pixels: Vec<u8> = (0..codes)
                 .flat_map(|code| {
-                    // Each component visits every code in its own order.
                     (0..u32::from(components)).flat_map(move |component| {
                         let value = (code + component * (codes / 3 + 1)) % codes;
                         u16::try_from(value).expect("code fits u16").to_ne_bytes()
@@ -335,8 +323,6 @@ fn metal_u8_output_scales_every_code_value_like_the_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Irreversible 9- to 16-bit output scales to `U8` and stores at native
-/// precision in `U16`; both must match the CPU byte for byte.
 #[test]
 fn explicit_metal_irreversible_wide_output_matches_cpu() {
     if !should_run_metal_runtime() {
@@ -367,9 +353,8 @@ fn explicit_metal_irreversible_wide_output_matches_cpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `bytes`, a 9/7 codestream, with its COD marker relabelled to the 5/3
-/// filter. Its step sizes then dequantize the 5/3 coefficients to fractions,
-/// as in T.803 codestreams that pair the 5/3 filter with scalar quantization.
+/// Its step sizes then dequantize the 5/3 coefficients to fractions, as in
+/// T.803 codestreams that pair the 5/3 filter with scalar quantization.
 fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
     let cod = bytes
         .windows(2)
@@ -383,12 +368,8 @@ fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-/// The 5/3 lifting of fractional coefficients floors their sums (T.800
-/// F.3.8.1), and their fractional samples round to integers before they
-/// scale to the output. The CPU once truncated each neighbor first in the
-/// samples its SIMD lanes leave, so Metal, which floors the sums, differed by
-/// up to four code values; and Metal scaled the unrounded samples of a colour
-/// transform to 16 bits.
+/// T.800 F.3.8.1 floors sums of fractional coefficients. Round samples before
+/// scaling to the output precision.
 #[test]
 fn explicit_metal_scalar_quantized_53_output_matches_cpu() {
     if !should_run_metal_runtime() {

@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What may follow a JPEG scan's last MCU, decoded on Metal under the strict
-//! and lenient policies. Explicit Metal decodes, single and batched, must
-//! accept exactly what CPU decode with the same policy accepts and return
-//! its bytes, for fast-packet and hybrid images alike. Fast-packet images
-//! that CPU decode accepts without a recovery, fill bytes before EOI or the
-//! end of the input included, decode on the GPU-only route.
+//! Scan-tail policy must agree across fast and hybrid decoders. Fill bytes
+//! before EOI or EOF require no recovery and must keep eligible images on the
+//! GPU.
 #![cfg(target_os = "macos")]
 
 use j2k_core::{
@@ -53,9 +50,7 @@ fn seed(subsampling: j2k_jpeg::JpegSubsampling, size: (u32, u32), restart: Optio
     .data
 }
 
-/// Seeds on the fast-packet kernels (4:2:0, 4:2:2, 4:4:4, with and without
-/// restart intervals) and on the hybrid route (grayscale), with whether
-/// they have a fast packet.
+/// The flag marks seeds with a fast packet.
 fn seeds() -> Vec<(&'static str, Vec<u8>, PixelFormat, bool)> {
     use j2k_jpeg::JpegSubsampling::{Gray, Ybr420, Ybr422, Ybr444};
     vec![
@@ -87,13 +82,9 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, PixelFormat, bool)> {
     ]
 }
 
-/// Whether explicit Metal decodes `bytes` on its GPU-only route, the
-/// fast-packet kernels, rather than the hybrid route of CPU entropy decode
-/// and Metal reconstruction. Metal decoders, sessions and tile batches keep
-/// the packet of the plan `JpegCachedPlan` builds for the input when any
-/// decoder may decode it, and send a Gray8, Rgb8 or Rgba8 request with a
-/// packet to the kernels; an image whose scan end needs a recovery has no
-/// such packet.
+/// Whether explicit Metal decodes `bytes` with the fast-packet kernels instead
+/// of CPU entropy decode and Metal reconstruction. An image whose scan end
+/// needs a recovery has no such packet.
 fn on_gpu_only_route(bytes: &[u8]) -> bool {
     JpegView::parse(bytes)
         .ok()
@@ -153,8 +144,6 @@ fn metal_bytes(surface: &j2k_jpeg_metal::Surface) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Record a failure unless Metal accepted exactly what CPU decode accepted,
-/// with the same bytes. Returns whether CPU decode accepted it.
 fn compare(
     label: &str,
     cpu: Result<Vec<u8>, j2k_jpeg::JpegError>,
@@ -197,9 +186,6 @@ fn batch_rgb8(bytes: &[u8], session: &MetalBackendSession) -> Result<Vec<u8>, St
     .and_then(|surface| metal_bytes(&surface))
 }
 
-/// Every tail after the last MCU, under both policies, on full, region and
-/// scaled requests, through the session decode and the RGB8 tile batch:
-/// explicit Metal accepts and rejects what CPU decode does, with its bytes.
 /// On the fast-packet seeds, EOI and the end of the input, after fill bytes
 /// or not, take the GPU-only route, and every other tail the hybrid one.
 #[test]
@@ -279,10 +265,8 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
     );
 }
 
-/// Lossless frames coded in several scans: what follows each scan's last
-/// MCU is judged on Metal as CPU decode judges it, under both policies.
-/// Metal reconstructs the samples from differences the host entropy pass
-/// decodes, and that pass judges the end of each scan.
+/// The host entropy pass that supplies differences to Metal also judges the
+/// end of each scan.
 #[test]
 fn explicit_metal_judges_the_scan_ends_of_split_lossless_frames_as_cpu_decode_does() {
     if !should_run_metal_runtime() {
@@ -311,7 +295,6 @@ fn explicit_metal_judges_the_scan_ends_of_split_lossless_frames_as_cpu_decode_do
         } else {
             PixelFormat::Rgb8
         };
-        // Frames Metal declines unmodified are not this test's.
         if metal_decode(seed.jpeg, true, fmt).is_err() {
             continue;
         }

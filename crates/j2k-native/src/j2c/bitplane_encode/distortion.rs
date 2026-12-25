@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Per-segment distortion reduction used by PCRD allocation.
-
 use super::super::coefficient_view::{CoefficientBlockView, SignedCoefficient};
 
 #[cfg(test)]

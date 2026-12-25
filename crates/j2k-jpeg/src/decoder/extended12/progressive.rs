@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive 12-bit routing and grayscale rendering.
-
 use super::super::{
     decode_progressive_dct_blocks, ensure_decodable_rect, scaled_rect_covering, try_clone_warnings,
     ColorSpace, DecodeOutcome, Decoder, DownscaleFactor, JpegError, Rect, SofKind,
@@ -107,8 +105,6 @@ impl Decoder<'_> {
                             .decode_progressive12_color_subsampled_region_into(
                                 out, stride, roi, downscale, sampling, projection,
                             ),
-                        // Reduced scales, narrow replicated chroma, and layouts
-                        // outside 4:4:4/4:2:2/4:2:0 render through planes.
                         Extended12Layout::Direct(_) | Extended12Layout::Planes => self
                             .decode_extended12_scaled_region_into(
                                 out,

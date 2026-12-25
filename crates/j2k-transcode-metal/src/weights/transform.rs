@@ -89,8 +89,8 @@ fn forward_lift_97(line: &mut [f64]) {
     }
 }
 
-/// Adds `factor` times the sum of both neighbors to every second value, from `first` on.
-/// At an end of the line, symmetric extension makes both neighbors the same one.
+/// Symmetric extension makes both neighbors the same value at either end of
+/// the line.
 fn lifting_step(line: &mut [f64], first: usize, factor: f64) {
     for i in (first..line.len()).step_by(2) {
         let left = if i > 0 { line[i - 1] } else { line[i + 1] };

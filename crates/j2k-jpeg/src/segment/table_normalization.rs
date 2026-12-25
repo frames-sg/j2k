@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free DQT/DHT definition parsing and TIFF table normalization.
-
 use super::{
     is_sof_marker, iter_segments, parse_sof_info_allowing_zero_dimensions,
     planned_dimension_repair, validate_tile_scan, DuplicateTablePolicy, JpegSofInfo,
@@ -251,7 +249,6 @@ impl CodingTablePresence {
     }
 }
 
-/// Check the frame, coding tables and first scan in one header walk.
 /// An abbreviated tile needs its shared tables before it can be validated.
 pub(super) fn plan_tile(input: &[u8], opts: JpegTilePrepareOptions) -> Result<TilePlan, JpegError> {
     let mut tables = CodingTablePresence::default();

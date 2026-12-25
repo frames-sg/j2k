@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Generic J2K codec trait implementations for JPEG Metal.
-
 use crate::{batch, batch_allocation, Codec, Decoder, MetalDecodeRequest, MetalSession, Surface};
 use j2k_core::{
     BackendRequest, DeviceSubmission, Downscale, ImageDecodeSubmit, PixelFormat, Rect,

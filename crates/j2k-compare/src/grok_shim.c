@@ -120,7 +120,6 @@ static int j2k_grok_component_sample_u8(const grk_image_comp *component,
 }
 
 #if GRK_VERSION_MAJOR != 10
-/* Whether every row the packer reads lies inside the component plane. */
 static int j2k_grok_component_covers(const grk_image_comp *c, uint32_t width,
                                      uint32_t height) {
   return c && c->data && c->stride != 0 && c->stride >= c->w &&
@@ -162,9 +161,6 @@ static inline uint8_t j2k_u8_from_s32(int32_t v) { return j2k_clamp_u8(v); }
     }                                                                           \
   } while (0)
 
-/* Fast path: every used component covers the output and shares one sample
- * type. Returns 0 when that does not hold, so the caller falls back to the
- * checked per-sample path. */
 static int j2k_grok_pack_fast(const grk_image *image, uint32_t width,
                               uint32_t height, uint32_t channels,
                               uint8_t *packed) {

@@ -7,7 +7,6 @@ use super::super::super::{
     CudaHtj2kProfileReport, Error, FinishColorCudaResidentSurfaceRequest, HostPhaseBudget, Surface,
 };
 
-/// Finishes each image's MCT and store separately; IDWT already ran batched.
 pub(super) fn finish_color_cuda_resident_batch_surfaces_individually(
     request: FinishColorBatchRequest<'_>,
 ) -> Result<(Vec<Surface>, Vec<CudaHtj2kProfileReport>), Error> {

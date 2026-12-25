@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Runs malformed cases against one GPU decode entry point with a deadline
-//! per call, panic capture, memory checks, a comparison of every result with
-//! the CPU's, and periodic known-good session checks.
-
 use std::{io::Write as _, sync::Arc, time::Instant};
 
 use super::{
@@ -16,22 +12,15 @@ use super::{
 /// The run stops after this many timeouts: past that the device is likely
 /// wedged and later cases would only repeat the finding.
 const MAX_TIMEOUTS: usize = 3;
-/// Progress is printed every this many cases.
 const PROGRESS_EVERY: usize = 250;
 
-/// One decode entry point under test, with its retained session.
-///
-/// A target is built by a [`TargetFactory`] on the thread that calls it, so
-/// it need not be `Send`.
+/// A target is built by a [`TargetFactory`] on the thread that calls it, so it
+/// need not be `Send`.
 pub trait MalformedTarget {
-    /// Decode one malformed case through an explicit GPU request. Only this
-    /// call is timed as GPU work. An `Ok` report carries the output bytes; a
-    /// batch report also carries the valid neighbour's result.
+    /// Only this call is timed as GPU work. An `Ok` report carries the output
+    /// bytes; a batch report also carries the valid neighbour's result.
     fn decode(&mut self, case: &MalformedCase) -> CaseReport;
-    /// Decode the same request on the CPU: the malformed input and, for a
-    /// batch case, its valid neighbour. The harness compares these with the
-    /// GPU results (see [`Parity::classify`]). Timed separately so a slow
-    /// CPU decode is never reported as a GPU problem.
+    /// Timed separately so a slow CPU decode is never reported as a GPU problem.
     fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference;
     /// Decode known-good inputs on the retained session and compare them with
     /// CPU decode.
@@ -40,8 +29,6 @@ pub trait MalformedTarget {
     ///
     /// Returns what differed or failed.
     fn health_check(&mut self) -> Result<(), String>;
-    /// Device memory held by the retained session, when the backend reports
-    /// it.
     fn device_memory(&mut self) -> Option<DeviceMemory> {
         None
     }
@@ -58,22 +45,11 @@ pub(crate) fn emit(line: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
-/// Run `cases` against targets built by `factory` and return the tally.
-///
-/// Every call has a deadline. A call that misses it is a `Timeout` finding:
-/// the stuck thread is abandoned and a fresh target is built for the next
-/// case. Every result is compared with the CPU's for the same request, and
-/// a difference is a finding (see [`Parity::classify`]). Panics, failed
-/// session checks, memory over the limit, and per-call findings are recorded
-/// the same way, so one run reports every problem it meets. `excluded` lists
-/// the seeds the target left out, which the summary prints with their
-/// reasons.
-///
 /// # Panics
 ///
-/// Panics when the first target cannot be built or its known-good decode
-/// fails before any malformed case, because nothing after that would mean
-/// anything (for example, no GPU is present).
+/// Panics when the first target cannot be built or its known-good decode fails
+/// before any malformed case, because nothing after that would mean anything
+/// (for example, no GPU is present).
 pub fn run_malformed_cases(
     label: &str,
     factory: &TargetFactory,
@@ -94,14 +70,12 @@ pub fn run_malformed_cases(
     run.finish()
 }
 
-/// What to do after a case.
 enum After {
     Next,
     Check,
     Rebuild,
 }
 
-/// Which request a stalled or panicking call was.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Decode,
@@ -184,7 +158,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Run one case. Returns `false` when the run must stop.
     fn case(&mut self, index: usize, case: &MalformedCase) -> bool {
         self.tally.cases += 1;
         self.tally.per_mutation.entry(case.mutation).or_default().0 += 1;
@@ -237,8 +210,7 @@ impl<'a> Run<'a> {
         )
     }
 
-    /// The timed GPU call. `None` when it panicked or stalled; the finding
-    /// is already recorded.
+    /// `None` when it panicked or stalled; the finding is already recorded.
     fn decode(&mut self, case: &MalformedCase) -> Option<CaseReport> {
         let started = Instant::now();
         let reply = self.call(Request::Decode(case.clone()), case, Step::Decode);
@@ -260,7 +232,6 @@ impl<'a> Run<'a> {
         Some(report)
     }
 
-    /// The CPU decode of the same case, timed separately from the GPU call.
     fn cpu_reference(&mut self, case: &MalformedCase) -> Option<CpuReference> {
         let started = Instant::now();
         let request = Request::CpuReference(case.clone());
@@ -276,9 +247,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Send one request. Records a panic, timeout, or lost thread as a
-    /// finding against `case` and returns `None`; the worker is dropped on a
-    /// stall so `recover` builds a fresh one.
+    /// The worker is dropped on a stall so `recover` builds a fresh one.
     fn call(&mut self, request: Request, case: &MalformedCase, step: Step) -> Option<Reply> {
         let worker = self.worker.as_ref()?;
         let what = step.label();
@@ -353,8 +322,6 @@ impl<'a> Run<'a> {
         after
     }
 
-    /// Compare the GPU results of `case` with the CPU's and record what that
-    /// shows, with the seed's reach.
     fn check_parity(&mut self, case: &MalformedCase, report: &CaseReport, cpu: &CpuReference) {
         let parity = Parity::classify(&report.gpu_output(), &cpu.case);
         let seed = self.tally.per_seed.entry(case.seed.clone()).or_default();
@@ -394,8 +361,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Compare a batch case's valid neighbour with the CPU: any difference,
-    /// or a failure not documented as unsupported, is contamination.
     fn check_neighbour(
         &mut self,
         case: &MalformedCase,
@@ -420,7 +385,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Check the retained session with known-good decodes.
     fn health_check(&mut self, case: &MalformedCase) -> bool {
         self.tally.health_checks += 1;
         let Some(reply) = self.call(Request::Health, case, Step::HealthCheck) else {
@@ -446,7 +410,6 @@ impl<'a> Run<'a> {
         true
     }
 
-    /// Replace the target after a stall or panic.
     fn recover(&mut self, case: &MalformedCase) -> bool {
         if self.timeouts >= MAX_TIMEOUTS {
             self.tally.stopped_early = Some(format!(
@@ -458,8 +421,6 @@ impl<'a> Run<'a> {
         self.rebuild(case)
     }
 
-    /// Build a fresh target: on the same thread when it is healthy, on a new
-    /// one after a stall.
     fn rebuild(&mut self, case: &MalformedCase) -> bool {
         self.tally.resets += 1;
         self.since_check.clear();
@@ -581,7 +542,6 @@ fn dump_case(config: &MalformedConfig, case: &MalformedCase) {
     }
 }
 
-/// The process's resident set in bytes, on Linux and macOS.
 fn host_resident_bytes() -> Option<u64> {
     if cfg!(target_os = "linux") {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -620,8 +580,6 @@ mod tests {
     };
     use crate::malformed::{CanaryWindow, CpuOutput, ErrorStage, GpuOutput};
 
-    /// Sleeps for 100 ms per unit of the first byte, panics on 0xff, and
-    /// returns an unusable-session error on 0xfe, which the CPU rejects too.
     struct Scripted;
 
     impl MalformedTarget for Scripted {
@@ -708,8 +666,6 @@ mod tests {
         assert_eq!(tally.identical, 3);
         assert_eq!(tally.both_rejected, 1);
         assert_eq!(tally.session_unusable, 1);
-        // The first build, then one each after the timeout, the panic, and
-        // the unusable session.
         assert_eq!(builds.load(Ordering::SeqCst), 4);
         assert_eq!(tally.resets, 3);
         assert!(tally.stopped_early.is_none());
@@ -750,7 +706,6 @@ mod tests {
         assert!(tally.stopped_early.is_some());
     }
 
-    /// One GPU-versus-CPU scenario per case, named by the case's only byte.
     #[derive(Clone, Copy)]
     enum Scenario {
         Identical,
@@ -870,12 +825,7 @@ mod tests {
         }
     }
 
-    /// A target's report for a decode into a caller buffer that wrote the
-    /// CPU's pixels into the window, and one byte into the padding of its
-    /// first row.
     fn decode_into_window_with_a_stray_write() -> CaseReport {
-        // One row of the three pixel bytes, with two bytes of padding, at
-        // byte 2 of an 8-byte buffer.
         let window = CanaryWindow::new(8, 2, 5, 3, 1).expect("the window fits");
         let mut buffer = window.filled();
         buffer[2..5].copy_from_slice(&pixels());
@@ -1052,7 +1002,6 @@ mod tests {
             "{}",
             findings[0].1
         );
-        // The window itself holds the CPU's pixels.
         assert_eq!(tally.identical, 1);
         assert!(tally
             .summary()

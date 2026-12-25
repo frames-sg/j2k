@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Allocation-free JP2/JPH component and optional metadata-box validation.
-
 use crate::{
     parse::ParsedImageInfo, J2kChannelDefinition, J2kComponentInfo, J2kComponentMapping,
     J2kComponentMappingType, J2kError, J2kFileBoxMetadata, J2kPaletteColumn, J2kPaletteMetadata,

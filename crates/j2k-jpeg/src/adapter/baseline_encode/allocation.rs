@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Phase-wide host-allocation budgets for baseline JPEG encode paths.
-
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -32,7 +30,6 @@ pub(super) fn try_encode_metadata_vec<T>(
     Ok(values)
 }
 
-/// Check the aggregate capacity of simultaneously live encode allocations.
 pub(crate) fn checked_encode_host_live_bytes(
     capacities: impl IntoIterator<Item = usize>,
 ) -> Result<usize, JpegEncodeError> {
@@ -89,7 +86,6 @@ pub(super) fn checked_gpu_group_runtime_live_bytes(
     ])
 }
 
-/// Check the live host peak for one resident GPU entropy-and-frame operation.
 pub(super) fn checked_gpu_tile_live_bytes(
     entropy_capacity: usize,
 ) -> Result<usize, JpegEncodeError> {
@@ -97,7 +93,6 @@ pub(super) fn checked_gpu_tile_live_bytes(
     checked_encode_host_live_bytes([entropy_capacity, frame_capacity])
 }
 
-/// Aggregate capacities for one contiguous resident-source batch group.
 #[derive(Debug, Default)]
 pub(super) struct GpuEncodeGroupAllocation {
     tile_count: usize,
@@ -116,7 +111,6 @@ impl GpuEncodeGroupAllocation {
     }
 }
 
-/// Whole-call live budget for ordered resident GPU batch orchestration.
 #[derive(Debug)]
 pub(super) struct GpuBatchAllocationBudget {
     fixed_metadata: usize,
@@ -125,7 +119,6 @@ pub(super) struct GpuBatchAllocationBudget {
 }
 
 impl GpuBatchAllocationBudget {
-    /// Account for the two caller-length vectors retained throughout the call.
     pub(super) fn new(tile_count: usize) -> Result<Self, JpegEncodeError> {
         let fixed_metadata = checked_encode_host_live_bytes([
             checked_element_capacity_bytes::<EncodedJpeg>(tile_count)?,
@@ -149,7 +142,6 @@ impl GpuBatchAllocationBudget {
         })
     }
 
-    /// Add one source group, including prior outputs and current entropy owners.
     pub(super) fn add_group(
         &mut self,
         group: &GpuEncodeGroupAllocation,
@@ -218,7 +210,6 @@ where
         let end = same_source_buffer_batch_end(source_tiles, start, &mut source_key);
         let group = &gpu_tiles[start..end];
         for tile in group {
-            // Charged as a submission of this tile alone.
             let mut alone = GpuEncodeGroupAllocation::default();
             alone.add_tile(gpu_tile_entropy_capacity(
                 *tile,
@@ -268,7 +259,6 @@ pub(super) fn gpu_chunk_len(
     Ok(group.len())
 }
 
-/// Worst-case entropy bytes of one tile of a same-source `group`.
 fn gpu_tile_entropy_capacity(
     tile: JpegBaselineGpuEncodeTile,
     group: &[JpegBaselineGpuEncodeTile],
@@ -292,7 +282,6 @@ fn gpu_tile_entropy_capacity(
     Ok(plan.entropy_capacity)
 }
 
-/// Check CPU plane, entropy-workspace, and final-frame copy phases.
 pub(crate) fn checked_cpu_encode_live_bytes(
     owned_plane_bytes: usize,
     component_count: usize,
@@ -310,8 +299,6 @@ pub(crate) fn checked_cpu_encode_live_bytes(
     Ok(entropy_peak.max(assembly_peak))
 }
 
-/// Maximum actual component-plane capacity that leaves room for every later
-/// entropy and frame-assembly owner.
 pub(crate) fn cpu_owned_plane_capacity_limit(
     entropy_capacity: usize,
     entropy_workspace_bytes: usize,

@@ -30,19 +30,13 @@ struct IcsMarker {
     usage: MarkerUse,
 }
 
-/// Published T.803 Annex F implementation compliance statement.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderIcs {
-    /// ICS schema version.
     pub schema_version: u32,
-    /// T.803 edition used by the statement.
     pub standard: String,
-    /// CPU, CUDA adapter, or Metal adapter IUT.
     pub iut: EncoderIut,
-    /// Precise informative-encoder scope statement.
     pub scope: String,
-    /// Public encoder entry points covered by the statement.
     pub surfaces: Vec<String>,
     matrix_path: String,
     matrix_case_count: usize,
@@ -50,28 +44,21 @@ pub struct EncoderIcs {
     reference_decoder_standard: String,
     reference_decoder_implementation: String,
     reference_decoder_version: String,
-    /// Public maximum sample precision; the reference decoder may cover less.
     pub public_max_bit_depth: u8,
-    /// Highest precision included in the T.804 `OpenJPEG` matrix.
     pub reference_validated_max_bit_depth: u8,
-    /// Public maximum component count for the listed surfaces.
     pub public_max_components: u16,
-    /// Whether the listed surface accepts component sampling.
     pub component_sampling: bool,
-    /// Known API ranges not validated by this reference implementation.
     pub reference_limitations: Vec<String>,
     markers: Vec<IcsMarker>,
 }
 
 impl EncoderIcs {
-    /// Parse and validate one Annex F ICS.
     pub fn parse(text: &str) -> Result<Self, EncoderMatrixError> {
         let ics = toml::from_str::<Self>(text)?;
         ics.validate()?;
         Ok(ics)
     }
 
-    /// Verify that this ICS pins the selected IUT's exact matrix inventory.
     pub fn validate_against(&self, matrix: &EncoderMatrix) -> Result<(), EncoderMatrixError> {
         self.validate()?;
         let inventory = matrix.inventory(self.iut).ok_or_else(|| {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal heaps whose memory stays mapped between the buffers allocated from them.
-
 use std::sync::Mutex;
 
 use j2k_core::accelerator::GpuAbi;
@@ -15,15 +13,11 @@ use crate::Error;
 
 use super::new_shared_buffer;
 
-/// A Metal heap that hands out shared buffers and keeps their memory mapped
-/// after they are released.
-///
 /// Writing into a new buffer faults in fresh pages on the CPU and maps them
-/// for the GPU; for a 13 MB mammogram payload that cost more than the copy,
-/// and for a new 29 MB output surface about 0.75 ms. Heap memory stays mapped
-/// after its buffers are released, and Metal reuses a buffer's memory only
-/// after every reference to it, including a command buffer's or a caller's,
-/// is gone, so reuse needs no completion tracking here.
+/// for the GPU. Heap memory stays mapped after its buffers are released, and
+/// Metal reuses a buffer's memory only after every reference to it, including
+/// a command buffer's or a caller's, is gone, so reuse needs no completion
+/// tracking here.
 pub(in crate::engine) struct ReusableHeap {
     heap: Mutex<Option<Retained<ProtocolObject<dyn MTLHeap>>>>,
     min_bytes: usize,
@@ -31,9 +25,6 @@ pub(in crate::engine) struct ReusableHeap {
 }
 
 impl ReusableHeap {
-    /// A heap that grows to between `min_bytes` and `max_bytes`, and never
-    /// past the device or host allocation limit; requests larger than that
-    /// get their own buffers.
     pub(in crate::engine) const fn new(min_bytes: usize, max_bytes: usize) -> Self {
         Self {
             heap: Mutex::new(None),
@@ -42,10 +33,9 @@ impl ReusableHeap {
         }
     }
 
-    /// A shared buffer of `bytes` from the heap. A request the heap is too
-    /// small for replaces it with a larger one, while buffers of the old heap
-    /// keep it alive; a request it cannot hold now because live buffers use
-    /// it gets its own buffer, so a full heap does not churn.
+    /// Live buffers keep a replaced heap alive. When live buffers fill a heap
+    /// that is already large enough, the request gets its own buffer so the
+    /// heap does not churn.
     pub(in crate::engine) fn allocate(
         &self,
         device: &Device,
@@ -97,8 +87,6 @@ impl ReusableHeap {
         }
     }
 
-    /// The heap size that serves `bytes`: room for `copies` such buffers when
-    /// that fits the limits, else for one, else `None`.
     fn heap_size_for(&self, device: &Device, bytes: usize, copies: usize) -> Option<usize> {
         let limit = self
             .max_bytes
@@ -119,7 +107,6 @@ fn heap_buffer(heap: &ProtocolObject<dyn MTLHeap>, bytes: usize) -> Result<Optio
     })
 }
 
-/// Where a prepared HT execution allocates its immutable input buffers.
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct HtInputAllocator<'a> {
     device: &'a Device,
@@ -134,7 +121,6 @@ impl<'a> HtInputAllocator<'a> {
         }
     }
 
-    /// Allocates each input as its own buffer.
     #[cfg(test)]
     pub(in crate::engine) const fn plain(device: &'a Device) -> Self {
         Self { device, heap: None }
@@ -192,12 +178,10 @@ mod tests {
             "released memory is reused"
         );
 
-        // More than half of the current heap: replaced by a larger heap.
         let large = heap.allocate(&device, MIN_HEAP_BYTES).expect("large input");
         let grown = heap_of(&large).expect("served from a grown heap");
         assert_ne!(grown, first_heap);
 
-        // Live inputs fill the grown heap; the next request gets its own buffer.
         let mut live = vec![large];
         let overflow = loop {
             let buffer = heap.allocate(&device, MIN_HEAP_BYTES / 2).expect("input");
@@ -228,13 +212,9 @@ mod tests {
         let device = j2k_metal_support::system_default_device().expect("required Metal device");
         let cap = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
         let heap = ReusableHeap::new(64 << 20, usize::MAX);
-        // Twice the request fits under the cap: room for two buffers.
         assert_eq!(heap.heap_size_for(&device, 100 << 20, 2), Some(256 << 20));
-        // Room for one when asked, as for a split classic decode.
         assert_eq!(heap.heap_size_for(&device, 100 << 20, 1), Some(128 << 20));
-        // Only one fits, as for a 16-image mammogram batch output.
         assert_eq!(heap.heap_size_for(&device, 464 << 20, 2), Some(cap));
-        // Larger requests get their own buffers.
         assert_eq!(heap.heap_size_for(&device, cap + 1, 2), None);
         let output = heap.allocate(&device, 464 << 20).expect("large output");
         assert!(heap_of(&output).is_some());

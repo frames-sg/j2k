@@ -314,7 +314,6 @@ mod tests {
         job.width = 1024;
         job.height = 1024;
         assert!(!should_use_resident_htj2k_host_tile_for_auto(job));
-        // RGB8 1024x1024 measured no faster on Metal.
         job.num_components = 3;
         assert!(!should_use_resident_htj2k_host_tile_for_auto(job));
         job.width = 2048;

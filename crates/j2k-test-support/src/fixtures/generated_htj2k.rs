@@ -28,15 +28,11 @@ fn encode_htj2k_fixture(
     .expect("encode HTJ2K fixture")
 }
 
-/// Native sample profile for the shared generated RGBA HTJ2K fixture.
 #[cfg(feature = "j2k-native-fixtures")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Htj2kRgbaSampleProfile {
-    /// Unsigned eight-bit samples with reversible RCT enabled for RGB.
     U8Rct,
-    /// Unsigned twelve-bit samples without MCT.
     U12,
-    /// Signed sixteen-bit samples without MCT.
     I16,
 }
 
@@ -44,51 +40,35 @@ pub enum Htj2kRgbaSampleProfile {
 #[cfg(feature = "j2k-native-fixtures")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Htj2kRgbaAlpha {
-    /// Unassociated (straight) opacity.
     Straight,
-    /// Premultiplied opacity metadata. Source samples remain unchanged.
+    /// Source samples remain unchanged.
     Premultiplied,
 }
 
-/// Exact interleaved source samples for a generated RGBA HTJ2K fixture.
 #[cfg(feature = "j2k-native-fixtures")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Htj2kRgbaSamples {
-    /// Unsigned eight-bit RGBA samples.
     U8(Vec<u8>),
-    /// Unsigned twelve-bit RGBA samples stored in `u16` values.
     U16(Vec<u16>),
-    /// Signed sixteen-bit RGBA samples.
     I16(Vec<i16>),
 }
 
-/// Shared deterministic single-tile RGBA HTJ2K fixture and exact source oracle.
 #[cfg(feature = "j2k-native-fixtures")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Htj2kRgbaFixture {
-    /// Raw Part 15 codestream. Callers add identity RGBA `cdef` metadata.
     pub encoded: Vec<u8>,
-    /// Exact interleaved source samples in R, G, B, A order.
     pub samples: Htj2kRgbaSamples,
-    /// Image width.
     pub width: u32,
-    /// Image height.
     pub height: u32,
-    /// Declared component precision.
     pub bit_depth: u8,
-    /// Whether every component is signed.
     pub signed: bool,
-    /// Whether reversible RCT is applied to RGB. Alpha is never transformed.
     pub use_mct: bool,
-    /// Alpha interpretation callers must preserve in container metadata.
     pub alpha: Htj2kRgbaAlpha,
 }
 
-/// Generate the shared exact RGBA HTJ2K fixture used by CPU and GPU batch tests.
-///
-/// The raw codestream cannot carry alpha semantics. Callers must wrap `encoded`
-/// in JPH/JP2 with identity R, G, B channel definitions followed by the requested
-/// whole-image alpha interpretation.
+/// The raw codestream cannot carry alpha semantics. Callers must wrap
+/// `encoded` in JPH/JP2 with identity R, G, B channel definitions followed by
+/// the requested whole-image alpha interpretation.
 ///
 /// # Panics
 ///
@@ -164,7 +144,6 @@ pub fn generated_htj2k_rgba_fixture(
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Deterministic reversible HTJ2K grayscale fixture.
 pub fn htj2k_gray8_fixture(width: u32, height: u32) -> Vec<u8> {
     let pixels = (0..width * height)
         .map(|idx| (idx & 0xff) as u8)
@@ -173,7 +152,6 @@ pub fn htj2k_gray8_fixture(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Deterministic irreversible 9/7 HTJ2K grayscale fixture.
 pub fn htj2k_gray8_97_fixture(width: u32, height: u32) -> Vec<u8> {
     let pixels = (0..width * height)
         .map(|idx| ((idx * 11) & 0xff) as u8)
@@ -182,8 +160,6 @@ pub fn htj2k_gray8_97_fixture(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Larger reversible grayscale HTJ2K fixture with 64x64 code blocks.
-///
 /// # Panics
 ///
 /// Panics if the native encoder rejects the deterministic fixture input.
@@ -206,13 +182,11 @@ pub fn htj2k_gray8_large_fixture(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Deterministic reversible HTJ2K RGB fixture.
 pub fn htj2k_rgb8_fixture(width: u32, height: u32) -> Vec<u8> {
     htj2k_rgb8_fixture_with_pixels(width, height).0
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Deterministic reversible HTJ2K RGB fixture and its source pixels.
 pub fn htj2k_rgb8_fixture_with_pixels(width: u32, height: u32) -> (Vec<u8>, Vec<u8>) {
     let pixels = (0u32..width * height * 3)
         .map(|idx| ((idx * 13 + idx / 3) & 0xff) as u8)
@@ -222,7 +196,6 @@ pub fn htj2k_rgb8_fixture_with_pixels(width: u32, height: u32) -> (Vec<u8>, Vec<
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Seeded reversible HTJ2K RGB fixture.
 pub fn htj2k_rgb8_pattern_fixture(width: u32, height: u32, seed: u32) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
     for idx in 0..width * height {
@@ -234,7 +207,6 @@ pub fn htj2k_rgb8_pattern_fixture(width: u32, height: u32, seed: u32) -> Vec<u8>
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Deterministic irreversible 9/7 HTJ2K RGB fixture.
 pub fn htj2k_rgb8_97_fixture(width: u32, height: u32) -> Vec<u8> {
     let pixels = (0u32..width * height * 3)
         .map(|idx| ((idx * 17 + idx / 5) & 0xff) as u8)
@@ -243,8 +215,6 @@ pub fn htj2k_rgb8_97_fixture(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[cfg(feature = "j2k-native-fixtures")]
-/// Deterministic classic J2K grayscale fixture.
-///
 /// # Panics
 ///
 /// Panics if the native encoder rejects the deterministic fixture input.
@@ -261,10 +231,6 @@ pub fn classic_j2k_gray8_fixture(width: u32, height: u32) -> Vec<u8> {
         .expect("encode classic J2K grayscale fixture")
 }
 
-/// A lossless `size` image of `components` 8-bit components that all share
-/// `sampling`, coded with two decomposition levels on the grid those
-/// components lie on, and its samples on that grid, interleaved.
-///
 /// # Panics
 ///
 /// Panics if the native encoder rejects the image.

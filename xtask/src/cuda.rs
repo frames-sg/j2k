@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fail-closed release validation for the CUDA adapters.
-
 use std::{collections::BTreeSet, env, ffi::OsString};
 
 use crate::command_support::{listed_rust_tests, passed_rust_tests};
@@ -23,8 +21,7 @@ const CUDA_RELEASE_ENV: &[(&str, &str)] = &[
 
 const CUDA_RUNTIME_TEST_TARGETS: &[&str] = &["--lib", "--bins", "--tests", "--examples"];
 
-/// Rebuilds every CUDA-Oxide module from source and fails if the PTX the
-/// crates ship differs, so the suites below test the PTX users get.
+/// Runs before the suites so they test the PTX users get.
 const PREBUILT_PTX_CHECK_ARGS: &[&str] = &["xtask", "cuda-ptx"];
 const PREBUILT_PTX_CHECK_LABEL: &str = "prebuilt CUDA PTX check";
 
@@ -199,7 +196,6 @@ const EXACT_CUDA_SUITES: &[ExactCudaSuite] = &[
     },
 ];
 
-/// Runs the complete release-mode CUDA validation policy on a real Linux `x86_64` device.
 pub(crate) fn release_cuda(args: impl Iterator<Item = String>) -> Result<(), String> {
     run_release_cuda(
         env::consts::OS,
@@ -427,8 +423,6 @@ fn validate_complete_test_run(output: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Counts the ignored tests in `output`, failing when one is not in
-/// `CUDA_OPTIONAL_IGNORED_TESTS`.
 fn inventoried_ignored_tests(output: &str, label: &str) -> Result<usize, String> {
     let ignored = ignored_rust_tests(output);
     let unexpected = ignored
@@ -549,7 +543,6 @@ fn reject_cuda_skip_markers(output: &str, label: &str) -> Result<(), String> {
     }
 }
 
-/// Names of tests libtest reported as ignored, with or without a reason.
 fn ignored_rust_tests(output: &str) -> Vec<String> {
     output
         .lines()

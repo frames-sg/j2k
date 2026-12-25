@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Every CPU integer output of irreversible (9/7) data, and of 5/3 data with
-//! scalar quantization, follows one rounding contract: the centered sample is
-//! rounded ties-to-even before the unsigned level shift is added, as the full
-//! decode and `OpenJPEG` do. Region, row, and batch decodes must therefore
-//! equal the matching crop of the full decode, including samples whose
-//! shifted value is an exact tie.
+//! Like `OpenJPEG`, round centered samples to nearest, ties to even, before the
+//! unsigned level shift. This applies to 9/7 and to 5/3 with scalar quantization.
 
 use std::sync::Arc;
 
@@ -190,8 +186,6 @@ fn quantized_53_region_row_and_batch_outputs_match_the_full_decode() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// How the region, row and batch decodes of `bytes` differ from the crop of
-/// its full decode they must equal.
 fn route_mismatches(label: &str, bytes: &[u8], case: LossyCase) -> Vec<String> {
     let roi = Rect {
         x: 1,
@@ -220,8 +214,7 @@ fn route_mismatches(label: &str, bytes: &[u8], case: LossyCase) -> Vec<String> {
     );
 
     let mut region: Vec<u8> = std::iter::repeat_n(0, expected_region.len()).collect();
-    // Exercise the unchanged facade through cold, preparation, and warm
-    // region calls, retaining its Image while request scratch is released.
+    // Three calls cover cold, preparation, and warm reads with fresh scratch.
     for _ in 0..3 {
         decoder
             .decode_region_into(
@@ -257,9 +250,7 @@ fn route_mismatches(label: &str, bytes: &[u8], case: LossyCase) -> Vec<String> {
         .collect()
 }
 
-/// `bytes`, a single-tile 9/7 codestream, with its main-header COD naming the
-/// 5/3 wavelet and a copy of the original COD in the tile-part header. The
-/// tile-part COD governs the only tile, so the image is unchanged.
+/// The tile-part COD overrides the deliberately conflicting main-header COD.
 fn with_tile_part_cod(bytes: &[u8]) -> Vec<u8> {
     let segment_end =
         |at: usize| at + 2 + usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
@@ -282,8 +273,6 @@ fn with_tile_part_cod(bytes: &[u8]) -> Vec<u8> {
     patched
 }
 
-/// The tile's coding style, not the main header's, decides the wavelet and
-/// the rounding of every integer output.
 #[test]
 fn irreversible_outputs_follow_a_tile_part_cod_over_the_main_header() {
     let roi = Rect {

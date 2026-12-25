@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained cross-image compressed arenas for the CPU prepared fast path.
-
 use alloc::vec::Vec;
 
 use j2k_core::{BatchInfrastructureError, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
@@ -21,7 +19,6 @@ use self::plan::{checked_metadata_bytes, reserve_reused};
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only cap on a group's flattened metadata, on this thread.
     pub(super) static FLATTENED_METADATA_CAP_OVERRIDE: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
 }
@@ -34,8 +31,6 @@ fn flattened_metadata_cap() -> usize {
     J2K_BATCH_METADATA_ALLOWANCE_BYTES
 }
 
-/// The flattened metadata bytes of a classic group of `image_count` images
-/// and `payload_count` payloads, as `prepare_group` charges them.
 #[cfg(test)]
 pub(super) fn classic_flattened_metadata_bytes(image_count: usize, payload_count: usize) -> usize {
     checked_metadata_bytes::<(J2kClassicCodeBlockPayload, J2kCodestreamRange)>(
@@ -45,15 +40,6 @@ pub(super) fn classic_flattened_metadata_bytes(image_count: usize, payload_count
     .unwrap_or(usize::MAX)
 }
 
-/// Whether flattening `images`, a classic group for the staged route in its
-/// order, stays within the caps `CpuGroupFastWorkspace::prepare_group` and
-/// the staged windows enforce: the flattened metadata and compressed arena
-/// of the whole group, and the entropy jobs of its widest window, counted as
-/// if a window's code-blocks shared one tile. A group that does not fit
-/// decodes its plans one image at a time instead, which needs none of them.
-///
-/// # Errors
-/// Only when the per-image counts cannot be allocated.
 pub(super) fn classic_staging_fits<'a>(
     images: impl ExactSizeIterator<Item = &'a CpuPreparedImage>,
 ) -> Result<bool, BatchInfrastructureError> {
@@ -130,8 +116,6 @@ pub(super) struct CpuFastWorkspaceStats {
     pub(super) cross_image_entropy_windows: u64,
     pub(super) compressed_arena_reuses: u64,
     pub(super) retained_compressed_arena_bytes: usize,
-    pub(super) output_group_allocations: u64,
-    pub(super) output_compaction_copied_samples: u64,
 }
 
 #[derive(Debug, Default)]
@@ -220,25 +204,6 @@ impl CpuGroupFastWorkspace {
             return None;
         }
         self.classic_ranges.get(job.destination_index).copied()
-    }
-
-    pub(super) fn record_output_group(
-        &mut self,
-        copied_samples: usize,
-    ) -> Result<(), BatchInfrastructureError> {
-        self.stats.output_group_allocations = self.stats.output_group_allocations.saturating_add(1);
-        let copied_samples = u64::try_from(copied_samples).map_err(|_| {
-            BatchInfrastructureError::AllocationTooLarge {
-                what: "J2K CPU output compaction diagnostics",
-                requested: copied_samples,
-                cap: usize::MAX,
-            }
-        })?;
-        self.stats.output_compaction_copied_samples = self
-            .stats
-            .output_compaction_copied_samples
-            .saturating_add(copied_samples);
-        Ok(())
     }
 
     pub(super) fn record_entropy_dispatch(&mut self, jobs: usize, images: usize) {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared by the tests, the benchmark and the example.
-
 #[expect(
     clippy::cast_possible_truncation,
     reason = "generated test data stays in range"
@@ -27,7 +25,6 @@ pub(crate) mod data;
 #[expect(clippy::many_single_char_names, reason = "names follow T.800")]
 pub(crate) mod reference;
 
-/// Small seeded generator: a 64-bit counter passed through a mixing function.
 #[derive(Clone)]
 pub(crate) struct Rng(u64);
 
@@ -44,7 +41,6 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Uniform in `0..bound`, up to a negligible bias.
     pub(crate) fn below(&mut self, bound: u32) -> u32 {
         (((self.next() >> 32) * u64::from(bound)) >> 32) as u32
     }
@@ -53,7 +49,6 @@ impl Rng {
         self.below(denominator) < numerator
     }
 
-    /// Uniform in `0.0..1.0`.
     pub(crate) fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
@@ -62,7 +57,6 @@ impl Rng {
         (0..len).map(|_| self.next() as u8).collect()
     }
 
-    /// Bytes in which 0xFF and values around the stuffing limits are common.
     pub(crate) fn stuffing_heavy_bytes(&mut self, len: usize) -> Vec<u8> {
         const EDGES: [u8; 10] = [0x00, 0x01, 0x7F, 0x80, 0x81, 0x8E, 0x8F, 0x90, 0xFE, 0xFF];
         (0..len)

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reconstruct a retained native-width output after entropy decoding its components.
-
 use super::plan_view::ReferencedPlanView;
 use super::referenced::ReferencedDecoder;
 use super::{
@@ -78,9 +76,8 @@ impl<'a> NativeOutputPlan<'a> {
     }
 }
 
-/// Whether the window's samples go straight to native output. That route adds
-/// the level shift to integer samples and doesn't round them first, so
-/// components with quantized steps take the ordinary one.
+/// Native window output adds the level shift without rounding first, so
+/// components with quantized steps take the ordinary route.
 fn supports_window(tile: &WindowedTile<'_>, depth: u8, signed: bool) -> bool {
     match tile.components {
         WindowedTileComponents::Gray(component) => {
@@ -214,8 +211,6 @@ pub(super) fn tile_records<'a, T>(
         .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// The component entropy decoder differs by codec. Destination selection, validation,
-/// workspace ownership, per-tile reconstruction and result ordering are common.
 pub(super) fn execute<'a>(
     plan: ReferencedPlanView<'a>,
     signed: bool,

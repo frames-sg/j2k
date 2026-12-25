@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA lossless (SOF3) JPEG encode.
-//!
-//! The device classifies every sample, prefix-sums code lengths, and packs
-//! the bit stream (`cuda_oxide_jpeg_lossless_encode`); between the two
-//! submissions the caller turns the device histogram into a code table.
-//! Stages and parameters follow `j2k_jpeg::adapter::JpegLosslessGpuEncodeParams`.
+//! Stages and parameters follow
+//! `j2k_jpeg::adapter::JpegLosslessGpuEncodeParams`.
 
 use crate::{error::CudaError, memory::CudaDeviceBuffer, JpegCudaEngine};
 
@@ -115,7 +111,6 @@ impl JpegCudaEngine<'_> {
     }
 }
 
-/// Check the parameter block against itself and the input buffer.
 #[cfg(feature = "cuda-oxide-jpeg-lossless-encode")]
 pub(super) fn validate_lossless_encode_job(
     job: &CudaJpegLosslessEncodeJob<'_>,

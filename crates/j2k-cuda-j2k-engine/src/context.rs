@@ -134,10 +134,9 @@ impl J2kCudaEngine<'_> {
         }
     }
 
-    /// Queue `submit` on the default stream between two timing events,
-    /// without waiting for it. The returned timing is read after a later
-    /// blocking readback that follows the work in stream order. A failed
-    /// submission waits before returning, as [`Self::complete_launches`] does.
+    /// The returned timing is read after a later blocking readback that follows
+    /// the work in stream order. A failed submission waits before returning, as
+    /// [`Self::complete_launches`] does.
     pub(crate) fn queue_timed_stage(
         &self,
         name: &str,
@@ -175,17 +174,14 @@ impl J2kCudaEngine<'_> {
     }
 }
 
-/// Timing events around work queued by
-/// [`J2kCudaEngine::queue_timed_stage`].
 pub(crate) struct QueuedStageTiming {
     start: j2k_cuda_runtime::CudaEvent,
     end: j2k_cuda_runtime::CudaEvent,
 }
 
 impl QueuedStageTiming {
-    /// Elapsed device time of the queued work, in whole microseconds. Call it
-    /// only after a wait that follows the work on the default stream; before
-    /// then the driver reports the end event as not ready, an error.
+    /// Call it only after a wait that follows the work on the default stream;
+    /// before then the driver reports the end event as not ready, an error.
     pub(crate) fn elapsed_us(&self) -> Result<u128, CudaError> {
         j2k_cuda_runtime::elapsed_event_us_ceil(&self.start, &self.end)
     }

@@ -33,9 +33,7 @@ fn word_at(bytes: &[u8], at: usize) -> u64 {
 /// The bit in the most significant position after a byte 0xFF is stuffed.
 #[derive(Clone, Copy)]
 pub(crate) struct Forward {
-    /// Number of bits written.
     pub(crate) bits: usize,
-    /// The bits below `bits` in the byte that is not complete.
     pending: u8,
     last: u8,
 }
@@ -59,9 +57,8 @@ impl Forward {
         f
     }
 
-    /// Fills up the buffer with `byte`, which has to be 0 or 0xFF, after the last bit: all of
-    /// it, or 16 bytes, which is more than a proper bit-stream needs. Returns the number of bits
-    /// that are right then.
+    /// `byte` has to be 0 or 0xFF. 16 bytes are more than a proper bit-stream
+    /// needs.
     #[inline(always)]
     pub(crate) fn fill(self, byte: u8, all: bool, out: &mut [u8]) -> usize {
         let at = self.bits / 8;
@@ -74,8 +71,8 @@ impl Forward {
         8 * (at + 17)
     }
 
-    /// Appends the bytes of `data` up to `end`, or some more, but none from `stop` on.
-    /// Returns how many. There have to be 32 bytes after `end`.
+    /// Appends the bytes of `data` up to `end`, or some more, but none from
+    /// `stop` on. There have to be 32 bytes after `end`.
     #[inline(always)]
     fn append<L: Lanes>(
         &mut self,
@@ -141,18 +138,15 @@ pub(crate) fn first_ff_byte(bytes: &[u8]) -> usize {
 /// byte has a stuffed bit at the top if its other bits are all 1 and the byte read before it
 /// is greater than 0x8F.
 pub(crate) struct Backward {
-    /// Up to seven bits that do not fill a byte yet, and their number.
     pending: u64,
     count: u32,
     last: u8,
-    /// Number of bytes written.
     at: usize,
 }
 
 impl Backward {
-    /// `start` has the first bits and their number, `last` the byte they come from. After the
-    /// last bit there are zeros: in all of the buffer, or in 16 bytes. Returns the number of bits
-    /// that are right then.
+    /// After the last bit there are zeros: in all of the buffer, or in 16 bytes.
+    /// Returns the number of bits that are right then.
     #[inline(always)]
     pub(crate) fn bits(
         start: (u8, u32),

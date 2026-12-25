@@ -1,19 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reusable scratch buffers for the decode path.
-//!
-//! A [`ScratchPool`] owns every `Vec` that the sequential scan decoder
-//! would otherwise allocate on each call: the three rolling MCU stripe
-//! buffers (the streaming full-size routes need only the first, 4:2:0 with a
-//! halo row), the per-component DC predictor, the chroma upsample rows, and
-//! the RGB row buffers used by [`j2k_core::RowSink`] drivers.
-//!
-//! Use [`Decoder::decode_into_with_scratch`](crate::Decoder::decode_into_with_scratch)
-//! / [`decode_rows_with_scratch`](crate::Decoder::decode_rows_with_scratch)
-//! with a single long-lived pool to pay the allocation cost once across a
-//! tile batch. Same-shape and cap-valid smaller requests reuse capacity.
-//! Growth discards disposable retained storage first so a reallocation never
-//! owns the stale and replacement buffers at the same time.
+//! Growth releases disposable buffers first so old and new allocations never
+//! overlap.
 
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_reserve_for_len_with_live_budget,
@@ -74,10 +62,8 @@ pub struct ScratchPool {
 #[derive(Clone, Copy)]
 struct SequentialScratchLayout {
     stripe: StripeLayout,
-    /// Stripes in use: three rolling stripes, or one for block streaming.
     stripe_count: usize,
     component_count: usize,
-    /// Width of the upsample and RGB row buffers; zero when unused.
     row_width: usize,
 }
 
@@ -96,8 +82,6 @@ impl SequentialScratchLayout {
         })
     }
 
-    /// One full-size stripe below `halo_rows` context rows, and row buffers
-    /// of `row_width` (zero when the route needs none).
     fn for_streaming(
         plan: &PreparedDecodePlan,
         mcus_per_row: u32,
@@ -144,9 +128,7 @@ impl ScratchPool {
         Self::default()
     }
 
-    /// Grow every internal scratch buffer to the shape required by `plan`
-    /// and zero the predictor so each decode starts clean. `sampling` sizes
-    /// the component planes: the coded factors, or the effective factors of a
+    /// `sampling` holds the coded factors, or the effective factors of a
     /// DCT-scaled decode (see `ScaledSampling`).
     pub(crate) fn prepare_for(
         &mut self,
@@ -162,9 +144,6 @@ impl ScratchPool {
         )
     }
 
-    /// [`Self::prepare_for`] for the streaming full-size routes: zeroed DC
-    /// predictors, only `stripe_a`, laid out for `mcus_per_row` MCUs below
-    /// `halo_rows` context rows, and upsample rows of `row_width`.
     pub(crate) fn prepare_for_streaming(
         &mut self,
         plan: &PreparedDecodePlan,

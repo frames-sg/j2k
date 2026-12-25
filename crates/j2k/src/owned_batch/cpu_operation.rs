@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact native operations over immutable owned source preparation.
-
 use alloc::sync::{Arc, Weak};
 use j2k_core::{BatchInfrastructureError, CacheStats, Rect, Unsupported};
 
@@ -13,7 +11,7 @@ use super::prepare::image::{
 use super::{
     decode_cpu_group, BatchCodecRoute, BatchDecodeOptions, BatchGroupInfo, BatchItemError,
     CpuBatchDecodeResult, CpuBatchDecoder, CpuExecution, IndexedBatchError, PreparedBatchGroupRef,
-    PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan, PreparedImage, PreparedImageInner,
+    PreparedCodecPlan, PreparedImage, PreparedImageInner,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 use crate::{J2kDecodeControl, J2kError};
@@ -76,8 +74,8 @@ struct CpuOperationGroup {
     source_indices: Vec<usize>,
 }
 
-/// The common CPU executor's private view. A deep operation never fabricates
-/// a legacy `DeviceDecodePlan`, whose scale is limited to three levels.
+/// Deep operations can't use the legacy `DeviceDecodePlan`, whose scale is
+/// limited to three levels.
 #[derive(Debug, Clone)]
 pub(super) struct CpuPreparedImage {
     source: Arc<PreparedImageInner>,
@@ -162,13 +160,15 @@ impl CpuPreparedImage {
     pub(super) const fn cpu_execution(&self) -> CpuExecution {
         self.execution
     }
-    pub(super) fn classic_plan(&self) -> Option<&PreparedClassicPlan> {
+    #[cfg(test)]
+    pub(super) fn classic_plan(&self) -> Option<&super::PreparedClassicPlan> {
         match self.codec_plan() {
             PreparedCodecPlan::Classic(plan) => Some(plan),
             _ => None,
         }
     }
-    pub(super) fn htj2k_plan(&self) -> Option<&PreparedHtj2kPlan> {
+    #[cfg(test)]
+    pub(super) fn htj2k_plan(&self) -> Option<&super::PreparedHtj2kPlan> {
         match self.codec_plan() {
             PreparedCodecPlan::Htj2k(plan) => Some(plan),
             _ => None,
@@ -281,9 +281,6 @@ impl CpuOperationCache {
     }
 }
 
-/// Whether an operation with `info` joins an output group of `len` images
-/// sharing `group_info`: identical output contracts, with the dense group
-/// output still within one host allocation. Every backend groups by this rule.
 fn joins_operation_group(group_info: &BatchGroupInfo, len: usize, info: &BatchGroupInfo) -> bool {
     let per_image = info.output_bytes(1).unwrap_or(usize::MAX);
     group_info == info
@@ -295,11 +292,8 @@ fn unsupported(what: &'static str) -> BatchItemError {
     preparation_error(J2kError::Unsupported(Unsupported { what }))
 }
 
-/// Which offset plans an operation's preparation builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OperationPlans {
-    /// Controlled CPU operations decode from native geometry alone; others
-    /// build an offset plan when the source supports one.
     Cpu,
     /// Device routes have no native geometry fallback: always build the plan,
     /// under the operation's control when it has one.
@@ -511,8 +505,8 @@ impl CpuBatchDecoder {
         &mut self,
         operations: &[PreparedImageOperation<'_>],
     ) -> Result<CpuBatchDecodeResult, BatchInfrastructureError> {
-        // The all-distinct case holds one preparation and result group per
-        // operation. Preserve the existing facade's bounded metadata domain.
+        // In the worst case every operation has its own preparation and result
+        // group.
         let item_bytes = core::mem::size_of::<CpuOperationGroup>()
             + core::mem::size_of::<CpuPreparedImage>()
             + core::mem::size_of::<Arc<CpuOperationPreparation>>()
@@ -544,8 +538,8 @@ impl CpuBatchDecoder {
             for worker in workers.iter_mut() {
                 worker.release_owned_allocations();
             }
-            self.fast_workspace.release_allocations();
-            self.staged_workspace = super::CpuStagedWorkspace::default();
+            #[cfg(test)]
+            self.group_state.release_allocations();
         }
         let mut jobs: Vec<CpuOperationGroup> =
             try_vec_with_capacity(operations.len(), "J2K operation groups")?;
@@ -564,8 +558,8 @@ impl CpuBatchDecoder {
                     continue;
                 }
             };
-            // A hit can only return the one cache's most recent preparation.
-            // Misses replace that entry, so repeated operations compare once.
+            // A cache hit can only reuse the most recent preparation, so
+            // checking the last live plan suffices.
             if !live_plans
                 .last()
                 .is_some_and(|plan| Arc::ptr_eq(plan, &preparation))
@@ -619,13 +613,13 @@ impl CpuBatchDecoder {
                 info: &job.info,
                 images: &job.images,
                 source_indices: &job.source_indices,
+                #[cfg(test)]
                 working_memory_limit: self.options.max_working_memory_bytes,
             };
             let held = self.options.scheduled_workers(workers.len());
             if let Some(group) = decode_cpu_group(
                 workers,
-                &mut self.fast_workspace,
-                &mut self.staged_workspace,
+                &mut self.group_state,
                 stream_pool,
                 group,
                 self.options,
@@ -688,12 +682,12 @@ mod tests {
             info,
             images: core::slice::from_ref(&image),
             source_indices: &[0],
+            #[cfg(test)]
             working_memory_limit: None,
         };
         let result = decode_cpu_group(
             session.workers.get_mut().unwrap(),
-            &mut session.fast_workspace,
-            &mut session.staged_workspace,
+            &mut session.group_state,
             session.stream_pool.get_mut().unwrap(),
             group,
             session.options,
@@ -714,12 +708,12 @@ mod tests {
             info,
             images: core::slice::from_ref(&image),
             source_indices: &[0],
+            #[cfg(test)]
             working_memory_limit: None,
         };
         let result = decode_cpu_group(
             session.workers.get_mut().unwrap(),
-            &mut session.fast_workspace,
-            &mut session.staged_workspace,
+            &mut session.group_state,
             session.stream_pool.get_mut().unwrap(),
             group,
             session.options,

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Synthetic code-blocks.
-
 use super::Rng;
 use crate::j2c::block::Orientation;
 
 pub(crate) type Sample = (bool, u64);
 
-/// Blocks with the statistics of wavelet coefficients: Laplacian values whose
-/// scale varies smoothly over the block, along the edges that the sub-band
-/// responds to. `scale` sets the overall size of the values.
 pub(crate) fn wavelet_like(
     rng: &mut Rng,
     width: usize,
@@ -45,7 +40,6 @@ pub(crate) fn wavelet_like(
         .collect()
 }
 
-/// White noise averaged over a box, scaled to unit variance.
 fn smooth_noise(rng: &mut Rng, width: usize, height: usize, rx: usize, ry: usize) -> Vec<f64> {
     let (outer_w, outer_h) = (width + 2 * rx, height + 2 * ry);
     let noise: Vec<f64> = (0..outer_w * outer_h)
@@ -65,7 +59,6 @@ fn smooth_noise(rng: &mut Rng, width: usize, height: usize, rx: usize, ry: usize
     out
 }
 
-/// Kinds of test content.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Content {
     Zero,
@@ -85,7 +78,6 @@ pub(crate) const CONTENTS: [Content; 6] = [
     Content::Extreme,
 ];
 
-/// A block whose magnitudes have at most `bitplanes` bits.
 pub(crate) fn content(
     rng: &mut Rng,
     kind: Content,

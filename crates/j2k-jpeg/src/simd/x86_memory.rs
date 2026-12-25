@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fixed-size x86 SIMD memory operations.
-
 use core::arch::x86_64::{__m128i, __m256i, _mm256_broadcastsi128_si256, _mm_storel_epi64};
 
 use crate::simd::x86::ExactAvx2;
@@ -10,11 +8,10 @@ const U8_LANES: usize = 32;
 
 pub(crate) type U8x32Triple = (__m256i, __m256i, __m256i);
 
-/// A capability- and lifetime-carrying cursor over three equally stepped rows.
-///
 /// The constructor fixes the readable extent to the shortest row. Private
 /// fields ensure that `offset` and `chunks_remaining` can only advance
-/// together, which lets the hot load leaf avoid repeating slice bounds checks.
+/// together, which lets the hot load leaf avoid repeating slice bounds
+/// checks.
 pub(crate) struct U8x32TripleCursor<'a> {
     _avx2: ExactAvx2,
     y: &'a [u8],
@@ -120,14 +117,12 @@ pub(crate) fn load_i16x16(src: &[i16; 16]) -> __m256i {
     unsafe { core::ptr::read_unaligned(src.as_ptr().cast::<__m256i>()) }
 }
 
-/// Load 8 `i16` values into both 128-bit lanes (`vbroadcasti128`).
 #[inline]
 #[target_feature(enable = "avx2")]
 pub(crate) fn broadcast_i16x8(src: &[i16; 8]) -> __m256i {
     _mm256_broadcastsi128_si256(load_i16x8(src))
 }
 
-/// Load 16 bytes into both 128-bit lanes (`vbroadcasti128`).
 #[inline]
 #[target_feature(enable = "avx2")]
 pub(crate) fn broadcast_u8x16(src: &[u8; 16]) -> __m256i {

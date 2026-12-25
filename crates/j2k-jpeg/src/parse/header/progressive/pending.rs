@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Incomplete progressive scan metadata that becomes retained only at a boundary.
-
 use super::super::types::ParsedProgressiveScan;
 use crate::parse::scan::ParsedScan;
 use crate::parse::tables::ProgressiveTableState;

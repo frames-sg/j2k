@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Token packing for externally generated classic Tier-1 symbols.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -120,8 +118,7 @@ pub(crate) fn try_pack_classic_selective_bypass_tier1_tokens(
     })
 }
 
-/// Append the bytes of `segment` to `data`, which holds at most
-/// `payload_limit` bytes. Tokens say nothing about distortion.
+/// The segment tokens carry no distortion data.
 fn append_segment(
     data: &mut Vec<u8>,
     payload_limit: usize,

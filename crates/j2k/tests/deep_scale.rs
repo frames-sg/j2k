@@ -211,8 +211,7 @@ fn deep_scaled_decode_rejects_ladder_and_shift_overflow() {
 
 #[test]
 fn downscale_deeper_than_the_ladder_is_rejected_instead_of_cropped() {
-    // Two decomposition levels reach Quarter but not Eighth. A clamped decode
-    // would have returned the top-left crop of the quarter-resolution image.
+    // Two decomposition levels reach Quarter but not Eighth.
     let (width, height) = (64_u32, 48_u32);
     let full = Rect {
         x: 0,
@@ -368,12 +367,9 @@ fn native_component_reduction_zero_delegates_and_excess_levels_fail() {
     assert!(matches!(error, J2kError::Unsupported(_)));
 }
 
-/// An image whose reference-grid origin is odd at every resolution reduces
-/// to `[ceil(origin / s), ceil(extent / s))` on each axis, narrower than
-/// `ceil(size / s)`. Every reduced decode of it, whole or of a region and with
-/// classic or HTJ2K coding, writes the samples `OpenJPEG` decodes at that
-/// reduction, and a region covers the reduced samples whose reference-grid
-/// footprint it overlaps.
+/// An image at an odd reference-grid origin reduces to
+/// `[ceil(origin / s), ceil(extent / s))` on each axis, which can be narrower
+/// than `ceil(size / s)`.
 #[test]
 fn reductions_of_an_odd_origin_image_match_openjpeg() {
     use j2k_test_support::{
@@ -442,8 +438,6 @@ fn assert_reduced_decodes_match(
     assert_eq!(outcome.decoded, Rect::full(dims), "{case}: scaled");
     assert_eq!(whole, reference, "{case}: scaled");
 
-    // The whole image, and a region whose edges fall inside reduced samples
-    // on every side.
     let interior = Rect {
         x: 4,
         y: 2,
@@ -484,9 +478,6 @@ fn assert_reduced_decodes_match(
     }
 }
 
-/// The reduced samples, in reduced image coordinates, whose reference-grid
-/// footprint `[k * s, (k + 1) * s)` overlaps image region `roi` of an image
-/// of `size` at `origin`.
 fn reference_grid_covering(roi: Rect, origin: (u32, u32), size: (u32, u32), levels: u8) -> Rect {
     let scale = 1_u32 << levels;
     let axis = |start: u32, length: u32, origin: u32, size: u32| {
@@ -510,7 +501,6 @@ fn crop_rgb(samples: &[u8], width: usize, rect: Rect) -> Vec<u8> {
         .collect()
 }
 
-/// Counts rows and requires them in top-to-bottom order.
 struct OrderedRows(u32);
 
 impl j2k_core::RowSink<u8> for OrderedRows {
@@ -1057,10 +1047,7 @@ fn region_plans_reject_mixed_precision_when_native_plane_fallback_cannot_pack_it
     );
 }
 
-/// An 8x8 image sampled every second column and row decodes to its 4x4
-/// component grid. A region plan and decode of the whole image cover that
-/// grid at every reduction, as the whole-image decode does. They once
-/// rejected it as contradictory geometry.
+/// A shared 2 × 2 sampling grid gives an 8 × 8 image just 4 × 4 samples.
 #[test]
 fn region_plans_of_uniform_component_sampling_cover_the_component_grid() {
     let samples = (0..16_u8).map(|value| value * 13).collect::<Vec<_>>();
@@ -1138,8 +1125,6 @@ fn region_plans_of_uniform_component_sampling_cover_the_component_grid() {
     }
 }
 
-/// A 6x5 image whose `components` components all share `sampling`, coded
-/// losslessly on the component grid they lie on, with its samples.
 fn shared_sampling_fixture(components: u16, sampling: (u8, u8)) -> (Vec<u8>, (u32, u32), Vec<u8>) {
     let grid = (
         6_u32.div_ceil(sampling.0.into()),
@@ -1181,7 +1166,6 @@ fn shared_sampling_fixture(components: u16, sampling: (u8, u8)) -> (Vec<u8>, (u3
     (bytes, grid, pixels)
 }
 
-/// Collects the rows a decode hands over, requiring them in order.
 struct CollectedRows(Vec<Vec<u8>>);
 
 impl j2k_core::RowSink<u8> for CollectedRows {
@@ -1193,16 +1177,12 @@ impl j2k_core::RowSink<u8> for CollectedRows {
     }
 }
 
-/// When every component shares one sampling other than `(1, 1)`, a decode
-/// of the whole image produces the component grid, smaller than the image
-/// area `info()` reports. Each full decode must report that grid and write
-/// exactly its rows: it once reported the image area, wrote the grid at the
-/// caller's stride, zeroed a row below it and left the rest stale.
+/// With uniform subsampling, `info()` reports the image area but the decoder
+/// writes only the smaller component grid.
 #[test]
 fn whole_image_decodes_of_shared_sampling_report_the_component_grid() {
     for (components, sampling) in [(1_u16, (1, 2)), (1, (2, 1)), (1, (2, 2)), (3, (2, 2))] {
         let (codestream, grid, pixels) = shared_sampling_fixture(components, sampling);
-        // 16-bit output widens the 8-bit samples across its range.
         let wide = pixels
             .iter()
             .flat_map(|&sample| (u16::from(sample) * 257).to_ne_bytes())
@@ -1266,7 +1246,6 @@ fn whole_image_decodes_of_shared_sampling_report_the_component_grid() {
     }
 }
 
-/// `pixels` of a `grid` decode, `channels` bytes each, inside `rect`.
 fn crop_grid(pixels: &[u8], grid: (u32, u32), rect: Rect, channels: usize) -> Vec<u8> {
     let row = grid.0 as usize * channels;
     (rect.y..rect.y + rect.h)
@@ -1277,14 +1256,8 @@ fn crop_grid(pixels: &[u8], grid: (u32, u32), rect: Rect, channels: usize) -> Ve
         .collect()
 }
 
-/// Regions are in image coordinates. When every component shares one
-/// sampling other than `(1, 1)`, a region decode writes the component
-/// samples the region holds, `ceil(x / XRsiz)` up to `ceil((x + w) / XRsiz)`
-/// on each axis (ITU-T T.800 B.2), reports that rectangle of the component
-/// grid, and leaves the rest of the output as it was. Packed, component,
-/// native-component, sRGB and tile batch region decodes all write it, at
-/// full and half resolution. They once returned an unsupported error, and
-/// before that decoded the region's coordinates on the component grid.
+/// Requests use image coordinates. With uniform sampling, T.800 B.2 maps each axis
+/// to `[ceil(x / XRsiz), ceil((x + w) / XRsiz))` on the component grid.
 #[test]
 fn region_decodes_of_shared_sampling_write_the_component_samples_they_hold() {
     let at = |x, y, w, h| Rect { x, y, w, h };
@@ -1338,7 +1311,6 @@ fn region_decodes_of_shared_sampling_write_the_component_samples_they_hold() {
     }
 }
 
-/// One region request of a shared-sampling fixture.
 struct SharedRegion<'a> {
     bytes: &'a [u8],
     fmt: PixelFormat,
@@ -1346,8 +1318,6 @@ struct SharedRegion<'a> {
     label: String,
 }
 
-/// Every full-resolution region API writes `expected`, the `mapped`
-/// rectangle of the component grid, for `case`.
 fn check_full_resolution_region(
     decoder: &mut J2kDecoder<'_>,
     case: &SharedRegion<'_>,
@@ -1404,9 +1374,6 @@ fn check_full_resolution_region(
     assert_eq!(tile, expected, "{label} batch");
 }
 
-/// At one level of reduction, the region of `case` covers the reduced
-/// component samples whose footprints overlap the ones it holds, as the
-/// whole-image half-size decode writes them, alone and in a tile batch.
 fn check_half_resolution_region(decoder: &mut J2kDecoder<'_>, case: &SharedRegion<'_>) {
     let SharedRegion {
         bytes,
@@ -1460,8 +1427,6 @@ fn check_half_resolution_region(decoder: &mut J2kDecoder<'_>, case: &SharedRegio
     assert_eq!(tile, expected, "{label} batch at half");
 }
 
-/// A column between two sampled columns holds no component sample: its
-/// region decodes and plans are unsupported and leave the output as it was.
 #[test]
 fn regions_without_component_samples_are_unsupported() {
     let (bytes, _, _) = shared_sampling_fixture(1, (2, 1));
@@ -1761,7 +1726,6 @@ fn controlled_construction_bounds_parsing_without_retaining_its_allowance() {
     }
 }
 
-/// The smallest working limit under which `bytes` constructs a decoder.
 fn smallest_parsing_allowance(bytes: &[u8]) -> usize {
     use core::num::NonZeroUsize;
     use j2k::J2kDecodeControl;
@@ -1784,9 +1748,6 @@ fn smallest_parsing_allowance(bytes: &[u8]) -> usize {
     high
 }
 
-/// The plain reduced-region decode and its controlled form with a default
-/// control decode the same requests to the same bytes, and the controlled
-/// form never refuses a request the plain one decodes.
 #[test]
 fn plain_and_default_controlled_reduced_region_decodes_agree() {
     const FORMATS: [PixelFormat; 9] = [

@@ -43,14 +43,11 @@ impl Rng {
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    /// A number below `n`.
     pub(crate) fn below(&mut self, n: u64) -> u64 {
         u64::try_from((u128::from(self.next()) * u128::from(n)) >> 64).unwrap()
     }
 }
 
-/// `count` rounds, or that many times `HT_ROUNDS` if this environment variable is set. The seed
-/// for the rounds is `seed`, unless `HT_SEED` is set.
 pub(crate) fn rounds(count: usize, seed: u64) -> (usize, Rng) {
     let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
     let times = usize::try_from(number("HT_ROUNDS").unwrap_or(1)).unwrap();

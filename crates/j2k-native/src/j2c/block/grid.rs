@@ -1,28 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The state of all coefficients of a block, in words of 16 columns by one
-//! stripe.
-
 use alloc::vec::Vec;
 
 use crate::j2c::block::contexts::{Around, Signs};
 use crate::j2c::block::Error;
 
-/// Limits of A.6.1, Table A.18: 2^10 on each side and 2^12 for the area.
+/// A.6.1, Table A.18.
 const MAX_SIDE: usize = 1024;
 const MAX_AREA: usize = 4096;
-/// Columns in a word.
 pub(crate) const COLUMNS: usize = 16;
 /// Rows in a stripe (D.1).
 pub(crate) const ROWS: usize = 4;
 
-/// State of the coefficients of one word.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Cell {
     pub(crate) signs: Signs,
-    /// Coded in the significance propagation pass of the current bit-plane.
     pub(crate) visited: u64,
-    /// Refined at least once.
     pub(crate) refined: u64,
 }
 
@@ -36,7 +29,6 @@ static EMPTY_ROW: [Cell; 3] = [Cell {
     refined: 0,
 }; 3];
 
-/// Size of a block in coefficients and in words.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) width: usize,
@@ -52,7 +44,6 @@ impl Shape {
         Ok(Self { width, height })
     }
 
-    /// Checks that rows `stride` samples apart fit into a buffer of `len`.
     pub(crate) fn check_buffer(self, len: usize, stride: usize) -> Result<(), Error> {
         let needed = stride
             .checked_mul(self.height - 1)
@@ -63,7 +54,6 @@ impl Shape {
         }
     }
 
-    /// Words in a stripe.
     pub(crate) fn columns(self) -> usize {
         self.width.div_ceil(COLUMNS)
     }
@@ -72,12 +62,10 @@ impl Shape {
         self.height.div_ceil(ROWS)
     }
 
-    /// Words in the block.
     pub(crate) fn words(self) -> usize {
         self.columns() * self.stripes()
     }
 
-    /// Words in `bitplanes` bit-planes, unless there are more than `limit`.
     pub(crate) fn plane_words(self, bitplanes: u8, limit: u8) -> Result<usize, Error> {
         if bitplanes > limit {
             return Err(Error::TooManyBitplanes);
@@ -85,12 +73,10 @@ impl Shape {
         Ok(self.words() * usize::from(bitplanes))
     }
 
-    /// The bits of a word that belong to the block.
     #[inline]
     pub(crate) fn valid(self, stripe: usize, column: usize) -> u64 {
         let columns = (self.width - column * COLUMNS).min(COLUMNS);
         let rows = (self.height - stripe * ROWS).min(ROWS);
-        // One set bit for each row, repeated for each column.
         let row_bits = 0x1111_1111_1111_1111 * ((1 << rows) - 1);
         row_bits & (u64::MAX >> (64 - 4 * columns))
     }
@@ -103,14 +89,10 @@ pub(crate) struct Grid {
     cells: Vec<Cell>,
 }
 
-/// A point on the reference grid or in a plane.
 pub(crate) struct Position<'a> {
     pub(crate) cell: &'a mut Cell,
-    /// The words around it in their latest state.
     pub(crate) around: Around,
-    /// The bits that belong to the block.
     pub(crate) valid: u64,
-    /// Number of the word within the block.
     pub(crate) index: usize,
 }
 
@@ -127,7 +109,6 @@ impl Grid {
         (shape.columns() + 2) * (shape.stripes() + 2)
     }
 
-    /// Bytes that a block of this shape needs.
     pub(crate) fn bytes(shape: Shape) -> usize {
         Self::len(shape) * size_of::<Cell>()
     }
@@ -136,14 +117,12 @@ impl Grid {
         self.cells.capacity() * size_of::<Cell>()
     }
 
-    /// Makes room for a block, dropping the state.
     pub(crate) fn reserve(&mut self, shape: Shape) -> Result<(), Error> {
         self.cells.clear();
         self.cells.try_reserve_exact(Self::len(shape))?;
         Ok(())
     }
 
-    /// Prepares for a block in which nothing is significant.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn reset(&mut self, shape: Shape) -> Result<(), Error> {
         self.reserve(shape)?;
@@ -152,7 +131,6 @@ impl Grid {
         Ok(())
     }
 
-    /// The state of one word.
     #[cfg_attr(target_arch = "x86_64", inline(always))]
     #[cfg_attr(not(target_arch = "x86_64"), inline)]
     pub(crate) fn cell(&self, index: usize) -> Option<&Cell> {
@@ -162,10 +140,8 @@ impl Grid {
     }
 }
 
-/// Goes through the words of a grid in scan order.
-///
-/// This is not a function that takes a closure, because closures cannot be marked
-/// to be inlined always.
+/// Not a function that takes a closure, because closures cannot be marked
+/// `inline(always)`.
 pub(crate) struct Scan {
     shape: Shape,
     /// Report the words of the next stripe as insignificant (D.7).
@@ -187,8 +163,8 @@ impl Scan {
         }
     }
 
-    /// The next word. Ends after the last one; no other lookup fails, because
-    /// `Grid::reset` makes room for all words and their border.
+    /// Returns `None` only after the last word, because `Grid::reset` makes
+    /// room for all words and their border.
     #[inline(always)]
     pub(crate) fn next<'a>(&mut self, grid: &'a mut Grid) -> Option<Position<'a>> {
         let columns = self.shape.columns();

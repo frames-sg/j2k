@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact request facts and thin bindings to existing native operation controls.
-
 use crate::decode::{alpha_name, cpu_decoded, Decoded, ImageRequest};
 use crate::{owned_capacity, owned_items, value_error};
 use j2k::{
@@ -150,8 +148,6 @@ impl PreparedState {
     }
 }
 
-/// Prepare exact requests on the CPU, under `control`'s working limit,
-/// output limit and cancellation when it is given.
 pub(crate) fn prepare_exact(
     cpu: &CpuBatchDecoder,
     inputs: Vec<ImageRequest>,
@@ -261,8 +257,8 @@ pub(crate) fn decode_operations(
     Ok(decoded)
 }
 
-/// [`decode_operations`] on a device backend. `decode` decodes the exact
-/// operations, with result indices referring to positions in its slice.
+/// `decode` decodes the exact operations, with result indices referring to
+/// positions in its slice.
 #[cfg(any(
     feature = "cuda",
     all(feature = "metal", target_os = "macos", target_arch = "aarch64")
@@ -283,8 +279,6 @@ pub(crate) fn decode_device_operations(
     Ok(decoded)
 }
 
-/// One exact operation per prepared image, applying any overrides, and each
-/// operation's original source index.
 fn exact_requests<'a>(
     prepared: &'a PreparedState,
     region: Option<Rect>,
@@ -459,8 +453,6 @@ pub(crate) fn plan_region<'py>(
     Ok(result)
 }
 
-/// The control of one raw sRGB call, refusing a token already cancelled
-/// before any input is parsed.
 pub(crate) fn checked_normalized_control(
     control: Option<&DecodeControl>,
 ) -> PyResult<J2kDecodeControl> {

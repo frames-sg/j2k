@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What may follow the last MCU of a single-scan JPEG: tails that replace a
-//! clean stream's final EOI, each with the outcome CPU decode gives it under
-//! the strict and lenient policies.
-
-/// How CPU decode of a whole image judges a scan tail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanTailOutcome {
     /// EOI after any `0xFF` fill bytes and `APPn` or COM segments: decoded
@@ -19,31 +14,22 @@ pub enum ScanTailOutcome {
     Recovery {
         /// Bytes before the marker, fill excluded.
         bytes: usize,
-        /// The marker after them.
         marker: Option<u8>,
     },
     /// An unexpected-marker error under both policies.
-    Rejected {
-        /// The marker found where EOI belongs.
-        marker: u8,
-    },
+    Rejected { marker: u8 },
 }
 
-/// One tail and its outcome.
 #[derive(Clone, Debug)]
 pub struct ScanTailCase {
-    /// A short name for messages.
     pub name: String,
-    /// The bytes that replace the clean stream's final EOI.
     pub tail: Vec<u8>,
-    /// What CPU decode of the whole image does with them.
     pub outcome: ScanTailOutcome,
 }
 
 const EOI: &[u8] = &[0xff, 0xd9];
 
-/// Markers that may follow the last MCU in a stream lenient decoding
-/// accepts, with a segment where the marker has one: RST3, APP1, COM, DNL.
+/// RST3, APP1, COM and DNL, which lenient decoding accepts after the last MCU.
 const ACCEPTED_MARKERS: &[(u8, &[u8])] = &[
     (0xd3, &[0xff, 0xd3]),
     (0xe1, &[0xff, 0xe1, 0x00, 0x04, b'a', b'b']),
@@ -51,8 +37,7 @@ const ACCEPTED_MARKERS: &[(u8, &[u8])] = &[
     (0xdc, &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x30]),
 ];
 
-/// Markers that are an error there under either policy: DHT, SOF0, a
-/// reserved code, and TEM.
+/// DHT, SOF0, a reserved code and TEM.
 const REJECTED_MARKERS: &[(u8, &[u8])] = &[
     (0xc4, &[0xff, 0xc4, 0x00, 0x04, 0x00, 0x00]),
     (0xc0, &[0xff, 0xc0, 0x00, 0x04, 0x00, 0x00]),
@@ -60,13 +45,6 @@ const REJECTED_MARKERS: &[(u8, &[u8])] = &[
     (0x01, &[0xff, 0x01]),
 ];
 
-/// Every scan tail the rules distinguish.
-///
-/// They are EOI with and without fill, the end of the input, extraneous
-/// bytes (including a stuffed `FF 00` pair) before EOI, fill, each accepted
-/// and each rejected marker, and the end of the input, those markers
-/// straight after the data, and `APPn` and COM segments straight after the
-/// data with each of those after them.
 #[must_use]
 pub fn jpeg_scan_tail_cases() -> Vec<ScanTailCase> {
     let mut cases = vec![
@@ -155,7 +133,6 @@ pub fn jpeg_scan_tail_cases() -> Vec<ScanTailCase> {
     cases
 }
 
-/// Tails that start with `APPn` or COM segments straight after the data.
 /// What follows the segments is judged as if it followed the data, and a
 /// segment the input cuts off is no segment.
 fn metadata_segment_cases() -> Vec<ScanTailCase> {
@@ -203,9 +180,6 @@ fn case(name: &str, parts: &[&[u8]], outcome: ScanTailOutcome) -> ScanTailCase {
     }
 }
 
-/// `clean`, which must end with EOI straight after its scan's data, with
-/// that EOI replaced by `tail`.
-///
 /// # Panics
 ///
 /// Panics when `clean` doesn't end with EOI.

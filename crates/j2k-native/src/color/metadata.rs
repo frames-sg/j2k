@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Container color metadata and channel-order resolution.
-
 use alloc::vec::Vec;
 
 use super::convert::{self, Definitions, Enumerated, Space, Specification};
@@ -20,11 +18,9 @@ use crate::{
 
 const BITS_PER_ASSOCIATION_WORD: usize = 64;
 
-/// The color interpretation of an image's codestream components.
 pub(crate) struct ResolvedColor {
     pub(crate) color_space: ColorSpace,
     pub(crate) has_alpha: bool,
-    /// Whether one of the documented lenient metadata recoveries was used.
     pub(crate) used_lenient_metadata_recovery: bool,
     /// Trailing codestream components beyond the color (and alpha) channels
     /// that no channel definition describes. ISO/IEC 15444-1 I.5.3.6 leaves
@@ -32,9 +28,8 @@ pub(crate) struct ResolvedColor {
     pub(crate) ignored_components: usize,
 }
 
-/// Resolve the color space and alpha channel of `boxes` over `header`'s
-/// components. `declared_color` is whether `boxes` carry the file's own
-/// color specification rather than one synthesized for a raw codestream.
+/// `declared_color` is false when the color specification in `boxes` was
+/// synthesized for a raw codestream.
 pub(crate) fn resolve_alpha_and_color_space(
     boxes: &Jp2BoxContents,
     main_header: &MainHeader<'_>,
@@ -102,7 +97,6 @@ pub(crate) fn resolve_alpha_and_color_space(
     })
 }
 
-/// A number of channels. More than `u32::MAX` can't be told apart.
 fn count(channels: usize) -> u32 {
     u32::try_from(channels).unwrap_or(u32::MAX)
 }
@@ -230,13 +224,9 @@ pub(crate) fn validate_and_reorder_channels(
     Ok(())
 }
 
-/// Undo premultiplied alpha in source code values.
-///
-/// `components` hold the colour channels followed by one whole-image alpha,
-/// all unsigned on one sampling grid. Each colour sample is divided by the
-/// normalized opacity and clamped to its own range; with `sycc`, chroma is
-/// associated about its mid-range zero. At zero opacity the straight colour
-/// is zero, which for sYCC chroma is the mid-range value.
+/// Undo premultiplied alpha in source code values.  `components` hold the
+/// colour channels followed by one whole-image alpha. With `sycc`, chroma is
+/// associated about its mid-range zero. Zero opacity yields the zero colour.
 pub(crate) fn unassociate_alpha(
     components: &mut [DecodedComponentPlane],
     sycc: bool,
@@ -352,7 +342,6 @@ mod tests {
             ycc[..3].iter().map(first).collect::<Vec<_>>(),
             [127.5, 128.0, 0.5]
         );
-        // At zero opacity the straight colour is zero: black in sYCC.
         let mut clear = vec![
             component(9.0),
             component(100.0),

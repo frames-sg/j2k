@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Resolution levels, their sub-bands (B.5) and precincts (B.6).
-
 use crate::tiles::cells::{CellSize, Cells};
 use crate::tiles::rect::Rect;
 
-/// Which filters made a sub-band (Table B.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Orientation {
-    /// Low-pass in both directions.
     Ll,
-    /// High-pass horizontally.
     Hl,
-    /// High-pass vertically.
     Lh,
-    /// High-pass in both directions.
     Hh,
 }
 
@@ -30,15 +23,11 @@ impl Orientation {
     }
 }
 
-/// One resolution level of a tile-component. Made by
-/// [`Component::resolution`](crate::tiles::Component::resolution).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Resolution {
-    /// The tile-component, (B-12).
     component_area: Rect,
     area: Rect,
     r: u8,
-    /// nb, see `Resolution::decomposition_level`.
     level: u8,
     /// Precincts across and down, in the coordinates of this resolution level.
     across: Cells,
@@ -80,14 +69,11 @@ impl Resolution {
         }
     }
 
-    /// The samples of this resolution level, Equation (B-14).
     #[must_use]
     pub(crate) const fn area(&self) -> Rect {
         self.area
     }
 
-    /// nb, the decomposition level that the sub-bands belong to: NL for
-    /// resolution level 0, otherwise NL + 1 - r.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn decomposition_level(&self) -> u8 {
@@ -106,8 +92,6 @@ impl Resolution {
         }
     }
 
-    /// The samples of a sub-band, Equation (B-15). `None` if it belongs to
-    /// another resolution level: LL is at level 0, the others are above it.
     #[must_use]
     pub(crate) fn sub_band(&self, orientation: Orientation) -> Option<Rect> {
         if (orientation == Orientation::Ll) != (self.r == 0) {
@@ -120,13 +104,11 @@ impl Resolution {
         })
     }
 
-    /// numprecinctswide of Equation (B-16).
     #[must_use]
     pub(crate) const fn precincts_wide(&self) -> u32 {
         self.across.count()
     }
 
-    /// numprecinctshigh of Equation (B-16).
     #[must_use]
     pub(crate) const fn precincts_high(&self) -> u32 {
         self.down.count()
@@ -139,10 +121,8 @@ impl Resolution {
         u64::from(self.precincts_wide()) * u64::from(self.precincts_high())
     }
 
-    /// Precinct `k`, counted in raster order, in the coordinates of the
-    /// sub-bands of this resolution level (B.7). It is a whole cell of the
-    /// partition, not clipped to any sub-band; only an end at 2^32 is given as
-    /// 2^32 - 1. `None` if there is no such precinct.
+    /// Raster-order precinct `k` in sub-band coordinates (B.7), not clipped to
+    /// a sub-band. An end at 2^32 becomes 2^32 - 1.
     #[must_use]
     pub(crate) fn precinct(&self, k: u64) -> Option<Rect> {
         let wide = u64::from(self.precincts_wide());
@@ -156,8 +136,7 @@ impl Resolution {
         })
     }
 
-    /// The size of the code-blocks, (xcb', ycb') of Equations (B-17) and
-    /// (B-18).
+    /// (xcb', ycb') of Equations (B-17) and (B-18).
     #[must_use]
     pub(crate) const fn code_block_size(&self) -> CellSize {
         self.code_block

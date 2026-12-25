@@ -81,9 +81,8 @@ pub(super) fn recycle_shared_buffers(
     Ok(())
 }
 
-/// Copies `bytes` into a pooled shared buffer of `session`'s runtime and adds
-/// its owner to `recyclable_shared_buffers`, for
-/// [`recycle_session_shared_buffers`] once no GPU work reads it.
+/// Pass the added owner to [`recycle_session_shared_buffers`] only once no GPU
+/// work reads the buffer.
 #[cfg(target_os = "macos")]
 pub(crate) fn copied_session_shared_buffer(
     session: &crate::MetalBackendSession,

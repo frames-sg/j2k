@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lets the tests run the decoder and the flowcharts on the same data.
-
 use super::reference;
 use crate::j2c::mq::{MqContext, MqDecoder};
 
-/// One MQ decoder design.
 pub(crate) trait Design<'a> {
     type Context: Copy;
     const NAME: &'static str;

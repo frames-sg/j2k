@@ -1189,7 +1189,6 @@ fn matrix_format(case: &j2k_test_support::LosslessMatrixCase) -> PixelFormat {
     }
 }
 
-/// Decoder output as sample values; 16-bit output is little-endian.
 fn output_samples(bytes: &[u8], wide: bool) -> Vec<u16> {
     if wide {
         bytes
@@ -1203,9 +1202,6 @@ fn output_samples(bytes: &[u8], wide: bool) -> Vec<u16> {
     }
 }
 
-/// Every lossless case libjpeg-turbo decodes, at every precision, point
-/// transform, restart interval, sampling ratio, and scan split, matches
-/// `djpeg` exactly, in full and as a region crop.
 #[test]
 fn lossless_matrix_matches_libjpeg_turbo() {
     let mut compared = 0;
@@ -1268,8 +1264,6 @@ impl j2k_core::RowSink<u8> for CollectRows {
     }
 }
 
-/// Row-sink decodes of every lossless case, plane-rendered ones included,
-/// emit the full decode's pixels (8-bit grayscale as RGB rows).
 #[test]
 fn lossless_matrix_rows_match_full_decode() {
     for case in j2k_test_support::lossless_matrix_cases() {
@@ -1303,9 +1297,6 @@ fn dicom_format(case: &j2k_test_support::DicomMatrixCase) -> PixelFormat {
     }
 }
 
-/// DCMTK-written DICOM codestreams (lossless SV1 and other predictors at 8
-/// to 16 bits stored, 12-bit extended and progressive DCT, RGB) decode
-/// exactly as DCMTK decodes them.
 #[test]
 fn dicom_matrix_matches_dcmtk_decode() {
     for case in j2k_test_support::dicom_matrix_cases() {

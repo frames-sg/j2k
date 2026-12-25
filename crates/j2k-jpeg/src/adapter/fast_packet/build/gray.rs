@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grayscale fast-packet inspection and materialization.
-
 use alloc::borrow::Cow;
 
 use super::super::allocation::checked_gray_packet_live_bytes;

@@ -313,9 +313,8 @@ fn malformed_input_is_never_cached() {
     );
 }
 
-/// A fast-family JPEG whose entropy data is damaged gets a cached plan
-/// without a packet; CUDA, which decodes only whole images through packets,
-/// still returns the packet error, on a cache hit too.
+/// The cached plan has no packet, so a cache hit must also return the packet
+/// error.
 #[test]
 fn damaged_entropy_returns_the_fast_packet_error() {
     let (width, height) = (64, 48);

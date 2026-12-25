@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fast 4:2:0 sequential scan driver (full-size only; scaled 4:2:0 decodes
-//! chroma with a larger IDCT on the generic route).
-//!
-//! Whole images and regions, with or without restart intervals, decode one
-//! MCU row at a time into a single stripe and convert it to RGB right away;
-//! see [`emit`] for the row window.
+//! Full-size only. Scaled 4:2:0 decodes chroma with a larger IDCT on the
+//! generic route. See [`emit`] for the row window.
 
 use super::deposit::{FastRowState, FastTile420Components, FastTile420Window};
 use super::layout::{uses_fancy_420_emit, CropWindow};
@@ -31,7 +27,6 @@ mod rows;
 use self::emit::{emit_pass_rows, Fast420RowPass};
 pub(super) use self::rows::decode_mcu_row_fast_tile_420;
 
-/// Luma pixels per 4:2:0 MCU in each direction.
 const MCU_PX: u32 = 16;
 
 /// Rows of context the streaming stripe keeps above each plane's MCU-row
@@ -39,8 +34,6 @@ const MCU_PX: u32 = 16;
 /// row pairs that share one chroma row.
 pub(super) const FAST420_HALO_ROWS: u32 = 2;
 
-/// Decode `request.roi` of a fancy 4:2:0 scan into `writer`, whose row 0 is
-/// `request.roi.y`.
 pub(super) fn decode_scan_fast_tile_rgb<W: OutputWriter + InterleavedRgbWriter>(
     plan: &PreparedDecodePlan,
     backend: Backend,
@@ -114,12 +107,11 @@ struct Fast420Scan<'a, 'r> {
     request: FastRgbRequest<'r>,
 }
 
-/// Geometry of the MCU rows a scan decodes.
 #[derive(Clone, Copy)]
 struct Fast420Rows {
     first_row: u32,
     row_end: u32,
-    /// Decoded MCU columns; `bottom_luma` is set per row by [`Self::window`].
+    /// `bottom_luma` is set per row by [`Self::window`].
     window: FastTile420Window,
     crop: CropWindow,
     image_height: u32,

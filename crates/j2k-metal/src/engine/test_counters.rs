@@ -69,7 +69,6 @@ std::thread_local! {
     static SHARED_CLASSIC_TIER1_PASSES: Cell<usize> = const { Cell::new(0) };
     static FUSED_IDWT_STORES: Cell<usize> = const { Cell::new(0) };
     static CLASSIC_TIER1_RUNS: Cell<usize> = const { Cell::new(0) };
-    /// Per-buffer byte limit for classic Tier-1 runs; zero keeps the device's.
     static CLASSIC_TIER1_BUFFER_LIMIT: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -85,7 +84,6 @@ pub(crate) fn record_classic_tier1_run() {
     CLASSIC_TIER1_RUNS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Overrides this thread's classic Tier-1 buffer limit; zero restores it.
 pub(crate) fn set_classic_tier1_buffer_limit_for_test(limit: usize) {
     CLASSIC_TIER1_BUFFER_LIMIT.with(|slot| slot.set(limit));
 }
@@ -157,8 +155,6 @@ pub(crate) fn record_metal_command_buffer() {
     METAL_COMMAND_BUFFERS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Resets the count of direct-route Tier-1 status checks retired on this
-/// thread, one per Tier-1 dispatch group a direct decode completed.
 pub(crate) fn reset_retired_tier1_status_checks_for_test() {
     RETIRED_TIER1_STATUS_CHECKS.with(|count| count.set(0));
 }
@@ -171,8 +167,6 @@ pub(crate) fn record_retired_tier1_status_check() {
     RETIRED_TIER1_STATUS_CHECKS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Resets the largest device byte count a direct decode command buffer on
-/// this thread held when it was committed.
 pub(crate) fn reset_peak_direct_command_buffer_bytes_for_test() {
     PEAK_DIRECT_COMMAND_BUFFER_BYTES.with(|peak| peak.set(0));
 }
@@ -181,9 +175,6 @@ pub(crate) fn peak_direct_command_buffer_bytes_for_test() -> usize {
     PEAK_DIRECT_COMMAND_BUFFER_BYTES.with(Cell::get)
 }
 
-/// Records the device bytes a direct decode command buffer holds: every
-/// distinct buffer it retains, scratch it returns to the pool, and Tier-1
-/// status, counted once each.
 pub(crate) fn record_direct_command_buffer_bytes<'a>(
     buffers: impl IntoIterator<Item = &'a crate::metal_types::Buffer>,
 ) {
@@ -441,8 +432,6 @@ pub(crate) fn record_idwt97_logical_dispatch(grid: (u32, u32, u32)) {
 #[cfg(test)]
 static FUSED_2D_IDWT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Images per stacked grayscale submission, overriding the allocation-sized
-/// runs when nonzero.
 #[cfg(test)]
 static STACKED_RUN_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -457,8 +446,6 @@ pub(crate) fn stacked_run_len_for_test() -> Option<usize> {
     (len != 0).then_some(len)
 }
 
-/// Turns the single-pass 5/3 and 9/7 tile kernels off, so
-/// `single_image_step_profile` can time the two-pass kernels they replace.
 #[cfg(test)]
 pub(crate) fn set_fused_2d_idwt_for_test(enabled: bool) {
     FUSED_2D_IDWT.store(enabled, Ordering::Relaxed);
@@ -469,17 +456,13 @@ pub(crate) fn fused_2d_idwt_for_test() -> bool {
     FUSED_2D_IDWT.load(Ordering::Relaxed)
 }
 
-/// Step kinds of the single-image grayscale route that
-/// `single_image_step_profile` can encode repeatedly.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SingleStepKind {
     Tier1 = 0,
     Idwt = 1,
     Store = 2,
-    /// The HT coefficient arena zero fill inside each Tier-1 group.
     HtZero = 3,
-    /// The cooperative HT MEL/VLC kernel inside each Tier-1 group.
     HtVlc = 4,
 }
 
@@ -492,9 +475,7 @@ static SINGLE_STEP_REPEATS: [std::sync::atomic::AtomicU8; 5] = [
     std::sync::atomic::AtomicU8::new(1),
 ];
 
-/// Encode every single-image grayscale step of `kind` `repeats` times, so the
-/// GPU-time difference attributes that step's cost. Outputs are unchanged:
-/// the repeated dispatches recompute the same values.
+/// Repeated dispatches recompute the same values, so outputs are unchanged.
 #[cfg(test)]
 pub(crate) fn set_single_step_repeats_for_test(kind: SingleStepKind, repeats: u8) {
     SINGLE_STEP_REPEATS[kind as usize].store(repeats.max(1), Ordering::Relaxed);
@@ -505,19 +486,13 @@ pub(crate) fn single_step_repeats_for_test(kind: SingleStepKind) -> u8 {
     SINGLE_STEP_REPEATS[kind as usize].load(Ordering::Relaxed)
 }
 
-/// Last decode stage whose GPU dispatches are encoded, for attributing GPU time
-/// by truncation (`decode_stage_profile`). Stages keep their buffers and host
-/// bookkeeping; only the dispatches of later stages are skipped, so outputs
-/// are meaningless below `Full`.
+/// Stages keep their buffers and host bookkeeping; only the dispatches of
+/// later stages are skipped, so outputs are meaningless below `Full`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DecodeStageLimit {
-    /// Zero-fill and the HT cleanup MEL/VLC kernel (it writes job status).
     HtVlc,
-    /// Adds the HT cleanup `MagSgn` kernel.
     Tier1,
-    /// Adds the inverse wavelet transform.
     Idwt,
-    /// Adds the inverse color transform and final store.
     Full,
 }
 
@@ -558,8 +533,6 @@ pub(crate) fn end_direct_destination_capture_for_test() -> Vec<crate::metal_type
         .with(|buffers| buffers.borrow_mut().take().unwrap_or_default())
 }
 
-/// Forces the per-image 9/7 IDWT route for batches, for same-process A/B
-/// probes.
 static PER_IMAGE_IDWT_FORCED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

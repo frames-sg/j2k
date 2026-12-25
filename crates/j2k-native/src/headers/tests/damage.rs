@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Valid input that is damaged at random: nothing may panic, and the crate and
-//! the second reading in `naive` must agree on every field and every fault.
-
 use std::fmt::Debug;
 use std::prelude::rust_2021::*;
 use std::vec;
@@ -26,7 +23,6 @@ const EDGES: [u8; 16] = [
     0, 1, 2, 3, 4, 5, 7, 8, 9, 16, 32, 33, 0x7F, 0x80, 0xFE, 0xFF,
 ];
 
-/// Changes a few things in a copy of `valid`.
 fn damage(random: &mut Random, valid: &[u8]) -> Vec<u8> {
     let mut bytes = valid.to_vec();
     for _ in 0..random.below(4) {
@@ -52,9 +48,8 @@ fn damage(random: &mut Random, valid: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Damages the examples again and again. `check` compares one input and tells
-/// whether it is still valid. A good share must be valid and a good share not,
-/// or the test would show little.
+/// A good share of the inputs must be valid and a good share not, or the test
+/// would show little.
 fn run(count: usize, examples: &[Vec<u8>], check: impl Fn(&mut Random, &[u8]) -> bool) {
     let mut random = Random(examples.len() as u64);
     for example in examples {
@@ -74,7 +69,6 @@ fn run(count: usize, examples: &[Vec<u8>], check: impl Fn(&mut Random, &[u8]) ->
     assert!(valid < count * 19 / 20, "{valid} of {count} are valid");
 }
 
-/// Compares a segment with its second reading, all of whose faults are `error`.
 fn same<T>(
     parsed: Result<Parsed<T>, SegmentError>,
     fields: impl Fn(&T) -> Vec<u128>,
@@ -87,7 +81,6 @@ fn same<T>(
     found.is_ok()
 }
 
-/// A number of components that suits the examples most of the time.
 fn component_count(random: &mut Random, usual: u16) -> u16 {
     match random.below(10) {
         0 => random.pick(&[0, 1, 2, 255, 256, 257, 16_384]),
@@ -128,7 +121,6 @@ fn corners(rect: Rect) -> [u128; 4] {
     [rect.x0, rect.y0, rect.x1, rect.y1].map(u128::from)
 }
 
-/// Compares some tiles, and one component in each of them.
 fn check_tiles(random: &mut Random, siz: &Siz<'_>, fields: &[u128]) {
     let last = siz.tile_count() - 1;
     let any = u32::try_from(random.below(65_536)).unwrap();
@@ -254,7 +246,6 @@ fn quantization_fields(quantization: &Quantization<'_>) -> Vec<u128> {
     fields
 }
 
-/// Compares the lookup by sub-band and the check against the levels.
 fn check_steps(quantization: &Quantization<'_>, levels: u8) {
     let expected = naive::steps_by_band(&quantization_fields(quantization), levels);
     let (style, steps) = (quantization.style(), quantization.steps());
@@ -456,7 +447,6 @@ fn box_structure() {
     });
 }
 
-/// Compares the contents of a box with their second reading.
 fn same_box<T: Debug>(
     parsed: Result<T, BoxError>,
     fields: impl Fn(&T) -> Vec<u128>,

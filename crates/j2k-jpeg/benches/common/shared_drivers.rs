@@ -13,10 +13,8 @@ use zune_core::options::DecoderOptions;
 
 const ZUNE_DIMENSION_LIMIT: usize = 1 << 20;
 
-/// One batch worker. The other libraries in a tile-batch comparison decode
-/// their batch in a loop on one thread, so the J2K entry beside them gets one
-/// worker too. The matched batch groups compare libraries at higher worker
-/// counts.
+/// The other libraries loop over a tile batch on one thread, so J2K comparison
+/// entries use one worker.
 pub(crate) const ONE_WORKER: TileBatchOptions = TileBatchOptions::new(Some(NonZeroUsize::MIN));
 
 pub(crate) fn j2k_inspect(bytes: &[u8]) {

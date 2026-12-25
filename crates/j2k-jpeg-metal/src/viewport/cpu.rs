@@ -62,7 +62,6 @@ fn cpu_viewport_allocation_budget(
     Ok(budget)
 }
 
-/// Decode each viewport tile on CPU and composite the result into host bytes.
 #[cfg(test)]
 pub(crate) fn compose_viewport_cpu(
     decoder: &CpuDecoder<'_>,
@@ -178,7 +177,6 @@ fn compose_viewport_cpu_with_metadata_capacity(
     Ok(viewport)
 }
 
-/// Decode the contiguous source region for a workload into host bytes.
 pub(crate) fn decode_viewport_region_cpu(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -216,7 +214,6 @@ pub(crate) fn decode_viewport_region_cpu(
     Ok(viewport)
 }
 
-/// Decode the contiguous source region on CPU and return a surface.
 pub(crate) fn decode_viewport_region_cpu_to_surface(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,
@@ -238,7 +235,6 @@ pub(crate) fn decode_viewport_region_cpu_to_surface(
     )
 }
 
-/// Decode and composite viewport tiles on CPU, then return a surface.
 pub(super) fn compose_viewport_cpu_to_surface(
     decoder: &CpuDecoder<'_>,
     pool: &mut ScratchPool,

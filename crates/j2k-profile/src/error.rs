@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed failures for bounded profile ownership and formatting.
-
 use core::fmt;
 
 /// Result type for fallible profile parsing, aggregation, and formatting.

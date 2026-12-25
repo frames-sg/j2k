@@ -18,7 +18,6 @@ pub(super) enum DirectStatusCheck {
         len: usize,
         source_indices: Option<Vec<usize>>,
     },
-    /// One group's jobs in a classic status buffer shared with other groups.
     ClassicShared {
         buffer: Buffer,
         buffer_len: usize,

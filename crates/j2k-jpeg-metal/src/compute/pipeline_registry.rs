@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG Metal shader source and immutable compute-pipeline registry.
-
 #[cfg(test)]
 mod tests;
 
@@ -58,8 +56,8 @@ impl PipelineRegistryCache {
             if let Some(slot) = slots.get(&device_registry_id) {
                 Arc::clone(slot)
             } else {
-                // Pipeline reuse is an optimization. If cache metadata cannot
-                // grow, preserve decode availability through an uncached load.
+                // An uncached load keeps decode available when the cache
+                // cannot grow.
                 if slots.try_reserve(1).is_err() {
                     drop(slots);
                     return load().map(Arc::new);
@@ -76,18 +74,14 @@ impl PipelineRegistryCache {
             return Ok(Arc::clone(registry));
         }
 
-        // Construction is transactional: `load` builds every pipeline in a
-        // local value, and the cache publishes it only after complete success.
-        // An error or panic cannot expose a partially initialized registry. A
-        // panic poisons this slot, so later callers safely bypass the cache.
+        // Publish only after `load` succeeds. A panic poisons this slot, so
+        // later callers bypass the cache.
         let registry = Arc::new(load()?);
         *cached = Some(Arc::clone(&registry));
         Ok(registry)
     }
 }
 
-/// The shader source. It opens with the constants `build.rs` renders from
-/// `j2k_codec_math::jpeg`.
 pub(in crate::compute) const SHADER_SOURCE: &str = concat!(
     include_str!(concat!(env!("OUT_DIR"), "/jpeg_codec_math.metal")),
     include_str!("../shaders_shared.metal"),
@@ -103,7 +97,6 @@ pub(in crate::compute) const SHADER_SOURCE: &str = concat!(
     include_str!("../shaders_lossless_encode.metal"),
 );
 
-/// Lossless (SOF3) encode stages, `shaders_lossless_encode.metal`.
 pub(in crate::compute) struct LosslessEncodePipelines {
     pub(in crate::compute) classify: ComputePipelineState,
     pub(in crate::compute) read_sample: ComputePipelineState,
@@ -130,7 +123,36 @@ impl LosslessEncodePipelines {
     }
 }
 
+#[cfg(test)]
+pub(in crate::compute) struct DirectTexturePipelines {
+    pub(in crate::compute) fast420_decode: ComputePipelineState,
+    pub(in crate::compute) fast420_boundary: ComputePipelineState,
+    pub(in crate::compute) fast420_vertical_boundary: ComputePipelineState,
+    pub(in crate::compute) fast420_corner: ComputePipelineState,
+    pub(in crate::compute) fast422_decode: ComputePipelineState,
+    pub(in crate::compute) fast422_boundary: ComputePipelineState,
+    pub(in crate::compute) fast444_decode: ComputePipelineState,
+}
+
+#[cfg(test)]
+impl DirectTexturePipelines {
+    fn load(loader: &MetalPipelineLoader) -> Result<Self, MetalSupportError> {
+        Ok(Self {
+            fast420_decode: loader.pipeline("jpeg_decode_fast420_rgba_texture_batch")?,
+            fast420_boundary: loader.pipeline("jpeg_resolve_fast420_rgba_texture_boundaries")?,
+            fast420_vertical_boundary: loader
+                .pipeline("jpeg_resolve_fast420_rgba_texture_vertical_boundaries")?,
+            fast420_corner: loader.pipeline("jpeg_resolve_fast420_rgba_texture_corners")?,
+            fast422_decode: loader.pipeline("jpeg_decode_fast422_rgba_texture_batch")?,
+            fast422_boundary: loader.pipeline("jpeg_resolve_fast422_rgba_texture_boundaries")?,
+            fast444_decode: loader.pipeline("jpeg_decode_fast444_rgba_texture_batch")?,
+        })
+    }
+}
+
 pub(in crate::compute) struct JpegPipelineRegistry {
+    #[cfg(test)]
+    pub(in crate::compute) direct_texture: DirectTexturePipelines,
     pub(in crate::compute) pack: ComputePipelineState,
     pub(in crate::compute) jpeg_baseline_encode_precompute_batch: ComputePipelineState,
     pub(in crate::compute) jpeg_baseline_encode_entropy_segments_batch: ComputePipelineState,
@@ -168,15 +190,9 @@ pub(in crate::compute) struct JpegPipelineRegistry {
     #[cfg(test)]
     pub(in crate::compute) fast420_batch_idct_deposit: ComputePipelineState,
     pub(in crate::compute) fast420_scaled_region_batch_decode: ComputePipelineState,
-    pub(in crate::compute) fast420_rgba_texture_batch_decode: ComputePipelineState,
-    pub(in crate::compute) fast420_rgba_texture_boundary: ComputePipelineState,
-    pub(in crate::compute) fast420_rgba_texture_vertical_boundary: ComputePipelineState,
-    pub(in crate::compute) fast420_rgba_texture_corner: ComputePipelineState,
     pub(in crate::compute) fast422_decode: ComputePipelineState,
     pub(in crate::compute) fast422_batch_decode: ComputePipelineState,
     pub(in crate::compute) fast422_scaled_region_batch_decode: ComputePipelineState,
-    pub(in crate::compute) fast422_rgba_texture_batch_decode: ComputePipelineState,
-    pub(in crate::compute) fast422_rgba_texture_boundary: ComputePipelineState,
     pub(in crate::compute) fast422_region_decode: ComputePipelineState,
     pub(in crate::compute) fast422_scaled_decode: ComputePipelineState,
     pub(in crate::compute) fast422_scaled_region_decode: ComputePipelineState,
@@ -189,7 +205,6 @@ pub(in crate::compute) struct JpegPipelineRegistry {
     pub(in crate::compute) fast444_scaled_region_decode: ComputePipelineState,
     pub(in crate::compute) fast444_scaled_region_batch_decode: ComputePipelineState,
     pub(in crate::compute) fast444_batch_decode: ComputePipelineState,
-    pub(in crate::compute) fast444_rgba_texture_batch_decode: ComputePipelineState,
     pub(in crate::compute) rgb8_to_rgba_texture: ComputePipelineState,
     pub(in crate::compute) hybrid_idct8: ComputePipelineState,
     pub(in crate::compute) hybrid_idct12: ComputePipelineState,
@@ -216,15 +231,19 @@ impl JpegPipelineRegistry {
         Self::load_from_source(device, SHADER_SOURCE)
     }
 
-    /// Builds every pipeline from `source`. Production passes
-    /// [`SHADER_SOURCE`]; the kernel harness passes baseline or probe variants.
+    /// Production passes [`SHADER_SOURCE`]; the kernel harness passes baseline or
+    /// probe variants.
     pub(in crate::compute) fn load_from_source(
         device: &Device,
         source: &str,
     ) -> Result<Self, MetalSupportError> {
+        #[cfg(test)]
+        let source = &format!("#define J2K_TEST_BATCH_KERNELS 1\n{source}");
         let loader = MetalPipelineLoader::new(device, source)?;
         let pipeline = |name: &str| loader.pipeline(name);
         Ok(Self {
+            #[cfg(test)]
+            direct_texture: DirectTexturePipelines::load(&loader)?,
             pack: pipeline("jpeg_pack")?,
             jpeg_baseline_encode_precompute_batch: pipeline(
                 "jpeg_encode_baseline_precompute_batch",
@@ -275,22 +294,10 @@ impl JpegPipelineRegistry {
             fast420_scaled_region_batch_decode: pipeline(
                 "jpeg_decode_fast420_scaled_region_batch",
             )?,
-            fast420_rgba_texture_batch_decode: pipeline("jpeg_decode_fast420_rgba_texture_batch")?,
-            fast420_rgba_texture_boundary: pipeline(
-                "jpeg_resolve_fast420_rgba_texture_boundaries",
-            )?,
-            fast420_rgba_texture_vertical_boundary: pipeline(
-                "jpeg_resolve_fast420_rgba_texture_vertical_boundaries",
-            )?,
-            fast420_rgba_texture_corner: pipeline("jpeg_resolve_fast420_rgba_texture_corners")?,
             fast422_decode: pipeline("jpeg_decode_fast422")?,
             fast422_batch_decode: pipeline("jpeg_decode_fast422_batch")?,
             fast422_scaled_region_batch_decode: pipeline(
                 "jpeg_decode_fast422_scaled_region_batch",
-            )?,
-            fast422_rgba_texture_batch_decode: pipeline("jpeg_decode_fast422_rgba_texture_batch")?,
-            fast422_rgba_texture_boundary: pipeline(
-                "jpeg_resolve_fast422_rgba_texture_boundaries",
             )?,
             fast422_region_decode: pipeline("jpeg_decode_fast422_region")?,
             fast422_scaled_decode: pipeline("jpeg_decode_fast422_scaled")?,
@@ -306,7 +313,6 @@ impl JpegPipelineRegistry {
                 "jpeg_decode_fast444_scaled_region_batch",
             )?,
             fast444_batch_decode: pipeline("jpeg_decode_fast444_batch")?,
-            fast444_rgba_texture_batch_decode: pipeline("jpeg_decode_fast444_rgba_texture_batch")?,
             rgb8_to_rgba_texture: pipeline("jpeg_copy_rgb8_to_rgba_texture")?,
             hybrid_idct8: pipeline("jpeg_hybrid_idct8")?,
             hybrid_idct12: pipeline("jpeg_hybrid_idct12")?,

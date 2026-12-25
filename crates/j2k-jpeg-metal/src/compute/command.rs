@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked Metal command creation and completion boundaries.
-
 use crate::error::metal_kernel_support_error;
 use crate::metal_types::{
     BlitCommandEncoder, CommandBuffer, CommandBufferRef, CommandQueueRef, ComputeCommandEncoder,
@@ -56,7 +54,6 @@ pub(in crate::compute) fn wait_for_completion_jpeg(
     result
 }
 
-/// Test-only GPU execution time of the command buffers this thread waited on.
 #[cfg(test)]
 pub(in crate::compute) mod gpu_time {
     use std::cell::Cell;
@@ -81,13 +78,10 @@ pub(in crate::compute) mod gpu_time {
         });
     }
 
-    /// Returns the accumulated GPU seconds and resets the counter.
     pub(in crate::compute) fn take_seconds() -> f64 {
         GPU_SECONDS.with(|total| total.replace(0.0))
     }
 
-    /// Returns the accumulated CPU-side scheduling seconds (kernel start to
-    /// kernel end) and queue seconds (kernel end to GPU start), then resets.
     pub(in crate::compute) fn take_submit_seconds() -> (f64, f64) {
         SUBMIT_SECONDS.with(|total| total.replace((0.0, 0.0)))
     }

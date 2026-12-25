@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GPU-Accelerated JPEG 2000 in Rust - J2K</title>
-  <meta name="description" content="GPU-accelerated JPEG 2000 in Rust with J2K: a CPU correctness baseline plus CUDA and Apple Metal backends for supported JPEG 2000 / HTJ2K paths.">
+  <meta name="description" content="Choose CPU, CUDA, or Metal for JPEG 2000 and HTJ2K in Rust. Compare device output, automatic routing, and explicit requests.">
   <link rel="canonical" href="https://frames-sg.com/j2k/gpu-jpeg2000-rust/">
   <meta property="og:title" content="GPU-Accelerated JPEG 2000 in Rust">
-  <meta property="og:description" content="J2K keeps a CPU correctness baseline while exposing CUDA and Apple Metal backends for supported JPEG 2000 / HTJ2K paths.">
+  <meta property="og:description" content="Choose CPU, CUDA, or Metal for JPEG 2000 and HTJ2K in Rust. Compare device output, automatic routing, and explicit requests.">
   <meta property="og:url" content="https://frames-sg.com/j2k/gpu-jpeg2000-rust/">
   <meta property="og:type" content="article">
   <meta property="og:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
@@ -15,7 +15,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="GPU-Accelerated JPEG 2000 in Rust">
-  <meta name="twitter:description" content="J2K keeps a CPU correctness baseline while exposing CUDA and Apple Metal backends for supported JPEG 2000 / HTJ2K paths.">
+  <meta name="twitter:description" content="Choose CPU, CUDA, or Metal for JPEG 2000 and HTJ2K in Rust. Compare device output, automatic routing, and explicit requests.">
   <meta name="twitter:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
@@ -24,7 +24,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "GPU-Accelerated JPEG 2000 in Rust",
-    "description": "GPU-accelerated JPEG 2000 in Rust with J2K: a CPU correctness baseline plus CUDA and Apple Metal backends for supported JPEG 2000 / HTJ2K paths.",
+    "description": "Choose CPU, CUDA, or Metal for JPEG 2000 and HTJ2K in Rust. Compare device output, automatic routing, and explicit requests.",
     "url": "https://frames-sg.github.io/j2k/gpu-jpeg2000-rust/",
     "isPartOf": { "@type": "SoftwareSourceCode", "name": "J2K", "codeRepository": "https://github.com/frames-sg/j2k", "programmingLanguage": "Rust" }
   }
@@ -46,8 +46,8 @@
   <aside class="site-move" aria-label="Primary Frames website">
     <div class="wrap site-move-inner">
       <span class="site-move-label">Primary site</span>
-      <p class="site-move-copy">J2K has a new home on <strong>frames-sg.com</strong>.</p>
-      <a class="site-move-link" href="https://frames-sg.com/j2k/gpu-jpeg2000-rust/">Open the current GPU JPEG 2000 page <span aria-hidden="true">↗</span></a>
+      <p class="site-move-copy">J2K on <strong>frames-sg.com</strong></p>
+      <a class="site-move-link" href="https://frames-sg.com/j2k/gpu-jpeg2000-rust/">Open the GPU JPEG 2000 page <span aria-hidden="true">↗</span></a>
     </div>
   </aside>
   <main>
@@ -56,12 +56,12 @@
         <div>
           <p class="eyebrow">GPU backends</p>
           <h1>GPU-Accelerated JPEG 2000 in Rust</h1>
-          <p class="lead">J2K treats GPU acceleration as an optional backend layer: CPU decode and encode remain the correctness baseline, while CUDA and Apple Metal cover supported JPEG 2000 / HTJ2K paths.</p>
+          <p class="lead">Decode into GPU memory with CUDA on Linux or Metal on macOS. The same Rust API also supports CPU decoding.</p>
           <div class="actions">
             <a class="button primary" href="https://crates.io/crates/j2k">j2k crate</a>
             <a class="button" href="https://github.com/frames-sg/j2k">Source</a>
           </div>
-          <p class="note"><strong>Release status:</strong> See <a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> for the current version.</p>
+          <p class="note"><a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> list current releases.</p>
         </div>
         <img class="diagram" src="../assets/j2k-gpu-pipeline.svg?v=4" alt="J2K CPU, CUDA, and Metal backend map">
       </div>
@@ -69,31 +69,31 @@
     <section class="section">
       <div class="wrap grid three">
         <article class="card">
-          <h2>CPU baseline</h2>
-          <p>Portable CPU paths remain available for general JPEG 2000 / HTJ2K application code and for unsupported device shapes.</p>
+          <h2>CPU</h2>
+          <p>Read raw JPEG 2000 and HTJ2K codestreams, JP2, and JPH files without a GPU dependency.</p>
         </article>
         <article class="card">
           <h2>CUDA</h2>
-          <p><code>j2k-cuda</code>, <code>j2k-jpeg-cuda</code>, and <code>j2k-transcode-cuda</code> provide J2K's own CUDA kernels and CUDA device surfaces for supported shapes.</p>
+          <p>For NVIDIA devices, use <code>j2k-cuda</code> for JPEG 2000, <code>j2k-jpeg-cuda</code> for JPEG, or <code>j2k-transcode-cuda</code> for transcoding.</p>
         </article>
         <article class="card">
           <h2>Metal</h2>
-          <p><code>j2k-metal</code>, <code>j2k-jpeg-metal</code>, and <code>j2k-transcode-metal</code> provide Apple Metal paths on macOS for the same formats.</p>
+          <p>On macOS, use <code>j2k-metal</code>, <code>j2k-jpeg-metal</code>, or <code>j2k-transcode-metal</code> for the same tasks.</p>
         </article>
       </div>
     </section>
     <section class="section alt">
       <div class="wrap copy">
         <h2>Backend selection</h2>
-        <p><code>BackendRequest::Auto</code> uses the CPU for shapes the GPU does not support or was not measured to speed up. Explicit CUDA or Metal requests return an error for unsupported shapes.</p>
-        <p>The GPU backends support the same formats as the CPU path: JPEG 2000 Part 1 codestreams, JP2 files, HTJ2K Part 15 codestreams, and JPH files. They speed up selected shapes within those formats; not every stage or shape runs on the GPU. CUDA and Metal decodes of signed grayscale and color sources follow the CPU's sample conversion.</p>
-        <p class="note">The <a href="https://github.com/frames-sg/j2k/blob/main/book/format-support.md">format support page</a> lists what each backend supports. Benchmark results, with the hardware and commands used, are in the <a href="https://github.com/frames-sg/j2k/blob/main/book/performance.md">J2K Book</a>.</p>
+        <p><code>BackendRequest::Auto</code> selects a GPU for measured workloads with faster, identical output. Explicit CUDA and Metal requests fail on unsupported inputs.</p>
+        <p>The CPU parses the file. The GPU reconstructs the image and writes pixels using the same signed sample conversions as the CPU.</p>
+        <p class="note">Check <a href="https://github.com/frames-sg/j2k/blob/main/book/format-support.md">format limits</a> and <a href="https://github.com/frames-sg/j2k/blob/main/book/performance.md">benchmark results</a> before choosing a backend.</p>
       </div>
     </section>
   </main>
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>GPU acceleration documentation for J2K.</p>
+      <p>J2K GPU backends.</p>
       <p><a href="../sitemap.xml">Sitemap</a></p>
     </div>
   </footer>

@@ -1,71 +1,40 @@
 # Writing documentation
 
-J2K has four kinds of documentation. Each has one job, and a fact should live
-in exactly one of them:
+Give each fact one home. Link to it elsewhere.
 
-| Where | Audience | What goes there |
-| --- | --- | --- |
-| `README.md` | Someone deciding whether to use J2K | What it is, a taste of the API, where to go next |
-| `book/` | Someone using J2K | How to do things: decode, encode, GPUs, bindings, limits |
-| `contributor-book/` | Someone changing J2K | How the code is laid out, how to test, benchmark, and release |
-| `crates/*/README.md` | Someone who found one crate on crates.io | What this crate is for and its feature flags |
-
-API details belong in rustdoc. The book explains how the pieces fit together
-and links to docs.rs for signatures; it doesn't restate them.
+| Reader needs | Write in |
+| --- | --- |
+| Overview, first example and next steps | `README.md` |
+| Usage, supported formats and limits | `book/` |
+| Architecture, tests, benchmarks, CI and releases | `contributor-book/` |
+| Crate purpose and feature flags on crates.io | `crates/*/README.md` |
+| API details | Rustdoc. Link to docs.rs for signatures. |
 
 ## Voice
 
-Write the way you'd explain J2K to a colleague who knows Rust and has a rough
-idea what JPEG 2000 is.
-
-- **Lead with what the reader can do.** "Decode a 1024 x 1024 region at
-  quarter resolution:" followed by code beats a paragraph about region
-  planning.
-- **Say it once.** If the format support matrix lives in
-  `book/format-support.md`, other pages link to it instead of summarizing it.
-- **Keep sentences short and concrete.** Name the type or function. Prefer
-  "returns an error" to "fails closed".
-- **Give the common case first and the exceptions after.** Rare edge cases go
-  in a short list at the end of the section, or in rustdoc.
-- **Use "we" for the project and "you" for the reader.**
-- **Round numbers in prose.** "About twice as fast" in the book; exact figures
-  belong in the tables in `book/performance.md`.
-
-Avoid these:
-
-- Audit language: "evidence", "promoted", "signoff", "fail-closed",
-  "publication-eligible", "reviewed", "canonical", "contract" (except for the
-  actual API stability policy).
-- Process details in user docs. CI job names, workflow dispatch rules, run
-  IDs, and release gates go in the contributor book.
-- Test function names in user docs. Link to the test file in the contributor
-  book if it matters.
-- Version numbers that go stale. Don't write "as of 0.14.0" or "in this
-  release" outside the changelog and `SECURITY.md`.
-- Changelog material in guides. "Since 0.12, ..." or "this used to ..." belongs
-  in the release notes.
-- Hedging stacks such as "may potentially", "in some cases can", or "generally
-  tends to".
-- Bold run-in labels on every bullet. Use them only when a list is long enough
-  to need scanning.
-
-Names are exempt: a file, job, or command such as `xtask/release-evidence/` or
-`cargo xtask j2k-bench-signoff` keeps its real name.
+- Lead with the common task and a short example. Put exceptions last.
+- Write for a Rust developer familiar with JPEG 2000. Use “you” for the reader
+  and “we” for the project. Name the function and what it returns.
+- Round figures in prose. Keep exact results in `book/performance.md`.
+- Keep CI, test names and release procedures out of user docs. Link to
+  test files from the contributor book.
+- Describe current behavior. Put history in release notes. Reserve
+  version-specific claims for the changelog and `SECURITY.md`.
+- Cut hedging, filler and audit terms such as “evidence”, “promoted”,
+  “signoff”, “fail-closed”, “publication-eligible”, “reviewed” and
+  “canonical”. Use “contract” only for API stability. Preserve literal file,
+  job and command names.
+- Use bold labels only to help readers scan long lists.
 
 ## Structure
 
-- Use sentence case for headings: "Region decoding", not "Region Decoding".
-- Keep pages under about 300 lines. Split a page that grows past that.
-- Wrap prose at 80 columns. Code blocks can be wider.
-- Code samples must compile against the current API. Prefer short samples
-  with `?` over long ones with setup; mention what was left out.
-- Put long or optional material in `<details>` blocks in the README, the way
-  most large Rust projects do.
-- Link with paths relative to the file, so links work on GitHub and in
-  mdBook.
+Use sentence case, relative links and 80-column prose. Split pages over
+about 300 lines. Put optional README detail in `<details>`. Keep examples
+short, use `?`, explain omitted setup and check that the code compiles
+against this checkout. Code may exceed 80 columns.
 
-Both books follow the [mdBook](https://rust-lang.github.io/mdBook/) layout.
-`SUMMARY.md` is the table of contents. To preview one locally:
+Both books use [mdBook](https://rust-lang.github.io/mdBook/) with
+`SUMMARY.md` as the index. To preview locally, run
 
 ```bash
 cargo install mdbook
@@ -74,8 +43,7 @@ mdbook serve book
 
 ## Crate READMEs
 
-Every crate README uses the same shape, so crates.io pages read as one
-project:
+Follow this template for crates.io.
 
 ````markdown
 # J2K CUDA
@@ -106,38 +74,23 @@ for Rust. See the [J2K Book](https://github.com/frames-sg/j2k/tree/main/book)
 and the [API documentation](https://docs.rs/j2k).
 ````
 
-Crates that exist only to share code between other J2K crates say so in their
-first sentence and point to the crate people should use instead. They don't
-need a usage section.
-
-Crates that aren't published (`publish = false`) drop the crates.io and docs.rs
-badges.
+Identify internal support crates up front and link to the public crate.
+Usage is optional. For `publish = false`, omit crates.io and docs.rs badges.
 
 ## Changelog
 
-User-visible changes go under `Unreleased` in [`CHANGELOG.md`](../CHANGELOG.md)
-in the same pull request. That covers public API and behavior changes, new
-features, bug fixes users could notice, output that changes bytes, and
-performance changes large enough to mention. Internal refactors, test-only
-changes, and doc fixes don't need entries.
+In the same PR, add [user-visible changes](../CONTRIBUTING.md#changelog)
+to the appropriate `###` group under `Unreleased` in
+[CHANGELOG.md](../CHANGELOG.md).
 
-`Unreleased` is organized by subject (`###` groups such as "Decoding",
-"Encoding", "GPU", "Python"). Add an entry to the group it belongs to. Within
-a group:
-
-- Describe the effect on users, not the implementation. One to three
-  sentences is usually enough.
-- Mark breaking changes with **Breaking:** and say what to change.
-- Mark changes to output bytes with **Output change:**.
-- Link the issue or pull request at the end:
+- Describe the effect on users in one to three sentences. Revise an existing
+  entry if the same change evolves before release.
+- Use **Breaking:** with migration instructions for incompatible changes.
+  Use **Output change:** when output bytes change.
+- End with an issue or PR link, for example
   `([#304](https://github.com/frames-sg/j2k/issues/304))`.
-- Leave a blank line between entries that run longer than one line.
+- Separate multiline entries with a blank line.
 
-If a later pull request changes something already listed under `Unreleased`,
-edit that entry so it describes the end result.
-
-Published releases live on [GitHub
-Releases](https://github.com/frames-sg/j2k/releases). At release time the
-`Unreleased` entries become the release notes (see
-[Releasing](releasing.md)). The pull request that starts the next version
-empties the section again.
+At [release](releasing.md#release-notes), publish those entries on
+[GitHub Releases](https://github.com/frames-sg/j2k/releases). The next
+version's opening PR clears `Unreleased`.

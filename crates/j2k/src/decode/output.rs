@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pixel-layout conversion for decoded native output.
-
 mod native;
 mod u16;
 mod u8;
@@ -26,9 +24,8 @@ pub(super) use u8::{
     write_u8_output,
 };
 
-/// One gray component's rows as integers, each still without its level
-/// shift `addend` (see `j2k_native::IntegerComponentRows`), for the 8- and
-/// 16-bit integer row writers.
+/// Rows as integers, each still without its level shift `addend` (see
+/// `j2k_native::IntegerComponentRows`).
 #[derive(Clone, Copy, Debug)]
 struct IntegerGrayRows<'a> {
     samples: &'a [i32],
@@ -57,9 +54,6 @@ impl<'a> IntegerGrayRows<'a> {
         })
     }
 
-    /// Hand `write` each row of samples with its row of `out`, rows
-    /// `stride` bytes apart and `bytes_per_sample` bytes to a sample, or
-    /// fail when `out` is too short for them.
     #[expect(
         clippy::inline_always,
         reason = "inlined into the writers' SIMD dispatch, whose pixel loops `write` holds"
@@ -101,10 +95,8 @@ impl<'a> IntegerGrayRows<'a> {
     }
 }
 
-/// Shared destination and error plumbing for the 8- and 16-bit component
-/// row sinks. Its pixel format selects the matching plane writer. The 16-bit
-/// path matches [`write_u16_output`] through [`rows_match_native_u16`], and
-/// the first write error prevents every later write.
+/// The first error must stop all subsequent writes. The 16-bit path must match
+/// [`write_u16_output`].
 pub(in crate::decode) struct ComponentRowOutput<'o> {
     color_space: &'o ColorSpace,
     has_alpha: bool,
@@ -137,9 +129,8 @@ impl<'o> ComponentRowOutput<'o> {
         self.error.map_or(Ok(()), Err)
     }
 
-    /// The outcome of a region decode into this sink that returned
-    /// `decoded`: the sink's own error first, which also stops the decode
-    /// (see `ComponentRowSink::stopped`), then the decode's.
+    /// The sink's own error takes precedence because it also stops the decode
+    /// (see `ComponentRowSink::stopped`).
     pub(in crate::decode) fn finish_decode(
         self,
         decoded: j2k_native::Result<()>,

@@ -219,8 +219,6 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(cosmetic.groups[0].recovered, [False, False])
         arrays = cosmetic.groups[0].tensor.to_numpy()
         np.testing.assert_array_equal(arrays[0], arrays[1])
-        # Existing fatal entropy, restart and marker checks remain fatal in
-        # either policy; leniency does not invent a recovery implementation.
         restart = (ROOT / "crates/j2k-test-support/fixtures/conformance/baseline_444_restart_67x45.jpg").read_bytes()
         rst = next(i for i in range(len(restart) - 1) if restart[i] == 255 and 0xd0 <= restart[i + 1] <= 0xd7)
         broken_restart = restart[:rst + 1] + bytes([(restart[rst + 1] - 0xd0 + 1) % 8 + 0xd0]) + restart[rst + 2:]

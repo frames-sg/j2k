@@ -71,8 +71,7 @@ inline void coeff_set_magnitude_refined(thread uchar *states, uint idx) {
     set_state_bit(states, idx, J2K_MAG_REF_SHIFT, uchar(1u));
 }
 
-// Lowest decoded bit of a non-zero coefficient after its code block's final
-// coding pass, as j2k_codec_math::classic::irreversible_midpoint_bit. A final
+// As j2k_codec_math::classic::irreversible_midpoint_bit. A final
 // significance pass leaves already-significant coefficients unrefined.
 inline bool classic_lowest_decoded_bit(
     uint magnitude,
@@ -99,10 +98,9 @@ inline bool classic_lowest_decoded_bit(
     return lowest_decoded_bit < 32u;
 }
 
-// Whether a decoded magnitude belongs to the region of interest under ROI
-// maxshift `roi_shift`, as j2k_codec_math::roi::roi_maxshift_is_region: region
-// coefficients are those of magnitude at least 2^s. Callers holding a doubled
-// magnitude must pass the undoubled one.
+// As j2k_codec_math::roi::roi_maxshift_is_region: region coefficients are
+// those of magnitude at least 2^s. Callers holding a doubled magnitude must
+// pass the undoubled one.
 inline bool roi_maxshift_is_region(uint magnitude, uint roi_shift) {
     return roi_shift != 0u && roi_shift < 32u && (magnitude >> roi_shift) != 0u;
 }

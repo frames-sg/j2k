@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exactness of the NEON IDCT against `scalar::idct_islow`: hand-picked and
-//! random blocks for the dispatch and each entry point, the 16-bit kernel's
-//! range bound and its tightness, the 32-bit fallback, and the 12-bit
-//! transform. Proptest coverage lives in `tests/idct_parity.rs`.
-
 use super::*;
 use crate::idct::scalar::idct_islow as idct_scalar;
 
@@ -245,7 +240,6 @@ fn neon_12bit_matches_scalar_on_random_blocks() {
 
 #[test]
 fn neon_12bit_matches_scalar_on_extreme_blocks_under_the_guard() {
-    // Whole guard budget on one coefficient: the largest single gains.
     for index in 0..64 {
         for value in [i16::MAX, i16::MIN] {
             let mut input = [0i16; 64];
@@ -253,7 +247,6 @@ fn neon_12bit_matches_scalar_on_extreme_blocks_under_the_guard() {
             assert_12bit_matches_scalar(&input, &format!("index {index} = {value}"));
         }
     }
-    // The budget spread across every coefficient with varied signs.
     let mut state = 0x9e37_79b9;
     for case in 0..2_000 {
         let each = i16::try_from(IDCT12_I32_SAFE_ABS_SUM / 64).expect("share fits i16");
@@ -299,11 +292,6 @@ fn bottom_half_zero_detects_zero_and_nonzero_tails() {
     assert!(!bottom_half_is_zero(neon, &block));
 }
 
-// Exactness of the 16-bit kernel and its dispatch against the scalar
-// transform: the dispatch and every sparse shape everywhere, the 16-bit
-// kernel inside its range bound, the bound's tightness, the 32-bit kernel
-// outside it, and randomized blocks over extreme coefficient ranges.
-
 fearless_simd::kernel! {
     fn fits_i16(neon: Neon, input: &[i16; 64]) -> bool {
         first_pass_fits_i16::<8>(&load_rows::<8>(input))
@@ -334,7 +322,6 @@ fn with_kernel(kernel: Kernel, input: &[i16; 64]) -> [u8; 64] {
     out
 }
 
-/// Largest per-column `sum(|x|)`, the quantity the range check bounds.
 fn max_column_abs_sum(input: &[i16; 64]) -> i32 {
     (0..8)
         .map(|col| {
@@ -353,9 +340,6 @@ fn admits(rows: usize, cols: usize, input: &[i16; 64]) -> bool {
         .all(|(index, &value)| value == 0 || (index / 8 < rows && index % 8 < cols))
 }
 
-/// The dispatch, the 32-bit kernel, and every shape kernel that admits the
-/// block always equal scalar; the check accepts exactly the blocks within
-/// the bound, and on those the 16-bit kernel equals scalar too.
 fn assert_exact(input: &[i16; 64]) {
     let expected = scalar(input);
     assert_eq!(
@@ -398,7 +382,6 @@ fn set_column(block: &mut [i16; 64], col: usize, values: [i16; 8]) {
     }
 }
 
-/// `magnitude` carrying the sign of `gain`.
 fn signed_like(gain: i32, magnitude: i16) -> i16 {
     if gain < 0 {
         -magnitude
@@ -421,7 +404,6 @@ fn every_single_coefficient_block_matches_scalar() {
         1,
         -1,
     ];
-    // A sweep of the whole i16 range at every position.
     values.extend(
         (i32::from(i16::MIN)..=i32::from(i16::MAX))
             .step_by(257)
@@ -508,8 +490,7 @@ fn dense_bottom_half_blocks_at_and_past_the_bound_match_scalar() {
 fn bound_is_tight_one_past_it_the_unchecked_16_bit_kernel_diverges() {
     let past = MAX_COLUMN_ABS_SUM_I16 + 1;
     for col in 0..8 {
-        // Input row 1 has the largest gain (11,363) into output row 0: its
-        // first-pass value is (11,363 * 5,906 + 1,024) >> 11 = 32,769.
+        // Row 1's gain into row 0 makes (11,363 * 5,906 + 1,024) >> 11 = 32,768.
         let mut block = [0i16; 64];
         block[8 + col] = past;
         assert!(!fits_i16(neon_token(), &block), "col {col}");
@@ -542,7 +523,7 @@ fn column_sums_saturate_instead_of_wrapping() {
 
 #[test]
 fn rows_reduced_to_dc_match_the_scalar_shortcut() {
-    // One nonzero column makes every first-pass row DC-only. From 2^18 up
+    // Only a nonzero column 0 makes every first-pass row DC-only. From 2^18 up
     // the scalar's `(p0 + 16) >> 5` differs from the wrapped full transform.
     for col in 0..8 {
         for magnitude in [1, 100, 738, 1_024, 4_096, 16_384, i16::MAX] {
@@ -611,8 +592,6 @@ fn every_support_of_the_top_left_quadrant_matches_scalar() {
     }
 }
 
-/// A random value from one of several ranges: the full `i16` range, near
-/// the per-coefficient share of the bound, or typical dequantized sizes.
 fn random_coefficient(state: &mut u32, rows: usize) -> i16 {
     let raw = xorshift(state);
     let share =
@@ -637,8 +616,6 @@ fn randomized_blocks_of_every_shape_over_extreme_ranges_match_scalar() {
     let mut state = 0x2545_f491;
     for case in 0..20_000 {
         let (rows, cols) = [(8, 8), (4, 8), (8, 4), (4, 4), (2, 2)][case % 5];
-        // Dense blocks, and sparse ones with a random number of nonzero
-        // coefficients.
         let density = if case % 3 == 0 {
             64
         } else {

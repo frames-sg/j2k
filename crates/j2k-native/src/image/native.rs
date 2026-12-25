@@ -13,12 +13,7 @@ use crate::{checked_decode_byte_len2, native_bytes_per_sample, try_reserve_decod
 
 use super::Image;
 
-/// Calls `$function($args..., convert)` with `convert` packing one `f32`
-/// sample of `$bit_depth` bits, 1 to 16, and `$signed` into its
-/// little-endian native bytes: clamped to the component's range, rounded
-/// half away from zero, `[u8; 1]` up to 8 bits and `[u8; 2]` above. Other
-/// depths evaluate `$wider`. Every native packer converts through this one
-/// match; a macro because the bytes' width differs between arms.
+/// A macro because the byte width differs between arms.
 macro_rules! with_native_converter {
     (
         $bit_depth:expr,
@@ -304,8 +299,6 @@ impl Image<'_> {
         )
     }
 
-    /// Write the samples in `range` of one component into a pre-sized native
-    /// buffer in parallel chunks.
     #[cfg(feature = "parallel")]
     #[expect(
         clippy::cast_possible_truncation,
@@ -326,8 +319,7 @@ impl Image<'_> {
         );
     }
 
-    /// Append the samples in `range` of one component as packed little-endian
-    /// native samples. Produces the same bytes as calling
+    /// Produces the same bytes as calling
     /// [`Self::push_component_native_sample_bytes`] for every index, but packs
     /// eight- and sixteen-bit float planes in chunks the compiler vectorizes.
     #[expect(
@@ -486,7 +478,6 @@ impl Image<'_> {
     }
 }
 
-/// Pack a retained window's centered samples with the native grayscale row converter.
 pub(crate) fn pack_direct_gray_window_row(
     output: &mut [u8],
     output_pixels: usize,
@@ -529,8 +520,6 @@ fn native_bounds(bit_depth: u8, signed: bool) -> (f32, f32) {
     }
 }
 
-/// Reconstruct a single-component grayscale image's final IDWT level and pack
-/// each finished row straight into `output`.
 #[expect(
     clippy::too_many_arguments,
     reason = "single-component fused last-level reconstruction keeps geometry, buffers, and packer explicit"
@@ -723,7 +712,6 @@ impl crate::j2c::idwt::GrayRowEmitter for NativeGrayU16Emitter {
     }
 }
 
-/// Write `convert(sample)` for every sample into `out` in parallel chunks.
 #[cfg(feature = "parallel")]
 fn write_converted_parallel<const N: usize>(
     out: &mut [u8],
@@ -740,8 +728,6 @@ fn write_converted_parallel<const N: usize>(
         });
 }
 
-/// Append `convert(sample)` for every sample, in chunks the compiler
-/// vectorizes, splitting large planes across threads when `parallel`.
 fn extend_converted<const N: usize>(
     out: &mut Vec<u8>,
     samples: &[f32],
@@ -770,8 +756,8 @@ fn extend_converted<const N: usize>(
     });
 }
 
-/// Write `convert(sample)` of every `source` sample to `destination`, at the
-/// dispatched SIMD level (see `math`), where its rounding also vectorizes.
+/// Runs at the dispatched SIMD level (see `math`) so that rounding also
+/// vectorizes.
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
@@ -809,9 +795,7 @@ mod tests {
         assert_eq!(out, [0, 0, 255, 255]);
     }
 
-    /// Deterministic noise as `bit_depth`-bit samples in little-endian native
-    /// containers, so every sub-band carries significant coefficients. Signed
-    /// samples are sign-extended to their container.
+    /// Noise, so that every sub-band carries significant coefficients.
     fn noisy_gray_samples(len: usize, bit_depth: u8, signed: bool) -> Vec<u8> {
         let sign_extension = u16::MAX.checked_shl(u32::from(bit_depth)).unwrap_or(0);
         let mut state = 0x9e37_79b9_u32;
@@ -882,12 +866,6 @@ mod tests {
         }
     }
 
-    /// A single-component decode to native samples leaves its last IDWT level
-    /// to the pack. That must match the staged decode, which stores the last
-    /// level as a plane first, byte for byte: at sizes that are and are not a
-    /// multiple of the SIMD width, serial or in parallel strips, for both
-    /// transforms and block coders. A single level and a tiled image must keep
-    /// the staged path.
     #[test]
     fn fused_gray_last_level_native_decode_matches_separate_idwt() {
         use crate::{CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions};
@@ -910,7 +888,6 @@ mod tests {
             // Large enough for several parallel strips.
             case((520, 136), 5, true),
             case((64, 2_048), 5, true),
-            // A single level and a tiled image stay staged.
             case((96, 75), 1, false),
             Case {
                 tile_size: Some((128, 64)),
@@ -965,7 +942,6 @@ mod tests {
                             let first = image
                                 .decode_native_components_with_context(&mut context)
                                 .expect("native decode");
-                            // A second decode reuses the first one's buffers.
                             let second = image
                                 .decode_native_components_with_context(&mut context)
                                 .expect("native decode with a reused context");
@@ -981,7 +957,6 @@ mod tests {
                         };
                         let (staged, staged_idwt_samples) = decode(true);
                         let (fused, fused_idwt_samples) = decode(false);
-                        // Only the fused pass leaves the last level to the pack.
                         assert_eq!(fused_idwt_samples < staged_idwt_samples, fuses, "{label}");
                         assert_eq!(fused, staged, "{label}");
                         if reversible {

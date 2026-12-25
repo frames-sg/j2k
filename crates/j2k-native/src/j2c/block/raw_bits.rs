@@ -25,15 +25,14 @@ fn bits_to_invalid_stuffing(data: &[u8]) -> Option<u64> {
     None
 }
 
-/// Reads bits and skips the one after every 0xFF byte. After the end of the data
-/// it supplies the 0xFF bytes of D.4.1, all of whose bits are 1.
+/// Skips the bit after every 0xFF byte. After the end of the data, all bits
+/// are 1 (D.4.1).
 pub(crate) struct RawReader<'a> {
     data: &'a [u8],
     next: usize,
     /// Bits read ahead, the next one at the top.
     ahead: u64,
     count: u32,
-    /// All bits read ahead so far, including those taken since.
     total: u64,
 }
 
@@ -48,8 +47,6 @@ impl<'a> RawReader<'a> {
         }
     }
 
-    /// Whether the last bit of a 0xFF byte has been taken that is not followed by
-    /// a stuffed zero bit.
     pub(crate) fn passed_invalid_stuffing(&self) -> bool {
         let taken = self.total - u64::from(self.count);
         bits_to_invalid_stuffing(self.data).is_some_and(|bits| bits <= taken)
@@ -68,8 +65,6 @@ impl<'a> RawReader<'a> {
     }
 }
 
-/// Reads whole bytes as long as they fit into 64 bits. Returns the bits, their
-/// number, which is not 0, and the position of the next byte.
 #[cold]
 #[inline(never)]
 fn read_ahead(data: &[u8], mut next: usize) -> (u64, u32, usize) {
@@ -81,10 +76,8 @@ fn read_ahead(data: &[u8], mut next: usize) -> (u64, u32, usize) {
         .is_some_and(|&byte| byte == 0xFF);
     while count + 8 <= u64::BITS {
         let Some(&byte) = data.get(next) else {
-            // Only 1 bits follow.
             return (bits | u64::MAX >> count, u64::BITS, next);
         };
-        // The bit after 0xFF is shifted out at the top.
         let (aligned, width) = if after_ff { (byte << 1, 7) } else { (byte, 8) };
         bits |= u64::from(aligned) << 56 >> count;
         count += width;
@@ -94,12 +87,9 @@ fn read_ahead(data: &[u8], mut next: usize) -> (u64, u32, usize) {
     (bits, count, next)
 }
 
-/// Packs bits into bytes and stuffs a zero bit after every 0xFF byte. Appends to
-/// a buffer that is passed to each call.
 #[derive(Default)]
 pub(crate) struct RawWriter {
     byte: u8,
-    /// Bits in `byte`, below 8.
     count: u32,
 }
 
@@ -177,7 +167,6 @@ mod tests {
                     for (at, &bit) in bits.iter().enumerate() {
                         assert_eq!(reader.bit(), bit, "{len} {pattern} {at}");
                     }
-                    // Also after more bits than there are.
                     assert!(!reader.passed_invalid_stuffing());
                     (0..200).for_each(|_| _ = reader.bit());
                     assert!(!reader.passed_invalid_stuffing());
@@ -193,7 +182,6 @@ mod tests {
         assert_eq!((0..300).map(|_| reader.bit()).sum::<u64>(), 300);
     }
 
-    /// Takes bits until invalid stuffing is reported and returns their number.
     fn bits_until_invalid(data: &[u8]) -> Option<usize> {
         let mut reader = RawReader::new(data);
         assert!(!reader.passed_invalid_stuffing());
@@ -221,7 +209,6 @@ mod tests {
             bits_until_invalid(&[0xFF, 0x00, 0xFF, 0x10, 0xFF]),
             Some(38)
         );
-        // Across several reads, and only the first one counts.
         let mut long = [0x55; 40];
         long[30..33].copy_from_slice(&[0xFF, 0x81, 0xFF]);
         assert_eq!(bits_until_invalid(&long), Some(31 * 8));

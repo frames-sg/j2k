@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode and encode errors.
-
 use thiserror::Error;
 
 use crate::info::InterleaveMode;
@@ -143,7 +141,7 @@ pub enum JpegLsError {
         /// Bytes in one row of samples.
         row_bytes: usize,
     },
-    /// The output buffer could not be allocated.
+    /// Could not allocate a decode buffer for the output or scan state.
     #[error("could not allocate {bytes} bytes for the decoded image")]
     AllocationFailed {
         /// Requested allocation size.

@@ -1,50 +1,36 @@
 # Testing
 
-`cargo xtask test` runs the workspace tests the way CI does (see
-[Getting started](getting-started.md#everyday-commands)). While you work,
-`cargo test -p <crate>` is usually enough.
-
-A few rules for tests:
-
-- Test behavior callers can see: decoded samples, errors, output bytes. A bug
-  fix comes with a test that fails without it.
-- Don't delete a passing regression test as cleanup.
-- Unsupported input and backend failures return errors. Don't add a silent
-  fallback to make a test pass.
+Use `cargo test -p <crate>` during development and
+[`cargo xtask test`](getting-started.md#everyday-commands) for the CI suite.
+Check samples, bytes and errors visible to callers. Preserve regression
+tests and add one that fails before each fix. Never hide unsupported inputs
+or backend failures behind a fallback.
 
 ## Where tests live
 
-- **Unit tests** sit next to the code in `#[cfg(test)]` modules, often in a
-  sibling `tests.rs` or `tests/` directory under `src/`.
-- **Integration tests** are in each crate's `tests/` directory.
-- **Shared fixtures and builders** are in `j2k-test-support`
-  (`crates/j2k-test-support/fixtures/` plus generated JPEG and JPEG 2000
-  builders in `src/`). Transcode oracles are in `j2k-transcode-test-support`.
-- **Crate-specific fixtures** are in the crate's `fixtures/` directory, for
-  example `crates/j2k-native/fixtures/`.
-- **libjpeg-turbo reference outputs** are in `corpus/conformance/`, listed with
-  their hashes in `manifest.json`. `corpus/conformance/generate.sh` and the
-  `*_matrix.py` scripts regenerate them; CI only checks the hashes.
-- **Allocation counts** are tested through `j2k-alloc-probe`, which
-  `cargo xtask test` runs on its own.
+| Test or input | Location |
+| --- | --- |
+| Unit | `#[cfg(test)]` next to the code, including `src/tests.rs` and `src/tests/` |
+| Integration | Each crate's `tests/` |
+| Crate fixtures | Each crate's `fixtures/` |
+| Shared JPEG and JPEG 2000 builders and fixtures | `crates/j2k-test-support/{src,fixtures}/` |
+| Transcode oracles | `j2k-transcode-test-support` |
+| Allocation counts | `j2k-alloc-probe`, run separately by `cargo xtask test` |
+| libjpeg-turbo reference outputs | `corpus/conformance/`. Regenerate with `generate.sh` and `*_matrix.py`. CI checks hashes in `manifest.json`. |
 
-Keep committed fixtures small. Anything from a third party needs its source
-and license in a README next to it and an entry in [NOTICES.md](../NOTICES.md).
-Repo-lint checks this for the OpenHTJ2K fixtures.
+Keep fixtures small. Record third-party sources and licenses in an adjacent
+README and [NOTICES.md](../NOTICES.md). Repo-lint checks OpenHTJ2K fixtures.
 
-Larger inputs stay outside the repository and are passed in through
-environment variables such as `J2K_WSI_ROOT`, `J2K_TRANSCODE_WSI_ROOT`, and
-`J2K_ISO_CONFORMANCE_DIR`. Those tests skip when the variable is unset, unless
-the matching `J2K_REQUIRE_*` variable is set. `scripts/parity-corpus-fetch.sh`
-downloads a hash-checked parity corpus from a JSON manifest you supply. Never
-commit protected health information or restricted datasets.
+Keep large inputs external. Set `J2K_WSI_ROOT`, `J2K_TRANSCODE_WSI_ROOT` or
+`J2K_ISO_CONFORMANCE_DIR`. Missing inputs skip unless the corresponding
+`J2K_REQUIRE_*` gate is set. `scripts/parity-corpus-fetch.sh` fetches and
+verifies a corpus from your JSON manifest. Never commit protected health
+information or restricted datasets.
 
 ## GPU tests
 
-GPU tests skip by default, so `cargo xtask test` passes on any machine. Each
-one checks a gate first with the helpers in `j2k_test_support::gpu_gate`: when
-its `J2K_REQUIRE_*` variable is unset it prints a skip marker and returns, and
-when the variable is set a missing device fails the test.
+An unset gate prints a skip marker. With the gate enabled, missing hardware
+fails the test. See `j2k_test_support::gpu_gate`.
 
 | Variable | Gates |
 | --- | --- |
@@ -60,18 +46,15 @@ cargo xtask release-metal --mode quick   # macOS, Apple Silicon
 cargo xtask release-cuda --mode quick    # Linux x86-64, NVIDIA
 ```
 
-They set the gates, fail on any skip marker, and check that the required named
-tests actually ran. `--mode full` is the release-grade run. When a pull request
-needs them is in [CI and GPU validation](ci.md).
+These commands require every named test and reject skips. Use `--mode full`
+for [release validation](ci.md#gpu-validation).
 
-Metal API validation (`MTL_DEBUG_LAYER=1` with `METAL_DEVICE_WRAPPER_TYPE=1`,
-which Xcode turns on for debug runs) aborts the process at an invalid command,
-such as a dispatch of an empty grid or a buffer shorter than its kernel
-argument. A Metal test that must stay valid under it calls
-`j2k_test_support::run_under_metal_api_validation` after its gate: the test
-reruns itself in a child process with validation on and fails if the child
-does. To check a whole suite, set both variables for the run; an abort names
-the failed command.
+Metal API validation aborts on invalid commands, including empty grids
+and undersized buffers. Xcode enables it for debug runs. Set
+`MTL_DEBUG_LAYER=1` and `METAL_DEVICE_WRAPPER_TYPE=1` for a suite. For a
+single test, call `j2k_test_support::run_under_metal_api_validation` after
+its gate. The child process runs with validation enabled so an abort fails
+that test.
 
 ## Framework adapter tests
 
@@ -161,25 +144,20 @@ cargo test --profile gpu-quick -p j2k-metal --test malformed_input -- --ignored 
 cargo test --profile gpu-quick -p j2k-cuda --features cuda-runtime --test malformed_input -- --ignored --nocapture --test-threads=1
 ```
 
-The JPEG crates take the same commands. Each call must return output from
-the requested device or a typed error. A panic, a CPU-resident result, a
-wrong valid neighbour in a batch, a known-good decode that no longer matches
-the CPU, too much memory, or a slow or stuck call is a finding; the test
-lists every finding with its case id and fails. Without a device it fails
-rather than skips.
+Use the same commands for the JPEG crates. Missing hardware fails the
+test. Each request must produce device output or a typed error. The test
+reports case IDs for panics, CPU output, corrupted batch neighbors,
+mismatches on known-good images, memory overruns, slow calls and hangs.
 
-A case id such as `j2k/gen-ht-rgb8-53/ht-scup/41` always regenerates the
-same bytes and the same request. In the Metal JPEG 2000 single-image test,
-the id picks a full, region, or half-size decode, and the output: the seed's
-format, RGBA8 for a colour seed, or, for a full decode, `decode_into_metal`
-into a buffer filled with a canary pattern around the destination. A
-destination that is a row or column short, or misaligned, must be refused,
-and a changed byte outside the destination's rows is a finding. A separate
-ignored test, `banded::explicit_metal_banded_output_survives_malformed_inputs`,
-decodes mutations of two tiled images whose output is over 512 MiB, which
-Metal keeps in several buffers; it needs about 4 GiB of host memory.
+A case ID such as `j2k/gen-ht-rgb8-53/ht-scup/41` reproduces both input and
+request. On Metal, JPEG 2000 cases vary the region, scale and output
+format, including RGBA8 for color. Full decodes also exercise
+`decode_into_metal`. Misaligned or undersized destinations must fail.
+Canaries detect writes outside the destination rows.
 
-These variables control a run:
+`banded::explicit_metal_banded_output_survives_malformed_inputs` uses two
+tiled images with outputs above 512 MiB to force multiple buffers. Allow
+about 4 GiB of host memory.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -189,8 +167,12 @@ These variables control a run:
 | `J2K_MALFORMED_DUMP_DIR` | | Write the bytes of each case with a finding here |
 | `J2K_MALFORMED_TIMEOUT_SECS` | 30 | Longer calls are timeouts; the run abandons the call, starts a new session, and stops after three |
 | `J2K_MALFORMED_SLOW_SECS` | 5 | Longer GPU calls that still return are findings |
-| `J2K_MALFORMED_MEMORY_LIMIT_MB` | 2048 | Limit on CUDA session device memory and on host memory growth |
-| `J2K_MALFORMED_TRACE` | | `1` prints each case id and the host memory growth after it, so a crash names its case |
+| `J2K_MALFORMED_MEMORY_LIMIT_MB` | 2048 | Limit on CUDA session device memory and host resident memory growth |
+| `J2K_MALFORMED_HEALTH_EVERY` | 16 | Check a known-good image every N cases, even without errors |
+| `J2K_MALFORMED_TRACE` | | `1` prints the case ID before each call and host memory growth after GPU and CPU decoding |
+
+The default memory limit allows for a decode's 512 MiB of working memory,
+its output and pages retained by the allocator.
 
 For a deeper check, set `J2K_MALFORMED_CASES=20000`. A case's index counts
 through the whole schedule, so a run of `n` cases reaches only indices below
@@ -320,8 +302,7 @@ Published benchmark numbers are checked separately, by `adoption-report` (see
 cargo xtask repo-lint
 ```
 
-This runs the policy tests in `xtask/tests/repo_lint_support/`. They check,
-among other things, that:
+This runs the policy tests in `xtask/tests/repo_lint_support/`. They check that:
 
 - the [crate dependency graph](architecture.md#crate-dependency-graph) matches
   `cargo metadata` and follows the dependency rules;

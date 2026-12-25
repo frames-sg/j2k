@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Facade-owned decode validation policy.
-
 /// Validation policy used by prepared and one-shot J2K batch decoding.
 ///
 /// Decode geometry belongs to [`crate::DecodeRequest`], so this value does not

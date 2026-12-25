@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! An image area can hold no sample: of the grid that all components share,
-//! or of a lower resolution. Such an image or reduction is an error, and the
-//! caller's buffer stays as it was.
-
 use j2k::{
     decode_tiles_into, DecodeSettings, Downscale, J2kDecoder, J2kError, J2kScratchPool, J2kView,
     PixelFormat, Rect, TileBatchOptions, TileDecodeJob,
 };
 
-/// What a decode must never leave in a caller's buffer.
 const SENTINEL: u8 = 0xa5;
 
 fn marker(code: u8, body: &[u8]) -> Vec<u8> {
@@ -17,10 +12,7 @@ fn marker(code: u8, body: &[u8]) -> Vec<u8> {
     [&[0xff, code][..], &length.to_be_bytes(), body].concat()
 }
 
-/// A reversible 5/3 codestream from `origin` to `extent` on the reference
-/// grid in tiles of `tile`, with one 8-bit unsigned component per
-/// `(XRsiz, YRsiz)` in `sampling`, `levels` decomposition levels and empty
-/// packets, which decode to mid-grey.
+/// Empty packets in this reversible 8-bit stream decode to mid-gray.
 fn empty_codestream(
     extent: (u32, u32),
     origin: (u32, u32),
@@ -105,9 +97,8 @@ fn image_without_samples_is_a_typed_error_everywhere() {
 
 #[test]
 fn reduction_that_leaves_no_sample_is_a_typed_error() {
-    // One sample at reference-grid (1, 1), and one of a uniformly sampled
-    // image at (1, 1) of its component grid: neither lies on the
-    // half-resolution grid, whose samples are at even positions.
+    // Neither (1, 1) on the image grid nor (1, 1) on the component grid survives
+    // halving.
     for (name, bytes) in [
         (
             "unsampled",
@@ -180,7 +171,6 @@ fn reduction_that_leaves_no_sample_is_a_typed_error() {
                 "{name}, {levels} levels: {planes:?}"
             );
         }
-        // The decoder still decodes at full resolution afterwards.
         let mut out = [SENTINEL; 3];
         decoder
             .decode_into(

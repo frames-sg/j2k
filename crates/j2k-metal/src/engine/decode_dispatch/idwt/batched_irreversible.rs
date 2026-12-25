@@ -83,8 +83,6 @@ fn dispatch_irreversible97_fused_2d_repeated(
     let params = dispatch.params;
     #[cfg(test)]
     {
-        // One stage sequence for the level, and one launch covering each
-        // output sample of every image once.
         crate::engine::test_counters::record_idwt97_stage_sequence();
         crate::engine::test_counters::record_idwt97_logical_dispatch((
             params.geometry.width,

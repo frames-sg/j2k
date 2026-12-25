@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Application of budget-solver results to layered packet state.
-
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
     assign_segment_layers, enforce_segment_layer_monotonicity, LayeredPreparedPacket,

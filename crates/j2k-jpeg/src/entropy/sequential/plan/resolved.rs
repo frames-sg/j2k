@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked prepared-table resolution outside entropy hot loops.
-
 use super::{PreparedComponentPlan, PreparedDecodePlan};
 use crate::entropy::huffman::{AcHuffmanTable, DcHuffmanTable, FULL_PRIMARY_ENTRIES};
 use crate::error::JpegError;
 
-/// Borrowed component metadata with table IDs resolved once before entering an
-/// entropy hot loop.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ResolvedPreparedComponentPlan<'a, const N: usize = FULL_PRIMARY_ENTRIES> {
     pub(crate) quant: &'a [u16; 64],
@@ -88,8 +84,6 @@ impl PreparedDecodePlan {
         self.resolve_component_with_entries::<N>(component)
     }
 
-    /// Every scan component's tables in plan order, AC lookups widened per
-    /// `wide_huffman`; slots past the component count hold component 0's.
     pub(crate) fn resolved_components_with_entries<const N: usize>(
         &self,
         wide_huffman: bool,

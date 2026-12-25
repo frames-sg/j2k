@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-by-row decode of the full image in the native layout of
-//! `j2k_decoder_output_info`, without a whole-image output buffer.
-
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -15,19 +12,13 @@ use crate::{
 };
 use j2k::{DecodeRequest, DecodeRowsError, J2kDecoder, J2kRowDecodeOptions, Rect, RowSink};
 
-/// Rows a stripe holds when the caller passes zero.
 const DEFAULT_STRIPE_ROWS: u32 = 64;
 
 /// The caller's row consumer: `false` stops the decode.
 pub(crate) type RowConsumer<'a> = &'a mut (dyn FnMut(u32, &[u8]) -> bool + Send);
 
 impl Decoder {
-    /// The layout `decode_rows` delivers: the full image at full resolution
-    /// with the channels, sample type, precision and alpha a decode of it
-    /// would write. No whole-image output limit applies, since rows are
-    /// never held together, but one row must fit the output limit: the
-    /// library holds and converts whole rows, so a forged width cannot make
-    /// it allocate past `max_output_bytes`.
+    /// The output limit applies to buffered rows. The full image can exceed it.
     pub(crate) fn row_info(&mut self, options: J2kCDecodeOptions) -> Result<J2kCOutputInfo> {
         if options.reserved != 0 {
             return Err(Error::argument("reserved decode options must be zero"));
@@ -45,19 +36,16 @@ impl Decoder {
                 "row decode covers the full image at full resolution",
             ));
         }
-        // The codec classifies support and sample layout the same for any
-        // region, so the smallest request that holds a sample yields the
-        // layout without planning or limiting a whole-image output: one
-        // pixel, or one step of the sampling every component shares.
+        // One sample is enough to probe the layout without planning the full
+        // output. With uniform subsampling that sample can span multiple image
+        // pixels.
         let (width, height) = self.image_size();
         let grid = self.reference_grid();
-        // Rows cover the grid the decode writes: the image area, or the
-        // component grid when every component shares one sampling.
         let rows = grid
             .reduced_region(Rect::full((width, height)), 0)
             .ok_or_else(|| Error::internal("the image area has no decode geometry"))?;
-        // Refuse a forged width before probing, as `prepare` refuses a forged
-        // area: a row holds at least one byte per pixel.
+        // Even the smallest layout needs one byte per pixel. Reject forged widths
+        // before probing.
         self.check_row_limit(u64::from(rows.w))?;
         let probe = self.prepare_layout(DecodeRequest::Region {
             roi: Rect {
@@ -91,16 +79,12 @@ impl Decoder {
         })
     }
 
-    /// Decode the full image into `consumer` one row at a time, in order and
-    /// once each, holding at most `stripe_rows` decoded rows at once.
     pub(crate) fn decode_rows(
         &mut self,
         options: J2kCDecodeOptions,
         stripe_rows: u32,
         consumer: RowConsumer<'_>,
     ) -> Result<J2kCOutputInfo> {
-        // `row_info` refuses a row over the output limit, so nothing below
-        // allocates a row or stripe larger than that limit.
         let info = self.row_info(options)?;
         let row_bytes = usize::try_from(info.row_bytes)
             .map_err(|_| Error::limit("a row does not fit the host address space"))?;
@@ -143,15 +127,13 @@ impl Decoder {
         })
     }
 
-    /// Refuse a row larger than `max_output_bytes` or the address space.
     fn check_row_limit(&self, row_bytes: u64) -> Result<()> {
         self.check_output_limit(row_bytes)
             .map_err(|_| Error::limit("a row exceeds max_output_bytes or the host address space"))
     }
 }
 
-/// A zeroed row of `row_bytes` for little-endian 16-bit samples. Callers
-/// check `row_bytes` against the output limit first.
+/// Callers must check the output limit before allocating the conversion buffer.
 fn le_row(row_bytes: usize) -> core::result::Result<Vec<u8>, RowError> {
     let mut row = Vec::new();
     row.try_reserve_exact(row_bytes)
@@ -176,14 +158,10 @@ fn row_error(error: DecodeRowsError<j2k::J2kError, RowError>) -> Error {
     }
 }
 
-/// Why a row sink refused a row.
 #[derive(Debug)]
 enum RowError {
-    /// The consumer asked to stop at this row.
     Stopped(u32),
-    /// The codec handed over a row of another length than the layout's.
     Layout,
-    /// The row buffer could not be allocated.
     Allocation,
 }
 
@@ -199,7 +177,6 @@ impl core::fmt::Display for RowError {
 
 impl core::error::Error for RowError {}
 
-/// Hands 8-bit rows over as they are.
 struct Rows8<'a> {
     row_bytes: usize,
     consumer: RowConsumer<'a>,
@@ -220,10 +197,8 @@ impl RowSink<u8> for Rows8<'_> {
     }
 }
 
-/// Hands 16-bit rows over as little-endian bytes. A signed image's samples
-/// arrive as their two's-complement bit patterns, which are its I16 bytes.
-/// The byte row is allocated when the first row arrives, after the codec has
-/// admitted its own stripe for the layout.
+/// Signed samples arrive as two's-complement bit patterns. Delay conversion buffer
+/// allocation until the codec admits its stripe.
 struct Rows16<'a> {
     row: Vec<u8>,
     row_bytes: usize,

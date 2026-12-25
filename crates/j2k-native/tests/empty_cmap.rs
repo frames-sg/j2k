@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Regression scaffold for JP2 palette/component-map validation.
-
 use j2k_native::{
     encode, encode_htj2k, ColorError, DecodeError, DecodeSettings, EncodeOptions, FormatError,
     Image,
@@ -147,8 +145,7 @@ fn palette_column_deeper_than_38_bits_fails_decode_instead_of_overflowing() {
     )
     .expect("encode index fixture");
 
-    // 64-, 72- and 128-bit palette columns. T.800 I.5.3.4 stops at 38 bits;
-    // these overflowed the `1 << depth` in the 8-bit packer.
+    // 64-, 72- and 128-bit columns. T.800 I.5.3.4 stops at 38 bits.
     for descriptor in [63_u8, 71, 127] {
         let jp2 =
             jp2_with_header_payload(&codestream, &palette_depth_jp2h_payload(4, 4, descriptor));
@@ -642,7 +639,6 @@ fn high_precision_palette_jp2h_payload(width: u32, height: u32, value: u32) -> V
     jp2h_payload
 }
 
-/// A one-entry, one-column palette whose column depth descriptor is `descriptor`.
 fn palette_depth_jp2h_payload(width: u32, height: u32, descriptor: u8) -> Vec<u8> {
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&height.to_be_bytes());

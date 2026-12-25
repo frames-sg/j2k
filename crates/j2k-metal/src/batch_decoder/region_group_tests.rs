@@ -25,8 +25,8 @@ fn request(roi: Rect, scale: Downscale) -> DecodeRequest {
     }
 }
 
-/// Textured image with 16 x 16 code-blocks, so a small region keeps only a
-/// few blocks of each sub-band.
+/// With 64 × 64 code blocks, a small region needs only a few blocks per
+/// sub-band.
 fn textured(components: u16, ht: bool, reversible: bool) -> Arc<[u8]> {
     let (width, height) = (300_u32, 260_u32);
     let pixels: Vec<u8> = (0..width * height * u32::from(components))
@@ -260,9 +260,6 @@ fn cropping_a_referenced_plan_drops_blocks_and_keeps_pixels() {
     }
 }
 
-// Local timing harness: one round of four 1024 px tiles per level of a large
-// codestream, through the batch decoder and through serial CPU region
-// decodes run in parallel. The generated tests above cover the assertions.
 #[cfg(not(debug_assertions))]
 #[test]
 #[ignore = "release large-region batch characterization; requires J2K_LARGE_REGION_INPUT"]

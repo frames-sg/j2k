@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `decode_into_metal` cases: the image goes into a caller-owned Metal
-//! buffer whose every other byte holds a canary pattern.
-//!
-//! A destination that fits the image must receive the CPU's pixels; one a
-//! row or a column short, or at an offset or pitch the API refuses, must be
-//! rejected. Whatever the result, a byte changed outside the destination
-//! window (before or after the image, or in the padding past a row) is an
-//! `OutOfBoundsWrite` finding.
+//! Canaries cover the bytes before and after the image and the padding between
+//! rows. A rejected destination must also preserve these bytes.
 
 use j2k_metal::{Error, MetalImageDestination, MetalImageLayout};
 use j2k_test_support::malformed::CanaryWindow;
@@ -17,7 +11,6 @@ use super::{
     MetalBackendSession, Op, PixelFormat, SplitMix64,
 };
 
-/// Canary bytes past the last row.
 const TRAILING_BYTES: usize = 64;
 /// Destinations larger than this decode into a new surface instead, so a
 /// mutated size field never makes the harness fill gigabytes of canaries.
@@ -25,11 +18,8 @@ const MAX_DESTINATION_BYTES: usize = 64 << 20;
 /// The CPU's stand-in for a destination the API refuses for its alignment.
 const MISALIGNED_LABEL: &str = "destination(misaligned offset or pitch)";
 
-/// The destination a case decodes into, chosen from its id.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Shape {
-    /// The image in `fmt` from byte `offset`, a multiple of 4, with
-    /// `padding` bytes past each row, a whole number of samples.
     Fits {
         fmt: PixelFormat,
         offset: usize,
@@ -47,8 +37,6 @@ pub(super) enum Shape {
 }
 
 impl Shape {
-    /// A destination for an image the seed decodes to `seed_fmt`: mostly
-    /// fitting ones, a quarter of them in the other sample width.
     pub(super) fn pick(rng: &mut SplitMix64, seed_fmt: PixelFormat) -> Self {
         let other = match seed_fmt {
             PixelFormat::Gray8 => PixelFormat::Gray16,
@@ -90,10 +78,8 @@ impl Shape {
     }
 }
 
-/// A destination's geometry for an image of `dims`.
 struct Plan {
     fmt: PixelFormat,
-    /// Dimensions the layout claims.
     dims: (u32, u32),
     offset: usize,
     pitch: usize,
@@ -101,8 +87,6 @@ struct Plan {
 }
 
 impl Plan {
-    /// The geometry of `shape` for an image of `dims`, or `None` when the
-    /// buffer would be larger than [`MAX_DESTINATION_BYTES`].
     fn new(shape: Shape, image_dims: (u32, u32)) -> Option<Self> {
         let fmt = shape.fmt();
         let (dims, offset, padding) = match shape {
@@ -140,7 +124,6 @@ impl Plan {
     }
 }
 
-/// A short error label for a destination the layout or buffer API refused.
 fn refused(what: &str, error: &impl std::fmt::Display) -> CaseReport {
     CaseReport::error(
         super::short_label(what, &error.to_string()),
@@ -150,15 +133,10 @@ fn refused(what: &str, error: &impl std::fmt::Display) -> CaseReport {
     )
 }
 
-/// Whether a case of `shape` on an image of `dims` decodes into a
-/// destination; `false` sends it to a new surface instead (see
-/// [`MAX_DESTINATION_BYTES`]).
 pub(super) fn within_harness_limit(shape: Shape, dims: (u32, u32)) -> bool {
     Plan::new(shape, dims).is_some()
 }
 
-/// Decode `decoder` into a destination of `shape` on `session`, and check
-/// that nothing outside its window changed.
 pub(super) fn decode(
     decoder: &mut J2kDecoder<'_>,
     session: &MetalBackendSession,
@@ -226,10 +204,6 @@ pub(super) fn decode(
     }
 }
 
-/// The CPU's result for a destination of `shape`: its decode of the full
-/// image in the destination's format for one that fits, its rejection of a
-/// buffer of the same shortened shape, and a stand-in rejection for an
-/// alignment the API refuses, which the CPU has no counterpart of.
 pub(super) fn cpu_reference(bytes: &[u8], shape: Shape) -> CpuOutput {
     let fmt = shape.fmt();
     match shape {
@@ -256,8 +230,6 @@ pub(super) fn cpu_reference(bytes: &[u8], shape: Shape) -> CpuOutput {
     }
 }
 
-/// Decode the known-good `bytes` into a padded destination at an offset on
-/// `session`, and compare it with `expected` in `fmt`.
 pub(super) fn check_known_good(
     name: &str,
     bytes: &[u8],

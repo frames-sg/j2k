@@ -10,6 +10,7 @@ kernel void jpeg_decode_fast422_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFast420Batch
         JPEG_BATCH_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
+#ifdef J2K_TEST_BATCH_KERNELS
 kernel void jpeg_decode_fast422_rgba_texture_batch(
     device const uchar *entropy [[buffer(0)]],
     JPEG_ENTROPY_TABLES(JpegFast422TextureBatchParams),
@@ -205,6 +206,7 @@ kernel void jpeg_resolve_fast422_rgba_texture_boundaries(
         jpeg_write_ycbcr_rgba(out, uint2(x, row_y), right_y, resolved_right_cb, resolved_right_cr, params.alpha);
     }
 }
+#endif
 
 kernel void jpeg_decode_fast422_region(JPEG_ENTROPY_PLANES(JpegFast420Params)) {
     const JpegPlaneWindow luma = {uint2(params.width, params.height), uint2(params.origin_x, params.origin_y), 0u};

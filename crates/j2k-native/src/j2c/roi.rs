@@ -8,11 +8,9 @@ use crate::tiles::Rect;
 use crate::{direct_roi::absolute_idwt_windows, J2kRequiredBandRegion, Result};
 use core::mem::size_of;
 
-/// Whether a reference-grid tile can contribute to a decoded output region.
-///
-/// The output region is expressed in final image coordinates. Tile bounds are
-/// projected into the same component- and resolution-shrunk grid with outward
-/// rounding, which may retain a boundary tile but never drops a contributor.
+/// `output_region` is in final image coordinates. Tile bounds are projected
+/// into the same component- and resolution-shrunk grid with outward rounding,
+/// which may retain a boundary tile but never drops a contributor.
 pub(crate) fn tile_intersects_output_region(
     tile_rect: Rect,
     grid: &ImageAndTileGrid,
@@ -46,8 +44,6 @@ pub(crate) fn output_region_rect(grid: &ImageAndTileGrid, output_region: WantedO
     )
 }
 
-/// Return the image-area origin in the final component- and
-/// resolution-shrunk output grid.
 pub(crate) fn output_grid_offset(grid: &ImageAndTileGrid) -> (u32, u32) {
     let x_shrink_factor = grid
         .output_divisor()

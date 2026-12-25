@@ -262,7 +262,6 @@ pub trait CpuBackedImageDecode<'a>: ImageCodec + Sized + 'a {
     ) -> DecodeOutcome<Self::Warning>;
 }
 
-/// Generate the five standard caller-buffer decode forwarding methods.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! forward_image_decode_methods {
@@ -870,8 +869,6 @@ pub trait TileBatchDecodeSubmit: ImageCodec {
     ) -> Result<Self::SubmittedSurface, Self::Error>;
 }
 
-/// Implement the four tile submission entry points through a codec's typed operation dispatcher.
-/// The operation constructors preserve each adapter's native request representation.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! forward_tile_submit_methods {

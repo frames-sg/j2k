@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//
-// Exact parity: the CUDA irreversible 9/7 DCT->wavelet transcode must produce
-// the canonical binary32 bands of `j2k_codec_math::transcode97` bit for bit,
-// the same bands the CPU and Metal backends produce.
-//
-// Compiled only with `cuda-runtime`; asserts only on the CUDA runner.
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_test_support::cuda_runtime_gate;
@@ -14,7 +8,6 @@ use j2k_transcode::Dwt97TwoDimensional;
 use j2k_transcode_cuda::CudaDctToWaveletStageAccelerator;
 use j2k_transcode_test_support::canonical_dwt97_from_blocks;
 
-/// Deterministic small f64 DCT coefficients.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the synthetic coefficient is reduced modulo 23 before exact f64 conversion"

@@ -30,26 +30,19 @@ use super::allocation::{
 use super::worker::WorkerSlot;
 use super::BatchResultSlot;
 
-/// Where a batch's workers run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkerThreads {
-    /// The caller's thread alone.
     Caller,
-    /// A batch pool this batch has to itself.
     Pool,
-    /// Scoped threads spawned for this batch; the caller is worker zero.
     Spawned,
 }
 
-/// The threads one batch runs on, chosen on the caller's thread.
 pub(super) struct BatchThreads {
     threads: WorkerThreads,
     pool: Option<PoolLease>,
 }
 
 impl BatchThreads {
-    /// The caller alone for one worker; else a batch pool, or spawned
-    /// threads when the caller is a Rayon worker or every pool is in use.
     pub(super) fn for_batch(worker_count: usize) -> Self {
         Self::for_batch_from(&BATCH_POOLS, worker_count)
     }
@@ -82,7 +75,6 @@ impl BatchThreads {
         }
     }
 
-    /// Workers on `pool`, which the batch has to itself; for tests.
     #[cfg(test)]
     pub(super) fn on_pool(pool: rayon::ThreadPool) -> Self {
         Self {
@@ -97,19 +89,13 @@ impl BatchThreads {
     }
 }
 
-/// Whether the current thread is a worker of any Rayon pool.
 fn on_rayon_worker() -> bool {
     rayon::current_thread_index().is_some()
 }
 
-/// Decode `jobs` with worker `i` holding `workers[i]` for the whole batch.
-/// Workers claim the next run of unclaimed jobs as they finish earlier ones:
-/// a quarter of an even share of what remains, at least one job. Claims
-/// follow input order, so the failure reported is the one with the smallest
-/// input index on every run, except that a panic outranks every other
-/// failure. A failure stops further claims; a panic is
-/// [`BatchInfrastructureError::WorkerPanicked`] and leaves its worker's slot
-/// reset rather than poisoned.
+/// Claims follow input order, so the failure reported is the one with the
+/// smallest input index on every run, except that a panic outranks every
+/// other failure.
 pub(super) fn run_chunks<T, R, F>(
     workers: &[Mutex<WorkerSlot>],
     jobs: &mut [T],
@@ -170,11 +156,9 @@ where
     Ok(results)
 }
 
-/// Run the first of `workers` here after waking the next one on the pool,
-/// which wakes the one after it the same way. Each woken worker wakes the
-/// next before it claims a job, so one pool thread signals each wake-up
-/// instead of the caller signalling them all in turn, and no worker wakes
-/// once the running ones have claimed every job.
+/// Each woken worker wakes the next before it claims a job, so one pool
+/// thread signals each wake-up instead of the caller signalling them all in
+/// turn, and no worker wakes once the running ones have claimed every job.
 fn start_workers<'s, T, R>(
     scope: &rayon::Scope<'s>,
     workers: Range<usize>,
@@ -191,7 +175,6 @@ fn start_workers<'s, T, R>(
     run_worker(workers.start);
 }
 
-/// Workers `1..worker_count` on spawned threads, worker zero on the caller.
 fn run_spawned<T, R>(
     worker_count: usize,
     shared: &DynamicJobs<'_, T, R>,
@@ -226,7 +209,6 @@ fn run_worker_claims<T, R, F>(
         &mut [BatchResultSlot<R>],
     ) -> Result<(), BatchInfrastructureError>,
 {
-    // The worker holds its slot for the whole batch.
     let mut guard = match lock_worker(slot) {
         Ok(guard) => guard,
         Err(error) => {
@@ -402,8 +384,6 @@ mod tests {
         (workers, plan)
     }
 
-    /// Spawned threads, a private two-thread pool, a one-thread pool that
-    /// runs both workers in turn, and the session's own batch pools.
     fn thread_choices() -> [(&'static str, BatchThreads); 4] {
         let pool = |threads| {
             rayon::ThreadPoolBuilder::new()
@@ -516,8 +496,8 @@ mod tests {
         use std::time::{Duration, Instant};
         for (label, threads) in thread_choices() {
             if label == "one-thread pool" {
-                // One thread runs the workers in turn, so job 2 cannot wait
-                // for a job another worker has not started.
+                // Job 2 waits for job 5. This case requires both workers to
+                // make progress concurrently.
                 continue;
             }
             let (workers, plan) = two_workers();
@@ -549,8 +529,6 @@ mod tests {
         }
     }
 
-    /// A one-thread pool whose thread stays busy until the returned flag is
-    /// set, or for 10 seconds.
     fn busy_pool() -> (rayon::ThreadPool, std::sync::Arc<AtomicBool>) {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
@@ -574,9 +552,6 @@ mod tests {
         (pool, release)
     }
 
-    /// Run `jobs` on `workers` slots and a busy one-thread pool, freeing the
-    /// pool once the last job is decoded. Returns the doubled jobs and the
-    /// threads that decoded them.
     fn decode_on_a_busy_pool(
         workers: &[Mutex<WorkerSlot>],
         jobs: &mut [usize],

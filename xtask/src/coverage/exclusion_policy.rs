@@ -189,7 +189,6 @@ enum EvidenceClass {
     Supplemental,
 }
 
-/// Rust evidence is a `#[test]` function; Python evidence is a `unittest.TestCase` method.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EvidenceLanguage {
     Rust,
@@ -211,7 +210,6 @@ pub(super) enum ExclusionMatcher {
     WholeFile {
         path: &'static str,
     },
-    /// Every file below one crate source directory; `prefix` ends with `/src/`.
     PathPrefix {
         prefix: &'static str,
     },
@@ -368,8 +366,8 @@ fn validate_python_evidence_test_path(
     validate_python_evidence_test_source(name, expected_class, &source)
 }
 
-/// Resolves one `unittest.TestCase` method. A `skipIf`/`skipUnless` decorator on the method or
-/// its class makes the test conditional, so it can only be supplemental evidence.
+/// A `skipIf`/`skipUnless` decorator on the method or its class makes the test
+/// conditional, so it can only be supplemental evidence.
 fn validate_python_evidence_test_source(
     name: &str,
     expected_class: EvidenceClass,
@@ -426,8 +424,8 @@ fn validate_python_evidence_test_source(
     Ok(())
 }
 
-/// Decorator lines at `indent` between the previous definition at that indent and `index`. The
-/// first line of a multi-line decorator is included, so a wrapped skip still counts.
+/// The first line of a multi-line decorator is included, so a wrapped skip
+/// still counts.
 fn decorators_of<'a>(
     lines: &'a [&'a str],
     index: usize,

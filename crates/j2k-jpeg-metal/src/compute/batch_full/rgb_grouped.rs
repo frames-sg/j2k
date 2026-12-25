@@ -76,8 +76,7 @@ fn pending_full_rgb_group_live_bytes<P>(
     Ok(budget.live_bytes())
 }
 
-/// Waits for the oldest in-flight group and merges its results; the groups
-/// still in flight stay charged to the completion budget.
+/// Groups still in flight stay charged to the completion budget.
 #[cfg(target_os = "macos")]
 fn finish_oldest_full_rgb_group<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,
@@ -98,7 +97,6 @@ fn finish_oldest_full_rgb_group<P: FastSubsampledMetal>(
     )
 }
 
-/// Keeps at most two groups in flight and leases scratch for the next one.
 /// Never waits for another lease while retaining one: concurrent batches may
 /// each own one of the pool's two slots, so the oldest group finishes first.
 #[cfg(target_os = "macos")]
@@ -137,8 +135,6 @@ fn lease_scratch_for_next_full_rgb_group<'runtime, P: FastSubsampledMetal>(
     runtime.batch_scratch()
 }
 
-/// Checks (or grows, for a resizable output) the caller's buffer for every
-/// packet shape before any group is submitted.
 #[cfg(target_os = "macos")]
 fn check_grouped_rgb_output<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,

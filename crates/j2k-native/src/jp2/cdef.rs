@@ -10,13 +10,11 @@ use crate::jp2::{allocation::Jp2AllocationBudget, Jp2BoxContents};
 
 pub(crate) use crate::headers::boxes::{Association, ChannelDefinition, ChannelKind};
 
-/// The Channel Definition box.
 #[derive(Debug)]
 pub(crate) struct ChannelDefinitionTable {
     pub(crate) definitions: Vec<ChannelDefinition>,
 }
 
-/// Keep the definitions of the box, in place of those of an earlier one.
 pub(super) fn parse(
     boxes: &mut Jp2BoxContents,
     contents: &[u8],

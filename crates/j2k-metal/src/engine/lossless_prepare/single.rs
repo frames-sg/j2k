@@ -57,8 +57,7 @@ pub(crate) fn prepare_lossless_device_code_blocks(
         );
         let mut plane_buffers =
             buffer_budget.try_vec(3, "J2K Metal lossless input plane handles")?;
-        // Pooled, so repeated encodes reuse mapped memory; the caller recycles
-        // them once the encode completes.
+        // The caller recycles these once the encode completes.
         let mut recyclable_private_buffers = Vec::new();
         for _ in 0..3 {
             plane_buffers.push(take_recyclable_private_buffer(

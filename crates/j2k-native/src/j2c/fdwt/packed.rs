@@ -16,7 +16,6 @@ fn u32_from_usize(value: usize, what: &'static str) -> EncodeResult<u32> {
     u32::try_from(value).map_err(|_| EncodeError::ArithmeticOverflow { what })
 }
 
-/// The sub-bands of a forward transformation left in place in one buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InPlaceSubBands {
     /// Coordinates of the first sample; their parity decides which is low-pass.
@@ -25,7 +24,6 @@ pub(crate) struct InPlaceSubBands {
     pub(crate) level_count: u8,
 }
 
-/// A rectangle within a buffer that holds rows of samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BufferRectangle {
     /// Of its first sample, in samples.
@@ -35,7 +33,6 @@ pub(crate) struct BufferRectangle {
     pub(crate) row_distance: usize,
 }
 
-/// Validated borrowed view over a possibly strided packed subband or code block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PackedSubbandView<'a, T> {
     coefficients: &'a [T],
@@ -95,19 +92,15 @@ impl<'a, T> PackedSubbandView<'a, T> {
     }
 }
 
-/// Where one decomposition level of [`InPlaceSubBands`] lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InPlaceLevel {
     pub(crate) hl: BufferRectangle,
     pub(crate) lh: BufferRectangle,
     pub(crate) hh: BufferRectangle,
-    /// Columns and rows of the low-pass part.
     pub(crate) low: Dimensions,
-    /// Columns and rows of the high-pass part.
     pub(crate) high: Dimensions,
 }
 
-/// Allocation-free geometry for a packed quadrant DWT plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PackedDwtGeometry {
     plane_width: u32,
@@ -253,9 +246,6 @@ impl PackedDwtGeometry {
     }
 }
 
-/// One level of the packed transform: the `width` x `height` region in the
-/// top-left corner of a plane with row stride `stride`, its low-pass size, and
-/// whether its first column and row sit at odd coordinates.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LevelRegion {
     pub(super) stride: usize,
@@ -267,8 +257,6 @@ pub(super) struct LevelRegion {
     pub(super) odd_y: bool,
 }
 
-/// The `width` x `height` level at `level_origin` of a plane of row stride
-/// `stride`.
 fn level_region(
     stride: usize,
     width: usize,
@@ -328,8 +316,6 @@ fn forward_dwt_packed_core<T: Copy>(
     })
 }
 
-/// Lift every column, then every row, of one level as an interleaved line in
-/// the line scratch and write the line back as its packed halves.
 fn line_level<T: Copy>(
     coefficients: &mut [T],
     line_scratch: &mut [T],
@@ -381,17 +367,13 @@ fn line_level<T: Copy>(
     }
 }
 
-/// Transform one f32 sample plane in place while retaining its packed quadrant
-/// layout. The caller owns the coefficient plane and one reusable scratch of at
-/// least `max(width, height)` samples; `packed_dwt_scratch_len` samples let the
-/// vertical pass lift full-width column strips, and each further multiple of it
-/// lets one more Rayon worker lift strips and rows. The output does not depend
-/// on the scratch length.
+/// Packed quadrants need scratch for at least `max(width, height)` samples.
+/// Each `packed_dwt_scratch_len` permits one strip worker without changing
+/// output.
 ///
-/// With `spare`, a plane as long as `coefficients`, the first level is lifted
-/// out of place into it in cache-sized bands, reading and writing each sample
-/// about once; the transform is then left in `spare` and `coefficients` holds
-/// scratch. This needs at least `packed_dwt_scratch_len` scratch samples.
+/// With a full-size `spare` and at least one strip's scratch, the first level
+/// runs out of place. The result ends in `spare` and `coefficients` becomes
+/// scratch.
 #[expect(
     clippy::too_many_arguments,
     reason = "the plane geometry, scratch and spare plane are independent inputs"
@@ -446,12 +428,9 @@ pub(crate) fn try_forward_dwt_packed_f32(
     Ok(shape)
 }
 
-/// [`try_forward_dwt_packed_f32`] for a single grayscale component of `1..=16`
-/// bits per sample in packed little-endian `pixels`, directly into `output`.
-/// The first DWT level reads the raw pixels in one pass of cache-sized bands,
-/// applying the bit mask, sign extension / unsigned level shift, and level-0
-/// lifting without writing a deinterleaved plane or allocating a spare plane;
-/// later levels run in place in `output`.
+/// [`try_forward_dwt_packed_f32`] for a single grayscale component of
+/// `1..=16` bits per sample in packed little-endian `pixels`, directly into
+/// `output`.
 #[expect(
     clippy::too_many_arguments,
     clippy::cast_precision_loss,
@@ -553,7 +532,6 @@ pub(crate) fn try_forward_dwt_packed_f32_from_gray(
     }
 }
 
-/// A reader of one plane's rows for `lifting::transform_planes_from`.
 type GrayRows<'a> = dyn Fn(usize, usize, [&mut [f32]; 1]) + Sync + 'a;
 
 fn forward_gray(
@@ -598,14 +576,9 @@ fn forward_gray(
     )
 }
 
-/// [`try_forward_dwt_packed_f32`] for the three components of 8-bit RGB
-/// `pixels` under the forward RCT (reversible) or ICT, into `outputs`. The
-/// first level of all three runs in one pass of cache-sized bands that read
-/// each pixel once, level shifted and transformed as the deinterleave and
-/// MCT stages do, so no component plane is written and read back; the other
-/// levels run in place in each output. This needs at least
-/// `packed_rgb8_dwt_scratch_len(width, height)` scratch samples, and each
-/// further multiple of it runs one more worker.
+/// Fuse RGB8 deinterleaving, level shift and RCT or ICT into the first
+/// wavelet level to avoid storing three intermediate planes. Reserve
+/// `packed_rgb8_dwt_scratch_len(width, height)` samples per worker.
 #[expect(
     clippy::too_many_arguments,
     clippy::redundant_closure,
@@ -664,8 +637,6 @@ pub(crate) fn try_forward_dwt_packed_f32_from_rgb8(
     }
 }
 
-/// Rows of the three transformed components of RGB `pixels`, for
-/// `lifting::transform_planes_from`.
 fn rgb8_rows<'a>(
     pixels: &'a [[u8; 3]],
     stride: usize,
@@ -684,12 +655,8 @@ fn rgb8_rows<'a>(
     }
 }
 
-/// A reader of the three planes' rows for `lifting::transform_planes_from`.
 type RgbRows<'a> = dyn Fn(usize, usize, [&mut [f32]; 3]) + Sync + 'a;
 
-/// The packed transform of the three planes `read_rows` yields: their first
-/// level together, out of place into `outputs`, then each one's other levels
-/// in place.
 fn forward_rgb8(
     read_rows: &RgbRows<'_>,
     mut outputs: [&mut [f32]; 3],
@@ -719,7 +686,6 @@ fn forward_rgb8(
             }
         }
     }
-    // The levels after the first, for one plane on `workers` scratch parts.
     let later_levels = |output: &mut [f32], scratch: &mut [f32], workers: usize| {
         let mut first_level = true;
         forward_dwt_packed_core(
@@ -771,8 +737,7 @@ fn forward_rgb8(
     first
 }
 
-/// The first level of a `width` x `height` plane at `origin`, as
-/// `forward_dwt_packed_core` lifts it; `None` when no level is lifted.
+/// `None` when `forward_dwt_packed_core` would lift no level.
 fn first_level_region(
     width: usize,
     height: usize,
@@ -785,7 +750,6 @@ fn first_level_region(
     level_region(width, width, height, origin).map(Some)
 }
 
-/// Transform one exact i64 sample plane in place with the reversible 5/3 DWT.
 pub(crate) fn try_forward_dwt_packed_i64(
     coefficients: &mut [i64],
     width: u32,
@@ -1159,7 +1123,6 @@ mod tests {
         assert_eq!((shape.ll_size.width, shape.ll_size.height), (1, 1));
     }
 
-    /// The column-at-a-time transform that the SIMD strips replaced.
     fn line_transform(
         plane: &mut [f32],
         (width, height): (usize, usize),
@@ -1250,7 +1213,6 @@ mod tests {
                 strip_scratch,
                 3 * strip_scratch,
             ] {
-                // Full strip scratch also runs the first level out of place.
                 for out_of_place in [false, scratch_len >= strip_scratch] {
                     let mut actual = original.clone();
                     let mut spare = vec![0.0; original.len()];
@@ -1330,7 +1292,6 @@ mod tests {
                     origin,
                 ));
             }
-            // Three strip scratches run three workers on large levels.
             for scratch_len in [rgb_scratch, 3 * rgb_scratch] {
                 let mut actual = [(); 3].map(|()| vec![0.0; width * height]);
                 let mut scratch = vec![0.0; scratch_len];

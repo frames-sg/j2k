@@ -648,8 +648,7 @@ fn perf_shape_ht_private_batch_has_no_warm_pool_misses_or_evictions() {
     .expect("isolated 16x512 RGB8 HTJ2K resident batch");
 }
 
-/// The CAP marker's `Bp` field (Part 15 Table A.4 magnitude bound), or `None`
-/// when the codestream has no CAP marker.
+/// The CAP marker's `Bp` field (Part 15 Table A.4 magnitude bound).
 #[cfg(target_os = "macos")]
 fn cap_magnitude_bound_field(codestream: &[u8]) -> Option<u16> {
     let cap = codestream
@@ -665,7 +664,6 @@ const CAP_FIXTURE_SIZE: u32 = 128;
 #[cfg(target_os = "macos")]
 const CAP_FIXTURE_LEVELS: u8 = 2;
 
-/// Two noisy RGB8 frames and the CPU HTJ2K lossless codestream of each.
 /// Noise keeps the RCT chroma and its 5/3 detail bands above eight magnitude
 /// bits, so the measured CAP bound exceeds `bit_depth - 1`.
 #[cfg(target_os = "macos")]
@@ -757,8 +755,6 @@ fn assert_codestream_matches_cpu(actual: &[u8], expected: &[u8], label: &str) {
     );
 }
 
-/// The batched resident route measures each tile's CAP bound in its batched
-/// codestream assembly.
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_resident_rgb8_ht_lossless_codestreams_match_cpu_bytes_including_cap() {
@@ -798,8 +794,6 @@ fn metal_resident_rgb8_ht_lossless_codestreams_match_cpu_bytes_including_cap() {
     }
 }
 
-/// The single-tile resident route measures the CAP bound in its own
-/// codestream assembly kernel.
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_single_tile_resident_rgb8_ht_lossless_codestream_matches_cpu_bytes_including_cap() {

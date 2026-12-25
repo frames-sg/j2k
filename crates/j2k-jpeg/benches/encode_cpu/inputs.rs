@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Optional PGM/PPM corpus for the existing CPU encoder benchmark.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 

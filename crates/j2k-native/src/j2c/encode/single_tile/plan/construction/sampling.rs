@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validation and fallible materialization of component sampling metadata.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::{

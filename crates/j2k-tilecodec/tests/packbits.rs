@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! TIFF `PackBits` (compression 32773) tile decompression.
-
 use j2k_core::{BufferError, CodecError, ScratchPool, TileDecompress};
 use j2k_tilecodec::{NoPool, PackBitsCodec, TileCodecError};
 
@@ -94,7 +92,6 @@ fn output_overflow_reports_the_full_decoded_length() {
             other => panic!("{have}-byte output: {other:?}"),
         }
     }
-    // A replicate run of 128 bytes into 127.
     match decode(&[0x81, 9], 127) {
         Err(error @ TileCodecError::Buffer(BufferError::OutputTooSmall { required: 128, .. })) => {
             assert!(error.is_buffer_error());
@@ -129,7 +126,6 @@ fn every_prefix_decodes_to_a_prefix_of_the_output_or_is_truncated() {
         let prefix = &TN1023_PACKED[..cut];
         match decode(prefix, TN1023_UNPACKED.len()) {
             Ok((written, out)) => {
-                // The cut fell between runs.
                 assert_eq!(out[..written], TN1023_UNPACKED[..written], "cut {cut}");
                 assert!(written < TN1023_UNPACKED.len(), "cut {cut}");
             }
@@ -140,8 +136,6 @@ fn every_prefix_decodes_to_a_prefix_of_the_output_or_is_truncated() {
 
 #[test]
 fn round_trips_runs_of_every_length() {
-    // Literal and replicate runs of every length from 1 to 128 bytes, back
-    // to back.
     let mut packed = Vec::new();
     let mut unpacked = Vec::new();
     for len in 1..=128_u8 {

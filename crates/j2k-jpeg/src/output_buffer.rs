@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reusable host output buffers for JPEG tile decode.
-
 use alloc::vec::Vec;
 use j2k_core::{
     strided_output_len_capped, try_host_vec_filled, validate_strided_output_buffer, BufferError,
@@ -36,11 +34,6 @@ impl JpegOutputBuffer {
         Self::new_with_max_bytes(dimensions, fmt, DEFAULT_MAX_HOST_ALLOCATION_BYTES)
     }
 
-    /// Create a tightly packed output buffer with an explicit allocation cap.
-    ///
-    /// # Errors
-    /// Returns [`BufferError`] if the requested shape overflows byte counts,
-    /// exceeds `max_bytes`, or cannot be reserved.
     fn new_with_max_bytes(
         dimensions: (u32, u32),
         fmt: PixelFormat,
@@ -65,11 +58,6 @@ impl JpegOutputBuffer {
         Self::with_stride_with_max_bytes(dimensions, stride, fmt, DEFAULT_MAX_HOST_ALLOCATION_BYTES)
     }
 
-    /// Create an output buffer with explicit row stride and allocation cap.
-    ///
-    /// # Errors
-    /// Returns [`BufferError`] if the stride is too small, sizes overflow, the
-    /// allocation exceeds `max_bytes`, or reservation fails.
     fn with_stride_with_max_bytes(
         dimensions: (u32, u32),
         stride: usize,
@@ -106,11 +94,6 @@ impl JpegOutputBuffer {
         self.resize_with_max_bytes(dimensions, fmt, DEFAULT_MAX_HOST_ALLOCATION_BYTES)
     }
 
-    /// Resize to a tightly packed output shape with an explicit allocation cap.
-    ///
-    /// # Errors
-    /// Returns [`BufferError`] if the requested shape overflows byte counts,
-    /// exceeds `max_bytes`, or cannot be reserved.
     fn resize_with_max_bytes(
         &mut self,
         dimensions: (u32, u32),
@@ -143,12 +126,6 @@ impl JpegOutputBuffer {
         )
     }
 
-    /// Resize with explicit row stride and allocation cap.
-    /// Existing decoded bytes may be discarded when storage must be replaced.
-    ///
-    /// # Errors
-    /// Returns [`BufferError`] if the stride is too small, sizes overflow, the
-    /// allocation exceeds `max_bytes`, or reservation fails.
     fn resize_with_stride_with_max_bytes(
         &mut self,
         dimensions: (u32, u32),

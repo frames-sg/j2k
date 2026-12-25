@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Scratch sizing and retained workspace accounting for referenced plans.
-
 mod budget;
 mod storage;
 mod view;
@@ -22,7 +20,6 @@ use view::{
     NativeScratchLayout,
 };
 
-/// Accounting inputs shared by an estimator and the matching reservation.
 #[derive(Clone, Copy)]
 struct ReferencedRequirements<'a> {
     plan: ReferencedPlanView<'a>,
@@ -124,8 +121,6 @@ pub(in super::super) fn prepare_referenced_direct_scratch(
     )
 }
 
-/// Planned peak bytes of one referenced HTJ2K execution into empty scratch,
-/// from the accounting execution enforces, without allocating.
 pub(in super::super) fn planned_referenced_htj2k_execution_bytes(
     plan: &J2kReferencedHtj2kPlan,
     parallel: bool,
@@ -137,8 +132,6 @@ pub(in super::super) fn planned_referenced_htj2k_execution_bytes(
         .map(DirectWorkspaceBudget::peak_bytes)
 }
 
-/// Planned peak bytes of one referenced classic execution into empty
-/// scratch, from the accounting execution enforces, without allocating.
 pub(in super::super) fn planned_referenced_classic_execution_bytes(
     plan: &J2kReferencedClassicPlan,
     parallel: bool,
@@ -224,7 +217,6 @@ pub(in super::super) fn planned_referenced_classic_native_output_execution_bytes
     )
 }
 
-/// Shape of the extra classic workspaces parallel execution of `plan` uses.
 fn classic_task_shape(plan: &J2kReferencedClassicPlan) -> Option<ClassicTaskShape> {
     Some(ClassicTaskShape {
         dimensions: max_referenced_classic_dimensions(plan)?,

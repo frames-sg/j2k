@@ -450,8 +450,6 @@ impl j2k_codec_math::transcode97::Transcode97Arithmetic for HostArithmetic {
     }
 }
 
-/// Canonical binary32 bands from `j2k_codec_math::transcode97`: per-block
-/// IDCT, then interleaved lifting of every row and every column.
 #[cfg(all(feature = "cuda-oxide-transcode", j2k_cuda_oxide_transcode_built))]
 fn canonical_reference_bands(
     blocks: &[f32],

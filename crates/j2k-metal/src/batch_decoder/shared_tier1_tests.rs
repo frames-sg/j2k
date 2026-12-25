@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic RGB groups submitted together decode their Tier-1 code blocks in
-//! one shared dispatch without changing any output byte.
-
 use std::sync::Arc;
 
 use j2k::{BatchDecodeOptions, BatchLayout, CpuBatchDecoder, CpuBatchSamples, EncodedImage};
@@ -118,8 +115,6 @@ fn cpu_images_by_source(inputs: &[EncodedImage]) -> Vec<Vec<u8>> {
     images
 }
 
-/// Decodes into caller-owned buffers, either in one multi-group call or one
-/// group at a time, and returns each image's bytes by source index.
 fn decode_into(
     decoder: &mut MetalBatchDecoder,
     prepared: &PreparedBatch,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 decode requests, routing, execution, and codec adapters.
-
 mod adapters;
 mod core;
 #[cfg(target_os = "macos")]
@@ -58,8 +56,6 @@ pub(crate) fn prepare_full_grayscale_direct_plan_with_session(
     let mut decoder = J2kDecoder::new(input)?;
     match decoder.ensure_prepared_direct_gray_plan_with_session(fmt, session)? {
         Some(plan) => Ok(plan),
-        // A multi-tile image takes no plan here; one whose transforms aren't
-        // proven exact takes no Metal route at all.
         None if decoder.transforms_not_proven_exact() => {
             Err(crate::routing::reversible_transforms_rejection())
         }

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate live-byte checks and fallible packet-vector allocation.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 

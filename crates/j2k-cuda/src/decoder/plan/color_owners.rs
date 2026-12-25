@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate ownership for flattened multi-component CUDA decode plans.
-
 mod referenced;
 
 use j2k_core::PixelFormat;
@@ -36,9 +34,8 @@ pub(super) fn flatten_cuda_color_components(
     )
 }
 
-/// Flattens every component into one shared payload. `host_budget` must
-/// share the `host_cap` ceiling; it ends up charged for the shared payload
-/// and each component's retained owners.
+/// `host_budget` must share the `host_cap` ceiling and is charged for the
+/// shared payload and retained component owners.
 pub(super) fn flatten_cuda_color_components_with_budget(
     native_plan: &J2kDirectColorPlan,
     format: PixelFormat,

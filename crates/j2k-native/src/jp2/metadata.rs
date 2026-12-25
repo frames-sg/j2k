@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native and public JP2/JPH metadata models and conversions.
-
 use alloc::vec::Vec;
 
 use crate::error::Result;
@@ -15,10 +13,9 @@ use super::cmap::{ChannelMapping, ComponentMappingTable, MappingKind};
 use super::colr::{ColourSpace as NativeColorSpace, KeptColourSpecification};
 use super::pclr::PaletteTable;
 
-/// All that the boxes of a file say.
 #[derive(Debug, Default)]
 pub(crate) struct Jp2BoxContents {
-    /// Original file type for an opened container. A raw image has synthetic boxes.
+    /// A raw image has synthetic boxes.
     pub(crate) file_kind: Option<super::Jp2FileKind>,
     pub(crate) image_header: Option<ImageHeader>,
     pub(crate) bits_per_component: Vec<BitDepth>,
@@ -26,7 +23,6 @@ pub(crate) struct Jp2BoxContents {
     pub(crate) channel_definitions: Option<ChannelDefinitionTable>,
     pub(crate) palette: Option<PaletteTable>,
     pub(crate) component_mapping: Option<ComponentMappingTable>,
-    /// The decoder synthesized this mapping for a palette without a CMAP box.
     pub(crate) mapping_implied: bool,
 }
 
@@ -347,10 +343,7 @@ pub enum Jp2ChannelAssociation {
 }
 
 pub(crate) struct DecodedImage<'components, 'boxes> {
-    /// The raw decoded JPEG2000 codestream components.
     pub(crate) decoded_components: &'components mut Vec<DecodedComponentPlane>,
-    /// What the boxes of the file say, or what stands in for them if there is
-    /// only a codestream.
     pub(crate) boxes: &'boxes Jp2BoxContents,
 }
 

@@ -1,11 +1,7 @@
-// ---------------------------------------------------------------------------
-// Lossless (SOF3) JPEG encode
-//
 // The stages, buffers, and parameters follow
 // j2k_jpeg::adapter::JpegLosslessGpuEncodeParams (lossless_encode/gpu.rs),
 // whose host emulation is tested against CPU encode. Prediction and
 // difference categories mirror j2k_codec_math::jpeg::lossless.
-// ---------------------------------------------------------------------------
 
 struct JpegLosslessEncodeParams {
     uint width;
@@ -32,7 +28,6 @@ struct JpegLosslessEncodeTable {
 };
 
 constant uint JPEG_LOSSLESS_CATEGORIES = 17u;
-// Status words: first out-of-range sample index, its value, packed bytes.
 constant uint JPEG_LOSSLESS_STATUS_BAD_INDEX = 0u;
 constant uint JPEG_LOSSLESS_STATUS_BAD_VALUE = 1u;
 constant uint JPEG_LOSSLESS_STATUS_PACKED_BYTES = 2u;
@@ -67,7 +62,6 @@ static inline uint jpeg_lossless_additional_bits(uint category) {
     return category >= 16u ? 0u : category;
 }
 
-// The `[start, end)` token range of one chunk.
 static inline uint2 jpeg_lossless_chunk_tokens(constant JpegLosslessEncodeParams& p, uint chunk) {
     const uint row = chunk / p.chunks_per_row;
     const uint x0 = (chunk - row * p.chunks_per_row) * p.chunk_pixels;
@@ -82,8 +76,7 @@ static inline uint jpeg_lossless_stream_word(uint w) {
     return (w >> 24) | ((w >> 8) & 0xFF00u) | ((w << 8) & 0xFF0000u) | (w << 24);
 }
 
-// Stage 1, one thread per sample: token `category | bits << 16` and the
-// category histogram; out-of-range samples record their least index.
+// Each token is `category | bits << 16`.
 kernel void jpeg_lossless_encode_classify(
     device const uchar* input [[buffer(0)]],
     device uint* tokens [[buffer(1)]],
@@ -150,7 +143,6 @@ kernel void jpeg_lossless_encode_classify(
     }
 }
 
-// One thread: the value of the first out-of-range sample, for the error.
 kernel void jpeg_lossless_encode_read_sample(
     device const uchar* input [[buffer(0)]],
     device uint* status [[buffer(1)]],
@@ -167,7 +159,6 @@ kernel void jpeg_lossless_encode_read_sample(
         jpeg_lossless_sample(input, p, row, index - row * row_samples);
 }
 
-// Stage 3, one thread per chunk: bits its tokens take.
 kernel void jpeg_lossless_encode_chunk_bits(
     device const uint* tokens [[buffer(0)]],
     device uint* chunk_bits [[buffer(1)]],
@@ -187,7 +178,6 @@ kernel void jpeg_lossless_encode_chunk_bits(
     chunk_bits[gid] = bits;
 }
 
-// Stage 4a, one thread per row: each chunk's bit offset within its row.
 kernel void jpeg_lossless_encode_row_offsets(
     device const uint* chunk_bits [[buffer(0)]],
     device uint* chunk_offsets [[buffer(1)]],
@@ -207,8 +197,6 @@ kernel void jpeg_lossless_encode_row_offsets(
     row_bits[gid] = running;
 }
 
-// Stage 4b, one thread per restart interval: each row's bit offset within
-// its interval.
 kernel void jpeg_lossless_encode_interval_offsets(
     device const uint* row_bits [[buffer(0)]],
     device uint* row_offsets [[buffer(1)]],
@@ -229,7 +217,6 @@ kernel void jpeg_lossless_encode_interval_offsets(
     interval_bits[gid] = running;
 }
 
-// Stage 4c, one thread: byte lengths and byte bases of the intervals.
 kernel void jpeg_lossless_encode_interval_bases(
     device const uint* interval_bits [[buffer(0)]],
     device uint* interval_bases [[buffer(1)]],
@@ -264,8 +251,6 @@ kernel void jpeg_lossless_encode_clear(
     }
 }
 
-// Stage 5, one thread per chunk: OR its codes into the packed stream, and
-// pad the last byte of an interval with 1-bits.
 kernel void jpeg_lossless_encode_pack(
     device const uint* tokens [[buffer(0)]],
     device atomic_uint* packed [[buffer(1)]],

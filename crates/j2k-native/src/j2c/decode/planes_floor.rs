@@ -1,25 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What a full-image decode into component planes charges the decode budget
-//! at least, planned from the codestream before anything is decoded.
+//! At full resolution, plane storage, tile records and the largest component's
+//! coefficients and IDWT workspace give a lower bound. Walking precincts adds tag
+//! trees and later phases can allocate more.
 //!
-//! The planes decode charges, in order: the parsed tiles' structural bytes
-//! and every component's image-sized plane (`TileWorkspace::reset`), then
-//! for each tile its code-block records, the coefficients of its largest
-//! component and that component's IDWT workspace (`build`'s allocation plan,
-//! with the component coefficient layout). At full resolution each charge
-//! here is the same or smaller, so a decode whose floor passes the budget is
-//! refused on the planes, serially or on tile workers, and a decode the
-//! planes can finish never has a floor past the budget. The floor leaves out
-//! what `build` counts by walking precincts (most tag-tree nodes) and every
-//! later stage.
-//!
-//! At a reduction the floor still counts a tile's full-resolution
-//! coefficients, more than `build` stores, which is only those of the
-//! resolutions the decode reads. Callers choose the streamed rows from the
-//! floor, so reduced decodes keep the routes, and the memory, they were
-//! measured with: one whose planes fit the budget only by those
-//! coefficients streams rather than running on the planes.
+//! At reduced resolution this estimate still counts full-resolution coefficients.
+//! It can select streaming even when the reduced planes would fit.
 
 use core::mem::size_of;
 
@@ -33,19 +19,7 @@ use crate::math::{PaddedSamples, SIMD_WIDTH};
 use crate::reader::BitCursor;
 use crate::tiles::Rect;
 
-/// The bytes a full-image decode of `data` into component planes charges at
-/// least, when its full-image region decode could stream its rows instead:
-/// the image streams as far as its main header says (the caller checks
-/// `Image::region_decode_streams_rows`), and every tile has its components
-/// at full sampling and an inverse MCT only over three or more components
-/// whose first three share a wavelet (as `streams_rows` requires). `None`
-/// when it could not, or when the header alone puts the planes, one tile's
-/// coefficients and its IDWT buffers within half of `budget`, which leaves
-/// the planes decode far from it unless its metadata is unusually large.
-///
-/// `retained_image_bytes` is what the image holds while it decodes, the
-/// tile parse's baseline. Errors are the tile parse's, which the planes
-/// decode reports too.
+/// The caller checks main-header eligibility first.
 pub(crate) fn full_decode_planes_floor<'a>(
     data: &'a [u8],
     main_header: &MainHeader<'a>,
@@ -95,7 +69,6 @@ pub(crate) fn full_decode_planes_floor<'a>(
     ))
 }
 
-/// What `reset` charges for every component's plane of the output image.
 fn planes_bytes(main_header: &MainHeader<'_>) -> Result<usize> {
     region_planes_bytes(
         main_header,
@@ -104,8 +77,7 @@ fn planes_bytes(main_header: &MainHeader<'_>) -> Result<usize> {
     )
 }
 
-/// What `reset` charges for every component's plane of a `width` x
-/// `height` output.
+/// Matches what `reset` charges.
 pub(super) fn region_planes_bytes(
     main_header: &MainHeader<'_>,
     width: u32,
@@ -121,10 +93,8 @@ pub(super) fn region_planes_bytes(
         .saturating_add(components.saturating_mul(size_of::<DecodedComponentPlane>())))
 }
 
-/// The planes, plus the coefficients and twice the output-resolution
-/// samples of one SIZ tile in `f32`: about what the planes decode charges
-/// for its largest tile, the IDWT's output, next-level scratch and band
-/// scratch included, without records or metadata.
+/// The two output-resolution copies cover IDWT output, next-level scratch and
+/// band scratch. Records and metadata are excluded.
 fn header_estimate(main_header: &MainHeader<'_>, planes: usize) -> usize {
     let size = &main_header.grid;
     let full = |tile: u32, extent: u32, offset: u32| tile.min(extent.saturating_sub(offset));
@@ -152,8 +122,7 @@ fn header_estimate(main_header: &MainHeader<'_>, planes: usize) -> usize {
     )
 }
 
-/// The tile-level conditions of `streams_rows` that `tile`'s header
-/// settles.
+/// Tile-header subset of the `streams_rows` conditions.
 fn tile_streams_rows(tile: &TileToDecode<'_>, components: usize) -> bool {
     let infos = &tile.components;
     infos.len() == components
@@ -169,11 +138,9 @@ fn tile_streams_rows(tile: &TileToDecode<'_>, components: usize) -> bool {
                     .all(|component| component.transformation() == infos[0].transformation())))
 }
 
-/// What `build` charges for `tile` at least beside the planes: its records,
-/// its largest component's `f32` coefficients at full resolution (more than
-/// it stores at a reduction; see the module docs), and the largest
-/// component IDWT workspace at the output resolution. A component that has no
-/// valid geometry adds nothing, because `build` refuses it.
+/// Lower bound on what `build` charges beside the planes. Coefficients count
+/// at full resolution even at a reduction (see the module docs). A component
+/// without valid geometry adds nothing because `build` refuses it.
 fn tile_workspace_floor(tile: &TileToDecode<'_>, skipped: u8) -> usize {
     let mut records = RecordCounts::default();
     let mut coefficients = 0_usize;

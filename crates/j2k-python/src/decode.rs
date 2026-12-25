@@ -126,7 +126,6 @@ pub(crate) struct Batch {
     pub group_errors: Vec<(Vec<usize>, String)>,
 }
 
-/// Python-facing description shared by every image in a group.
 pub(crate) struct GroupMeta {
     pub precision: u8,
     pub signed: bool,
@@ -199,7 +198,6 @@ pub(crate) fn alpha_name(alpha: BatchAlpha) -> PyResult<&'static str> {
     }
 }
 
-/// Decoded groups and failures before they become Python objects.
 #[derive(Default)]
 pub(crate) struct Decoded {
     pub groups: Vec<MaterializedGroup>,
@@ -208,7 +206,6 @@ pub(crate) struct Decoded {
 }
 
 impl Decoded {
-    /// Append a sub-batch result, mapping its indices to caller positions.
     pub(crate) fn extend_from(&mut self, other: Self, positions: &[usize]) {
         let remap = |index: &mut usize| *index = positions[*index];
         for mut group in other.groups {
@@ -629,7 +626,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// Decode JPEG 2000 and JPEG inputs, with indices relative to `inputs`.
     fn decode_encoded(&self, py: Python<'_>, inputs: Vec<ImageRequest>) -> PyResult<Decoded> {
         let mut decoded = Decoded::default();
         let (mut j2k, mut j2k_positions) = (Vec::new(), Vec::new());
@@ -709,9 +705,6 @@ impl Decoder {
         })
     }
 
-    /// Decode requests on a device: those the legacy prepared route
-    /// describes decode on it, as they do in batches without deeper requests,
-    /// and the rest decode as exact device operations.
     fn decode_mixed_on_device(
         &self,
         py: Python<'_>,
@@ -744,8 +737,8 @@ impl Decoder {
         Ok(decoded)
     }
 
-    // Keep CPU preparation and decoding inside one interpreter handoff, as in
-    // the original JPEG 2000 adapter. A second handoff delays concurrent callers.
+    // Keep CPU preparation and decoding in one interpreter handoff to avoid
+    // delaying concurrent callers.
     fn decode_owned_j2k(&self, py: Python<'_>, inputs: Vec<EncodedImage>) -> PyResult<Decoded> {
         #[cfg(feature = "cuda")]
         if self.cuda.is_some() {
@@ -777,10 +770,9 @@ impl Decoder {
         cpu_decoded(decoded)
     }
 
-    /// Prepare `inputs` for this decoder's backend. A device backend prepares
-    /// as its own decoder does, with the shared preparation: the CPU
-    /// decoder's admission rejects images whose CPU execution would pass the
-    /// CPU decode bound, which a device decoder decodes on its own terms.
+    /// Device backends use the shared `j2k::prepare_batch` because the CPU
+    /// decoder's admission enforces the CPU decode bound, which does not
+    /// govern device decoding.
     fn prepare_encoded(
         &self,
         py: Python<'_>,
@@ -812,7 +804,6 @@ impl Decoder {
         })
     }
 
-    /// Whether batches decode on a CUDA or Metal device instead of the CPU.
     #[cfg_attr(
         not(any(
             feature = "cuda",
@@ -835,8 +826,6 @@ impl Decoder {
         false
     }
 
-    /// Decode exact operations on this decoder's CUDA or Metal device, or
-    /// return `None` for a CPU decoder.
     #[cfg_attr(
         not(any(
             feature = "cuda",
@@ -973,8 +962,6 @@ fn legacy_inputs(inputs: Vec<ImageRequest>) -> PyResult<Vec<EncodedImage>> {
     Ok(output)
 }
 
-/// Emit one `RecoveredImageWarning` for each lenient JPEG 2000 metadata
-/// recovery a decode used.
 pub(crate) fn warn_metadata_recoveries(py: Python<'_>, warnings: &[String]) -> PyResult<()> {
     for warning in warnings {
         py.import("warnings")?.call_method1(
@@ -1015,7 +1002,6 @@ fn encoded_inputs(
         .collect()
 }
 
-/// `error`, of the same type, naming the batch position of the input it rejects.
 fn indexed_input_error(item: &Bound<'_, PyAny>, index: usize, error: &PyErr) -> PyErr {
     let py = item.py();
     if !error.is_instance_of::<PyTypeError>(py) {

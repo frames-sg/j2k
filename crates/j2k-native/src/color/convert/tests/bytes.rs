@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Interleaved bytes against the definition, one sample at a time.
-
 use super::support::{on_best_level, on_every_level, real, Random};
 use crate::color::convert::{
     pack_1, pack_2, pack_3, pack_3_block, pack_4, pack_window, Error, Plane, Window,
@@ -10,10 +8,8 @@ use crate::math::Simd;
 use std::prelude::rust_2021::*;
 use std::vec;
 
-/// What bytes that must not change are set to.
 const UNTOUCHED: u8 = 0xA5;
 
-/// The integer `x` as a byte.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "`x` is an integer from 0 to 255"
@@ -24,7 +20,6 @@ fn exact(x: f32) -> u8 {
     x as u8
 }
 
-/// To the nearest integer, halves away from zero, limited to 0 to 255, zero for NaN.
 fn literal_round(x: f32) -> u8 {
     if x.is_nan() {
         return 0;
@@ -61,7 +56,6 @@ fn interleaved(planes: &[Vec<f32>]) -> Vec<u8> {
         .collect()
 }
 
-/// The function for `planes.len()` planes of 8 bits.
 fn pack<S: Simd>(simd: S, planes: &[Vec<f32>], out: &mut [u8]) -> Result<(), Error> {
     match planes {
         [a] => pack_1(simd, a, out),
@@ -72,7 +66,6 @@ fn pack<S: Simd>(simd: S, planes: &[Vec<f32>], out: &mut [u8]) -> Result<(), Err
     }
 }
 
-/// Compares the first bytes with `want` and checks that the others are untouched.
 #[track_caller]
 fn assert_written(out: &[u8], want: &[u8], what: impl std::fmt::Debug) {
     assert_eq!(&out[..want.len()], want, "{what:?}");
@@ -100,7 +93,6 @@ fn whole_planes_all_lengths() {
     }
 }
 
-/// Every value near a point where the result changes, in every plane and lane.
 #[test]
 fn whole_planes_near_halves() {
     let mut values = Vec::new();
@@ -194,7 +186,6 @@ fn every_number() {
     });
 }
 
-/// `pack_3` in blocks of eight pixels. A rest is left out.
 #[inline]
 fn pack_blocks<S: Simd>(simd: S, planes: [&[f32]; 3], out: &mut [u8]) {
     for (i, out) in out.as_chunks_mut::<24>().0.iter_mut().enumerate() {
@@ -230,7 +221,6 @@ fn random_window(random: &mut Random) -> Window {
     }
 }
 
-/// Windows of 1 to 7 planes, of 8 bits and of any precision.
 #[test]
 fn windows() {
     let mut random = Random(7);
@@ -269,7 +259,6 @@ fn windows() {
     }
 }
 
-/// Every precision over its range, ties included.
 #[test]
 fn all_precisions() {
     let mut random = Random(8);
@@ -339,7 +328,6 @@ fn most_planes() {
     });
 }
 
-/// Windows without samples need no planes of any length, and write nothing.
 #[test]
 fn empty_windows() {
     let planes = [Plane {

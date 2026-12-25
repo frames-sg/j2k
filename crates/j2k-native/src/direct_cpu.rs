@@ -219,20 +219,12 @@ pub struct J2kDirectCpuScratch {
     compressed_payload: Vec<u8>,
     classic_workspace: J2kCodeBlockDecodeWorkspace,
     ht_workspace: HtCodeBlockDecodeWorkspace,
-    /// Extra HT workspaces for parallel referenced execution, one per
-    /// additional Rayon worker.
     ht_task_workspaces: Vec<HtCodeBlockDecodeWorkspace>,
-    /// Extra classic workspaces for parallel referenced classic execution,
-    /// one per additional Rayon worker.
     classic_task_workspaces: Vec<ClassicTaskWorkspace>,
-    /// Whether referenced execution may spread work over the Rayon pool.
     parallel: bool,
     staged_state: Option<StagedDirectState>,
 }
 
-/// One extra Rayon worker's state for parallel referenced classic execution:
-/// its code-block workspace and the buffer it joins a code block's payload
-/// fragments into when a multi-layer codestream splits them.
 #[derive(Debug, Default)]
 struct ClassicTaskWorkspace {
     decode: J2kCodeBlockDecodeWorkspace,
@@ -314,7 +306,6 @@ impl J2kDirectCpuScratch {
             .unwrap_or(usize::MAX)
     }
 
-    /// Length and capacity of each extra classic task's payload buffer.
     #[cfg(test)]
     fn classic_task_payloads(&self) -> Vec<(usize, usize)> {
         self.classic_task_workspaces

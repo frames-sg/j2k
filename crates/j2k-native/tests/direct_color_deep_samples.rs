@@ -5,9 +5,6 @@ use j2k_native::{
     Image, J2kDirectCpuScratch, J2kRect,
 };
 
-/// The direct colour plan adds back each component's level shift, 2^37 for
-/// unsigned 38-bit samples, and scales samples deeper than 16 bits to 8 bits
-/// over the component's range, as the full-image decode does.
 #[test]
 fn direct_color_plan_matches_full_decode_for_38_bit_samples() {
     let (width, height) = (16_u32, 16_u32);

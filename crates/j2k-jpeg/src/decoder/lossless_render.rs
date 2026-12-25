@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lossless grayscale and color rendering paths. Every path pulls whole MCU
-//! rows from one [`LosslessScan`] and stores them into its output.
-
 use super::lossless_planes::{lossless_color_uses_planes, lossless_plane_layout};
 use super::{
     allocate_output_buffer_with_live_budget, checked_scratch_len,
@@ -21,7 +18,6 @@ use crate::lossless::scan::{
 #[cfg(test)]
 mod tests;
 
-/// Color output steps that depend on the sample container.
 trait LosslessColorOutput: LosslessSample {
     fn convert_ycbcr_in_place(out: &mut [u8], stride: usize, dimensions: (u32, u32));
 }
@@ -38,8 +34,6 @@ impl LosslessColorOutput for u16 {
     }
 }
 
-/// One scan of a lossless frame: its components (in scan order, with the
-/// scan's tables) and parameters.
 #[derive(Clone, Copy)]
 pub(super) struct LosslessScanView<'p> {
     pub(super) components: &'p [PreparedComponentPlan],
@@ -47,12 +41,10 @@ pub(super) struct LosslessScanView<'p> {
     point_transform: u8,
     restart_interval: Option<u16>,
     entropy_offset: usize,
-    /// What follows the scan.
     pub(super) end: LosslessScanEnd,
 }
 
 impl Decoder<'_> {
-    /// The lossless plan, checked against the `P` output container.
     pub(super) fn lossless_plan_for<P: LosslessSample>(
         &self,
     ) -> Result<&PreparedLosslessPlan, JpegError> {
@@ -75,7 +67,6 @@ impl Decoder<'_> {
         Ok(plan)
     }
 
-    /// Scan `index` of the frame.
     pub(super) fn lossless_scan_view<'p>(
         &'p self,
         plan: &'p PreparedLosslessPlan,
@@ -124,7 +115,6 @@ impl Decoder<'_> {
         })
     }
 
-    /// Start decoding the scan `view` describes.
     pub(super) fn open_lossless_scan(
         &self,
         plan: &PreparedLosslessPlan,
@@ -159,7 +149,6 @@ impl Decoder<'_> {
         )
     }
 
-    /// Start the frame's only scan.
     fn lossless_scan(
         &self,
         plan: &PreparedLosslessPlan,
@@ -245,7 +234,6 @@ impl Decoder<'_> {
         Ok(outcome)
     }
 
-    /// Stream grayscale rows through `emit_row`, assembling each in `row`.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "row indices are bounded by validated u32 image dimensions"
@@ -381,7 +369,6 @@ impl Decoder<'_> {
         }
     }
 
-    /// 4:4:4 color: each MCU row is one pixel row of all three components.
     fn decode_lossless_color_components_into<P: LosslessSample>(
         &self,
         out: &mut [u8],
@@ -437,8 +424,6 @@ impl Decoder<'_> {
         self.decode_lossless_color_output_into::<u16>(out, stride, ColorSpace::YCbCr)
     }
 
-    /// Stream 4:4:4 color rows, assembling each in `row` and converting
-    /// YCbCr through `conversion_row`.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "row indices are bounded by validated u32 image dimensions"
@@ -542,19 +527,15 @@ impl Decoder<'_> {
     }
 }
 
-/// One scan of a validated device lossless decode.
 pub(crate) struct DeviceLosslessScan<'d> {
     pub(crate) scan: LosslessScan<'d, 'd>,
-    /// Frame (`output_index`) position of each scan component, in scan order.
     pub(crate) frame_components: [usize; 3],
     pub(crate) component_count: usize,
-    /// What follows the scan.
     pub(crate) end: LosslessScanEnd,
 }
 
 impl Decoder<'_> {
-    /// Validate a device decode to `fmt` exactly as CPU decode validates
-    /// that output, and return how many scans it decodes.
+    /// Applies the same validation to `fmt` as CPU decode.
     pub(crate) fn device_lossless_scan_count(
         &self,
         fmt: j2k_core::PixelFormat,

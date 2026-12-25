@@ -16,12 +16,6 @@ pub(crate) struct ChannelMappings<'a> {
 }
 
 impl<'a> ChannelMappings<'a> {
-    /// Reads the contents of the box. There is at least one channel.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::ComponentMapping`] if the box is empty or its length is not
-    /// a multiple of 4.
     pub(crate) fn parse(contents: &'a [u8]) -> Result<Self, BoxError> {
         match contents.as_chunks() {
             ([], _) | (_, [_, ..]) => Err(BoxError::ComponentMapping),
@@ -47,12 +41,10 @@ impl View for ChannelMappings<'_> {
     }
 }
 
-/// Where a channel comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChannelMapping {
     /// `CMP`: the component, not checked.
     pub(crate) component: u16,
-    /// `MTYP`: how the component becomes the channel.
     pub(crate) kind: MappingKind,
     /// `PCOL`: the palette column, not checked. It has a meaning only for
     /// [`MappingKind::Palette`].
@@ -62,11 +54,8 @@ pub(crate) struct ChannelMapping {
 /// `MTYP` (Table I.14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum MappingKind {
-    /// 0: the channel is the component.
     Direct,
-    /// 1: the component is an index into the palette.
     Palette,
-    /// A reserved value.
     Unknown(u8),
 }
 
@@ -87,12 +76,7 @@ pub(crate) struct ChannelDefinitions<'a> {
 }
 
 impl<'a> ChannelDefinitions<'a> {
-    /// Reads the contents of the box. There is at least one definition. Bytes
-    /// after the last one are ignored.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::ChannelDefinition`] if `N` is 0 or the data end early.
+    /// There is at least one definition. Bytes after the last one are ignored.
     pub(crate) fn parse(contents: &'a [u8]) -> Result<Self, BoxError> {
         Self::read(&mut Reader::new(contents)).ok_or(BoxError::ChannelDefinition)
     }
@@ -122,29 +106,21 @@ impl View for ChannelDefinitions<'_> {
     }
 }
 
-/// What a channel means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChannelDefinition {
     /// `Cn`: the channel, not checked.
     pub(crate) channel: u16,
-    /// `Typ`: what the samples are.
     pub(crate) kind: ChannelKind,
-    /// `Asoc`: the colour that the channel belongs to.
     pub(crate) association: Association,
 }
 
 /// `Typ` (Table I.16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChannelKind {
-    /// 0: colour samples.
     Colour,
-    /// 1: opacity.
     Opacity,
-    /// 2: opacity that the colour samples are already multiplied by.
     PremultipliedOpacity,
-    /// 65535: not specified.
     Unspecified,
-    /// A reserved value.
     Unknown(u16),
 }
 
@@ -163,11 +139,9 @@ impl ChannelKind {
 /// `Asoc` (Table I.17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Association {
-    /// 0: the image as a whole.
     WholeImage,
     /// 1 to 65534: a colour, numbered from 1 as in Table I.18.
     Colour(NonZeroU16),
-    /// 65535: no particular colour.
     Unspecified,
 }
 

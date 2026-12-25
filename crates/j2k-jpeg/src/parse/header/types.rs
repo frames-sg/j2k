@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only parsed JPEG header owners.
-
 use alloc::vec::Vec;
 
 use crate::allocation::checked_add_allocation_bytes;
@@ -13,18 +11,12 @@ use crate::parse::scan::ParsedScan;
 use crate::parse::sof::FrameComponentValues;
 use crate::parse::tables::{HuffmanTables, ProgressiveTableState, QuantTables};
 
-/// How far a header walk goes and what it keeps. Both run the same code
-/// through the first scan header, so where both succeed they derive the
-/// same header fields of `Info`; only `Decode` reads on, and it can reject
-/// a stream for what follows the first scan header.
+/// Both walks share the code through the first scan header, so they derive the
+/// same `Info` header fields where both succeed. Only `Decode` can reject a
+/// stream for what follows that header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HeaderWalk {
-    /// Keep the tables, warnings, and scans decoding needs, and walk every
-    /// scan of a progressive or split frame.
     Decode,
-    /// Keep nothing and allocate nothing: tables are validated but not
-    /// stored, warnings are dropped, and the walk stops after the first
-    /// scan header. Later scans are counted by their SOS markers only.
     Inspect,
 }
 
@@ -32,7 +24,6 @@ pub(super) enum HeaderWalk {
 pub(crate) struct ParsedProgressiveScan {
     pub(crate) scan: ParsedScan,
     pub(crate) entropy_offset: usize,
-    /// Absolute byte offset and marker code ending this entropy segment.
     /// Code zero denotes physical EOF without EOI.
     pub(crate) terminal_offset: usize,
     pub(crate) terminal_code: u8,
@@ -52,7 +43,6 @@ pub(crate) struct ParsedHeader {
     pub(crate) huffman_tables: HuffmanTables,
     pub(crate) restart_interval: Option<u16>,
     pub(crate) adobe: Option<AdobeTransform>,
-    /// Whether a JFIF APP0 header preceded the first scan.
     pub(crate) jfif: bool,
     pub(crate) scan_count: u16,
     pub(crate) warnings: Vec<Warning>,
@@ -62,7 +52,6 @@ pub(crate) struct ParsedHeader {
 }
 
 impl ParsedHeader {
-    /// Progressive and split sequential scans accumulate a whole-image DCT grid.
     pub(crate) fn needs_dct_accumulator(&self) -> bool {
         matches!(
             self.sof_kind,
@@ -104,10 +93,8 @@ impl ParsedHeader {
     }
 }
 
-/// Input color space as libjpeg-turbo's `default_decompress_parms` chooses
-/// it: a JFIF marker means YCbCr; otherwise the Adobe transform decides;
-/// otherwise three components are RGB when their IDs spell "RGB" or the
-/// frame is lossless (libjpeg-turbo's lossless guess), else YCbCr.
+/// Follows libjpeg-turbo's `default_decompress_parms`, including its guess
+/// that an unmarked lossless frame is RGB.
 pub(super) fn color_space_for_frame(
     component_ids: &[u8],
     lossless: bool,

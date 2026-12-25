@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The baseline encoder's forward DCT and quantization produce exactly the
-//! coefficients of `j2k_codec_math::jpeg::fdct`, the definition every encoder
-//! backend shares. Codec-math proves that definition against the exact DCT;
-//! this test pins the shader to it on the GPU it runs on.
+//! Codec-math proves `j2k_codec_math::jpeg::fdct` against the exact DCT. This
+//! test pins the shader to that definition.
 
 use crate::compute::pipeline_registry::SHADER_SOURCE;
 use crate::metal_types::prelude::*;
@@ -76,8 +74,6 @@ fn two_level_block(rng: &mut Lcg) -> [u8; 64] {
     core::array::from_fn(|_| if rng.next_byte() & 1 == 1 { high } else { low })
 }
 
-/// Uniform noise, smooth gradients, two-level blocks and the extremes that
-/// bound every fold.
 fn corpus() -> Vec<[u8; 64]> {
     let mut rng = Lcg(0x5eed_f00d);
     let families: [fn(&mut Lcg) -> [u8; 64]; 3] = [uniform_block, smooth_block, two_level_block];

@@ -28,8 +28,7 @@ struct Manifest {
     cuda_host_output: Vec<HostOutputCell>,
     metal_decode: Vec<DecodeCell>,
     metal_host_output: Vec<HostOutputCell>,
-    /// `null` when no lossy RGB8 encode size was measured faster on Metal.
-    /// The key itself is required, like every other field.
+    /// The key is required even when its value is `null`.
     #[serde(deserialize_with = "Option::deserialize")]
     metal_lossy_rgb8: Option<PixelThreshold>,
 }
@@ -114,7 +113,6 @@ fn repo_root() -> &'static Path {
         .expect("xtask sits in the repository root")
 }
 
-/// The first generated table under `root` that differs from `outputs`.
 fn stale_output(
     root: &Path,
     outputs: &[(&'static str, String)],
@@ -280,7 +278,6 @@ fn render_cuda(manifest: &Manifest) -> Result<String, String> {
     Ok(out)
 }
 
-/// Render `HOST_OUTPUT_CELLS` as rustfmt formats it, empty or not.
 fn render_host_output_cells(out: &mut String, cells: &[HostOutputCell]) {
     const DECLARATION: &str = "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =";
     let items = cells
@@ -316,8 +313,7 @@ fn render_host_output_cells(out: &mut String, cells: &[HostOutputCell]) {
 fn render_metal(manifest: &Manifest) -> Result<String, String> {
     let mut out = String::from(generated_header());
     out.push_str("#[cfg(any(test, target_os = \"macos\"))]\nuse j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syntax, PixelFormat};\n\n#[cfg(any(test, target_os = \"macos\"))]\nuse crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};\n\n");
-    // Off macOS, only a measured lossy RGB8 threshold reads the evidence; the
-    // decode and host-output tables that otherwise cite it are macOS-only.
+    // Outside macOS and tests, only the optional lossy threshold uses these sources.
     let sources_cfg = manifest
         .metal_lossy_rgb8
         .is_none()
@@ -339,13 +335,12 @@ fn render_metal(manifest: &Manifest) -> Result<String, String> {
         )
         .expect("writing to a String cannot fail"),
         None => out.push_str(
-            "/// No lossy RGB8 encode size was measured faster on Metal.\npub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {\n    false\n}\n",
+            "pub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {\n    false\n}\n",
         ),
     }
     Ok(out)
 }
 
-/// The `cfg` of generated Metal items that only macOS builds and tests use.
 const MACOS_OR_TEST_CFG: &str = "#[cfg(any(test, target_os = \"macos\"))]";
 
 /// rustfmt's `max_width`; generated lines that would exceed it are wrapped
@@ -356,8 +351,6 @@ const MAX_LINE_WIDTH: usize = 100;
 /// many columns stays on one line.
 const ARRAY_WIDTH: usize = 60;
 
-/// Writes the evidence hashes for `backend` and the `SOURCE_EVIDENCE` list,
-/// each item under `cfg` when one is given.
 fn render_sources(out: &mut String, manifest: &Manifest, backend: &str, cfg: Option<&str>) {
     let attribute = cfg.map_or_else(String::new, |cfg| format!("{cfg}\n"));
     let names = manifest

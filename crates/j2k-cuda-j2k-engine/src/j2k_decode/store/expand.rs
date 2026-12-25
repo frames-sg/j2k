@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Replication of a subsampled component plane onto a larger grid.
-
 use crate::{
     bytes::expand_sampled_plane_job_as_bytes,
     error::CudaError,
@@ -18,7 +16,6 @@ pub(super) const EXPAND_OUTPUT_EMPTY: &str = "J2K sampled-plane expansion needs 
 pub(super) const EXPAND_POOL_CONTEXT_MISMATCH: &str =
     "J2K sampled-plane expansion pool must belong to the launch context";
 
-/// The output plane of a validated expansion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ExpandSampledPlaneLayout {
     pub(super) output_samples: usize,
@@ -114,7 +111,6 @@ mod tests {
     };
     use crate::{CudaError, CudaJ2kExpandSampledPlaneJob};
 
-    /// A 3x2 plane replicated by (2, 2) onto a 5x4 grid.
     fn job() -> CudaJ2kExpandSampledPlaneJob {
         CudaJ2kExpandSampledPlaneJob {
             input_width: 3,
@@ -200,7 +196,6 @@ mod tests {
     #[test]
     fn positions_and_indices_must_fit_32_bits() {
         for wraps in [
-            // Output sample count.
             CudaJ2kExpandSampledPlaneJob {
                 output_width: 1 << 16,
                 output_height: 1 << 16,
@@ -215,7 +210,6 @@ mod tests {
                 offset_y: u32::MAX - 3,
                 ..job()
             },
-            // Input sample index.
             CudaJ2kExpandSampledPlaneJob {
                 input_width: 1 << 16,
                 input_height: 1 << 16,
@@ -227,7 +221,6 @@ mod tests {
                 Err(CudaError::ImageTooLarge { .. })
             ));
         }
-        // The largest offsets that keep every position in range.
         let edge = CudaJ2kExpandSampledPlaneJob {
             offset_x: u32::MAX - 5,
             offset_y: u32::MAX - 4,

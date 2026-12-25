@@ -253,7 +253,6 @@ fn encode_classic_multitile(channels: u16) -> (Arc<[u8]>, Vec<u16>) {
     (encoded, samples)
 }
 
-/// Interleaved source samples as native bytes in `layout`.
 fn source_bytes(samples: &[u16], channels: u16, layout: BatchLayout) -> Vec<u8> {
     let channels = usize::from(channels);
     let ordered = match layout {

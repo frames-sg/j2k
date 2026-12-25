@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lowered-cap adapters for cross-codec native encode composition.
-
 use super::{
     allocation::{precomputed_97_image_retained_bytes, prequantized_97_image_retained_bytes},
     api53::encode_precomputed_53_with_component_sample_info_and_accelerator_with_cap,

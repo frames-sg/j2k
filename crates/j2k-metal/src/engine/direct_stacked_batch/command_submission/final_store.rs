@@ -123,9 +123,7 @@ impl SubmissionContext<'_, '_, '_> {
         Ok(())
     }
 
-    /// Drops the bands of the tile whose store is step `step_idx`. The store
-    /// is a tile boundary: later tiles no longer read this tile's bands. A
-    /// tile's band ids are at most its store's input band and below every
+    /// A tile's band ids are at most its store's input band and below every
     /// later tile's, so the bands a merged Tier-1 group already decoded for
     /// later tiles stay.
     fn release_stored_tile_bands(&mut self, step_idx: usize) {
@@ -139,8 +137,6 @@ impl SubmissionContext<'_, '_, '_> {
         }
     }
 
-    /// Returns the final component plane a store writes: the one an earlier
-    /// tile store created, or a new scratch plane.
     fn final_store_output(
         &mut self,
         dimensions: (u32, u32),

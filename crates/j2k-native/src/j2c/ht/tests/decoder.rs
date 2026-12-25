@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The decoder against the literal reference.
 use super::support::annex_f;
 use super::support::blocks::{
     code, compare, compare_with, random_coded, samples, Coded, Kind, KINDS,
@@ -122,13 +121,11 @@ fn magnitudes_at_the_limit() {
     }
 }
 
-/// The suffix length, for MEL and VLC.
 fn suffix(cleanup: &[u8]) -> usize {
     let [.., low, high] = cleanup else { return 0 };
     usize::from(*high) << 4 | usize::from(low & 15)
 }
 
-/// Changes the suffix length without touching the data.
 fn set_suffix(cleanup: &mut [u8], suffix: usize) {
     let n = cleanup.len();
     if n < 2 {
@@ -149,7 +146,6 @@ fn damage(rng: &mut Rng, coded: &mut Coded) {
     match rng.below(9) {
         0 => data.truncate(rng.below(n as u64 + 1) as usize),
         1 => {
-            // Truncated in the middle, with a suffix length that is still possible.
             let from = rng.below(n as u64) as usize;
             let to = (from + 1 + rng.below(20) as usize).min(n);
             data.drain(from..to);
@@ -205,9 +201,9 @@ fn damaged_blocks() {
     assert!(good > 1500 && bad > 3000, "{good} {bad}");
 }
 
-/// A block with as many `MagSgn` bits as there can be: codewords leave as many of them as possible
-/// to it, and the samples of a line below the block are significant as well, although no encoder
-/// should do that. The last `zeros` columns of the last quads are not significant.
+/// A block with as many `MagSgn` bits as there can be: codewords leave as
+/// many of them as possible to it, and the samples of a line below the block
+/// are significant as well, although no encoder should do that.
 fn full(rng: &mut Rng, kind: Kind, size: (usize, usize), planes: u32, zeros: usize) -> Coded {
     let (width, height) = size;
     let lines = height + height % 2;
@@ -231,8 +227,6 @@ fn full(rng: &mut Rng, kind: Kind, size: (usize, usize), planes: u32, zeros: usi
     }
 }
 
-/// Blocks with the most quads and the most bits. After that the same with only the start of the
-/// `MagSgn` bytes, so that most bits are read after the end.
 #[test]
 fn fullest_blocks() {
     let mut rng = Rng::new(18);
@@ -260,17 +254,14 @@ fn fullest_blocks() {
     }
 }
 
-/// From less than 16 KiB of `MagSgn` bits to almost the most there can be, one quad at a time. Bits
-/// just after the end of a buffer must not be taken from somewhere else.
+/// Bits just after the end of a buffer must not be taken from somewhere else.
 #[test]
 fn around_the_length_of_a_buffer() {
     let mut d = Decoder::new();
     let mut lengths = vec![];
     for zeros in (1..90).step_by(2) {
-        // The same samples each time.
         let coded = full(&mut Rng::new(19), Kind::Dense, (819, 5), 27, zeros);
         let mag_sgn = &coded.cleanup[..coded.cleanup.len() - suffix(&coded.cleanup)];
-        // 8 bits for each byte, or 7 after 0xFF.
         let bits: usize = mag_sgn
             .iter()
             .map(|&byte| 8 - usize::from(byte == 0xFF))
@@ -291,8 +282,8 @@ fn around_the_length_of_a_buffer() {
     );
 }
 
-/// Segments with more bytes than the buffers have room for. Bytes at the end of the `MagSgn` part
-/// are not needed, and others change the samples.
+/// Bytes at the end of the `MagSgn` part are not needed, and others change
+/// the samples.
 #[test]
 fn long_segments() {
     let (count, mut rng) = rounds(120, 17);

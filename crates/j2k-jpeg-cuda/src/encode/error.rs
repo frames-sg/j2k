@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed mapping from backend-neutral JPEG planning failures to CUDA errors.
-
 use j2k_jpeg::adapter::JpegBaselineGpuEncodeError;
 use j2k_jpeg::{JpegBackend, JpegEncodeError};
 

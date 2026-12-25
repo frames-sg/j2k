@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Copying a decoded surface, or rows of a buffer, into a rectangle of a
-//! larger output buffer.
-
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
@@ -18,13 +15,10 @@ use super::{
 use crate::metal_types::BufferRef;
 use crate::{Error, Surface};
 
-/// Where the rows of a surface go in a larger output buffer.
 pub(crate) struct SurfaceWindow<'a> {
     pub(crate) buffer: &'a BufferRef,
-    /// Byte offset of the rectangle's first sample.
     pub(crate) offset_bytes: usize,
     pub(crate) pitch_bytes: usize,
-    /// Whether an RGB8 surface's pixels become opaque RGBA8 pixels.
     pub(crate) opaque_rgba8: bool,
 }
 
@@ -34,8 +28,6 @@ fn copy_u32(value: usize, what: &'static str) -> Result<u32, Error> {
     })
 }
 
-/// The byte one past the last row of `rows` rows of `row_bytes` at `offset`
-/// with `pitch`.
 fn rows_end(offset: usize, pitch: usize, rows: usize, row_bytes: usize) -> Option<usize> {
     rows.checked_sub(1)?
         .checked_mul(pitch)?
@@ -43,16 +35,13 @@ fn rows_end(offset: usize, pitch: usize, rows: usize, row_bytes: usize) -> Optio
         .checked_add(offset)
 }
 
-/// Whether `rows` rows of `row_bytes` at `offset` with `pitch` lie inside a
-/// buffer of `len` bytes, and every byte index the copy kernels compute for
-/// them, in 32 bits, fits.
+/// The copy kernels compute byte indices in 32 bits.
 fn rows_fit(offset: usize, pitch: usize, rows: usize, row_bytes: usize, len: usize) -> bool {
     pitch >= row_bytes
         && rows_end(offset, pitch, rows, row_bytes)
             .is_some_and(|end| end <= len && end <= u32::MAX as usize + 1)
 }
 
-/// Rows of bytes copied from one place in a buffer to another.
 pub(crate) struct BufferRowsCopy {
     pub(crate) src_offset: usize,
     pub(crate) src_pitch: usize,
@@ -62,9 +51,7 @@ pub(crate) struct BufferRowsCopy {
     pub(crate) rows: usize,
 }
 
-/// Makes each of `copies` from `source` into `destination` in one command
-/// buffer on `runtime`'s queue, and waits for it. The copies' destination
-/// rows must not overlap.
+/// The copies' destination rows must not overlap.
 pub(crate) fn copy_buffer_rows(
     runtime: &MetalRuntime,
     source: &BufferRef,
@@ -120,9 +107,8 @@ pub(crate) fn copy_buffer_rows(
     commit_and_wait_metal(&command_buffer)
 }
 
-/// Copies rows `rows` of the completed Metal `surface` into `window`, whose
-/// first row receives the first of them, on the current runtime's queue,
-/// and waits for the copy.
+/// `surface` must already be complete. The first of `rows` lands in the
+/// window's first row.
 pub(crate) fn copy_surface_rows_into_window(
     surface: &Surface,
     rows: Range<u32>,
@@ -151,7 +137,6 @@ pub(crate) fn copy_surface_rows_into_window(
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal surface window row size overflows usize".to_string(),
         })?;
-    // The window's rows: RGBA8 rows of the same pixels when they widen.
     let window_row_bytes = if window.opaque_rgba8 {
         row_bytes / 3 * 4
     } else {
@@ -216,9 +201,8 @@ pub(crate) fn copy_surface_rows_into_window(
 mod tests {
     use super::rows_fit;
 
-    /// The copy kernels index bytes in 32 bits, so rows that start below
-    /// 4 GiB but end past it would wrap and overwrite the buffer's first
-    /// rows. Such copies are rejected, as those starting past 4 GiB were.
+    /// Rows that start below 4 GiB but end past it would wrap the copy
+    /// kernels' 32-bit byte indices and overwrite the buffer's first rows.
     #[test]
     fn row_copies_stay_within_32_bit_byte_indices() {
         let end = u32::MAX as usize + 1;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Accelerator DWT dispatch, validation, and ownership-safe representation conversion.
-
 use super::super::single_tile::{OwnedDwtComponent, PackedF32DwtComponent};
 use super::super::{
     allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed},
@@ -114,7 +112,7 @@ pub(in crate::j2c::encode) fn encode_forward_dwt(
 
 macro_rules! convert_forward_dwt_output {
     ($name:ident, $output:ty) => {
-        pub(in crate::j2c::encode) fn $name(
+        fn $name(
             output: $output,
             session: &NativeEncodeSession<'_>,
             retained_base_bytes: usize,
@@ -143,10 +141,12 @@ trait AcceleratedDwtLevel: Sized {
 }
 
 macro_rules! impl_accelerated_dwt_level {
-    ($level:ty, $validate:ident) => {
+    ($level:ty) => {
         impl AcceleratedDwtLevel for $level {
             fn validate(&self) -> Result<(), &'static str> {
-                $validate(self)
+                validate_band_len(self.hl.len(), self.high_width, self.low_height)?;
+                validate_band_len(self.lh.len(), self.low_width, self.high_height)?;
+                validate_band_len(self.hh.len(), self.high_width, self.high_height)
             }
 
             fn band_capacities(&self) -> [usize; 3] {
@@ -172,8 +172,8 @@ macro_rules! impl_accelerated_dwt_level {
     };
 }
 
-impl_accelerated_dwt_level!(J2kForwardDwt53Level, validate_dwt53_level);
-impl_accelerated_dwt_level!(J2kForwardDwt97Level, validate_dwt97_level);
+impl_accelerated_dwt_level!(J2kForwardDwt53Level);
+impl_accelerated_dwt_level!(J2kForwardDwt97Level);
 
 fn convert_accelerated_dwt_output<L: AcceleratedDwtLevel>(
     ll: Vec<f32>,
@@ -288,24 +288,6 @@ pub(in crate::j2c::encode) fn forward_dwt53_output_retained_bytes(
     output: &J2kForwardDwt53Output,
 ) -> crate::EncodeResult<usize> {
     accelerated_dwt_output_retained_bytes(&output.ll, &output.levels)
-}
-
-pub(in crate::j2c::encode) fn validate_dwt53_level(
-    level: &J2kForwardDwt53Level,
-) -> Result<(), &'static str> {
-    validate_band_len(level.hl.len(), level.high_width, level.low_height)?;
-    validate_band_len(level.lh.len(), level.low_width, level.high_height)?;
-    validate_band_len(level.hh.len(), level.high_width, level.high_height)?;
-    Ok(())
-}
-
-pub(in crate::j2c::encode) fn validate_dwt97_level(
-    level: &J2kForwardDwt97Level,
-) -> Result<(), &'static str> {
-    validate_band_len(level.hl.len(), level.high_width, level.low_height)?;
-    validate_band_len(level.lh.len(), level.low_width, level.high_height)?;
-    validate_band_len(level.hh.len(), level.high_width, level.high_height)?;
-    Ok(())
 }
 
 pub(in crate::j2c::encode) fn validate_band_len(

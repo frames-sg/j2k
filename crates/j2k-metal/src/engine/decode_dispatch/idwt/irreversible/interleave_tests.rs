@@ -181,8 +181,6 @@ fn compare_interleave(
             decoded_offset: prefix * size_of::<f32>(),
         };
         if index >= 8 {
-            // Exercise the production tile kernels against the separate-pass
-            // references too, including origins, band windows, and guards.
             if index == 8 && batch == 0 {
                 dispatch_irreversible97_single_decomposition_buffers_in_encoder_with_high_pass(
                     &encoder, dispatch, high_pass,
@@ -471,8 +469,8 @@ fn irreversible97_interleave_scale_matches_separate_dispatch_bits() {
                     let mut params =
                         geometry_params((width, 7, origin, 1 - origin, offset, 3 - offset));
                     let broad_band_width = width.div_ceil(2) + 4;
-                    // Broad windows, then cropped/missing bands, exercise each
-                    // selection branch and unsigned below-window subtraction.
+                    // Cropped bands exercise unsigned subtraction below the
+                    // window.
                     for cropped in [false, true] {
                         params.ll_width = broad_band_width;
                         params.ll_height = 6;
@@ -606,8 +604,6 @@ fn irreversible97_production_decomposition_dispatch_count() {
                 encoder.endEncoding();
                 commit_and_wait_metal(&command).unwrap();
                 let (positions, dispatches) = idwt97_logical_dispatches_for_test();
-                // Single and repeated images run each level as one tile
-                // launch.
                 let expected_dispatches = 1;
                 assert_eq!(
                     dispatches, expected_dispatches,

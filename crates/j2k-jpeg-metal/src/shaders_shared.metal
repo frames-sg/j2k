@@ -557,7 +557,7 @@ inline void jpeg_encode_push_data_byte(
 
 // Append at most one source byte whose valid bits occupy the low `len` bits.
 // Unlike jpeg_encode_write_bits, this emits a completed byte at once instead
-// of replaying every bit; it is used by the segment compaction pass.
+// of replaying every bit.
 inline void jpeg_encode_append_raw_bits(
     device uchar *entropy,
     uint capacity,

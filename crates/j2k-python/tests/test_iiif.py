@@ -81,14 +81,12 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(info["quality_layers"], 3)
         self.assertEqual(info["progression_order"], "rpcl")
         self.assertEqual((info["code_block_width"], info["code_block_height"]), (64, 64))
-        # A file reports the same codestream facts.
         self.assertEqual(j2k.inspect(j2k.encode(gray(150, 90), 150, 90, components=1, codec="j2k",
                                                 levels=4, tile_size=(64, 48), file=True))["max_reduction"], 4)
 
     def test_max_reduction_follows_component_overrides(self):
         data = with_component_override(tiled(levels=4), levels=2)
         info = j2k.inspect(data)
-        # The main COD still declares four levels; every component supports two.
         self.assertEqual(info["decomposition_levels"], 4)
         self.assertEqual(info["max_reduction"], 2)
         decoder = j2k.Decoder()
@@ -112,7 +110,6 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(document["sizes"], [
             {"width": 19, "height": 12}, {"width": 38, "height": 23},
             {"width": 75, "height": 45}, {"width": 150, "height": 90}])
-        # Each listed size is what a full decode at that reduction returns.
         decoder = j2k.Decoder(layout="nhwc")
         for reduction, size in enumerate(reversed(document["sizes"])):
             shape = decoder.decode(data, reduction=reduction).to_numpy().shape

@@ -27,7 +27,6 @@ pub(crate) enum BatchOp {
 }
 
 impl BatchOp {
-    /// The caller-supplied source rectangle, for the operations that have one.
     pub(crate) const fn region(self) -> Option<Rect> {
         match self {
             Self::Full | Self::Scaled(_) => None,

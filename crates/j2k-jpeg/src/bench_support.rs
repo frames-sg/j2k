@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hidden helpers used by Criterion benches.
-
 #![allow(
     clippy::disallowed_macros,
     reason = "benchmark-only buffers are outside codec runtime allocation budgets"

@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The row-streamed region IDWT, on by default and switched off in tests with
-//! `DecoderContext::set_line_region_idwt`, must match the whole-window region
-//! IDWT bit for bit, for packed outputs and component planes alike, and must
-//! leave every image it does not cover on the whole-window path.
-
 use alloc::vec::Vec;
 
 use crate::{
@@ -56,8 +51,8 @@ struct Decoded {
 fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), lines: bool) -> Decoded {
     let mut context = DecoderContext::default();
     context.set_line_region_idwt(lines);
-    // Off the tile-wide route, whose worker workspaces would make Tier-1 the
-    // peak of these small images and hide the IDWT bytes compared here.
+    // Tile-wide worker buffers would make Tier-1 the peak and hide IDWT
+    // allocations.
     #[cfg(feature = "parallel")]
     {
         context.tile_decode_context.force_per_sub_band = true;
@@ -192,7 +187,6 @@ fn line_region_idwt_matches_the_whole_window_idwt_bit_for_bit() {
     }
 }
 
-/// Images at odd reference-grid origins; see `fixtures/image_origin`.
 const ORIGIN_FIXTURES: [(&str, &[u8]); 2] = [
     (
         "5/3 at (5, 3)",
@@ -261,7 +255,6 @@ fn region_decode_without_levels_writes_the_ll_band_into_the_planes() {
         images.push((String::from(name), bytes.to_vec()));
     }
     for (name, bytes) in &images {
-        // The deepest reduction the codestream's shortest ladder allows.
         let (reduction, image) = (0..=32_u8)
             .rev()
             .find_map(|reduction| {
@@ -293,14 +286,11 @@ fn region_decode_without_levels_writes_the_ll_band_into_the_planes() {
     }
 }
 
-/// What each component-plane output returns for one region.
 struct ComponentPlanes {
-    /// Sample bits of each borrowed-plane output, plane by plane.
     planes: Vec<Vec<Vec<u32>>>,
-    /// Bytes of each native plane.
     native: Vec<Vec<u8>>,
-    /// Peak IDWT workspace of each output, borrowed planes first. The
-    /// counters restart with every decode, so each is read straight after it.
+    /// The counters restart with every decode, so each peak is read straight
+    /// after its output.
     peak_idwt: Vec<usize>,
 }
 
@@ -332,8 +322,7 @@ fn decode_component_planes(
     }
     let mut context = DecoderContext::default();
     context.set_line_region_idwt(lines);
-    // Off the tile-wide route, whose worker workspaces would make Tier-1 the
-    // peak of these small images and hide the IDWT bytes compared here.
+    // Keep Tier-1 below the IDWT peak measured here.
     #[cfg(feature = "parallel")]
     {
         context.tile_decode_context.force_per_sub_band = true;
@@ -413,8 +402,6 @@ fn jp2_box(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A JP2 file around `codestream` with an enumerated `colr` box and any
-/// further header boxes.
 fn jp2(codestream: &[u8], components: u16, colorspace: &[u8], extra_boxes: &[Vec<u8>]) -> Vec<u8> {
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&HEIGHT.to_be_bytes());
@@ -439,7 +426,6 @@ fn enumerated(colorspace: u32) -> Vec<u8> {
     colorspace.to_be_bytes().to_vec()
 }
 
-/// Channel definitions that keep three colour channels in order.
 fn cdef_box() -> Vec<u8> {
     let mut cdef = 3_u16.to_be_bytes().to_vec();
     for channel in 0_u16..3 {
@@ -457,7 +443,6 @@ fn line_region_idwt_skips_images_with_colour_post_processing() {
     let srgb = enumerated(16);
     let mut cielab = enumerated(14);
     cielab.extend_from_slice(&[0; 7 * 4]);
-    // A two-entry RGB palette for the gray component.
     let mut pclr = 2_u16.to_be_bytes().to_vec();
     pclr.extend_from_slice(&[3, 7, 7, 7, 0, 0, 0, 255, 255, 255]);
     let mut cmap = Vec::new();
@@ -479,7 +464,6 @@ fn line_region_idwt_skips_images_with_colour_post_processing() {
         assert_eq!(image.permits_line_region_idwt(), permitted, "{label}");
     }
 
-    // A skipped image decodes as it would without the opt-in.
     let bytes = jp2(&rgb, 3, &srgb, &[cdef_box()]);
     let image = Image::new(&bytes, &DecodeSettings::default()).expect("cdef image");
     let roi = (10, 10, 150, 120);
@@ -516,7 +500,6 @@ fn line_region_idwt_reuses_its_rings_across_decodes() {
         rings
     );
 
-    // Turning the opt-in off between calls returns to the whole-window path.
     context.set_line_region_idwt(false);
     let windows = image
         .decode_region_with_context(roi, &mut context)

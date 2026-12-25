@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decoding real and synthetic RLE frames, and encoding them.
-
 use crate::fixtures::{cases, frame, segment_ranges};
 use j2k_tilecodec::{DicomRleCodec, DicomRleLayout, DicomRlePlanarConfiguration};
 
@@ -168,8 +166,6 @@ fn encoded_segments_are_even_and_runs_stay_within_rows() {
     }
 }
 
-/// Check that a segment decodes to exactly `rows` × `columns` bytes and that
-/// every row boundary is also a run boundary.
 fn assert_runs_stay_within_rows(segment: &[u8], rows: u16, columns: u16, context: &str) {
     let columns = usize::from(columns);
     let total = usize::from(rows) * columns;
@@ -183,9 +179,7 @@ fn assert_runs_stay_within_rows(segment: &[u8], rows: u16, columns: u16, context
     }
 }
 
-/// Decoded positions at which each run of a segment ends, read with a
-/// separate test-only `PackBits` header walk. A trailing zero pad byte is
-/// skipped.
+/// A trailing zero pad byte is skipped.
 fn run_end_positions(segment: &[u8]) -> Vec<usize> {
     let mut ends = Vec::new();
     let (mut position, mut index) = (0_usize, 0_usize);

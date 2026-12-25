@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-image metadata validation and retained native plan construction.
-
 use super::super::batch_preparation_error as prepare_error;
 use super::super::{
     Arc, BatchAlpha, BatchCodecRoute, BatchColor, BatchDecodeOptions, BatchErrorStage,
@@ -12,10 +10,6 @@ use super::super::{
 };
 use crate::J2kDecodeControl;
 
-/// Prepare one input. With a control, every native parse and plan build runs
-/// within its working allowance beside `live_bytes` of plans the call already
-/// retains, stops at cooperative checkpoints, and the planned output obeys
-/// its output limit.
 pub(super) fn prepare_image(
     input: EncodedImage,
     source_index: usize,
@@ -55,7 +49,6 @@ pub(super) fn prepare_image(
     info.dimensions = plan.output_dims();
     check_planned_output(&info, control)?;
     let used_lenient_metadata_recovery = native_image.used_lenient_metadata_recovery();
-    // The planned alpha must be the alpha the native decode writes.
     if (info.alpha != BatchAlpha::None) != native_image.has_alpha() {
         return Err(nonrepresentable(NonRepresentableReason::UnsupportedColor));
     }
@@ -110,9 +103,8 @@ pub(super) fn prepare_image(
     Ok((image, info, execution_shape))
 }
 
-/// Reject a planned output that holds no samples, or more than a control's
-/// output limit. When every component shares one sampling, a region between
-/// two of its samples holds none.
+/// When every component shares one sampling, a region between two samples can
+/// be empty.
 fn check_planned_output(
     info: &BatchGroupInfo,
     control: Option<&J2kDecodeControl>,
@@ -132,7 +124,6 @@ fn check_planned_output(
     Ok(())
 }
 
-/// Reapply session admission without reparsing or changing the retained codec plan.
 pub(in crate::owned_batch) fn cpu_execution_for(
     image: &PreparedImage,
     info: &BatchGroupInfo,
@@ -147,23 +138,9 @@ pub(in crate::owned_batch) fn cpu_execution_for(
     )
 }
 
-/// Choose the CPU execution from the planned working memory, before any
-/// decode work, with the same accounting the offset plan's execution
-/// enforces.
-///
-/// A Gray8 or RGB8 image whose planned execution exceeds
-/// [`STREAM_ABOVE_PLANNED_BYTES`] streams its rows when the region decode
-/// can stream them (`region_streams_rows`): the offset plan holds
-/// whole-image f32 planes and coefficients (about 14 times the 8-bit
-/// output), which every image in flight kept until its decode ended, while
-/// the streamed route holds a band of rows. While its plan fits the
-/// per-decode bound, the image keeps it for decoding alone in a Gray8 group
-/// ([`CpuExecution::StreamedRowsOrPlan`]). Other outputs keep their offset
-/// plan unless its serial execution exceeds the per-decode bound: a 16-bit
-/// Gray or RGB image whose rows stream then streams them, and any other
-/// image is rejected, as are images whose region decode would hand over
-/// whole component planes instead of rows. The claim of an offset plan is
-/// its parallel peak.
+/// Admission and execution must charge the same peak. Streaming avoids keeping
+/// full-image coefficients and planes live for every image in flight. A Gray8
+/// group of one can still use a plan that fits on its own.
 pub(in crate::owned_batch) fn choose_cpu_execution(
     codec_plan: &PreparedCodecPlan,
     info: &BatchGroupInfo,
@@ -208,9 +185,6 @@ pub(in crate::owned_batch) fn choose_cpu_execution(
         }
     };
     let streams_rows = region_streams_rows && has_streamed_output(info);
-    // Only 8-bit outputs stream by preference, where the streamed route is
-    // measured to be the better one; 16-bit outputs stream only in place of
-    // a plan the bound refuses.
     let prefers_streaming = streams_rows && info.sample_type == NativeSampleType::U8;
     let exceeds_bound = if streams_rows {
         CpuExecution::StreamedRows
@@ -227,7 +201,6 @@ pub(in crate::owned_batch) fn choose_cpu_execution(
             CpuExecution::OffsetPlan { bytes }
         }
         (Ok(_), Ok(bytes)) => CpuExecution::StreamedRowsOrPlan { bytes },
-        // An 8-bit plan that fits only serially streams.
         (Ok(_), _) if prefers_streaming => CpuExecution::StreamedRows,
         // Any other plan that fits only serially, or a malformed plan, keeps
         // the worst-case claim and reports any error from execution.
@@ -237,12 +210,6 @@ pub(in crate::owned_batch) fn choose_cpu_execution(
     }
 }
 
-/// Gray and RGB outputs of every sample type have a streamed route: the
-/// region decode hands over finished rows of components where the image lets
-/// it (see `j2k_native::Image::region_decode_streams_rows`), each sample
-/// converted as the planned route converts it. RGBA outputs keep the bound:
-/// their alpha needs a channel-definition box, which keeps the region decode
-/// on whole component planes.
 fn has_streamed_output(info: &BatchGroupInfo) -> bool {
     matches!(
         info.sample_type,
@@ -250,18 +217,14 @@ fn has_streamed_output(info: &BatchGroupInfo) -> bool {
     ) && matches!(info.color, BatchColor::Gray | BatchColor::Rgb)
 }
 
-/// Planned offset-plan execution above which Gray8/RGB8 images stream
-/// their rows (see [`choose_cpu_execution`]). Smaller images keep their
-/// parse-free plan, whose working memory is negligible at that size.
+/// Smaller images keep their parse-free plan, whose working memory is
+/// negligible at that size.
 pub(super) const STREAM_ABOVE_PLANNED_BYTES: usize = 4 << 20;
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only lower bound for [`choose_cpu_execution`] on this thread.
     pub(super) static PLANNED_DECODE_BOUND: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
-    /// Test-only streaming threshold for [`choose_cpu_execution`] on this
-    /// thread.
     pub(super) static STREAM_ABOVE_OVERRIDE: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
 }
@@ -274,8 +237,8 @@ fn stream_above_planned_bytes() -> usize {
     STREAM_ABOVE_PLANNED_BYTES
 }
 
-/// The per-decode bound planned executions are held to. Native planning
-/// already fails above the default, so this only lowers it in tests.
+/// Native planning already fails above the default, so the test override can
+/// only lower the bound.
 fn planned_decode_bound() -> usize {
     #[cfg(test)]
     if let Some(bound) = PLANNED_DECODE_BOUND.with(core::cell::Cell::get) {
@@ -394,8 +357,6 @@ pub(in crate::owned_batch) fn prepare_htj2k_offset_plan(
     }
 }
 
-/// The native image of a scaled request, parsed within a control's working
-/// allowance beside `live_bytes` when there is one.
 fn native_image_at_scale<'a>(
     input: &'a EncodedImage,
     options: BatchDecodeOptions,
@@ -417,9 +378,6 @@ fn native_image_at_scale<'a>(
     )
 }
 
-/// The native policy a plan build runs under, and the baseline its region
-/// copy is checked against: beside `retained_bytes` of live owners, and
-/// within a control's working allowance when there is one.
 fn plan_controls(
     control: Option<&J2kDecodeControl>,
     retained_bytes: usize,

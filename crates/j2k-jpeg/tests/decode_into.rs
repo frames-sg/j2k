@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integration tests for `Decoder::decode_into`.
-
 use j2k_jpeg::{DecodeRequest, Decoder, Downscale, JpegError, PixelFormat, Rect, SofKind};
 
 use fixtures::{
@@ -1580,9 +1578,6 @@ fn jpeg_rect(rect: PixelRect) -> Rect {
     }
 }
 
-/// The region of a full-image scaled `Rgb16` decode that a region-scaled
-/// decode of `roi` must reproduce.
-///
 /// libjpeg-turbo parity of the scaled image itself is covered by
 /// `tests/scaled_matrix.rs`; the hand-built 12-bit 4:2:2 and 4:2:0 fixtures
 /// here use a Huffman table libjpeg-turbo rejects, so they check that region
@@ -1599,9 +1594,8 @@ fn full_scaled_rgb16_crop(decoder: &Decoder<'_>, roi: Rect, scale: Downscale) ->
     )
 }
 
-/// Point samples of a full-size decode at the scaled grid. Equal to a DCT
-/// scaled decode only for fixtures whose blocks are uniform (DC-only with
-/// equal neighbours), which is what the remaining callers use.
+/// Equal to a DCT scaled decode only for fixtures whose blocks are uniform
+/// (DC-only with equal neighbours), which is what the remaining callers use.
 fn expected_scaled_rgb16_pixels(full: &[u8], full_width: usize, roi: Rect, denom: u32) -> Vec<u8> {
     let scaled = scaled_rect_covering_for_test(roi, denom);
     let mut expected = Vec::with_capacity(scaled.w as usize * scaled.h as usize * 6);

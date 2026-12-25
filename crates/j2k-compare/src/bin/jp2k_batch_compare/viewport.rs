@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Viewer-style region requests over one large image.
-//!
-//! `J2K_BATCH_COMPARE_VIEWPORT=<reduce>:<count>:<size>:<seed>` turns the single
-//! input of a run into `count` requests, each a `size` x `size` output window
-//! (in output pixels) at resolution reduction `reduce`, so the source region
-//! is `size << reduce` pixels on a side. Positions are drawn with a seeded
-//! generator, so every decoder and every host gets the same requests; they are
-//! not aligned to tiles, precincts or code blocks.
+//! `J2K_BATCH_COMPARE_VIEWPORT=<reduce>:<count>:<size>:<seed>` samples
+//! unaligned square windows from one image. Each spans `size << reduce` source
+//! pixels per side. A fixed seed gives every decoder the same requests.
 
 use j2k_core::Rect;
 
@@ -51,11 +46,10 @@ impl ViewportSpec {
         })
     }
 
-    /// The source-coordinate regions. Like a viewer at zoom level `reduce`,
-    /// each window is placed on that level's pixel grid and scaled up, so its
-    /// origin is a multiple of `2^reduce`: every decoder's rounding convention
-    /// for reduced coordinates then gives the same output rectangle. Windows
-    /// are clipped to the image.
+    /// Like a viewer at zoom level `reduce`, each window is placed on that
+    /// level's pixel grid and scaled up, so its origin is a multiple of
+    /// `2^reduce`: every decoder's rounding convention for reduced coordinates
+    /// then gives the same output rectangle.
     pub(crate) fn requests(self, dimensions: (u32, u32)) -> Vec<Rect> {
         let scale = 1_u32 << self.reduce;
         let level = (dimensions.0.div_ceil(scale), dimensions.1.div_ceil(scale));

@@ -247,8 +247,6 @@ impl CodecError for Error {
 const NATIVE_PLAN_TRANSFORMS_NOT_EXACT: &str =
     "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
 
-/// Whether `error` is a native plan builder's refusal of a stream whose
-/// `f32` reversible transforms its header doesn't prove exact.
 pub(crate) fn is_native_transforms_not_exact(error: &NativeDecodeError) -> bool {
     matches!(
         error,
@@ -265,8 +263,6 @@ pub(crate) fn needs_integer_decode<T>(result: &Result<T, Error>) -> bool {
     matches!(result, Err(Error::UnsupportedCudaRequest { reason }) if *reason == TRANSFORMS_NOT_EXACT)
 }
 
-/// The capability rejection of an explicit CUDA decode of a reversible
-/// stream whose header doesn't prove the device's `f32` transforms exact.
 pub(crate) fn reversible_transforms_rejection() -> Error {
     Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_bit_depth(
         TRANSFORMS_NOT_EXACT,
@@ -281,9 +277,6 @@ pub(crate) fn reversible_transforms_rejection() -> Error {
     )
 )]
 pub(crate) fn native_decode_error(error: NativeDecodeError) -> Error {
-    // A plan builder's refusal of a stream whose `f32` reversible transforms
-    // its header doesn't prove exact is the capability rejection an explicit
-    // CUDA decode of it returns, from every route.
     if is_native_transforms_not_exact(&error) {
         return reversible_transforms_rejection();
     }
@@ -353,10 +346,6 @@ mod tests {
         assert!(!error.is_not_implemented());
     }
 
-    /// A native plan builder refuses a stream whose header doesn't prove the
-    /// `f32` reversible transforms exact; every CUDA route maps that refusal
-    /// to this crate's capability rejection, which no route takes as a
-    /// reason to decode elsewhere. Runs without a device.
     #[test]
     fn native_plan_refusal_of_inexact_transforms_is_a_capability_rejection() {
         let bytes = j2k_test_support::lifting_mismatch_codestream(true, 32, 1);
@@ -378,7 +367,6 @@ mod tests {
             "{error:?}"
         );
         assert!(error.is_unsupported());
-        // An ordinary refusal keeps its native classification.
         let other = native_decode_error(NativeDecodeError::Decoding(
             NativeDecodingError::UnsupportedFeature("test feature"),
         ));

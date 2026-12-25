@@ -4,10 +4,6 @@
 use j2k_jpeg::{Decoder, PixelFormat};
 use libfuzzer_sys::fuzz_target;
 
-/// The invariant: on any arbitrary byte input, `Decoder::new` + `decode_into`
-/// either succeeds with a filled buffer or returns a typed `JpegError` — and
-/// NEVER panics. libfuzzer aborts on panic; that is the detection mechanism.
-///
 /// We cap the output buffer at 1 MiB so a fuzzer-crafted SOF declaring
 /// enormous dimensions doesn't OOM the host.
 const MAX_OUTPUT_BYTES: usize = 1 << 20;

@@ -4,8 +4,6 @@ use super::*;
 
 const SENTINEL: u8 = 0xA5;
 
-/// A shared buffer holding one image at `byte_offset` with `row_padding`
-/// extra bytes per row, every byte preset to [`SENTINEL`].
 struct PaddedDestination {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     layout: MetalImageLayout,
@@ -52,7 +50,6 @@ impl PaddedDestination {
         .expect("read destination")
     }
 
-    /// The image rows packed tightly, and every byte outside them.
     fn split(&self) -> (Vec<u8>, Vec<u8>) {
         let bytes = self.bytes();
         let pitch = self.layout.pitch_bytes();
@@ -98,9 +95,6 @@ fn surface_bytes(codestream: &[u8], fmt: PixelFormat) -> (Vec<u8>, (u32, u32)) {
     )
 }
 
-/// Decode into a tight destination and a padded, offset one, twice each
-/// through one decoder, and require the surface decode's bytes every time
-/// with nothing written outside the image.
 fn assert_decode_into_matches_surface(codestream: &[u8], fmt: PixelFormat, label: &str) {
     let (expected, dimensions) = surface_bytes(codestream, fmt);
     let session = MetalBackendSession::system_default().expect("Metal session");

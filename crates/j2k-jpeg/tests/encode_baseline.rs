@@ -131,7 +131,6 @@ fn restart_index_matches_padded_frame_geometry() {
     }
 }
 
-/// The CPU encoder produces the bytes every baseline backend produces. Its
 /// SIMD and scalar transforms all yield the integer coefficients of
 /// `j2k_codec_math::jpeg::fdct`, so the golden holds on every target.
 #[test]
@@ -147,8 +146,6 @@ fn baseline_encoder_matches_the_cross_backend_golden() {
     );
 }
 
-/// The transcode tests' synthetic inputs encode to the same bytes on aarch64
-/// and x86-64, where six RGB ones used to differ.
 #[test]
 fn transcode_fixtures_match_the_cross_backend_golden() {
     let fixtures = jpeg_encode_transcode_fixtures();
@@ -297,11 +294,9 @@ fn optimized_huffman_keeps_pixels_and_shrinks_output() {
     let (width, height) = (61, 43);
     let rgb = patterned_rgb8(width, height);
     let gray = patterned_gray8(width, height);
-    // Pinned codestream hashes. Their DHT segments and entropy-coded data
-    // were checked equal to `jpegtran -optimize -restart <N>B` (libjpeg-turbo
-    // 3.1.3) applied to the standard-table encode of the same samples, after
-    // the encoder adopted the integer forward DCT of
-    // `j2k_codec_math::jpeg::fdct`.
+    // The DHT segments and entropy-coded data behind these hashes were checked
+    // equal to `jpegtran -optimize -restart <N>B` (libjpeg-turbo 3.1.3)
+    // applied to the standard-table encode of the same samples.
     let cases = [
         (JpegSubsampling::Gray, None, 0xb411_8f53_ae46_300d_u64),
         (JpegSubsampling::Gray, Some(3), 0x824b_be39_a63d_cea2),

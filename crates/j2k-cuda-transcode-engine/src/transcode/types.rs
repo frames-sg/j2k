@@ -217,7 +217,6 @@ pub struct CudaHtj2k97DeviceCodeblockBands {
     pub high_height: usize,
 }
 
-/// Device-resident 9/7 batch bands produced by the shared staged pipeline.
 pub(crate) struct Dwt97BatchDeviceBands {
     pub(crate) ll: CudaPooledDeviceBuffer,
     pub(crate) lh: CudaPooledDeviceBuffer,

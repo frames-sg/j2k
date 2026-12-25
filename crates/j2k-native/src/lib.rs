@@ -1,17 +1,11 @@
 /*!
-Internal pure-Rust JPEG 2000 codec engine for `j2k`.
+JPEG 2000 and HTJ2K engine for [`j2k`](https://docs.rs/j2k).
 
-It is written from the ITU-T standards; `NOTICES.md` in the repository lists
-them and the sources of tables and test data.
-
-The crate can decode raw JPEG 2000 codestreams (`.j2c`) and still-image JP2/JPH
-wrappers. It implements the JPEG 2000 core coding system (ISO/IEC 15444-1) and
-HTJ2K block coding (ISO/IEC 15444-15) through the support boundary documented in
-`book/format-support.md`. The remaining declared gaps are tracked there.
-
-The crate offers both a high-level 8-bit decode path for general image use and
-a native-bit-depth decode path for integrations such as DICOM, plus encoder APIs
-for emitting raw JPEG 2000 and HTJ2K codestreams.
+Decode raw codestreams and JP2/JPH files to 8-bit pixels or native-depth
+samples. Encode images as JPEG 2000 Part 1 or HTJ2K Part 15 codestreams.
+See [format support](https://github.com/frames-sg/j2k/blob/main/book/format-support.md)
+for limits and [NOTICES.md](https://github.com/frames-sg/j2k/blob/main/NOTICES.md)
+for standards, tables, and test data.
 
 # Example
 ```rust,no_run
@@ -32,13 +26,12 @@ let bitmap = image.decode().unwrap();
 ```
 
 # Testing
-What this crate supports, and the tests behind each entry, are listed in
-`book/format-support.md`. ITU-T T.803 conformance results are in
-`book/conformance.md`.
+See [T.803 conformance](https://github.com/frames-sg/j2k/blob/main/book/conformance.md)
+for results by profile and backend.
 
 # Performance
-Benchmark commands, results, and the machines they ran on are in
-`book/performance.md`.
+[Benchmarks](https://github.com/frames-sg/j2k/blob/main/book/performance.md)
+include hardware details and reproduction commands.
 
 # Safety
 Unsafe code is forbidden in this crate via a crate-level attribute. Its
@@ -399,24 +392,17 @@ pub(crate) fn try_zero_fill_decode_elements<T: Copy + Default + bytemuck::Zeroab
     zero_fill_decode_elements(values, target_len, fresh_decode_buffers_come_zeroed())
 }
 
-/// Most pool threads for which fresh decode buffers come zeroed from the
-/// allocator. First-touch page faults on one allocation from many threads
-/// at once contend in the kernel: on 4 to 10 threads, spreading them over
-/// the pool cut a process's first decode of a 4096 x 2048 RGB image by 10 to
-/// 15%, but on 18 threads the faults took about four times the system time
-/// and HTJ2K images, which decode each page quickly, lost 3 to 7%.
+/// First-touch faults from too many threads contend in the kernel.
 const MAX_POOL_THREADS_FOR_ZEROED_BUFFERS: usize = 10;
 
-/// Whether [`try_zero_fill_decode_elements`] takes an empty buffer that
-/// needs a new allocation zeroed from the allocator instead of zeroing it.
 pub(crate) fn fresh_decode_buffers_come_zeroed() -> bool {
     cpu_decode_pool_threads() <= MAX_POOL_THREADS_FOR_ZEROED_BUFFERS
 }
 
-/// [`try_zero_fill_decode_elements`] with the choice made. An empty buffer
-/// short of capacity holds nothing that is read, so it is released rather
-/// than copied into a larger allocation; the new one comes zeroed from the
-/// allocator when `zeroed_allocation`, else it is zeroed here.
+/// An empty buffer short of capacity holds nothing that is read, so it is
+/// released rather than copied into a larger allocation; the new one comes
+/// zeroed from the allocator when `zeroed_allocation`, else it is zeroed
+/// here.
 fn zero_fill_decode_elements<T: Copy + Default + bytemuck::Zeroable>(
     values: &mut Vec<T>,
     target_len: usize,
@@ -493,9 +479,9 @@ pub use scalar::{
     J2kCodeBlockDecodeWorkspace,
 };
 
-/// How a JP2 or JPH file starts: length and type of the signature box.
+/// Length and type of the signature box.
 pub(crate) const JP2_FILE_START: &[u8] = b"\x00\x00\x00\x0C\x6A\x50\x20\x20";
-/// How a codestream starts: SOC, then SIZ.
+/// SOC, then SIZ.
 pub(crate) const CODESTREAM_START: &[u8] = b"\xFF\x4F\xFF\x51";
 
 mod image;

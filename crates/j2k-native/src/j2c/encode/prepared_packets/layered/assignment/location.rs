@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Checked lookup of layered packet segment-assignment destinations.
-
 use super::super::super::super::{
     LayeredPreparedBlock, LayeredPreparedPacket, NativeEncodePipelineError,
     NativeEncodePipelineResult, SegmentLocation,

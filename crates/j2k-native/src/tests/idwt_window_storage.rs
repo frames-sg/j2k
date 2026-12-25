@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region decode stores each sub-band only where the IDWT reads it, so
-//! code-blocks on the edge of that window keep part of their samples. That
-//! must match storing whole code-blocks bit for bit on every Tier-1 writer:
-//! serial, per-sub-band parallel, and the tile-wide route.
+//! Edge code-blocks extend past the IDWT window. Clipping them must preserve every
+//! sample inside it.
 
 use alloc::vec::Vec;
 
@@ -50,11 +48,9 @@ fn codestream(reversible: bool, ht: bool, tiled: bool) -> Vec<u8> {
 enum Route {
     Serial,
     Parallel,
-    /// Parallel, with tiles kept off the tile-wide route.
     PerSubBand,
 }
 
-/// Region planes as sample bits, and the coefficients the decode stored.
 fn decode_region(
     image: &Image<'_>,
     roi: (u32, u32, u32, u32),

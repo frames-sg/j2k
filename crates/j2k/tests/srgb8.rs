@@ -455,10 +455,6 @@ fn srgb8_unassociates_premultiplied_sycc_before_colour_conversion() {
     );
 }
 
-/// `decode_srgb8` and `decode_srgb8_with_control` with a default control
-/// decode the same images to the same output, and the controlled form never
-/// refuses an image the plain one decodes. The corpus adds JP2 wrappers with
-/// enumerated sRGB, a restricted ICC profile and premultiplied alpha.
 #[test]
 fn plain_and_default_controlled_srgb8_decodes_agree() {
     let mut corpus = codestream_corpus::parity_corpus();

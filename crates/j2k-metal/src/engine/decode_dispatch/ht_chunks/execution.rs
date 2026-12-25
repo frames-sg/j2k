@@ -42,8 +42,6 @@ pub(in crate::engine) fn encode_metal_ht_batches_in_encoder(
     )
 }
 
-/// [`encode_metal_ht_batches_in_encoder`], zeroing only what the jobs leave
-/// unwritten when `zero_layouts` gives each batch input's arena.
 #[expect(
     clippy::too_many_lines,
     reason = "the command-encoder boundary keeps Metal buffer lifetimes and status offsets atomic"
@@ -381,11 +379,8 @@ pub(super) fn validate_pass_homogeneous_jobs(
     Ok(())
 }
 
-/// Zeroes what the jobs of `batches` leave unwritten in the first
-/// `output_word_count` words of `decoded`: each input's uncovered rectangles
-/// and the words outside every input's arena, or the whole range when an
-/// input has no layout or the arenas overlap. Returns the rectangle buffer the
-/// submission must retain.
+/// Zeroes the whole range when an input has no layout or the arenas overlap.
+/// The submission must retain the returned rectangle buffer.
 fn encode_ht_output_zero(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,
@@ -431,8 +426,6 @@ fn encode_ht_output_zero(
     Ok(Some(rects_buffer))
 }
 
-/// The rectangles to zero for `batches` laid out by `layouts`, or `None` when
-/// the arenas overlap or extend past `output_word_count`.
 fn ht_zero_rects(
     batches: &[HtBatchInput<'_>],
     layouts: &[HtZeroLayout<'_>],

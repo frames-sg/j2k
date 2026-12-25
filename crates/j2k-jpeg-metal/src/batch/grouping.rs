@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Deterministic, bounded partitioning of compatible queued requests.
-
 use super::{
     execution_cache_retained_bytes, stamp_execution_collective_owner_bytes, BatchKey, BatchKind,
     PlaneModeHint, QueuedRequest, SamplingFamily,

@@ -156,8 +156,6 @@ pub(in crate::entropy::sequential) fn emit_stripe<W: OutputWriter>(
     Ok(())
 }
 
-/// Emit plane 0 of a stripe as gray rows: the Y rows [`emit_stripe`] passes
-/// for a YCbCr scan, without reading the chroma planes.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "stripe row indices are bounded by validated u32 JPEG dimensions before writer dispatch"

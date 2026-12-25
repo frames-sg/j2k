@@ -86,8 +86,7 @@ pub(super) fn host_output_encode_options(
 }
 
 #[cfg(target_os = "macos")]
-/// Copies `bytes` into a pooled shared buffer whose owner joins `staging`; the
-/// caller recycles `staging` once no GPU work reads the buffer.
+/// The caller recycles `staging` once no GPU work reads the returned buffer.
 pub(super) fn copy_padded_metal_buffer_from_bytes(
     session: &crate::MetalBackendSession,
     bytes: &[u8],

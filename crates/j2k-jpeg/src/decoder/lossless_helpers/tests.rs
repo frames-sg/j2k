@@ -7,7 +7,6 @@ use super::{
     restart_segment_capacity, DecodeIntegrity, RestartSegment,
 };
 
-/// The crate's default policy, strict.
 fn strict() -> DecodeIntegrity {
     DecodeIntegrity::sequential(DecodeOptions::default(), 3)
 }
@@ -97,8 +96,6 @@ fn restart_index_classifies_marker_failures() {
             ..
         })
     ));
-    // A marker where a restart marker is due is the mismatch decoding
-    // reports at that restart boundary.
     for (bytes, found) in [(&[0xff, 0xd9][..], 0xd9), (&[0xff, 0xc0], 0xc0)] {
         assert_eq!(
             restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
@@ -127,8 +124,6 @@ fn restart_index_classifies_marker_failures() {
             })
         );
     }
-    // With every restart marker in place, a marker that may not follow the
-    // last MCU is unexpected there.
     assert!(matches!(
         restart_index_for_stream(
             &[0x11, 0xff, 0xd0, 0x22, 0xff, 0xc0],
@@ -139,8 +134,6 @@ fn restart_index_classifies_marker_failures() {
         ),
         Err(JpegError::UnexpectedMarker { found: 0xc0, .. })
     ));
-    // An input that ends, inside fill bytes or not, before the restart
-    // marker the geometry needs.
     for bytes in [&[0xff][..], &[0]] {
         assert_eq!(
             restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
@@ -152,10 +145,6 @@ fn restart_index_classifies_marker_failures() {
     }
 }
 
-/// The scan ends where decoding ends it, under the caller's policy: a
-/// missing EOI, trailing fill bytes, or a COM segment before EOI leave every
-/// segment indexed under both policies; a restart marker past the last MCU
-/// only under the lenient one, as strict decoding refuses it.
 #[test]
 fn restart_index_ends_the_scan_as_decoding_does() {
     let mut info = baseline_info();

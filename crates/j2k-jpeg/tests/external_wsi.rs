@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Optional local-corpus regression coverage for extracted WSI JPEGs.
-
 #[path = "../benches/common/classification.rs"]
 mod classification;
 #[path = "../benches/common/full_frame_policy.rs"]

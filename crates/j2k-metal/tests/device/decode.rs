@@ -643,11 +643,8 @@ fn assert_rejects_wide_precision<T>(result: Result<T, Error>, label: &str) {
     }
 }
 
-/// Components wider than 16 bits leave the integers the f32 Metal 5/3, RCT
-/// and stores reproduce exactly, and the output scales assume 16 bits.
-/// Explicit Metal once decoded them anyway: a 17-bit RGB image to Rgb8
-/// differed from the CPU in 12231 of 12288 bytes. Every Metal route now
-/// refuses them, and Auto decodes them on the CPU.
+/// Metal's output scaling assumes at most 16 bits. Wider components can also
+/// exceed exact integer precision in the floating-point transforms.
 #[test]
 fn metal_decode_refuses_components_wider_than_sixteen_bits() {
     if !should_run_metal_runtime() {

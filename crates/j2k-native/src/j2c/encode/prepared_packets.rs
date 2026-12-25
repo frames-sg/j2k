@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared packet orchestration through Tier-1 encoding and tile packetization.
-
 use super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::magnitude::required_ht_magnitude_bound;
 use super::tier1_allocation::{

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Map codec failures without exposing Rust objects across the ABI.
-
 #![forbid(unsafe_code)]
 
 use crate::abi::{
@@ -42,8 +40,6 @@ impl Error {
         Self::new(J2K_INTERNAL_ERROR, message)
     }
 
-    /// A host allocation, or a worker thread, that this crate requested
-    /// itself could not be created.
     pub(crate) fn allocation(message: &'static str) -> Self {
         Self::new(J2K_ALLOCATION_FAILED, message)
     }
@@ -103,8 +99,8 @@ impl Error {
         Self::new(code, error.to_string())
     }
 
-    /// A DICOM RLE failure. `fallback` classifies errors this version does
-    /// not know: invalid input when decoding, an encode failure when encoding.
+    /// `fallback` classifies errors this version does not know: invalid input
+    /// when decoding, an encode failure when encoding.
     pub(crate) fn tile_codec(error: &TileCodecError, fallback: u32) -> Self {
         let code = match error {
             TileCodecError::Buffer(source) => buffer_code(source),
@@ -140,7 +136,6 @@ impl Error {
         Self::new(code, error.to_string())
     }
 
-    /// Keep the underlying failure category when decoding through Metal.
     #[cfg(feature = "metal")]
     pub(crate) fn metal(error: &j2k_metal::Error) -> Self {
         use j2k_metal::Error as Metal;
@@ -193,8 +188,6 @@ impl From<J2kError> for Error {
     }
 }
 
-/// The status of a buffer validation or allocation failure, whichever error
-/// type carries it.
 fn buffer_code(error: &BufferError) -> u32 {
     match error {
         BufferError::OutputTooSmall { .. } => J2K_BUFFER_TOO_SMALL,

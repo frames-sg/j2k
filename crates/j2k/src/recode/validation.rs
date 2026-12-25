@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Recode round-trip comparison isolated from route and output ownership.
-
 use alloc::vec::Vec;
 
 use super::map_native_decode_error;

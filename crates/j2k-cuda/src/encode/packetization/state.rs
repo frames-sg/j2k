@@ -25,7 +25,6 @@ pub(super) struct CudaHtj2kPacketizationBlockState {
     pub(super) first_inclusion_zero_bitplanes: u32,
 }
 
-/// Move-only subband state owning tag trees and code-block state storage.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct CudaHtj2kPacketizationSubbandState {
     pub(super) num_cbs_x: u32,
@@ -35,7 +34,6 @@ pub(super) struct CudaHtj2kPacketizationSubbandState {
     pub(super) blocks: Vec<CudaHtj2kPacketizationBlockState>,
 }
 
-/// Move-only packetization state owning all subband state graphs.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct CudaHtj2kPacketizationState {
     pub(super) subbands: Vec<CudaHtj2kPacketizationSubbandState>,

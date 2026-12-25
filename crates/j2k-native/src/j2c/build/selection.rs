@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region decode chooses which precincts need code-blocks and tag trees.
-//!
-//! A precinct's code-blocks and tag trees are only used when its packet
-//! headers are parsed. Region decode parses a packet header when the packet
-//! holds a code-block the ROI plan requires, or, when the tile's packets
-//! cannot all be skipped by PLT length, when the packet precedes the last
-//! required packet in progression order. Every other precinct is built empty,
-//! which keeps precinct indices stable. In progressions that read all of a
-//! precinct's layers in a row, a precinct that is only parsed is built empty
-//! too, and borrows a shared scratch precinct while its packets are parsed.
+//! Region decoding needs packet headers for the requested code-blocks. Without
+//! PLT lengths it must also parse earlier packets in progression order. Unused
+//! precincts get no records. Parsed-only precincts can share scratch storage
+//! when their layers are consecutive.
 
 use alloc::vec::Vec;
 
@@ -27,55 +21,39 @@ use crate::measures::{Dimensions, Position};
 use crate::tiles::Rect;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 
-/// How region decode uses one precinct of one component and resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum PrecinctUse {
-    /// Never parsed: `build` gives it no precinct record.
     Unused,
-    /// Parsed only to reach later packets; its code-blocks are not decoded.
-    /// When the selection parses these in scratch, they are built like
-    /// unused precincts and borrow a shared scratch precinct while parsed.
+    /// Only the header is needed to reach later packets. Keep a record even
+    /// when the code-blocks and tag trees use shared scratch.
     Parsed,
-    /// Holds a code-block the ROI plan requires.
     Required,
 }
 
-/// The precincts a region decode builds and parses, from selection through
-/// packet parsing.
 pub(crate) struct PrecinctSelection {
-    /// One entry per precinct in build order: each component's resolutions
-    /// from 0, each resolution's precincts in order.
+    /// Ordered by component, resolution, then precinct.
     uses: Vec<PrecinctUse>,
     /// Start of each (component, resolution) run in `uses`.
     runs: Vec<usize>,
-    /// First run of each component.
     component_runs: Vec<usize>,
-    /// Precinct numbers for runs that omit records, in increasing order.
-    /// Dense runs use direct indexing and contribute no entries.
+    /// Sorted precinct numbers for runs that omit records. Dense runs use
+    /// direct indexing.
     records: Vec<u32>,
     /// Start of each run in `records`, empty when all runs stay dense.
     /// An empty range is either dense or entirely unused; `uses` distinguishes them.
     record_runs: Vec<usize>,
-    /// Whether every packet of the tile can be skipped by its PLT length.
     skip_by_length: bool,
-    /// Whether parsed-only precincts share scratch state instead of their
-    /// own: the progression reads all of a precinct's layers in a row, so
-    /// its state is dead once its last packet is parsed.
+    /// The progression reads all of a precinct's layers in a row, so its state is
+    /// dead once its last packet is parsed.
     parsed_in_scratch: bool,
-    /// Packets of required precincts, all layers.
     required_packets: usize,
-    /// Live bytes of the vectors above, charged while the selection lives.
     owned_bytes: usize,
-    /// Progression positions walked to find the parsed precincts.
     scanned_packets: usize,
-    /// Empty decomposition capacity discarded before this tile's selection.
     released_storage_bytes: usize,
 }
 
 impl PrecinctSelection {
-    /// Full RPCL header scan, using the same bounded scratch precincts as
-    /// parsed-only ROI packets. No block gets a layer/segment graph.
     #[cfg(feature = "std")]
     pub(crate) fn for_packet_scan(tile: &TileToDecode<'_>, live_bytes: usize) -> Result<Self> {
         let counts = count(tile)?;
@@ -116,9 +94,6 @@ impl PrecinctSelection {
         Ok(selection)
     }
 
-    /// This selection for storage that keeps every precinct's record: a
-    /// packet's precinct is found at its own index, and a parsed-only
-    /// precinct is parsed in its own record.
     fn with_every_record(mut self) -> Result<Self> {
         self.records = Vec::new();
         self.record_runs = Vec::new();
@@ -131,42 +106,32 @@ impl PrecinctSelection {
         Ok(self)
     }
 
-    /// The precinct uses for the `run`-th resolution in build order.
     pub(crate) fn run(&self, run: usize) -> Option<&[PrecinctUse]> {
         let start = *self.runs.get(run)?;
         let end = self.runs.get(run + 1).copied().unwrap_or(self.uses.len());
         self.uses.get(start..end)
     }
 
-    /// How the decode uses the packet's precinct, or `None` when the packet
-    /// names a precinct the tile does not have.
     pub(crate) fn packet_use(&self, packet: &Packet) -> Option<PrecinctUse> {
         self.index(packet).map(|index| self.uses[index])
     }
 
-    /// Whether the parser skips every unused packet by its PLT length. When
-    /// false, it parses every packet header up to the last required packet.
     pub(crate) const fn skip_by_length(&self) -> bool {
         self.skip_by_length
     }
 
-    /// Whether parsed-only precincts are built without code-blocks and
-    /// parsed in a shared scratch precinct.
     pub(crate) const fn parsed_in_scratch(&self) -> bool {
         self.parsed_in_scratch
     }
 
-    /// Packets the parser must read before the rest of the tile can be left.
     pub(crate) const fn required_packets(&self) -> usize {
         self.required_packets
     }
 
-    /// Bytes owned by the selection, to charge while it is live.
     pub(crate) const fn owned_bytes(&self) -> usize {
         self.owned_bytes
     }
 
-    /// Progression positions walked to find the parsed precincts.
     pub(crate) const fn scanned_packets(&self) -> usize {
         self.scanned_packets
     }
@@ -175,8 +140,6 @@ impl PrecinctSelection {
         self.released_storage_bytes
     }
 
-    /// Where the packet's precinct lies among its sub-bands' precinct
-    /// records, or `None` when it has none.
     pub(crate) fn record_offset(&self, packet: &Packet) -> Option<usize> {
         let precinct = usize::try_from(packet.precinct).ok()?;
         if self.record_runs.is_empty() {
@@ -214,22 +177,15 @@ impl PrecinctSelection {
     }
 }
 
-/// Element counts the selection needs, known from the tile geometry alone.
 struct SelectionCounts {
     components: usize,
     decompositions: usize,
     sub_bands: usize,
     runs: usize,
-    /// Precincts per (component, resolution), summed.
     run_precincts: usize,
-    /// Precincts per sub-band, summed: what `build` stores.
     sub_band_precincts: usize,
 }
 
-/// Build the ROI plan for a region decode and choose the precincts the decode
-/// will parse. Leaves `records.region_plan` set and the rest of `records` empty.
-/// Returns `None` when no ROI plan applies, so the whole tile is built.
-///
 /// The selection's vectors stay live through packet parsing. The caller
 /// charges [`PrecinctSelection::owned_bytes`] on top of
 /// `retained_baseline_bytes` until it drops the selection.
@@ -240,10 +196,8 @@ pub(crate) fn select_region_precincts(
     output_region: WantedOutput,
     retained_baseline_bytes: usize,
 ) -> Result<Option<PrecinctSelection>> {
-    // Region selection allocates a skeleton, ROI plan, selection map and, for
-    // position-major orders, a progression workspace at the same time. A
-    // previous tile's empty capacities are not useful during this phase and
-    // must not remain live beside those owners.
+    // Release the previous tile's unused capacity before the skeleton, ROI
+    // plan, selection and progression workspace are live together.
     let released_storage_bytes = records.retained_capacity_bytes()?;
     let exact_integer_decode = records.decodes_integers;
     records.release_all_allocations();
@@ -287,9 +241,8 @@ pub(crate) fn select_whole_image_precincts(
     if main_header.omitted_resolutions == 0 && !has_precincts_without_code_blocks(tile) {
         return Ok(None);
     }
-    // The build stores a record and two tag-tree roots for every precinct
-    // beside the selection, in whatever capacity it reuses: a tile for which
-    // that alone passes the cap fails here, before its precincts are walked.
+    // Reject structure that cannot fit even with reused capacity before
+    // walking precincts.
     let counts = count(tile)?;
     preflight_structure(&counts, live_bytes, selection_owned_bytes(&counts)?, false)?;
     let retained_baseline_bytes = live_bytes
@@ -304,19 +257,9 @@ pub(crate) fn select_whole_image_precincts(
     )
 }
 
-/// The selection a region decode of the whole image parses a tile with, for a
-/// decode that builds every precinct of the tile: the same packets are read,
-/// skipped by their PLT lengths, or left after the last one the output needs,
-/// so both decodes accept and reject the same codestreams. The region
-/// decode's skeleton and ROI plan live only while the selection is made, in
-/// their own storage beside the `retained_baseline_bytes` (the tile storage's
-/// retained capacity included), which the later build reuses; every
-/// precinct keeps its record.
-///
-/// Unlike [`select_region_precincts`], this does not reserve room for the
-/// build's precinct records and tag-tree roots up front: the build makes
-/// them later, in the retained capacity, after its own preflight. Only what
-/// is allocated here is charged.
+/// Use the region decoder's packet selection so PLT skips and trailing packets get
+/// the same validation. Only charge temporary geometry here. The full build
+/// reserves precincts and tag trees after its own preflight.
 fn whole_image_selection(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -339,19 +282,11 @@ fn whole_image_selection(
         .transpose()
 }
 
-/// Whether a precinct of the tile holds no code-block in any of its
-/// sub-bands, as at a one-sample tile corner whose detail sub-bands are empty.
-/// A region decode of the whole image leaves such a precinct's packets
-/// unread where it can, so a full-resolution decode that builds every
-/// precinct parses with its selection only for these tiles.
-///
-/// Every precinct of resolution 0 overlaps the LL sub-band. Above it,
-/// precincts are at least two samples wide and high and start at even
-/// coordinates, so one that misses all three detail sub-bands overlaps its
-/// resolution in a single sample at even coordinates, which only the last
-/// precinct, at the resolution's bottom-right corner, can: one precinct per
-/// resolution is checked, whatever the tile declares. A precinct grid the
-/// build rejects counts as holding code-blocks, so the build reports it.
+/// An empty precinct matters because a whole-image region can skip its packets.
+/// Resolution zero always overlaps LL. Higher precincts start on even
+/// coordinates and span at least two samples per axis. Only a single even
+/// sample at the bottom right can miss all detail bands, so check one precinct
+/// per resolution. Leave invalid grids for the build to report.
 fn has_precincts_without_code_blocks(tile: &TileToDecode<'_>) -> bool {
     tile.component_tiles().flatten().any(|component_tile| {
         component_tile.resolution_tiles().any(|resolution_tile| {
@@ -367,8 +302,6 @@ fn has_precincts_without_code_blocks(tile: &TileToDecode<'_>) -> bool {
     })
 }
 
-/// Whether precinct `index` of `resolution_tile` holds a code-block of one of
-/// its sub-bands, or `None` where its grid is invalid.
 fn precinct_holds_code_blocks(resolution_tile: &ResolutionLevelView, index: usize) -> Option<bool> {
     let sub_band_types: &[SubBandKind] = if resolution_tile.number == 0 {
         &[SubBandKind::LL]
@@ -433,13 +366,9 @@ fn selection_owned_bytes(counts: &SelectionCounts) -> Result<usize> {
     Ok(bytes)
 }
 
-/// Reject a tile whose structure exceeds the cap however few precincts are
-/// kept, before allocating or walking the progression.
-///
-/// `build` stores every sub-band precinct, each with two root tag-tree nodes
-/// even when it has no code-blocks, plus the decomposition skeleton and the
-/// ROI windows. All of that is live alongside the selection and the retained
-/// baseline.
+/// Charge every sub-band precinct and its two tag-tree roots even when the
+/// region omits them. Reject oversized tiles before allocating or walking the
+/// progression.
 fn preflight_unavoidable_minimum(
     counts: &SelectionCounts,
     retained_baseline_bytes: usize,
@@ -448,10 +377,6 @@ fn preflight_unavoidable_minimum(
     preflight_structure(counts, retained_baseline_bytes, owned_bytes, true)
 }
 
-/// Reject a tile whose selection (`owned_bytes`) and build structure do not
-/// fit the cap beside `retained_baseline_bytes`: the skeleton, every sub-band
-/// precinct with two root tag-tree nodes, and, with `roi_windows`, the ROI
-/// windows a region build adds.
 fn preflight_structure(
     counts: &SelectionCounts,
     retained_baseline_bytes: usize,
@@ -495,9 +420,7 @@ fn preflight_structure(
     include_bytes(structure)
 }
 
-/// Push the decompositions and sub-bands `build` would create, in the same
-/// order, without precincts or coefficients, so the ROI plan's indices match
-/// the full build.
+/// Match full-build order so ROI plan indices remain valid.
 fn build_skeleton(
     tile: &TileToDecode<'_>,
     counts: &SelectionCounts,
@@ -561,7 +484,6 @@ fn push_skeleton_sub_band(records: &mut TileRecords<'_>, rect: Rect) -> Result<u
     Ok(idx)
 }
 
-/// Push into capacity reserved from the up-front counts, never growing.
 fn push_within_capacity<T>(values: &mut Vec<T>, value: T) -> Result<()> {
     if values.len() == values.capacity() {
         return Err(DecodingError::InvalidPrecinct.into());
@@ -607,7 +529,6 @@ fn select(
                         decomposition.sub_bands,
                     )
                 };
-            // Each sub-band the ROI plan reads, in order, with its window.
             let windows: [Option<(Rect, Rect)>; 3] = core::array::from_fn(|slot| {
                 let sub_band_kind = sub_band_types.get(slot)?;
                 let window = plan.sub_band_window(sub_band_indices[slot])?;
@@ -616,8 +537,7 @@ fn select(
             let precinct_count = usize::try_from(resolution_tile.precinct_count())
                 .map_err(|_| ValidationError::ImageTooLarge)?;
             if windows.iter().all(Option::is_none) {
-                // The plan reads none of this resolution's sub-bands (a
-                // reduced decode's finer levels): every precinct is unused.
+                // A reduced decode omits finer sub-bands.
                 for _ in 0..precinct_count {
                     tile.check_cancelled()?;
                     push_within_capacity(&mut uses, PrecinctUse::Unused)?;
@@ -661,7 +581,6 @@ fn select(
         skip_by_length,
         parsed_in_scratch: !skip_by_length && reads_precinct_layers_in_a_row(tile),
         required_packets,
-        // Counted once the records are indexed.
         owned_bytes: 0,
         scanned_packets: 0,
         released_storage_bytes,
@@ -678,9 +597,6 @@ fn select(
     Ok(selection)
 }
 
-/// List the precincts that get precinct records, every one but the unused,
-/// for the parser to find a packet's precinct among them, and count the
-/// bytes the selection owns.
 fn index_records(
     selection: &mut PrecinctSelection,
     budget: &mut DecodeAllocationBudget,
@@ -697,7 +613,6 @@ fn index_records(
                 .count();
         }
     }
-    // A dense selection owns exactly the same vectors as before compaction.
     // In a mixed selection only runs that actually omit records get an index.
     if sparse {
         budget.reserve_new(&mut selection.records, count)?;
@@ -735,11 +650,10 @@ fn index_records(
     Ok(())
 }
 
-/// Whether every packet of the tile can be skipped by its PLT length: every
-/// tile-part keeps its headers in-band and signals PLT lengths, and together
-/// they cover each packet of the progression. The decision is tile-wide,
-/// because a skipped packet leaves its precinct's tag trees and Lblock state
-/// unread, so a later packet of that precinct could never be parsed.
+/// Every tile-part must keep headers in-band and supply PLT lengths that
+/// together cover the progression. The decision is tile-wide because a skipped
+/// packet leaves its precinct's tag trees and Lblock state unread, so later
+/// packets of that precinct cannot be parsed.
 fn packets_skippable_by_length(
     tile: &TileToDecode<'_>,
     counts: &SelectionCounts,
@@ -768,10 +682,8 @@ fn packets_skippable_by_length(
     Ok(lengths == packets)
 }
 
-/// Whether the progression reads every layer of a precinct before any packet
-/// of another precinct of the same component and resolution, and never comes
-/// back to it: RPCL, PCRL and CPRL, where the layer is the innermost index.
-/// Progression changes can split a precinct's layers, so they are excluded.
+/// Layer is the innermost index in RPCL, PCRL and CPRL. Progression changes
+/// can split a precinct's layers.
 fn reads_precinct_layers_in_a_row(tile: &TileToDecode<'_>) -> bool {
     tile.progression_changes.is_empty()
         && matches!(
@@ -868,11 +780,9 @@ mod tests {
         }
     }
 
-    /// A whole-image selection made beside a tile storage that keeps its
-    /// capacity charges what it allocates, not the precinct records and tag
-    /// trees the later build reuses from that capacity: it fits a baseline at
-    /// which a region decode's selection, which reserves room for them,
-    /// rejects the tile.
+    /// The region preflight fails at this baseline because it also charges
+    /// precinct records and tag trees, which the whole-image build reuses from
+    /// retained capacity.
     #[test]
     fn whole_image_selection_charges_only_its_own_allocations() {
         const WIDTH: u32 = 120;
@@ -932,13 +842,9 @@ mod tests {
         )
         .expect("the whole-image selection fits beside the retained storage")
         .expect("a selection");
-        // Every 4 x 4 precinct of the 120 x 64 tile, one layer.
         assert_eq!(selection.required_packets(), 30 * 16);
     }
 
-    /// A one-tile gray codestream header covering `[x0, x0 + width) x
-    /// [y0, y0 + height)` with `precincts.len() - 1` decomposition levels and
-    /// `precincts` as its COD precinct bytes, followed by an empty tile-part.
     fn tile_geometry_codestream(
         (x0, y0): (u32, u32),
         (width, height): (u32, u32),
@@ -988,7 +894,6 @@ mod tests {
         check(&tiles[0], &image.main_header)
     }
 
-    /// Every precinct of every resolution of `tile`, checked one by one.
     fn every_precinct_holds_code_blocks(tile: &TileToDecode<'_>) -> bool {
         tile.component_tiles().flatten().all(|component_tile| {
             component_tile.resolution_tiles().all(|resolution_tile| {
@@ -1000,10 +905,6 @@ mod tests {
         })
     }
 
-    /// Checking the last precinct of each resolution above 0 finds a precinct
-    /// without code-blocks exactly where checking every precinct does, over
-    /// tile origins of either parity, small sizes, one to three decomposition
-    /// levels and precincts from the smallest to the largest.
     #[test]
     fn last_precincts_find_every_precinct_without_code_blocks() {
         let (mut with_empty, mut without_empty) = (0, 0);
@@ -1042,9 +943,9 @@ mod tests {
         );
     }
 
-    /// The check reads one precinct per resolution: a tile that declares
-    /// 2^30 precincts in each of its two resolutions, one-sample precincts in
-    /// the LL sub-band and an empty last one above it, is answered at once.
+    /// A tile that declares 2^30 precincts in each of its two resolutions,
+    /// one-sample precincts in the LL sub-band and an empty last one above it, is
+    /// answered at once.
     #[test]
     fn precincts_without_code_blocks_are_found_without_walking_every_precinct() {
         let codestream = tile_geometry_codestream((0, 0), (65_535, 65_535), &[0x00, 0x11]);
@@ -1064,11 +965,9 @@ mod tests {
         });
     }
 
-    /// A tile whose build could not hold one record and two tag-tree roots per
-    /// precinct within the cap is rejected before its whole-image selection
-    /// is made: 16,383 x 16,383 samples, one decomposition level, one-sample
-    /// precincts in the LL sub-band and two-sample ones above, 2^28 sub-band
-    /// precincts, at half resolution, with nothing else live.
+    /// 16,383 x 16,383 samples, one decomposition level, one-sample precincts in
+    /// the LL sub-band and two-sample ones above, 2^28 sub-band precincts, at
+    /// half resolution, with nothing else live.
     #[test]
     fn whole_image_selection_rejects_a_tile_its_build_cannot_hold_first() {
         let codestream = tile_geometry_codestream((0, 0), (16_383, 16_383), &[0x00, 0x11]);
@@ -1087,9 +986,9 @@ mod tests {
 
     #[test]
     fn dense_region_selection_keeps_the_existing_budget_boundary() {
-        // A scaled-down 7680x4096 LRCP example with 4x4 precincts and blocks.
-        // Empty packets need no segment storage. The old selection fits exactly;
-        // a redundant record index must not turn that acceptance into rejection.
+        // A scaled-down 7680x4096 LRCP example with 4x4 precincts and blocks. Empty
+        // packets need no segment storage. A redundant record index must not turn
+        // acceptance into rejection.
         const WIDTH: u32 = 120;
         const HEIGHT: u32 = 64;
         for use_ht_block_coding in [false, true] {

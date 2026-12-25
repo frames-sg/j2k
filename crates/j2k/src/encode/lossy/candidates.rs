@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Candidate sources for the lossy rate and PSNR searches.
-
 use alloc::vec::Vec;
 
 use j2k_native::{EncodeRoiRegion as NativeEncodeRoiRegion, IrreversibleScaleEncoder};
@@ -16,7 +14,6 @@ use super::{
 };
 use crate::J2kError;
 
-/// One encode and one quality measurement per probed quantization scale.
 pub(in crate::encode) trait LossyCandidates {
     /// Whether the byte search may return its last probe's codestream when
     /// that probe is the selected scale, instead of encoding it again. Only
@@ -45,9 +42,9 @@ impl<F: FnMut(f32) -> Result<Vec<u8>, J2kError>> LossyCandidates for F {
     }
 }
 
-/// CPU candidates. With `reuse`, one colour transform and DWT serve every
-/// scale, and quality decodes charge the bytes it keeps live; each candidate
-/// still equals the independent CPU encode at its scale.
+/// With `reuse`, one colour transform and DWT serve every scale, and quality
+/// decodes charge the bytes it keeps live; each candidate still equals the
+/// independent CPU encode at its scale.
 pub(super) struct CpuCandidates<'a> {
     samples: J2kLossySamples<'a>,
     options: &'a J2kLossyEncodeOptions,
@@ -89,15 +86,14 @@ impl<'a> CpuCandidates<'a> {
         decoded_psnr(samples, codestream, 0)
     }
 
-    /// Later candidates encode independently, which is byte-identical.
     fn release(&mut self) {
         self.encoder = None;
         self.reuse = false;
     }
 }
 
-/// Above this, a retained transform held beside each quality decode costs more
-/// peak memory than its reuse saves time (no gain measured at 4096^2 RGB).
+/// Above this, release the retained transform before each quality decode to
+/// bound peak memory.
 const RELEASE_BEFORE_DECODE_BYTES: usize = j2k_native::DEFAULT_MAX_DECODE_BYTES / 4;
 
 impl LossyCandidates for CpuCandidates<'_> {

@@ -12,7 +12,6 @@ use j2k_native::{encode_component_planes_53, EncodeComponentPlane, EncodeOptions
 use super::MetalBatchDecoder;
 use crate::Error;
 
-/// RGB codestream without MCT whose second and third components use `sampling`.
 pub(super) fn sampled_rgb(
     dimensions: (u32, u32),
     sampling: (u8, u8),
@@ -29,7 +28,6 @@ pub(super) fn sampled_rgb(
     )
 }
 
-/// RGB codestream without MCT whose components use `factors`.
 fn sampled_rgb_with_factors(
     dimensions: (u32, u32),
     factors: [(u8, u8); 3],
@@ -106,8 +104,6 @@ struct ResidentRouteReport {
     cpu_tier1_images: usize,
 }
 
-/// Decodes `inputs` through the codec-owned resident path, cooperatively
-/// when `cpu_workers` is set, and returns its route observations.
 fn assert_resident_matches_cpu(
     inputs: &[Arc<[u8]>],
     case: &str,
@@ -182,9 +178,6 @@ fn assert_resident_matches_cpu_with_options(
     }
 }
 
-/// Decodes one prepared group into caller destinations with `layout`, through
-/// the submitting and the synchronous entry points, and returns how many images
-/// the submitted group decoded with CPU Tier-1.
 fn assert_external_matches_cpu(inputs: &[Arc<[u8]>], layout: BatchLayout, case: &str) -> usize {
     let options = options(layout);
     let encoded = inputs
@@ -330,14 +323,12 @@ fn sampled_classic_batch_uses_automatic_cpu_tier1_and_matches_cpu() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {
         return;
     }
-    // Eight distinct RGB8 classic inputs cross the automatic route threshold.
     let inputs = (0..8)
         .map(|seed| sampled_rgb((130, 128), (2, 1), 8, false, seed))
         .collect::<Vec<_>>();
     let report = assert_resident_matches_cpu(&inputs, "sampled CPU Tier-1 batch", None);
     assert_eq!(report.command_buffers, 1);
     assert_eq!(report.cpu_tier1_images, inputs.len());
-    // The single-group external entry points take the same route.
     for layout in [BatchLayout::Nchw, BatchLayout::Nhwc] {
         assert_eq!(
             assert_external_matches_cpu(
@@ -458,10 +449,6 @@ fn sampled_region_requests_remain_a_metal_capability_rejection() {
     );
 }
 
-/// Images whose components all share one sampling prepare for any decoder,
-/// on their component grid. A group the Metal decoder decodes holds the CPU
-/// batch decoder's samples on that grid, on Metal; a shape its prepared
-/// routes don't cover is an error, never a CPU decode.
 #[test]
 fn shared_sampling_groups_decode_on_metal_or_are_errors() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The coder against literal transcriptions of T.814.
-
 mod by_hand;
 #[expect(
     clippy::cast_possible_truncation,

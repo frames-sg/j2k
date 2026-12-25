@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Byte-level edits of JPEG 2000 codestreams around their packets, for tests
-//! of what a decode reads: data after a tile's last packet, PLT lengths past
-//! it, damaged packets and packed packet headers, and tile-parts of several
-//! tiles interleaved. Codestreams are raw (`SOC` first), each tile-part a
-//! `SOT` marker segment with a nonzero `Psot`, and `EOC` last.
+//! Codestreams are raw (`SOC` first), each tile-part a `SOT` marker segment
+//! with a nonzero `Psot`, and `EOC` last.
 
 use std::ops::Range;
 
@@ -39,7 +36,6 @@ fn tile_part_end(codestream: &[u8], sot: usize) -> usize {
     sot + usize::try_from(psot).expect("Psot fits usize")
 }
 
-/// The tile-parts of `codestream`, each from its `SOT` marker to its end.
 fn tile_parts(codestream: &[u8]) -> Vec<Range<usize>> {
     let mut parts = Vec::new();
     let mut at = first_tile_part(codestream);
@@ -52,14 +48,10 @@ fn tile_parts(codestream: &[u8]) -> Vec<Range<usize>> {
     parts
 }
 
-/// `codestream` with `edit` applied to each tile-part, from its `SOT` marker
-/// to its end, and each `Psot` set to the edited length. `edit` is called
-/// once per tile-part, in codestream order.
-///
 /// # Panics
 ///
-/// When `codestream` is not as the module describes, or an edited tile-part
-/// is too long for its `Psot`.
+/// When `codestream` is not as the module describes, or an edited tile-part is
+/// too long for its `Psot`.
 #[must_use]
 pub fn edit_tile_parts(codestream: &[u8], mut edit: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let parts = tile_parts(codestream);
@@ -75,9 +67,7 @@ pub fn edit_tile_parts(codestream: &[u8], mut edit: impl FnMut(&mut Vec<u8>)) ->
     edited
 }
 
-/// A one-tile-part `codestream` whose main-header COD signals SOP and EPH,
-/// while a tile-part COD disables both. Packet bytes stay unchanged, so they
-/// contain neither marker.
+/// Packet bytes stay unchanged, so they contain neither marker.
 ///
 /// # Panics
 ///
@@ -113,13 +103,10 @@ pub fn with_tile_cod_disabling_sop_eph(codestream: &[u8]) -> Vec<u8> {
     edited
 }
 
-/// `codestream` with the SOP marker segment of packet `packet` changed to
-/// `length` and `sequence` without moving packet bytes.
-///
 /// # Panics
 ///
-/// When the packet does not exist or does not start with a complete SOP
-/// marker segment.
+/// When the packet does not exist or does not start with a complete SOP marker
+/// segment.
 #[must_use]
 pub fn with_sop_marker_fields(
     codestream: &[u8],
@@ -141,14 +128,11 @@ pub fn with_sop_marker_fields(
     edited
 }
 
-/// `codestream` with a zero byte after the last packet of each tile-part,
-/// inside it.
 #[must_use]
 pub fn with_byte_after_last_packets(codestream: &[u8]) -> Vec<u8> {
     edit_tile_parts(codestream, |part| part.push(0))
 }
 
-/// Add one packet length (5) at the end of a tile-part's first PLT marker.
 /// `part` runs from the tile-part's `SOT` marker; its `Psot` is left to the
 /// caller (see [`edit_tile_parts`]).
 ///
@@ -166,19 +150,11 @@ pub fn add_packet_length(part: &mut Vec<u8>) {
     part[at + 2..at + 4].copy_from_slice(&(length + 1).to_be_bytes());
 }
 
-/// `codestream` with one more packet length in each tile-part's PLT marker
-/// than the tile-part has packets.
 #[must_use]
 pub fn with_surplus_packet_lengths(codestream: &[u8]) -> Vec<u8> {
     edit_tile_parts(codestream, add_packet_length)
 }
 
-/// The byte range of every packet of `codestream`, header and body, in
-/// codestream order.
-///
-/// Packets run tile-part by tile-part, each in its progression order, and
-/// come from the PLT lengths each tile-part signals for its in-band packets.
-///
 /// # Panics
 ///
 /// When a tile-part has no PLT marker or its lengths do not end at its end.
@@ -214,8 +190,6 @@ pub fn packet_ranges(codestream: &[u8]) -> Vec<Range<usize>> {
     ranges
 }
 
-/// `codestream` with every byte of the packets at `ranges` set to `byte`,
-/// lengths unchanged.
 #[must_use]
 pub fn with_packets_filled(codestream: &[u8], ranges: &[Range<usize>], byte: u8) -> Vec<u8> {
     let mut edited = codestream.to_vec();
@@ -225,9 +199,6 @@ pub fn with_packets_filled(codestream: &[u8], ranges: &[Range<usize>], byte: u8)
     edited
 }
 
-/// `codestream` with each tile-part's PLT lengths passed through `edit` and
-/// written back as one PLT marker, packets unchanged.
-///
 /// # Panics
 ///
 /// When a tile-part has no PLT marker or its new lengths do not fit one.
@@ -278,15 +249,7 @@ pub fn with_packet_lengths_edited(
     })
 }
 
-/// `codestream` with its tile-parts reordered so that tiles take turns.
-///
-/// Every tile's first tile-part comes first, in tile order, then every second
-/// one, and so on. Each tile's tile-parts keep their order, as the standard
-/// requires.
-///
-/// # Panics
-///
-/// When `codestream` is not as the module describes.
+/// Each tile's tile-parts keep their order, as the standard requires.
 #[must_use]
 pub fn with_tile_parts_interleaved(codestream: &[u8]) -> Vec<u8> {
     let parts = tile_parts(codestream);
@@ -396,8 +359,6 @@ mod tests {
         assert_eq!(moved[ranges[1].clone()], [4, 5]);
     }
 
-    /// A tile-part of `tile` whose header holds `header` and whose data is
-    /// `data`.
     fn tile_part(tile: u16, header: &[u8], data: &[u8]) -> Vec<u8> {
         let psot = u32::try_from(12 + header.len() + 2 + data.len()).expect("small");
         let mut part = vec![0xff, 0x90, 0, 10];

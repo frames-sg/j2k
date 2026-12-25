@@ -50,11 +50,9 @@ pub(super) fn encode_reversible_i64_single_tile_packets<A: J2kEncodeStageAcceler
         ));
     }
     let retained_plan_bytes = single_tile_plan_retained_bytes(&plan)?;
-    // The integer path transforms on the host. An accelerator is still
-    // offered the pixel stage it would get on the `f32` path, so that one
-    // required to run on its device refuses these planes, as it refuses
-    // them there, instead of the encode quietly running without it. Planes
-    // it returned would be `f32` and are not used.
+    // The integer path transforms on the host but still offers the pixel
+    // stage, so an accelerator required to run on its device can refuse as it
+    // would on the `f32` path. Any `f32` planes it returns are not used.
     if bit_depth <= MAX_F32_PLANE_PRECISION {
         accelerator
             .encode_deinterleave(J2kDeinterleaveToF32Job {

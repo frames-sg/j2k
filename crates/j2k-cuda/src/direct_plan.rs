@@ -44,17 +44,14 @@ const REFERENCED_CLASSIC_PLAN_HT_UNSUPPORTED: &str =
 const REFERENCED_PLAN_PAYLOAD_MISMATCH: &str =
     "prepared CUDA HTJ2K geometry does not match referenced payload ranges";
 
-/// CUDA-side DWT transform selector for a flat HTJ2K plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum CudaHtj2kTransform {
-    /// Reversible 5/3 transform.
     Reversible53,
-    /// Irreversible 9/7 transform.
     Irreversible97,
 }
 
-/// Stable CUDA-side identifier for a direct-plan coefficient band.
+/// Band IDs remain stable across plan steps.
 pub(crate) type CudaHtj2kBandId = u32;
 
 impl CudaHtj2kTransform {
@@ -66,71 +63,47 @@ impl CudaHtj2kTransform {
     }
 }
 
-/// Flat POD HTJ2K code-block metadata consumed by CUDA kernels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub(crate) struct CudaHtj2kCodeBlock {
-    /// Index of the parent sub-band in [`CudaHtj2kDecodePlan::subbands`].
     pub(crate) subband_index: u32,
-    /// Byte offset into [`CudaHtj2kDecodePlan::payload`].
+    /// Payload offsets and lengths are in bytes.
     pub(crate) payload_offset: u64,
-    /// Total payload byte length for this code block.
     pub(crate) payload_len: u32,
-    /// Cleanup segment length in bytes.
     pub(crate) cleanup_length: u32,
-    /// Refinement segment length in bytes.
     pub(crate) refinement_length: u32,
-    /// X offset within the target sub-band coefficient buffer.
+    /// Output coordinates are relative to the target sub-band. Dimensions and
+    /// stride are in samples.
     pub(crate) output_x: u32,
-    /// Y offset within the target sub-band coefficient buffer.
     pub(crate) output_y: u32,
-    /// Code-block width in samples.
     pub(crate) width: u32,
-    /// Code-block height in samples.
     pub(crate) height: u32,
-    /// Output row stride, in samples.
     pub(crate) output_stride: u32,
-    /// Missing most-significant bit planes.
     pub(crate) missing_bit_planes: u8,
-    /// Number of coding passes present.
     pub(crate) number_of_coding_passes: u8,
     /// Total coded bitplanes for the parent sub-band.
     pub(crate) num_bitplanes: u8,
-    /// Component ROI maxshift applied to coded coefficient magnitudes.
     pub(crate) roi_shift: u8,
-    /// Nonzero when vertically causal context was enabled.
     pub(crate) stripe_causal: u8,
-    /// Whether irreversible coefficients use midpoint reconstruction.
     pub(crate) irreversible_midpoint: bool,
-    /// Dequantization step to apply to decoded coefficients.
     pub(crate) dequantization_step: f32,
 }
 
-/// Flat POD sub-band geometry consumed by CUDA kernels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub(crate) struct CudaHtj2kSubband {
-    /// Stable CUDA direct-plan band id.
     pub(crate) band_id: CudaHtj2kBandId,
-    /// Absolute x0 coordinate in component space.
+    /// Bounds use absolute component coordinates. Dimensions are in samples.
     pub(crate) x0: u32,
-    /// Absolute y0 coordinate in component space.
     pub(crate) y0: u32,
-    /// Absolute x1 coordinate in component space.
     pub(crate) x1: u32,
-    /// Absolute y1 coordinate in component space.
     pub(crate) y1: u32,
-    /// Sub-band width in samples.
     pub(crate) width: u32,
-    /// Sub-band height in samples.
     pub(crate) height: u32,
-    /// First code-block index for this sub-band.
     pub(crate) code_block_start: u32,
-    /// Number of code blocks for this sub-band.
     pub(crate) code_block_count: u32,
 }
 
-/// Flat classic JPEG 2000 code-block metadata consumed by CUDA kernels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub(crate) struct CudaClassicCodeBlock {
@@ -154,7 +127,6 @@ pub(crate) struct CudaClassicCodeBlock {
     pub(crate) dequantization_step: f32,
 }
 
-/// Flat classic JPEG 2000 segment metadata consumed by CUDA kernels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub(crate) struct CudaClassicSegment {
@@ -165,7 +137,6 @@ pub(crate) struct CudaClassicSegment {
     pub(crate) use_arithmetic: bool,
 }
 
-/// Flat classic JPEG 2000 sub-band geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub(crate) struct CudaClassicSubband {
@@ -177,80 +148,52 @@ pub(crate) struct CudaClassicSubband {
     pub(crate) code_block_count: u32,
 }
 
-/// Flat POD IDWT step consumed by CUDA kernels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub(crate) struct CudaHtj2kIdwtStep {
-    /// Stable identifier of the output coefficient band produced by this step.
     pub(crate) output_band_id: CudaHtj2kBandId,
-    /// DWT transform to apply.
     pub(crate) transform: CudaHtj2kTransform,
-    /// Output rectangle.
     pub(crate) rect: CudaHtj2kRect,
-    /// LL input band id.
     pub(crate) ll_band_id: CudaHtj2kBandId,
-    /// LL input rectangle.
     pub(crate) ll_rect: CudaHtj2kRect,
-    /// HL input band id.
     pub(crate) hl_band_id: CudaHtj2kBandId,
-    /// HL input rectangle.
     pub(crate) hl_rect: CudaHtj2kRect,
-    /// LH input band id.
     pub(crate) lh_band_id: CudaHtj2kBandId,
-    /// LH input rectangle.
     pub(crate) lh_rect: CudaHtj2kRect,
-    /// HH input band id.
     pub(crate) hh_band_id: CudaHtj2kBandId,
-    /// HH input rectangle.
     pub(crate) hh_rect: CudaHtj2kRect,
 }
 
-/// Flat POD store step consumed by CUDA kernels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub(crate) struct CudaHtj2kStoreStep {
-    /// Stable identifier of the input coefficient band.
     pub(crate) input_band_id: CudaHtj2kBandId,
-    /// Source rectangle.
     pub(crate) input_rect: CudaHtj2kRect,
-    /// Source x offset.
+    /// Offsets and copy dimensions are in samples.
     pub(crate) source_x: u32,
-    /// Source y offset.
     pub(crate) source_y: u32,
-    /// Number of samples copied per row.
     pub(crate) copy_width: u32,
-    /// Number of rows copied.
     pub(crate) copy_height: u32,
-    /// Destination row width.
     pub(crate) output_width: u32,
-    /// Destination height.
     pub(crate) output_height: u32,
-    /// Destination x offset.
     pub(crate) output_x: u32,
-    /// Destination y offset.
     pub(crate) output_y: u32,
-    /// Constant level-shift addend.
     pub(crate) addend: f32,
 }
 
-/// Flat POD rectangle used inside CUDA HTJ2K plan metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub(crate) struct CudaHtj2kRect {
-    /// Inclusive left coordinate.
+    /// The top and left edges are inclusive. The bottom and right edges are
+    /// exclusive.
     pub(crate) x0: u32,
-    /// Inclusive top coordinate.
     pub(crate) y0: u32,
-    /// Exclusive right coordinate.
     pub(crate) x1: u32,
-    /// Exclusive bottom coordinate.
     pub(crate) y1: u32,
 }
 
-/// Flat CUDA HTJ2K decode plan.
-///
-/// The plan is move-only because its payload and descriptor vectors can
-/// approach the shared host-allocation cap. Borrow it after construction.
+/// Payload and descriptor vectors can approach the host cap. Borrow the plan
+/// after construction.
 #[derive(Debug)]
 pub(crate) struct CudaHtj2kDecodePlan {
     #[cfg_attr(

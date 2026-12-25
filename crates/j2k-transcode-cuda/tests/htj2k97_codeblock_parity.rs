@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//
-// Fused code-block parity (Gap C): the CUDA staged 9/7 + deadzone quantization
-// batch must match the canonical binary32 code-block reference exactly, in
-// layout and in every quantized coefficient, and must report all five stage
-// timings.
-//
-// Compiled only with `cuda-runtime`; asserts only on the CUDA runner.
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_transcode::accelerator::{
@@ -21,7 +14,6 @@ use j2k_transcode_test_support::{
 
 use j2k_test_support::{cuda_runtime_gate, minimal_baseline_420_jpeg};
 
-/// Deterministic small f64 DCT coefficients, varied per job by `salt`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the synthetic coefficient is reduced modulo 23 before exact f64 conversion"
@@ -38,8 +30,6 @@ fn make_blocks(block_cols: usize, block_rows: usize, salt: usize) -> Vec<[[f64; 
     blocks
 }
 
-/// Code-block geometry must match exactly: same component/resolution/subband
-/// nesting, code-block counts, declared bitplanes, and code-block dimensions.
 fn assert_layout_eq(
     actual: &PrequantizedHtj2k97Component,
     expected: &PrequantizedHtj2k97Component,
@@ -73,7 +63,6 @@ fn assert_layout_eq(
     }
 }
 
-/// Quantized coefficients must equal the canonical quantizer's.
 fn assert_coefficients_eq(
     actual: &PrequantizedHtj2k97Component,
     expected: &PrequantizedHtj2k97Component,

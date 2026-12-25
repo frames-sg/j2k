@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! NEON fancy 4:2:0 chroma row upsampling.
-
 use core::arch::aarch64::{
     vaddq_u16, vcombine_u8, vdup_n_u8, vdupq_n_u16, vdupq_n_u8, vget_low_u8, vmlal_high_u8,
     vmlal_u8, vmlaq_n_u16, vmovl_high_u8, vmovl_u8, vshrn_n_u16, vzip1q_u8, vzip2q_u8,
@@ -11,10 +9,7 @@ use crate::color::upsample::h2v2_fancy_pair_blocks;
 use crate::simd::neon_memory;
 
 fearless_simd::kernel! {
-    /// Fill the leading interior pairs of a fancy 4:2:0 chroma row, sixteen
-    /// chroma samples at a time, with the arithmetic documented on
-    /// [`h2v2_fancy_pair_blocks`]. Returns how many pairs were filled; the
-    /// caller finishes the rest.
+    /// Returns how many pairs were filled; the caller finishes the rest.
     pub(crate) fn h2v2_fancy_pairs(
         neon: Neon,
         curr: &[u8],
@@ -31,7 +26,6 @@ fn h2v2_fancy_pairs_neon(curr: &[u8], near: &[u8], interior: &mut [u8]) -> usize
         let (c0, c1) = (neon_memory::load_u8x16(c0), neon_memory::load_u8x16(c1));
         let (n0, n1) = (neon_memory::load_u8x16(n0), neon_memory::load_u8x16(n1));
         let (three, three_q) = (vdup_n_u8(3), vdupq_n_u8(3));
-        // Column sums of samples `i` (left) and `i + 1` (right), in u16.
         let left_lo = vmlal_u8(vmovl_u8(vget_low_u8(n0)), vget_low_u8(c0), three);
         let left_hi = vmlal_high_u8(vmovl_high_u8(n0), c0, three_q);
         let right_lo = vmlal_u8(vmovl_u8(vget_low_u8(n1)), vget_low_u8(c1), three);

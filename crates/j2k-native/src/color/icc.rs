@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Copies of ICC profiles for the caller, within the decode's memory limit.
-
 use alloc::vec::Vec;
 
 use crate::{try_reserve_decode_elements, Result, ValidationError, DEFAULT_MAX_DECODE_BYTES};

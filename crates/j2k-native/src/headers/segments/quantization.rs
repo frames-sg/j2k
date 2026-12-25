@@ -9,17 +9,11 @@ use crate::headers::view::View;
 /// Quantization default (Table A.27).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Qcd<'a> {
-    /// `Sqcd` and `SPqcd`.
     pub(crate) quantization: Quantization<'a>,
 }
 
 impl<'a> Qcd<'a> {
-    /// Reads the segment. `Lqcd` gives the number of step sizes.
-    ///
-    /// # Errors
-    ///
-    /// [`SegmentError::Qcd`] if `Lqcd` is too small, the data end early or the
-    /// style is not known.
+    /// `Lqcd` gives the number of step sizes.
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Parsed<Self>, SegmentError> {
         parse(bytes, SegmentError::Qcd, |reader| {
             let after_length = usize::from(reader.u16()?).checked_sub(2)?;
@@ -34,18 +28,11 @@ impl<'a> Qcd<'a> {
 pub(crate) struct Qcc<'a> {
     /// `Cqcc`: the component, which exists.
     pub(crate) component: u16,
-    /// `Sqcc` and `SPqcc`.
     pub(crate) quantization: Quantization<'a>,
 }
 
 impl<'a> Qcc<'a> {
-    /// Reads the segment of an image with `component_count` (`Csiz`)
-    /// components. `Lqcc` gives the number of step sizes.
-    ///
-    /// # Errors
-    ///
-    /// [`SegmentError::Qcc`] if `Lqcc` is too small, the data end early, or
-    /// the component or the style is not known.
+    /// `Lqcc` gives the number of step sizes.
     pub(crate) fn parse(
         bytes: &'a [u8],
         component_count: u16,
@@ -65,23 +52,12 @@ impl<'a> Qcc<'a> {
 /// How step sizes are given (Table A.28).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum QuantizationStyle {
-    /// 0: no quantization, an exponent for each sub-band.
     None = 0,
-    /// 1: scalar derived, one step size for the LL band.
     Derived = 1,
-    /// 2: scalar expounded, a step size for each sub-band.
     Expounded = 2,
 }
 
 impl QuantizationStyle {
-    /// Checks that `step_count` step sizes are enough for all sub-bands of a
-    /// component with `levels` decomposition levels.
-    ///
-    /// # Errors
-    ///
-    /// [`NoSteps`](SegmentError::NoSteps) if there are none at all,
-    /// [`TooFewSteps`](SegmentError::TooFewSteps) if there are less than
-    /// 3 * `levels` + 1 and they are not derived.
     pub(crate) fn check_levels(self, step_count: usize, levels: u8) -> Result<(), SegmentError> {
         let wanted = match self {
             Self::Derived => 1,
@@ -94,19 +70,8 @@ impl QuantizationStyle {
         }
     }
 
-    /// The step size of `band` in a component with `levels` decomposition
-    /// levels. `levels` matters only for derived step sizes.
-    ///
-    /// `signalled` gives the step size at an index of the segment's list, if
-    /// there is one. It is asked at most once, so the lookup takes constant
-    /// time. The list can be the segment's own or a copy:
-    ///
-    /// # Errors
-    ///
-    /// [`MissingStep`](SegmentError::MissingStep) if the list has no step size
-    /// for the band, or if the step sizes are derived and the band does not
-    /// exist; [`DerivedExponent`](SegmentError::DerivedExponent) if the step
-    /// sizes are derived and the signalled exponent is less than `levels`.
+    /// Only derived steps depend on `levels`. Query `signalled` at most once
+    /// for constant-time lookup.
     pub(crate) fn step(
         self,
         band: SubBand,
@@ -129,9 +94,7 @@ impl QuantizationStyle {
 /// mantissa (Table A.30).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StepSize {
-    /// The exponent, 0 to 31.
     pub(crate) exponent: u8,
-    /// The mantissa, 0 to 2047; 0 without quantization.
     pub(crate) mantissa: u16,
 }
 
@@ -172,19 +135,14 @@ impl StepSize {
 /// up (`r` in clause B.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SubBand {
-    /// The LL band, the whole of resolution level 0.
     Ll,
-    /// Horizontal high-pass.
     Hl(u8),
-    /// Vertical high-pass.
     Lh(u8),
-    /// High-pass in both directions.
     Hh(u8),
 }
 
 impl SubBand {
-    /// The place of the sub-band in the order of clause F.3.1: LL, then HL, LH
-    /// and HH of each resolution level. `None` for a high-pass band of level 0.
+    /// Place in the order of clause F.3.1.
     fn index(self) -> Option<usize> {
         let (resolution, place) = match self {
             Self::Ll => return Some(0),
@@ -210,7 +168,6 @@ impl SubBand {
     }
 }
 
-/// The step sizes of a component and how they are given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Quantization<'a> {
     style: QuantizationStyle,
@@ -246,7 +203,6 @@ impl<'a> Quantization<'a> {
         })
     }
 
-    /// How the step sizes are given.
     #[must_use]
     pub(crate) const fn style(&self) -> QuantizationStyle {
         self.style
@@ -258,14 +214,13 @@ impl<'a> Quantization<'a> {
         self.guard_bits
     }
 
-    /// The step sizes as the segment gives them. There may be none.
+    /// There may be none.
     #[must_use]
     pub(crate) const fn steps(&self) -> StepSizes<'a> {
         self.steps
     }
 }
 
-/// Takes `count` 16-bit step sizes.
 fn pairs<'a>(reader: &mut Reader<'a>, count: usize) -> Option<&'a [[u8; 2]]> {
     let (pairs, _) = reader.take(count.checked_mul(2)?)?.as_chunks();
     Some(pairs)

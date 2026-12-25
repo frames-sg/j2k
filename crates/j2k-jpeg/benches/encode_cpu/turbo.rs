@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned-output `TurboJPEG` comparison using its stable version-2 API.
-
 use std::ffi::{c_int, c_ulong, c_void, CStr};
 use std::ptr::NonNull;
 

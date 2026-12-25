@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded owner-graph admission for collections of queued JPEG plans.
-
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 use j2k_jpeg::adapter::{JpegPlanCacheError, SharedJpegFastPacket, SharedJpegInput};
 
@@ -45,8 +43,6 @@ impl Default for PlanOwnerLedger {
 }
 
 impl PlanOwnerLedger {
-    /// Compose this collection's distinct retained owners with another live
-    /// adapter domain before starting a size-dependent JPEG plan operation.
     pub(crate) fn external_live_bytes(&self, additional: usize) -> Result<usize, Error> {
         self.retained_bytes.checked_add(additional).ok_or_else(|| {
             JpegPlanCacheError::Invariant("JPEG Metal external plan baseline overflow").into()
@@ -88,9 +84,8 @@ impl PlanOwnerLedger {
             .ok_or(JpegPlanCacheError::Invariant(
                 "JPEG Metal queued plan ledger overflow",
             ))?;
-        // Cache and queue handles can share the same Arc owner. Charging the
-        // complete graph to both domains is intentionally conservative and
-        // keeps the bound stable after an entry is evicted from the cache.
+        // Owners shared by the cache and queue are charged to both so the
+        // bound holds after cache eviction.
         let requested = cache_retained_bytes.checked_add(retained_bytes).ok_or(
             JpegPlanCacheError::Invariant("JPEG Metal queued and cached plan ledger overflow"),
         )?;
@@ -109,7 +104,6 @@ impl PlanOwnerLedger {
         self.retained_bytes = admission.into_retained_bytes();
     }
 
-    /// Release only owners the remaining queued requests no longer share.
     pub(crate) fn remove(
         &mut self,
         retained: &[QueuedRequest],

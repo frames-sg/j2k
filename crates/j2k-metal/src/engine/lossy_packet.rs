@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Packetization of HT output on the producing command buffer.
-//! Ordered headers generate descriptors for the existing parallel payload copier.
-
 use super::abi::{
     J2kHtEncodeStatus, J2kPacketBlock, J2kPacketEncodeStatus, J2kPacketPayloadCopyJob,
     J2kResidentPacketBlockParams, J2K_ENCODE_STATUS_OK,

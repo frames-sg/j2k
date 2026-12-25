@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Weighted runtime admission for direct plans and generic fallbacks.
-
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use j2k_core::BatchInfrastructureError;

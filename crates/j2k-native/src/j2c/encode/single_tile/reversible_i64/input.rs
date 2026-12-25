@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible exact-i64 raw-pixel deinterleave ownership.
-
 use alloc::vec::Vec;
 
 use super::super::super::allocation::{

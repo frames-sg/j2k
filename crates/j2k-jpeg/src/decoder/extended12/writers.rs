@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Scaling- and ROI-aware extended-precision output writers.
-
 use core::ops::Range;
 
 use super::super::{ColorSpace, DownscaleFactor, Rect};
@@ -56,8 +54,6 @@ fn block_output_span(
     first..last
 }
 
-/// Visit each output pixel that samples the 8x8 block at `block_origin`, as
-/// `(dst_row, dst_col, src_index)`.
 fn for_each_block_output(
     region: Extended12WriteRegion,
     block_origin: (u32, u32),
@@ -204,8 +200,6 @@ pub(super) fn write_extended12_color420_planes_region(
         let source_y = output_y.saturating_mul(denom).min(height - 1) as usize;
         let luma = extended12_plane_row(&planes[0], source_y);
         let chroma_y = (source_y / 2).min(chroma_height - 1);
-        // Odd rows blend toward the chroma row below, even rows toward the
-        // one above.
         let near_y = if source_y.is_multiple_of(2) {
             chroma_y.saturating_sub(1)
         } else {
@@ -250,14 +244,10 @@ pub(super) fn write_extended12_color420_planes_region(
     }
 }
 
-/// Output pixels a [`write_fancy_full_row`] chunk covers.
 const FANCY_CHUNK: usize = 64;
 
-/// Fancy horizontal upsampling rule: each chroma sample `c` yields an even
-/// output `(3 * sum(c) + sum(left) + even_round) >> shift` and an odd output
-/// `(3 * sum(c) + sum(right) + odd_round) >> shift`, with the column sums
-/// replicated past the row ends. This reproduces libjpeg-turbo's fancy
-/// upsamplers, including their end-of-row cases.
+/// Column sums replicate past the row ends, reproducing libjpeg-turbo's fancy
+/// upsamplers including their end-of-row cases.
 #[derive(Clone, Copy)]
 struct FancyRule {
     even_round: u32,
@@ -265,24 +255,18 @@ struct FancyRule {
     shift: u32,
 }
 
-/// `h2v1_fancy_upsample` for DCT-coded samples ([`upsample_extended12_h2v1_at`]).
 const FANCY_H2V1: FancyRule = FancyRule {
     even_round: 1,
     odd_round: 2,
     shift: 2,
 };
 
-/// `h2v2_fancy_upsample` over `3 * curr + near` column sums
-/// ([`upsample_h2v2_rows_at`]).
 const FANCY_H2V2: FancyRule = FancyRule {
     even_round: 8,
     odd_round: 7,
     shift: 4,
 };
 
-/// Full-resolution color row over source columns `span`, upsampling chroma a
-/// chunk at a time. `column_sum(channel, sample)` gives the chroma column sum
-/// of channel 0 (Cb) or 1 (Cr).
 fn write_fancy_full_row(
     dst_row: &mut [u8],
     projection: Extended12RgbProjection,
@@ -319,8 +303,6 @@ fn write_fancy_full_row(
     }
 }
 
-/// Upsample chroma samples `first..first + out.len() / 2` into interleaved
-/// even/odd output pairs under `rule`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a weighted mean of 12-bit samples fits u16"
@@ -332,8 +314,6 @@ fn fancy_pairs(
     out: &mut [u16],
     column_sum: impl Fn(usize) -> u32,
 ) {
-    // Column sums for samples `first - 1 ..= first + pairs`, replicated at
-    // the row ends.
     let mut sums = [0u32; FANCY_CHUNK / 2 + 3];
     let pairs = out.len() / 2;
     for (offset, sum) in sums[..pairs + 2].iter_mut().enumerate() {
@@ -457,9 +437,6 @@ pub(super) fn write_extended12_block_region(
     });
 }
 
-/// Full-resolution block rows, clipped to the image and the output
-/// rectangle: `(block row, source column, output row, output column, length)`
-/// for each visible row of the block at `(x0, y0)`.
 fn full_block_rows(
     region: Extended12WriteRegion,
     (x0, y0): (u32, u32),

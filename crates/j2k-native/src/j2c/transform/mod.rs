@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The wavelet and the multiple component transformations of T.800 Annexes F
-//! and G, as kernels on lines, rows and whole levels.
-//!
-//! Lines and rows are filtered several samples and several lifting steps at a
-//! time. All functions give the same bits as the equations evaluated one
-//! sample at a time in `f32` or `i64`, which the GPU kernels follow too.
-//!
-//! No function chooses an instruction set. They take the token of a runtime
-//! dispatch (see `crate::math`) and are inlined into its closure; a closure
-//! or function in between has to be `#[inline(always)]` as well.
+//! T.800 Annexes F and G. Preserve scalar `f32` or `i64` evaluation order for
+//! bit-exact GPU parity. These kernels inherit target features from the
+//! dispatch closure in `crate::math`. Intervening functions and closures also
+//! need `#[inline(always)]`.
 
 #[expect(
     clippy::inline_always,
@@ -78,7 +72,6 @@ const DELTA: f32 = dwt::DWT97_DELTA_F32;
 /// Scaling parameter K of Table F.4.
 const KAPPA: f32 = dwt::DWT97_KAPPA_F32;
 
-/// A kind of sample: `f32`, or `i64` for the reversible transformations.
 pub(crate) trait Sample: sealed::Vectors {}
 
 impl Sample for f32 {}
@@ -101,17 +94,14 @@ mod sealed {
     }
 }
 
-/// Whether a coordinate is even or odd. Low-pass samples are at even coordinates.
+/// Low-pass samples are at even coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Parity {
-    /// An even coordinate.
     Even,
-    /// An odd coordinate.
     Odd,
 }
 
 impl Parity {
-    /// The parity of `coordinate`.
     #[inline]
     pub(crate) const fn of(coordinate: u32) -> Self {
         if coordinate.is_multiple_of(2) {
@@ -121,7 +111,6 @@ impl Parity {
         }
     }
 
-    /// The parity `distance` coordinates further on.
     #[inline]
     const fn after(self, distance: usize) -> Self {
         match (self, distance % 2) {
@@ -132,17 +121,12 @@ impl Parity {
     }
 }
 
-/// Why nothing was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum Error {
-    /// Slices that belong together have lengths that do not fit.
     LengthMismatch,
-    /// An area ends before it starts.
     InvalidArea,
-    /// A stride is smaller than the width of its rows.
     InvalidStride,
-    /// A buffer does not hold all its rows.
     BufferTooSmall,
 }
 

@@ -227,7 +227,6 @@ fn compact_f32(value: f32) -> String {
     format!("{value:?}")
 }
 
-/// Render `values` as a Metal initializer body, `per_line` entries a line.
 fn metal_initializer_rows(values: &[String], per_line: usize) -> String {
     values.chunks(per_line).fold(String::new(), |mut out, row| {
         let _ = writeln!(out, "    {},", row.join(", "));

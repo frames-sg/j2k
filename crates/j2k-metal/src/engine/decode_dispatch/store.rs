@@ -306,15 +306,12 @@ pub(in crate::engine) fn encode_repeated_gray_store_to_surfaces_in_command_buffe
     Ok(surfaces)
 }
 
-/// How a grayscale source maps to its output samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) enum GraySourceSigning {
-    /// Unsigned source, or Gray8 output (which clamps on both backends).
     Unsigned,
     /// Signed source of more than eight bits to Gray16: two's complement.
     SignedWide,
-    /// Signed source of at most eight bits to Gray16: the two's-complement
-    /// byte widened as an eight-bit sample.
+    /// Gray16 holds the two's-complement byte widened as an eight-bit sample.
     SignedNarrow,
 }
 
@@ -331,15 +328,12 @@ impl GraySourceSigning {
     }
 }
 
-/// The fused grayscale store kernel for `fmt` and source signing.
 #[cfg(target_os = "macos")]
-/// The output sample of a grayscale store, which selects its kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) enum GrayStoreKind {
     U8 = 0,
     U16 = 1,
     I16 = 2,
-    /// A signed source of at most eight bits written to Gray16.
     I8WidenedU16 = 3,
 }
 
@@ -376,8 +370,6 @@ pub(in crate::engine) fn gray_store_pipeline(
     })
 }
 
-/// What a grayscale store reads: a float plane, or the last inverse wavelet
-/// level, synthesized in the same dispatch.
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum GrayStoreSource<'a> {
     Plane {
@@ -387,14 +379,12 @@ pub(in crate::engine) enum GrayStoreSource<'a> {
     Idwt(super::FusedIdwtStoreSource<'a>),
 }
 
-/// Where a grayscale store writes: a buffer bound at `offset_bytes`.
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct GrayStoreOutput<'a> {
     pub(in crate::engine) buffer: &'a crate::metal_types::BufferRef,
     pub(in crate::engine) offset_bytes: usize,
 }
 
-/// Encodes a grayscale store from `source` into `output`.
 pub(in crate::engine) fn encode_gray_store(
     runtime: &MetalRuntime,
     encoder: &ComputeCommandEncoderRef,
@@ -429,15 +419,11 @@ pub(in crate::engine) fn encode_gray_store(
     Ok(())
 }
 
-/// Largest positive sample of a signed `bit_depth` component, as the signed
-/// store kernels' clamp bound.
 pub(in crate::engine) fn signed_store_max_value(bit_depth: u8) -> f32 {
     let signed_bits = u32::from(bit_depth).clamp(1, 16);
     f32::from(u16::try_from((1_u32 << (signed_bits - 1)) - 1).unwrap_or(u16::MAX))
 }
 
-/// Allocates the buffer of a new `dims` surface in `fmt`, which grayscale
-/// stores then write with [`encode_gray_store`].
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn new_gray_surface_buffer(
     runtime: &MetalRuntime,

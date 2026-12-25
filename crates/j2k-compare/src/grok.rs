@@ -22,8 +22,6 @@ crate::external_decode_wrappers!(decode);
 #[cfg(have_grok)]
 static GROK_INIT: OnceLock<u32> = OnceLock::new();
 
-/// Configure Grok's process-wide pool before the first decode.
-///
 /// Other callers retain the one-thread default. A running pool cannot be
 /// resized; benchmark configurations must run in separate processes.
 pub fn initialize_with_threads(threads: std::num::NonZeroU32) -> Result<(), String> {
@@ -103,7 +101,6 @@ fn decode(bytes: &[u8], request: ExternalDecodeRequest) -> Result<Vec<u8>, Strin
     }
 }
 
-/// Decode `request` directly into `out`, whose length must equal the output's.
 pub fn decode_into(
     bytes: &[u8],
     request: ExternalDecodeRequest,

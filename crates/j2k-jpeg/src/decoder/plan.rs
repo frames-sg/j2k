@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared decode-plan construction and validation.
-
 mod construction;
 mod progressive_quant;
 
@@ -178,11 +176,8 @@ impl Decoder<'_> {
             });
         }
         validate_leading_component_sampling(header, info)?;
-        // Every component must declare H,V in 1..=4 per T.81 §B.2.2, and max_h
-        // must actually divide every component's H (same for V). Malformed
-        // streams can set H=0 (div-by-zero in upsample ratio), non-divisors
-        // (unsupported arbitrary ratios), or ratios that don't produce
-        // planes that cover the image width.
+        // T.81 §B.2.2 limits sampling factors to 1..=4. Integer upsampling
+        // also requires each factor to divide the maximum on its axis.
         for (h, v) in header.sampling.iter() {
             if h == 0 || v == 0 || h > 4 || v > 4 {
                 return Err(JpegError::NotImplemented { sof: info.sof_kind });
@@ -234,8 +229,6 @@ impl Decoder<'_> {
         if info.sof_kind != SofKind::Lossless {
             return Err(JpegError::NotImplemented { sof: info.sof_kind });
         }
-        // A split frame codes its components in several scans; any other
-        // frame has exactly one scan.
         let split = !header.progressive_scans.is_empty();
         if header.scan_count != 1 && !split {
             return Err(JpegError::NotImplemented { sof: info.sof_kind });
@@ -520,8 +513,6 @@ impl Decoder<'_> {
                 } else {
                     None
                 };
-                // Progressive AC scans and full-spectrum split sequential
-                // scans code AC coefficients.
                 let ac_table = if parsed.scan.se > 0 {
                     Some(resolve_progressive_huffman(
                         &parsed.table_state,
@@ -740,8 +731,6 @@ fn validate_leading_component_sampling(
     Ok(())
 }
 
-/// One lossless scan's parameters: predictor 1..=7, no spectral selection
-/// or successive approximation, and a point transform below the precision.
 fn validate_lossless_scan(
     scan: &crate::parse::scan::ParsedScan,
     info: &Info,

@@ -90,9 +90,7 @@ impl BatchDeviceBufferCache {
 }
 
 fn auto_batch_is_profitable(requests: &[batch::QueuedRequest]) -> bool {
-    // Auto already prepares fast packets before flush. Completed-submission
-    // measurements favor Metal for compatible 256x256 RGB batches of 16+,
-    // including distinct inputs; smaller work stays on the CPU.
+    // Fast packets are already available before the queue flushes.
     if requests.len() < 16
         || requests.iter().any(|request| {
             !matches!(
@@ -235,10 +233,8 @@ pub(super) fn batched_fast_packets(
         return Ok(None);
     }
 
-    // A region that is empty or leaves its image is not a batch-kernel
-    // request. Declining the whole batch sends every request down the
-    // per-request route, which reports the typed region error for that
-    // request and still decodes the valid ones.
+    // An invalid region declines the whole batch so the per-request route can
+    // report its typed error and still decode the valid requests.
     if requests.iter().zip(&packets).any(|(request, packet)| {
         request
             .op

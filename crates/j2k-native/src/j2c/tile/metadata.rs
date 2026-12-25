@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual-capacity accounting for retained and temporary tile metadata.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 

@@ -1,66 +1,38 @@
 use thiserror::Error;
 
-/// A decoded T.803 PGX component.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PgxImage {
-    /// Component width in samples.
     pub width: u32,
-    /// Component height in samples.
     pub height: u32,
-    /// Nominal sample precision.
     pub bit_depth: u8,
-    /// Whether samples are signed.
     pub signed: bool,
-    /// Canonical integer samples in row-major order.
     pub samples: Vec<i64>,
 }
 
-/// Error returned for malformed or unsupported PGX data.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PgxError {
-    /// The header line is absent or malformed.
     #[error("invalid PGX header: {0}")]
     Header(&'static str),
-    /// The declared byte order is not a recognized PGX byte order.
     #[error("PGX byte order must be ML or LM")]
     ByteOrder,
-    /// The declared bit depth is outside 1 through 32.
     #[error("PGX bit depth must be between 1 and 32")]
     BitDepth,
-    /// A numeric header field is invalid.
     #[error("invalid PGX {field}")]
-    Number {
-        /// Field being parsed.
-        field: &'static str,
-    },
-    /// Width or height is zero or cannot be represented safely.
+    Number { field: &'static str },
     #[error("invalid PGX dimensions")]
     Dimensions,
-    /// The binary payload does not exactly match the declared dimensions.
     #[error("PGX payload length is {actual}, expected {expected}")]
-    PayloadLength {
-        /// Expected byte count.
-        expected: usize,
-        /// Actual byte count.
-        actual: usize,
-    },
-    /// A signed sample is not sign-extended to its storage boundary.
+    PayloadLength { expected: usize, actual: usize },
     #[error("PGX signed sample has invalid sign extension")]
     SignExtension,
-    /// An unsigned sample uses bits outside its declared precision.
     #[error("PGX unsigned sample exceeds its declared precision")]
     Precision,
-    /// The declared component cannot be allocated.
     #[error("cannot allocate PGX component")]
     Allocation,
 }
 
-/// Parse the PGX representation used by the T.803 electronic attachment.
-///
-/// The parser requires an exact payload length and validates sign extension or
-/// zero extension outside the declared precision. It accepts the attachment's
-/// declared `ML` and legacy `LM` storage orders and only ASCII spaces as field
-/// separators.
+/// It accepts the attachment's declared `ML` and legacy `LM` storage orders
+/// and only ASCII spaces as field separators.
 pub fn parse_pgx(bytes: &[u8]) -> Result<PgxImage, PgxError> {
     let newline = bytes
         .iter()

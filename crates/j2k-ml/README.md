@@ -50,9 +50,9 @@ routes and error handling.
 
 - `cpu`: `CpuBurnDecoder`.
 - `cuda`: `CudaDirectBurnDecoder` and `CudaUploadBurnDecoder`, for Burn's CUDA
-  backend. It builds `j2k-cuda` with `cuda-runtime`, so it needs Linux, an
-  NVIDIA driver, and CUDA-Oxide (see
-  [`j2k-cuda`](https://crates.io/crates/j2k-cuda)).
+  backend on Linux. An NVIDIA driver and `cuda-runtime` are required.
+  [`j2k-cuda`](https://crates.io/crates/j2k-cuda) ships prebuilt PTX.
+  Rebuilding kernels requires cuda-oxide.
 - `metal`: `MetalUploadBurnDecoder`, for Burn's wgpu backend on macOS.
 
 <!-- j2k-crate-footer -->

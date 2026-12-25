@@ -1,10 +1,5 @@
 #![no_main]
 
-//! Lossless encode then decode: every image the encoder accepts with the
-//! reversible transform must decode to exactly the input samples, for classic
-//! and HTJ2K block coding. The first ten bytes choose the image and the coding
-//! options, and the rest supply the samples.
-
 use j2k_native::{
     encode, encode_htj2k, DecodeSettings, EncodeOptions, EncodeProgressionOrder, Image,
 };

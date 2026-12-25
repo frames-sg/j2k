@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A bounded row decode of an image whose tiles span its width runs as one
-//! region decode of the whole image that streams its rows and hands them
-//! over a stripe at a time; other images decode each stripe as a region of
-//! its own. Either way the rows must be the bytes `decode_into` writes, in
-//! order and once each, for every stripe height, pool and sample depth, and
-//! a sink that fails must stop the rows at the row it refused and be
-//! reported as the sink's error.
+//! Full-width tiles can stream a single region. Other layouts decode each
+//! stripe separately. Neither may replay rows or continue past a sink error.
 
 use core::fmt;
 
@@ -58,7 +53,6 @@ fn encoded(components: u16, bit_depth: u8, signed: bool, options: &EncodeOptions
     .expect("encode fixture")
 }
 
-/// A sink error carrying the row the sink refused.
 #[derive(Debug, PartialEq, Eq)]
 struct Refused(u32);
 
@@ -70,8 +64,6 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// The rows a sink took, as little-endian bytes, and every row index it
-/// was given, refusing the row `refuse` when it is set.
 #[derive(Default)]
 struct Rows {
     bytes: Vec<u8>,
@@ -164,10 +156,7 @@ struct Fixture {
     name: &'static str,
     bytes: Vec<u8>,
     components: u16,
-    /// Whether 16-bit rows are compared too.
     wide: bool,
-    /// Whether the rows decode in one streamed region decode, rather than
-    /// a stripe at a time.
     streams: bool,
 }
 
@@ -217,7 +206,6 @@ fn fixtures() -> Vec<Fixture> {
             wide: true,
             streams: true,
         },
-        // Tiles as wide as the image: one region decode, a tile after another.
         Fixture {
             name: "rgb tiles spanning the width",
             bytes: codestream(
@@ -257,7 +245,6 @@ fn fixtures() -> Vec<Fixture> {
         },
         deep_fixture(&base),
         integer_fixture(&base),
-        // No wavelet levels to stream through.
         Fixture {
             name: "rgb without decomposition levels",
             bytes: codestream(
@@ -382,8 +369,6 @@ fn a_refused_row_stops_the_rows_and_is_reported_as_the_sinks_error() {
                             matches!(result, Err(DecodeRowsError::Sink(Refused(row))) if row == refuse),
                             "{context}: {result:?}"
                         );
-                        // The rows before the refused one, then the refused
-                        // one, and nothing after it.
                         assert_eq!(
                             sink.order,
                             (0..=refuse).collect::<Vec<_>>(),
@@ -393,7 +378,6 @@ fn a_refused_row_stops_the_rows_and_is_reported_as_the_sinks_error() {
                             sink.bytes == expected[..refuse as usize * row_bytes],
                             "{context}: rows before the refused one"
                         );
-                        // The decoder decodes every row again afterwards.
                         if stripe_rows == 7 {
                             let mut again = Rows::default();
                             decode_rows_with(&mut decoder, wide, stripe_rows, &mut again)
@@ -440,8 +424,6 @@ fn a_codestream_that_fails_before_its_rows_hands_over_none_and_reports_the_decod
     }
 }
 
-/// The plans name the route each decode takes, as the fixtures declare it,
-/// and the first reason a decode's rows cannot stream.
 #[test]
 fn decode_plans_name_each_route_and_why_rows_cannot_stream() {
     use j2k::{J2kDecodeRoute as Route, J2kStreamingBlocker as Blocker};
@@ -469,9 +451,6 @@ fn decode_plans_name_each_route_and_why_rows_cannot_stream() {
             fixture.name
         );
 
-        // A full-image decode keeps the planes while they fit, whatever
-        // keeps rows from streaming, and streams every image whose region
-        // decode can when the planes are held to nothing.
         let fmt = fmt_for(fixture.components, false);
         decoder.set_full_decode_planes_budget(usize::MAX);
         let planes = decoder.full_decode_plan(fmt).expect("planes plan");

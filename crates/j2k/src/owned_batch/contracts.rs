@@ -133,30 +133,23 @@ pub struct BatchDecodeOptions {
     /// keeps the default, which scales with the memory the host reports and
     /// never admits fewer than four worst-case decodes.
     ///
-    /// A limit lowers the per-image planned execution bound (an image whose
-    /// plan passes it streams its rows where its output can stream, and is
-    /// otherwise rejected when [`crate::CpuBatchDecoder`] prepares it), the
-    /// summed plans of images staged together, and the worker count, to one
-    /// worker per worst-case native decode the limit holds and never fewer
-    /// than one. CPU sessions apply their current limit when preparing fresh
-    /// inputs, regrouping prepared images, and decoding a prepared batch.
+    /// Images over the per-image limit stream rows when possible. Otherwise
+    /// [`crate::CpuBatchDecoder`] rejects them during preparation. The decoder
+    /// uses at most one worker per worst-case decode that fits, with a minimum
+    /// of one worker. Sessions apply their current limit when preparing,
+    /// regrouping or decoding a batch.
     ///
-    /// This bounds what the decoder plans before it decodes, not process
-    /// memory: inputs and outputs are not included, and a streamed or
-    /// admitted decode still runs under the native per-decode budget.
+    /// The limit excludes inputs and outputs. The native per-decode budget
+    /// still applies to streamed and planned decodes.
     pub max_working_memory_bytes: Option<NonZeroUsize>,
 }
 
 impl BatchDecodeOptions {
-    /// The per-decode planned execution bound under these options.
     pub(crate) fn planned_decode_bound(self, default: usize) -> usize {
         self.max_working_memory_bytes
             .map_or(default, |limit| default.min(limit.get()))
     }
 
-    /// The worker setting to schedule `held` retained workers with: the
-    /// caller's own unless a working-memory limit made the workers fewer
-    /// than it asks for.
     pub(crate) fn scheduled_workers(self, held: usize) -> Option<NonZeroUsize> {
         let requested = self.workers.map_or_else(
             crate::batch::scheduler::batch_pool_threads,
@@ -168,7 +161,6 @@ impl BatchDecodeOptions {
         self.workers
     }
 
-    /// The worker count these options allow, of `requested`.
     pub(crate) fn worker_limit(self, requested: usize) -> usize {
         let claims = self.max_working_memory_bytes.map_or(usize::MAX, |limit| {
             (limit.get() / crate::batch::allocation::GENERIC_WORKER_CLAIM_BYTES).max(1)
@@ -287,7 +279,6 @@ impl BatchGroupInfo {
             .checked_mul(self.color.channels())
     }
 
-    /// Bytes in one native sample represented by this group.
     pub(super) const fn sample_bytes(&self) -> Option<usize> {
         match self.sample_type {
             SampleType::U8 => Some(1),
@@ -296,7 +287,6 @@ impl BatchGroupInfo {
         }
     }
 
-    /// Bytes in the dense native output of `image_count` images.
     pub(super) fn output_bytes(&self, image_count: usize) -> Option<usize> {
         self.samples_per_image()?
             .checked_mul(image_count)?

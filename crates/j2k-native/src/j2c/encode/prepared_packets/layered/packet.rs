@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One prepared packet's move-only layered Tier-1 construction.
-
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
     J2kEncodeStageAccelerator, LayeredPreparedBlock, LayeredPreparedPacket, LayeredPreparedSubband,

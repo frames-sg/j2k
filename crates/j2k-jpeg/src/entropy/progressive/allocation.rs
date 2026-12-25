@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive coefficient, component-row, and phase workspace accounting.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{
@@ -31,13 +29,10 @@ pub(crate) const COMPONENT_IMAGE_METADATA_BYTES: usize = core::mem::size_of::<Co
 /// at 1/8 scale); a power of two lets a mask pick a block row's slot.
 pub(super) const RING_BLOCK_ROWS: usize = 4;
 
-/// Block rows `component`'s ring holds: [`RING_BLOCK_ROWS`], or every block
-/// row when the component has fewer.
 pub(super) fn ring_block_rows(component: &PreparedProgressiveComponentPlan) -> usize {
     (component.block_rows as usize).min(RING_BLOCK_ROWS)
 }
 
-/// Coefficient blocks zeroed per step, 32 KiB.
 const ZERO_FILL_BLOCKS: usize = 128;
 
 pub(super) fn allocate_coefficients(
@@ -67,8 +62,8 @@ pub(super) fn allocate_coefficients(
             })?;
         starts[index + 1] = total_blocks;
     }
-    // The limits still charge one `Vec` header per component, as when every
-    // component had its own allocation, so they and their errors are unchanged.
+    // Charge one `Vec` header per component to keep memory limits and their
+    // errors stable.
     let mut live_bytes = checked_phase_capacity(
         initial_live_bytes,
         checked_allocation_bytes::<Vec<[i32; 64]>>(component_count)?,
@@ -81,10 +76,9 @@ pub(super) fn allocate_coefficients(
         &mut live_bytes,
         plan.scratch_bytes,
     )?;
-    // Zeroed in 32 KiB steps. Each step compiles to a memset, which a
-    // `resize` with the zero block as a value does not everywhere, and stays
-    // small enough that the zeroes land in cache: x86 `rep stosb` can stream
-    // one large fill past the caches, and the scans read the blocks next.
+    // Each 32 KiB step compiles to a memset, which `resize` with a zero value
+    // does not everywhere. One large x86 `rep stosb` fill can stream past the
+    // caches, and the scans read the blocks next.
     while blocks.len() < total_blocks {
         let len = (blocks.len() + ZERO_FILL_BLOCKS).min(total_blocks);
         blocks.resize_with(len, || [0i32; 64]);
@@ -107,8 +101,6 @@ pub(super) fn validate_coefficient_workspace(
     Ok(total)
 }
 
-/// Bytes [`allocate_coefficients`] charges for `component_count` components
-/// in one allocation of `block_capacity` blocks.
 pub(super) fn coefficient_capacity_bytes(
     component_count: usize,
     block_capacity: usize,
@@ -119,9 +111,6 @@ pub(super) fn coefficient_capacity_bytes(
     )
 }
 
-/// Per-block nonzero masks for the scan phase, parallel to `coeffs` and
-/// charged on top of `initial_live_bytes`. Returns the masks and the live
-/// bytes after them.
 pub(super) fn allocate_nonzero_masks(
     plan: &PreparedProgressivePlan,
     coeffs: &ProgressiveDctBlocks,
@@ -163,11 +152,8 @@ pub(super) fn checked_phase_capacity(
     Ok(requested)
 }
 
-/// Rings for streamed rendering, charged on top of `coefficient_live_bytes`.
-///
-/// Admission stays that of rendering whole component images, which the rings
-/// never exceed, so the memory limits and their errors are unchanged. Returns
-/// the rings and the planned whole-image bytes the later phases charge.
+/// Admission charges whole component images, which the rings never exceed,
+/// to keep memory limits and their errors stable.
 pub(super) fn allocate_component_rings(
     plan: &PreparedProgressivePlan,
     scaled: &ScaledSampling,

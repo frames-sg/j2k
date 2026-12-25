@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared preparation and submission for caller-owned RGB8 batch destinations.
-
 use super::{Rgb8MetalBatchOp, Rgb8MetalBatchRequest, Rgb8MetalBatchSource};
 use crate::{
     batch::QueuedRequest, resident_batch::report_required_output_dimensions, Codec, Error,

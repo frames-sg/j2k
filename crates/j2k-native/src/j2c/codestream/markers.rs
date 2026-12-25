@@ -9,7 +9,6 @@ macro_rules! markers {
             pub(crate) const $name: u8 = $code;
         )+
 
-        /// The name of `marker`, or `"UNKNOWN"`.
         pub(crate) fn name(marker: u8) -> &'static str {
             match marker {
                 $($name => stringify!($name),)+

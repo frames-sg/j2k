@@ -101,7 +101,6 @@ impl CudaContext {
         })
     }
 
-    /// Allocate page-locked host memory for host-to-device staging.
     #[cfg(test)]
     pub(crate) fn pinned_host_buffer(&self, len: usize) -> Result<CudaPinnedHostBuffer, CudaError> {
         let mut ptr = std::ptr::null_mut();
@@ -136,7 +135,6 @@ impl CudaContext {
     }
 }
 
-/// Page-locked host staging buffer.
 #[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct CudaPinnedHostBuffer {
@@ -147,7 +145,6 @@ pub(crate) struct CudaPinnedHostBuffer {
 
 #[cfg(test)]
 impl CudaPinnedHostBuffer {
-    /// Immutable byte view of the pinned allocation.
     pub(crate) fn as_slice(&self) -> &[u8] {
         if self.len == 0 {
             &[]
@@ -157,7 +154,6 @@ impl CudaPinnedHostBuffer {
         }
     }
 
-    /// Mutable byte view of the pinned allocation.
     pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
         if self.len == 0 {
             &mut []

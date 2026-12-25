@@ -12,7 +12,8 @@ use super::{J2kLosslessCodestreamAssemblyJob, J2kLosslessCodestreamBlockCodingMo
 use crate::Error;
 
 const JP2K_SOC_MARKER_BYTES: usize = 2;
-// ISO/IEC 15444-1 SIZ: marker + Lsiz through YTOsiz plus one Ssiz/XRsiz/YRsiz tuple per component.
+// ISO/IEC 15444-1 SIZ includes the marker and Lsiz through Csiz, followed by
+// one Ssiz/XRsiz/YRsiz tuple per component.
 const JP2K_SIZ_FIXED_BYTES: usize = 40;
 const JP2K_SIZ_BYTES_PER_COMPONENT: usize = 3;
 // ISO/IEC 15444-1 COD/QCD/TLM/SOT/SOD plus HTJ2K CAP marker segment byte counts used by the writer.
@@ -114,7 +115,6 @@ const fn bypass_segment(pass: usize) -> usize {
     later - refinements
 }
 
-/// Number of codeword segments of a block with `passes` coding passes, at least 1.
 const fn bypass_segment_count(passes: usize) -> usize {
     bypass_segment(passes.saturating_sub(1)) + 1
 }
@@ -179,8 +179,7 @@ pub(super) fn ht_encode_output_capacity(width: u32, height: u32) -> Result<usize
         })
 }
 
-/// Number of nodes of a tag tree (T.800 B.10.2) over `width` x `height` leaves. 0 without
-/// leaves, `None` if the number does not fit.
+/// Tag tree as defined in T.800 B.10.2.
 fn tag_tree_node_count(width: u32, height: u32) -> Option<usize> {
     if width == 0 || height == 0 {
         return Some(0);

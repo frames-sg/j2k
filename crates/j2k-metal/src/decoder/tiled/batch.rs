@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A batch image decoded a group of tiles at a time.
-//!
-//! A batch group's command buffer holds every one of its images' working
-//! sets until it completes, so a tiled image larger than the device budget
-//! is decoded as the single-image route decodes it: its tiles are split
-//! into groups that fit the budget, and each group is planned, decoded and
-//! copied into the image's place in the batch output before the next is
-//! planned. Each group decodes through the batch's own exact store, into
-//! the batch layout and sample format, and its rows (or, for planar
-//! output, each plane's rows) are copied into place.
+//! The command buffer retains all working sets until completion. For oversized
+//! tiled images, copy each group's rows into the batch layout before planning
+//! the next group.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -29,7 +22,6 @@ use crate::error::native_decode_error;
 use crate::metal_types::Buffer;
 use crate::{Error, MetalBackendSession, MetalDecodeDispatchReport};
 
-/// One batch image to decode a group of tiles at a time.
 pub(crate) struct BatchTiledImage<'a> {
     pub(crate) bytes: &'a Arc<[u8]>,
     pub(crate) settings: j2k_native::DecodeSettings,
@@ -37,36 +29,24 @@ pub(crate) struct BatchTiledImage<'a> {
     pub(crate) reduction: u8,
     /// The output rectangle on the reduced image.
     pub(crate) region: Rect,
-    /// Whether the image is RGB rather than grayscale.
     pub(crate) color: bool,
 }
 
-/// Where a [`BatchTiledImage`] goes: image `index` of the dense group
-/// `destination`, in `layout` and `fmt`.
 pub(crate) struct BatchTiledTarget<'d> {
     pub(crate) destination: &'d MetalImageDestination,
     pub(crate) index: usize,
     pub(crate) fmt: PixelFormat,
     pub(crate) layout: BatchLayout,
-    /// The image's index in the caller's batch, which status errors name.
     pub(crate) source_index: usize,
-    /// CPU workers a classic RGB8 group may decode its Tier-1 code blocks on.
     pub(crate) automatic_cpu_workers: Option<NonZeroUsize>,
 }
 
-/// The error for an image the tile-group route can't plan.
 fn no_tiled_route() -> Error {
     Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_operation(
         "J2K Metal batch: a tiled image larger than the device budget has no tile-group plan",
     ))
 }
 
-/// Decodes `image` into `target` a group of tiles at a time on `session`,
-/// each group's plan within the device budget and each group complete
-/// before the next is planned. Returns the groups' dispatches.
-///
-/// A tile that alone needs more than the budget fails with the
-/// allocation-size error, as it does for a single image.
 pub(crate) fn decode_tiled_batch_image(
     session: &MetalBackendSession,
     image: &BatchTiledImage<'_>,
@@ -115,8 +95,8 @@ pub(crate) fn decode_tiled_batch_image(
     };
     let runtime = session.runtime()?;
     let mut report = MetalDecodeDispatchReport::new();
-    // A stack of the groups left, first on top; a split replaces a group by
-    // its halves, so there are never more groups than tiles.
+    // A split replaces a group by its halves, so there are never more groups
+    // than tiles.
     groups.reverse();
     while let Some(group) = groups.pop() {
         let rect = grid.rect(&group);
@@ -143,8 +123,6 @@ pub(crate) fn decode_tiled_batch_image(
     Ok(report)
 }
 
-/// Decodes `plan` of the group `rect` into a new dense buffer of one image
-/// in the target's layout and format, and waits for it.
 fn decode_group(
     runtime: &Arc<MetalRuntime>,
     session: &MetalBackendSession,
@@ -212,9 +190,6 @@ fn decode_group(
     Ok((buffer, dispatches))
 }
 
-/// Copies a decoded group, a dense image of `placed`'s size, to `placed`
-/// within the target image: its rows, or for planar colour output each
-/// plane's rows.
 fn copy_into_place(
     runtime: &MetalRuntime,
     decoded: &Buffer,
@@ -237,7 +212,6 @@ fn copy_into_place(
         .ok_or_else(|| accounting_error("the batch image offset overflows usize"))?;
     let pixel_bytes = target.fmt.bytes_per_pixel();
     let channels = target.fmt.channels();
-    // Planar output keeps each channel in a plane of `width` samples a row.
     let planes = if target.layout == BatchLayout::Nchw && channels > 1 {
         channels
     } else {
@@ -278,7 +252,6 @@ fn copy_into_place(
     crate::engine::copy_buffer_rows(runtime, decoded, output, &copies)
 }
 
-/// Adds the counts of `more` to `report`.
 pub(crate) fn add_dispatches(
     report: &mut MetalDecodeDispatchReport,
     more: MetalDecodeDispatchReport,

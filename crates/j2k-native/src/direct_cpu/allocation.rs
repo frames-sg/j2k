@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate direct-plan input, retained scratch, and scalar workspace accounting.
-
 use super::{
     checked_area, DirectComponentBandScratch, DirectComponentPlane, DirectCpuBand,
     J2kDirectCpuScratch,
@@ -301,8 +299,7 @@ fn include_plan_allocations(
     Ok(classic_bytes.max(ht_bytes).max(idwt_bytes))
 }
 
-/// Temporary row-banded IDWT scratch for one component plan. IDWT steps run
-/// serially, so only the largest level is live at once.
+/// IDWT steps run serially, so only the largest level is live at once.
 pub(super) fn component_banded_idwt_scratch_bytes(
     component: &J2kDirectGrayscalePlan,
     parallel: bool,
@@ -390,7 +387,6 @@ fn include_scratch_allocations(
     include_ht_task_workspaces(budget, retained_ht_workspace_dimensions, scratch)
 }
 
-/// Charge the extra HT workspaces of parallel referenced execution.
 fn include_ht_task_workspaces(
     budget: &mut DirectAllocationBudget,
     ht_workspace_dimensions: Option<(u32, u32)>,
@@ -418,8 +414,6 @@ fn include_ht_task_workspaces(
     Ok(())
 }
 
-/// Keep exactly the extra HT workspaces parallel referenced execution uses,
-/// each prepared for the plan's largest code block.
 fn reserve_ht_task_workspaces(
     ht_workspace_dimensions: Option<(u32, u32)>,
     scratch: &mut J2kDirectCpuScratch,
@@ -440,8 +434,6 @@ fn reserve_ht_task_workspaces(
     Ok(())
 }
 
-/// Extra HT workspaces parallel referenced execution keeps beside the main
-/// one: one per additional Rayon worker, or none when serial.
 fn parallel_ht_task_workspace_count(
     parallel: bool,
     ht_workspace_dimensions: Option<(u32, u32)>,
@@ -454,10 +446,8 @@ fn parallel_ht_task_workspace_count(
     0
 }
 
-/// Largest code block and most code-block rows of any sub-band a parallel
-/// referenced classic execution decodes, and its largest payload split over
-/// several input fragments. One dispatch decodes at most one row per Rayon
-/// worker, so it never needs more workspaces than rows.
+/// One dispatch decodes at most one row per Rayon worker, so it never needs
+/// more workspaces than rows.
 #[derive(Debug, Clone, Copy)]
 struct ClassicTaskShape {
     dimensions: (u32, u32),
@@ -466,13 +456,10 @@ struct ClassicTaskShape {
         expect(dead_code, reason = "rows bound parallel dispatch only")
     )]
     rows: usize,
-    /// Bytes each task joins one fragmented payload into; zero when every
-    /// payload is one input slice.
+    /// Zero when every payload is one input slice.
     fragmented_payload_bytes: usize,
 }
 
-/// Extra classic workspaces beside the main one: one per additional Rayon
-/// worker that a dispatch can occupy, or none when serial.
 fn classic_task_workspace_count(parallel: bool, classic_tasks: Option<ClassicTaskShape>) -> usize {
     #[cfg(feature = "parallel")]
     if let (true, Some(shape)) = (parallel, classic_tasks) {
@@ -484,9 +471,6 @@ fn classic_task_workspace_count(parallel: bool, classic_tasks: Option<ClassicTas
     0
 }
 
-/// Charge the extra classic workspaces of parallel referenced classic
-/// execution and their payload buffers. `classic_tasks` is `None` for every
-/// other route.
 fn include_classic_task_workspaces(
     budget: &mut DirectAllocationBudget,
     classic_tasks: Option<ClassicTaskShape>,
@@ -520,9 +504,6 @@ fn include_classic_task_workspaces(
     Ok(())
 }
 
-/// Keep exactly the extra classic workspaces parallel referenced classic
-/// execution uses, each prepared for the plan's largest code block and
-/// holding a buffer for its largest fragmented payload.
 fn reserve_classic_task_workspaces(
     classic_tasks: Option<ClassicTaskShape>,
     scratch: &mut J2kDirectCpuScratch,

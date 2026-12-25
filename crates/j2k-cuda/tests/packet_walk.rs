@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA decodes read a codestream's packets as the CPU decodes do. Data after
-//! a tile's last packet, PLT lengths past it, and damage in packets that a
-//! reduced-resolution decode does not read leave the samples of the clean
-//! codestream; damage in a packet the decode must read or parse, in packed
-//! packet headers it must parse, and PLT lengths it cannot skip by fail the
-//! CUDA decode with the CPU decode's native error. Each case runs on the
-//! single-image decode, the batch of images and the prepared batch, and with
-//! tile-parts of several tiles interleaved, on the prepared batch.
-
 #![cfg(feature = "cuda-runtime")]
 
 use std::ops::Range;
@@ -37,7 +28,6 @@ const HEIGHT: u32 = 52;
 const LEVELS: u8 = 2;
 const LAYERS: u8 = 2;
 
-/// The sample layout and block coder of a fixture.
 #[derive(Clone, Copy, Debug)]
 struct Kind {
     components: u16,
@@ -76,8 +66,6 @@ impl Kind {
         usize::from(self.components)
     }
 
-    /// A one-tile reversible codestream of this kind with `LEVELS`
-    /// decomposition levels and `LAYERS` quality layers, in `progression`.
     fn codestream(self, progression: EncodeProgressionOrder, write_plt: bool) -> Vec<u8> {
         self.encode(&EncodeOptions {
             progression_order: progression,
@@ -90,7 +78,6 @@ impl Kind {
         self.encode_sized(WIDTH, HEIGHT, options)
     }
 
-    /// A `width` x `height` codestream of this kind.
     fn encode_sized(self, width: u32, height: u32, options: &EncodeOptions) -> Vec<u8> {
         let mut pixels = Vec::new();
         for y in 0..height {
@@ -104,8 +91,7 @@ impl Kind {
         self.encode_pixels(&pixels, width, height, options)
     }
 
-    /// A codestream of this kind whose every pixel is (200, 50, 120), or 200
-    /// in gray: its detail sub-bands are empty.
+    /// Its detail sub-bands are empty.
     fn encode_flat(self, options: &EncodeOptions) -> Vec<u8> {
         let pixel = &[200, 50, 120][..self.channels()];
         let pixels = pixel.repeat((WIDTH * HEIGHT) as usize);
@@ -128,13 +114,10 @@ impl Kind {
         self.channels() * usize::from(LAYERS)
     }
 
-    /// Packets of a one-precinct tile: resolutions 0 (the coarsest) to
-    /// `LEVELS` (the finest).
     fn packets(self) -> usize {
         self.packets_per_resolution() * (usize::from(LEVELS) + 1)
     }
 
-    /// Packets of a one-precinct tile in one layer.
     fn packets_per_layer(self) -> usize {
         self.packets() / usize::from(LAYERS)
     }
@@ -149,9 +132,8 @@ fn fixture_options() -> EncodeOptions {
     }
 }
 
-/// The tiles of a case's codestream. Direct plans take one tile, so the
-/// single-image CUDA decodes reject a tiled codestream before reading any
-/// packet, as unsupported; the prepared batch decodes it.
+/// Direct plans take one tile, so single-image CUDA decodes reject tiled
+/// codestreams before reading any packet. Prepared batches support them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tiles {
     One,
@@ -164,7 +146,6 @@ enum Expect {
     Fails,
 }
 
-/// An edited codestream and what its full- and half-resolution decodes do.
 struct Case {
     label: &'static str,
     clean: Vec<u8>,
@@ -173,10 +154,8 @@ struct Case {
     half: Expect,
 }
 
-/// A decode's samples, or the native decoder error it failed with.
 type Outcome = Result<Vec<u8>, String>;
 
-/// Marks a native error that rejects the request rather than the codestream.
 const UNSUPPORTED: &str = "unsupported: ";
 
 fn failure(error: &(dyn std::error::Error + 'static)) -> String {
@@ -191,7 +170,6 @@ fn failure(error: &(dyn std::error::Error + 'static)) -> String {
     format!("no native decoder error: {error}")
 }
 
-/// The stride and length of a decode of `bytes` at `scale`.
 fn layout(bytes: &[u8], kind: Kind, scale: Downscale) -> (usize, usize) {
     let (width, height) = J2kDecoder::inspect(bytes).expect("inspect").dimensions;
     let width = width.div_ceil(scale.denominator()) as usize;
@@ -214,7 +192,6 @@ fn cpu_decode(bytes: &[u8], kind: Kind, scale: Downscale) -> Outcome {
     Ok(out)
 }
 
-/// The samples of a surface a CUDA decode produced on the device.
 fn device_samples(bytes: &[u8], surface: &Surface, kind: Kind, scale: Downscale) -> Vec<u8> {
     assert_eq!(
         surface.residency(),
@@ -257,7 +234,6 @@ fn batch_options() -> BatchDecodeOptions {
     options
 }
 
-/// The CPU and CUDA decodes of a prepared batch of `bytes` alone.
 fn prepared_batch_decodes(
     bytes: &[u8],
     scale: Downscale,
@@ -290,7 +266,6 @@ fn prepared_batch_decodes(
                 Ok(Surface::download_batch_tight(group.surfaces()).expect("download batch"))
             }
             ([], [error], []) => Err(failure(&error.source)),
-            // The group failed on the device.
             ([], [], [error]) => Err(failure(error.source())),
             _ => panic!("one image, one group or error"),
         },
@@ -299,7 +274,6 @@ fn prepared_batch_decodes(
     (cpu, cuda)
 }
 
-/// How `outcome` differs from the CPU decode's `cpu`.
 fn difference(outcome: &Outcome, cpu: &Outcome) -> String {
     match (outcome, cpu) {
         (Ok(samples), Ok(expected)) => {
@@ -320,14 +294,11 @@ fn difference(outcome: &Outcome, cpu: &Outcome) -> String {
     }
 }
 
-/// Every way a decode of `case` departs from its expectation or from the CPU
-/// decode of the same request, at full and half resolution.
 fn check(case: &Case, kind: Kind, tiles: Tiles, prepared: &mut CudaBatchDecoder) -> Vec<String> {
     let scales = [(Downscale::None, case.full), (Downscale::Half, case.half)];
     check_at(case, kind, tiles, prepared, &scales)
 }
 
-/// [`check`] at each scale of `scales`, with what the decode there does.
 fn check_at(
     case: &Case,
     kind: Kind,
@@ -469,7 +440,6 @@ fn cuda_decodes_validate_sop_fields_only_in_packets_the_cpu_parses() {
     });
 }
 
-/// The position of the first `SOD` marker of a one-tile-part codestream.
 fn sod(codestream: &[u8]) -> usize {
     codestream
         .windows(2)
@@ -477,8 +447,7 @@ fn sod(codestream: &[u8]) -> usize {
         .expect("SOD marker")
 }
 
-/// The packet ranges of `plain`, the codestream `with_plt` encodes without its
-/// PLT marker: the packets are the same bytes, after a shorter header.
+/// The packets are the same bytes, after a shorter header.
 fn packet_ranges_without_plt(with_plt: &[u8], plain: &[u8]) -> Vec<Range<usize>> {
     let shift = sod(with_plt) - sod(plain);
     packet_ranges(with_plt)
@@ -491,14 +460,12 @@ fn packet_ranges_without_plt(with_plt: &[u8], plain: &[u8]) -> Vec<Range<usize>>
         .collect()
 }
 
-/// RPCL ranges of the packets of `resolution`, every component and layer.
 fn rpcl_resolution(kind: Kind, ranges: &[Range<usize>], resolution: usize) -> Vec<Range<usize>> {
     let per_resolution = kind.packets_per_resolution();
     assert_eq!(ranges.len(), kind.packets(), "one precinct");
     ranges[resolution * per_resolution..][..per_resolution].to_vec()
 }
 
-/// LRCP ranges of the packets of `resolution` in the first layer.
 fn lrcp_first_layer_resolution(
     kind: Kind,
     ranges: &[Range<usize>],
@@ -683,9 +650,7 @@ fn cuda_reduced_decodes_read_only_the_packets_cpu_decodes_read() {
 
 /// A tile of one sample at an image corner has empty detail sub-bands, so its
 /// full-resolution precinct holds no code-block, and its packet, the tile's
-/// last, nothing a decode uses. With that packet's EPH marker damaged, the
-/// image decodes as the clean one on the prepared batch, of tiled images, as
-/// on the CPU.
+/// last, nothing a decode uses.
 #[test]
 fn cuda_decodes_leave_packets_of_precincts_without_code_blocks_unread_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -722,15 +687,8 @@ fn cuda_decodes_leave_packets_of_precincts_without_code_blocks_unread_as_cpu_dec
     );
 }
 
-/// Every packet holds at least the first byte of its header, so a zero PLT
-/// length is no packet's. In a flat image, whose finest packets are empty, a
-/// zero length for a finest packet that a half-resolution decode skips, and a
-/// length of one for the needed packet after it, would have that decode read
-/// the needed packet from the skipped one's byte: in RGB, CPRL, the second
-/// component's finest packet and the third component's coarsest; in gray,
-/// LRCP with two layers, the first layer's finest packet and the second
-/// layer's coarsest. The CUDA decodes fail as the CPU decodes do, at both
-/// resolutions.
+/// A packet needs at least one header byte. Skipping a zero-length PLT entry would
+/// read the next required packet at the skipped packet's offset.
 #[test]
 fn cuda_decodes_reject_a_zero_plt_length_before_a_needed_packet_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -778,16 +736,8 @@ fn cuda_decodes_reject_a_zero_plt_length_before_a_needed_packet_as_cpu_decodes_d
     });
 }
 
-/// With packet headers packed in PPM or PPT, PLT lengths hold only packet
-/// bodies, so a reduced decode parses every header up to the last packet it
-/// needs. In a flat image, whose packets after each component's first hold
-/// one-byte empty headers, a header damaged to include a code-block reads
-/// that block's zero bit-plane count from the zero bytes after it and runs
-/// out of packed headers: damage to the header of the first layer's last
-/// finest packet, before the second layer's packets, fails the
-/// half-resolution decodes; damage to the last packet's header, after every
-/// packet they need, leaves them the undamaged image. Both fail at full
-/// resolution.
+/// PPM/PPT separates headers from PLT-counted bodies. The fixture damages one
+/// packed header before and one after the reduced walk's last required packet.
 #[test]
 fn cuda_decodes_parse_damaged_packed_packet_headers_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -864,8 +814,6 @@ fn cuda_decodes_parse_damaged_packed_packet_headers_as_cpu_decodes_do() {
     });
 }
 
-/// The cases of one interleaved tile layout: `width` x `height` pixels of
-/// `kind` in `tiles` tiles of `tile` x `tile`, one RPCL packet per tile-part.
 fn interleaved_cases(
     kind: Kind,
     (width, height, tile): (u32, u32, u32),
@@ -935,16 +883,10 @@ fn interleaved_cases(
     .map(|case| (kind, case))
 }
 
-/// Tile-parts of several tiles may take turns in the codestream, and a
-/// reduced decode completes each tile across its tile-parts. With one RPCL
-/// packet per tile-part, interleaving keeps the image; damage to every tile's
-/// finest packets, in the last rounds of tile-parts, leaves the
-/// half-resolution decode the undamaged image, and damage to every tile's
-/// coarsest packets, in the first rounds, fails it; both fail at full
-/// resolution. Six 32 x 32 tiles of every kind, and eight 512 x 512 tiles of
-/// a 2048 x 1024 gray image. Direct plans take one tile, so the single-image
-/// CUDA decodes reject these codestreams as unsupported, and the prepared
-/// batch decodes them on the device as the CPU does.
+/// One RPCL packet per interleaved tile-part exercises reduced progress per
+/// tile: reduced decodes skip each tile's finest packets but still require its
+/// coarsest packet. Direct CUDA plans reject multi-tile input; prepared batches
+/// support it.
 #[test]
 fn cuda_prepared_batches_read_interleaved_tile_parts_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -980,17 +922,8 @@ fn cuda_prepared_batches_read_interleaved_tile_parts_as_cpu_decodes_do() {
     assert_parity(Tiles::Several, small.chain(large));
 }
 
-/// With EPH markers every packet holds at least three bytes, its header's
-/// first byte and the marker, so PLT lengths of one and two are no packet's.
-/// Skipping by them would misplace the next needed packet as a zero length
-/// does. In a flat image with three resolutions, lengths of one, two and
-/// three for two finer packets that a quarter-resolution decode skips and
-/// the needed packet after them would have that decode read the needed one
-/// from the second skipped packet's bytes: in RGB, CPRL, the second
-/// component's finer packets and the third component's coarsest; in gray,
-/// LRCP with two layers, the first layer's finer packets and the second
-/// layer's coarsest. The CUDA decodes fail as the CPU decodes do, at full,
-/// half and quarter resolution.
+/// EPH adds two bytes to the minimum one-byte header. A PLT entry below three
+/// bytes misaligns the next packet even if the decoder skips this one.
 #[test]
 fn cuda_decodes_reject_plt_lengths_shorter_than_an_eph_packet_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -1049,8 +982,7 @@ fn cuda_decodes_reject_plt_lengths_shorter_than_an_eph_packet_as_cpu_decodes_do(
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// `codestream` with one guard bit fewer in each QCD and QCC marker of its
-/// main header: every sub-band then codes one bit-plane fewer.
+/// One guard bit fewer removes one bit-plane from every sub-band.
 fn with_guard_bits_lowered(codestream: &[u8]) -> Vec<u8> {
     let mut edited = codestream.to_vec();
     let mut lowered = 0;
@@ -1073,11 +1005,8 @@ fn with_guard_bits_lowered(codestream: &[u8]) -> Vec<u8> {
     edited
 }
 
-/// A strict decode rejects a code-block whose packet headers claim more
-/// coding passes than its bit-planes allow. With the guard bits lowered by
-/// one, every coded block of a lossless codestream has one bit-plane's
-/// passes too many, a codestream error: the CUDA decodes of classic
-/// code-blocks fail with the CPU decode's native error, at both resolutions.
+/// With the guard bits lowered by one, every coded block of a lossless
+/// codestream has one bit-plane's passes too many.
 #[test]
 fn cuda_classic_decodes_reject_more_coding_passes_than_bit_planes_as_cpu_decodes_do() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {

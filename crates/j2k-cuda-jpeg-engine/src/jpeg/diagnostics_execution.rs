@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Non-empty CUDA JPEG entropy diagnostic execution.
-
 use super::{
     decode_launch::{CudaJpegDecodeHuffmanLaunch, CudaJpegDecodeHuffmanPtrs},
     diagnostics_allocation::allocate_diagnostic_workspaces_with_cap,

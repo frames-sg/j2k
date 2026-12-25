@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! High-bit encode validation and component adaptation.
-
 use j2k_core::Unsupported;
 
 use super::allocation::try_collect_exact;
@@ -77,8 +75,6 @@ fn encode_sampled_components(
     super::lossless::encode_typed_components(typed_samples, options)
 }
 
-/// Whether an HTJ2K lossless encode of `bit_depth`-bit samples is refused a
-/// wavelet: samples past what an `f32` plane holds.
 pub(crate) const fn htj2k_lossless_refuses_dwt(bit_depth: u8) -> bool {
     bit_depth > MAX_F32_PLANE_SAMPLE_BIT_DEPTH
 }

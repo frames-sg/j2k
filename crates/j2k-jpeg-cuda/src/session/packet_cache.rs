@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One synchronized neutral cache plus clone-shared in-flight owner ledger.
-
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex, TryLockError,
@@ -57,7 +55,6 @@ impl OwnedPacketPlanCache {
         })
     }
 
-    /// The packet for `decoder`'s input, judged by its options.
     pub(super) fn resolve_packet_from_decoder(
         &self,
         decoder: &CpuDecoder<'_>,

@@ -14,14 +14,10 @@ use zip::ZipArchive;
 
 use crate::CorpusFile;
 
-/// Resource limits applied before extracting an external T.803 archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArchiveLimits {
-    /// Maximum number of ZIP entries, including directories.
     pub max_entries: usize,
-    /// Maximum uncompressed size of one entry.
     pub max_entry_bytes: u64,
-    /// Maximum aggregate uncompressed size.
     pub max_total_bytes: u64,
 }
 
@@ -35,29 +31,21 @@ impl Default for ArchiveLimits {
     }
 }
 
-/// Error returned when corpus download or validation fails.
 #[derive(Debug, Error)]
 pub enum RunnerError {
-    /// Filesystem operation failed.
     #[error("{operation} {}: {source}", path.display())]
     Io {
-        /// Operation being attempted.
         operation: &'static str,
-        /// Affected path.
         path: PathBuf,
-        /// Underlying I/O failure.
         #[source]
         source: std::io::Error,
     },
-    /// ZIP structure or decompression failed.
     #[error("invalid T.803 ZIP archive: {0}")]
     Zip(#[from] zip::result::ZipError),
-    /// Archive or extracted inventory violated the pinned contract.
     #[error("invalid T.803 corpus: {0}")]
     Validation(String),
 }
 
-/// Validate an archive completely, then extract only the pinned files.
 pub fn extract_selected_archive<R: Read + Seek>(
     reader: R,
     output: &Path,
@@ -154,7 +142,6 @@ pub fn extract_selected_archive<R: Read + Seek>(
     verify_corpus(output, required)
 }
 
-/// Verify hashes and require the extracted tree to contain no extra files.
 pub fn verify_corpus(root: &Path, required: &[CorpusFile]) -> Result<(), RunnerError> {
     let mut observed = BTreeSet::new();
     collect_files(root, root, &mut observed)?;

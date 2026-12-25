@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible packet-range copies for split tile-parts.
-
 use alloc::vec::Vec;
 
 use super::super::{encoded_tile_parts_retained_bytes, EncodedTilePart};

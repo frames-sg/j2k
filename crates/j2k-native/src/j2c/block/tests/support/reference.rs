@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A plain code-block coder that follows Annex D step by step, one coefficient
-//! at a time, with no attempt at speed. The coder is tested against it.
-//!
-//! One procedure serves both directions, as in Figure D.3: it asks a `Coder` for
-//! each symbol of Table D.11. A decoder reads the symbol; an encoder looks up
-//! the true value and writes it.
+//! Unoptimized T.800 Annex D reference coder. One procedure serves both
+//! directions as in Figure D.3, asking a `Coder` for each symbol of Table
+//! D.11.
 
 use crate::j2c::block::{Orientation, Style};
 use crate::j2c::mq::{MqContext, MqDecoder, MqEncoder};
@@ -104,13 +101,12 @@ fn refinement_label(neighbours: u32, first: bool) -> usize {
     }
 }
 
-/// Codes one symbol. `truth` is the value to encode; a decoder ignores it.
+/// `truth` is the symbol to encode, ignored by decoders.
 pub(crate) trait Coder {
     fn arithmetic(&mut self, cx: &mut MqContext, truth: u32) -> u32;
     fn raw(&mut self, truth: u32) -> u32;
 }
 
-/// Everything known about the block while it is coded.
 pub(crate) struct Model {
     width: usize,
     height: usize,
@@ -119,19 +115,13 @@ pub(crate) struct Model {
     significant: Vec<bool>,
     negative: Vec<bool>,
     refined: Vec<bool>,
-    /// Coded in the significance propagation pass of the current bit-plane.
     visited: Vec<bool>,
     pub(crate) magnitude: Vec<u64>,
-    /// Lowest bit-plane in which each coefficient was coded.
     pub(crate) lowest: Vec<u32>,
     contexts: [MqContext; 19],
-    /// Sign and magnitude to encode; zeros for a decoder.
     truth: Vec<(bool, u64)>,
-    /// Coding passes after which the segmentation symbol was wrong.
     pub(crate) bad_symbols: Vec<u32>,
-    /// First passes of the raw segments in which bad stuffing was read.
     pub(crate) bad_stuffing: Vec<u32>,
-    /// How many decisions of each kind were coded, for statistics.
     pub(crate) decisions: u64,
     /// The same by pass: cleanup, significance propagation, refinement.
     pub(crate) decisions_by_pass: [u64; 3],
@@ -171,9 +161,8 @@ impl Model {
         &self.negative
     }
 
-    /// State of the neighbour at offset (dx, dy) of (x, y), Figure D.2: 0, 1 or
-    /// -1. Neighbours outside the block count as insignificant, and with
-    /// vertically causal contexts so do those in the next stripe (D.7).
+    /// Neighbours outside the block count as insignificant, and with vertically
+    /// causal contexts so do those in the next stripe (D.7).
     fn neighbour(&self, x: usize, y: usize, dx: isize, dy: isize) -> i32 {
         let (nx, ny) = (x as isize + dx, y as isize + dy);
         if nx < 0 || ny < 0 || nx >= self.width as isize || ny >= self.height as isize {
@@ -191,7 +180,6 @@ impl Model {
         }
     }
 
-    /// Sums of the significance states: horizontal, vertical, diagonal.
     fn sums(&self, x: usize, y: usize) -> (u32, u32, u32) {
         let count = |offsets: &[(isize, isize)]| {
             offsets
@@ -224,7 +212,7 @@ impl Model {
         (self.truth[at].1 >> plane) as u32 & 1
     }
 
-    /// The coefficient has its first 1 bit in this plane; code the sign (D.3.2).
+    /// Codes the sign (D.3.2).
     fn becomes_significant(
         &mut self,
         coder: &mut impl Coder,
@@ -248,7 +236,7 @@ impl Model {
         self.magnitude[at] |= 1 << plane;
     }
 
-    /// Calls `visit` for every coefficient in the order of Figure D.1.
+    /// Scan order of Figure D.1.
     fn scan(&mut self, mut visit: impl FnMut(&mut Self, usize, usize)) {
         for top in (0..self.height).step_by(4) {
             for x in 0..self.width {
@@ -341,7 +329,6 @@ impl Model {
         }
     }
 
-    /// Codes pass number `pass`, counted from 0, in a block with `bitplanes`.
     fn pass(&mut self, coder: &mut impl Coder, pass: u32, bitplanes: u32) {
         if self.style.reset_contexts {
             self.contexts = initial_contexts();
@@ -377,8 +364,6 @@ struct RawBits<'a> {
     next: usize,
     byte: u8,
     left: u32,
-    /// The last bit of a 0xFF byte was read, and the segment goes on with a set
-    /// bit in place of the stuffed zero, or not at all.
     bad_stuffing: bool,
 }
 
@@ -421,12 +406,11 @@ impl Coder for Source<'_> {
     }
 }
 
-/// Whether a segment ends after `pass`, from Tables D.8 and D.9.
+/// Tables D.8 and D.9.
 pub(crate) fn segment_ends(style: Style, pass: u32) -> bool {
     style.terminate_each_pass || (style.bypass && pass >= 9 && pass % 3 != 1)
 }
 
-/// Decodes `passes` passes from segments given as bytes and pass count.
 pub(crate) fn decode(
     width: usize,
     height: usize,
@@ -616,8 +600,6 @@ const QE: [u32; 47] = [
     0x0221, 0x0141, 0x0111, 0x0085, 0x0049, 0x0025, 0x0015, 0x0009, 0x0005, 0x0001, 0x5601,
 ];
 
-/// Encodes the first `passes` passes of a block. `samples` holds sign and
-/// magnitude. Returns the segments with their pass counts, and the model.
 pub(crate) fn encode(
     width: usize,
     height: usize,
@@ -661,7 +643,6 @@ pub(crate) fn encode(
     (segments, model)
 }
 
-/// Bit-planes needed for the largest magnitude.
 pub(crate) fn bitplanes_of(samples: &[(bool, u64)]) -> u32 {
     let all = samples
         .iter()

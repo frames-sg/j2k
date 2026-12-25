@@ -1,29 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Peak decode workspace, sampled at stage boundaries for tests and profiling.
-
 use core::mem::size_of;
 
 use super::{TileRecords, TileWorkspace};
 use crate::Result;
 
-/// Decode workspace bytes live at one sampled point, by owner.
-///
-/// Covers what the decoder context owns, plus allocations a stage holds
-/// outside it that the caller adds in (the windowed IDWT's level buffers, the
-/// region precinct selection and the tile-wide Tier-1 plan). The parsed
-/// codestream graph and the caller's output buffer are not included.
+/// Excludes the parsed codestream graph and the caller's output buffer.
+/// Callers add stage allocations held outside the decoder context.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkspaceBytes {
-    /// Sub-band coefficient storage.
     pub(crate) coefficients: usize,
-    /// Decoded component planes (`component_planes`).
     pub(crate) channels: usize,
-    /// IDWT output, scratch and window buffers.
     pub(crate) idwt: usize,
-    /// Tier-1 code-block decode workspaces.
     pub(crate) tier1: usize,
-    /// Decomposition, precinct, code-block, layer, segment and tag-tree storage.
     pub(crate) structure: usize,
 }
 
@@ -61,7 +50,6 @@ impl WorkspaceBytes {
         }
     }
 
-    /// The per-owner sum of two samples live at the same time.
     #[cfg(feature = "parallel")]
     pub(crate) fn plus(self, other: Self) -> Self {
         Self {
@@ -82,7 +70,6 @@ impl WorkspaceBytes {
     }
 }
 
-/// Keeps the sample with the largest total seen during one decode.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkspacePeak(WorkspaceBytes);
 
@@ -98,8 +85,6 @@ impl WorkspacePeak {
     }
 }
 
-/// Samples the context and storage, adding `extra_structure_bytes` held
-/// outside them, into the decode's peak.
 pub(crate) fn record_workspace(
     workspace: &mut TileWorkspace,
     records: &TileRecords<'_>,

@@ -288,23 +288,22 @@ fn accelerator_output_conversion_has_an_exact_aggregate_capacity_boundary() {
 
 #[test]
 fn band_validators_cover_each_detail_orientation_for_both_filters() {
-    let valid53 = valid_53_output();
-    validate_dwt53_level(&valid53.levels[0]).expect("valid 5/3 detail geometry");
-    let valid97 = valid_97_output();
-    validate_dwt97_level(&valid97.levels[0]).expect("valid 9/7 detail geometry");
-
-    let mut bad53 = valid_53_output().levels.remove(0);
-    bad53.hl.pop();
-    assert_eq!(
-        validate_dwt53_level(&bad53),
-        Err("accelerated DWT output length mismatch")
-    );
-    let mut bad97 = valid_97_output().levels.remove(0);
-    bad97.lh.pop();
-    assert_eq!(
-        validate_dwt97_level(&bad97),
-        Err("accelerated DWT output length mismatch")
-    );
+    macro_rules! check_band {
+        ($band:ident) => {{
+            let mut level53 = valid_53_output().levels.remove(0);
+            let mut level97 = valid_97_output().levels.remove(0);
+            level53.validate().expect("valid 5/3 detail geometry");
+            level97.validate().expect("valid 9/7 detail geometry");
+            level53.$band.pop();
+            level97.$band.pop();
+            let mismatch = Err("accelerated DWT output length mismatch");
+            assert_eq!(level53.validate(), mismatch);
+            assert_eq!(level97.validate(), mismatch);
+        }};
+    }
+    check_band!(hl);
+    check_band!(lh);
+    check_band!(hh);
     assert_eq!(
         validate_band_len(3, 2, 2),
         Err("accelerated DWT output length mismatch")

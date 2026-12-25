@@ -67,8 +67,6 @@ pub(crate) const HYBRID_COLOR_CMYK: u32 = 3;
 #[cfg(target_os = "macos")]
 pub(crate) const HYBRID_COLOR_YCCK: u32 = 4;
 
-/// One lossless component's reconstruction grid within the shared planes,
-/// the parameters of the scan coding it, and how output replicates it.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,7 +94,6 @@ pub(crate) struct JpegLosslessReconstructParams {
     pub(crate) component_count: u32,
 }
 
-/// One component's row-parallel predictor-1 reconstruction.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,7 +121,6 @@ pub(crate) struct JpegLosslessPackParams {
     pub(crate) dest_stride: u32,
 }
 
-/// One component's IDCT pass over a window of its coefficient block grid.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,7 +135,6 @@ pub(crate) struct JpegHybridIdctParams {
     pub(crate) plane_stride: u32,
 }
 
-/// Where one component's decoded window sits and how it reaches the output.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -261,16 +256,13 @@ pub(crate) struct JpegLosslessEncodeTable {
     pub(crate) entries: [u32; 17],
 }
 
-/// Lossless encode status: the first sample above the precision, if any.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct JpegLosslessEncodeStatus {
     /// Index of the first out-of-range sample, or `u32::MAX`.
     pub(crate) bad_index: u32,
-    /// Its value, written by the sample-read kernel.
     pub(crate) bad_value: u32,
-    /// Bytes of the packed stream.
     pub(crate) packed_bytes: u32,
     pub(crate) reserved: u32,
 }
@@ -292,8 +284,7 @@ pub(crate) struct JpegBaselineEntropyEncodeJob<'a, P = JpegBaselineEncodeParams>
 /// Pack-kernel chroma modes (`CHROMA_*` in `shaders_shared.metal`), chosen as
 /// libjpeg-turbo chooses its upsampler for the decode scale.
 pub(crate) const CHROMA_FANCY: u32 = 0;
-/// Each chroma sample repeated: smoothing is off at 1/8 scale and for chroma
-/// at most two samples wide.
+/// Smoothing is off at 1/8 scale and for chroma at most two samples wide.
 pub(crate) const CHROMA_REPLICATE: u32 = 1;
 /// Chroma planes already at output resolution: 4:2:0 decoded below full size.
 pub(crate) const CHROMA_UNSAMPLED: u32 = 2;
@@ -317,7 +308,6 @@ pub(crate) struct JpegFast420Params {
     pub(crate) out_format: u32,
     pub(crate) origin_x: u32,
     pub(crate) origin_y: u32,
-    /// Chroma upsampling mode (`CHROMA_*` in the shaders).
     pub(crate) chroma_mode: u32,
 }
 
@@ -388,7 +378,6 @@ pub(crate) struct JpegFast420WindowedPackParams {
     pub(crate) out_stride: u32,
     pub(crate) alpha: u32,
     pub(crate) out_format: u32,
-    /// Chroma upsampling mode (`CHROMA_*` in the shaders).
     pub(crate) chroma_mode: u32,
 }
 
@@ -425,7 +414,7 @@ pub(crate) struct JpegFastRegionScaledBatchParams {
     pub(crate) origin_y: u32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct JpegFast444TextureBatchParams {
@@ -439,22 +428,21 @@ pub(crate) struct JpegFast444TextureBatchParams {
     pub(crate) mode: u32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST422_TEXTURE_BOUNDARY_META_WORDS: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = 48;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_BOUNDARY_META_WORDS: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = 64;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_VERTICAL_META_WORDS: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_VERTICAL_SAMPLE_BYTES: usize = 64;
 
-/// Direct-to-texture decode params shared by the 4:2:0 and 4:2:2 texture
-/// kernels (identical layout; both kernel families read the same fields).
-#[cfg(target_os = "macos")]
+/// Also used by the 4:2:2 texture kernels.
+#[cfg(all(target_os = "macos", test))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct JpegFast420TextureBatchParams {
@@ -486,7 +474,6 @@ pub(crate) struct JpegWindowedPackBatchParams {
     pub(crate) alpha: u32,
     pub(crate) mode: u32,
     pub(crate) out_format: u32,
-    /// Chroma upsampling mode (`CHROMA_*` in the shaders).
     pub(crate) chroma_mode: u32,
 }
 
@@ -504,7 +491,6 @@ pub(crate) struct JpegWindowedTexturePackBatchParams {
     pub(crate) height: u32,
     pub(crate) tile_index: u32,
     pub(crate) alpha: u32,
-    /// Chroma upsampling mode (`CHROMA_*` in the shaders).
     pub(crate) chroma_mode: u32,
 }
 
@@ -550,7 +536,6 @@ pub(crate) struct PreparedHuffmanHost {
     pub(crate) reserved: u16,
 }
 
-/// Width of the Huffman lookahead tables in `PreparedHuffmanHost`.
 #[cfg(target_os = "macos")]
 pub(crate) const HUFFMAN_LOOKAHEAD_BITS: usize = 9;
 
@@ -589,8 +574,7 @@ impl From<&PacketHuffmanTable> for PreparedHuffmanHost {
     }
 }
 
-/// Derives the fused AC lookahead table from the symbol table, mirroring the
-/// shader's `huff_extend` and the `receive_extend` bit order.
+/// Mirrors the shader's `huff_extend` and the `receive_extend` bit order.
 #[cfg(target_os = "macos")]
 pub(crate) fn fast_ac_table(fast: &[u16; 1 << HUFFMAN_LOOKAHEAD_BITS]) -> [i16; 512] {
     let mut fast_ac = [0i16; 1 << HUFFMAN_LOOKAHEAD_BITS];
@@ -963,27 +947,6 @@ impl_gpu_readback_abi!(
         origin_x: u32,
         origin_y: u32,
     },
-    JpegFast444TextureBatchParams {
-        width: u32,
-        height: u32,
-        mcus_per_row: u32,
-        mcu_rows: u32,
-        segment_count: u32,
-        tile_index: u32,
-        alpha: u32,
-        mode: u32,
-    },
-    JpegFast420TextureBatchParams {
-        width: u32,
-        height: u32,
-        chroma_width: u32,
-        chroma_height: u32,
-        mcus_per_row: u32,
-        mcu_rows: u32,
-        segment_count: u32,
-        tile_index: u32,
-        alpha: u32,
-    },
     JpegWindowedPackBatchParams {
         src_width: u32,
         src_height: u32,
@@ -1054,6 +1017,31 @@ impl_gpu_readback_abi!(
         cr_prev_dc: i32,
         reserved: u32,
         reserved_tail: u32,
+    },
+);
+
+#[cfg(all(target_os = "macos", test))]
+impl_gpu_readback_abi!(
+    JpegFast444TextureBatchParams {
+        width: u32,
+        height: u32,
+        mcus_per_row: u32,
+        mcu_rows: u32,
+        segment_count: u32,
+        tile_index: u32,
+        alpha: u32,
+        mode: u32,
+    },
+    JpegFast420TextureBatchParams {
+        width: u32,
+        height: u32,
+        chroma_width: u32,
+        chroma_height: u32,
+        mcus_per_row: u32,
+        mcu_rows: u32,
+        segment_count: u32,
+        tile_index: u32,
+        alpha: u32,
     },
 );
 

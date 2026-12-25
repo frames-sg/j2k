@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Ordered resident GPU batch planning, submission, and frame retention.
-
 mod group;
 
 use alloc::vec::Vec;

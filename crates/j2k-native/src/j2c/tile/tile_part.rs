@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parsing of tile-part marker segments and their packet data readers.
-
 use alloc::vec::Vec;
 
 use super::metadata::{
@@ -32,8 +30,6 @@ pub(super) fn parse_tile_part<'a>(
     metadata_budget: &mut TileMetadataBudget,
 ) -> Result<TilePartEnd> {
     if main_header.truncation_allowed && !tile_part_header_is_present(reader) {
-        // The data ends inside this tile part's header: none of it is used,
-        // and nothing after it is present.
         return Ok(TilePartEnd::Truncated);
     }
     let mut allocations = metadata_budget.transaction();
@@ -76,7 +72,6 @@ pub(super) fn parse_tile_part<'a>(
         if marker == markers::EOC {
             break;
         }
-        // Every other marker is taken here, with its segment still to read.
         reader.take_marker()?;
         match marker {
             markers::SOD => break,
@@ -170,8 +165,6 @@ pub(super) fn parse_tile_part<'a>(
         len
     };
     if main_header.truncation_allowed {
-        // A partial codestream holds the tile part's data up to its last
-        // byte present; the packets past it are missing.
         let available = reader.remaining_bytes().map_or(0, <[u8]>::len);
         if remaining_bytes > available {
             remaining_bytes = available;
@@ -284,9 +277,7 @@ pub(super) fn parse_tile_part<'a>(
     Ok(TilePartEnd::Complete)
 }
 
-/// Whether a partial codestream holds the tile-part header that starts at
-/// `reader`'s SOT marker in full, up to its SOD marker. A header that is
-/// present but malformed counts as present, for the parser to reject.
+/// A malformed header counts as present so that the parser rejects it.
 fn tile_part_header_is_present(reader: &BitCursor<'_>) -> bool {
     let Some(data) = reader.remaining_bytes() else {
         return false;
@@ -299,9 +290,8 @@ fn tile_part_header_is_present(reader: &BitCursor<'_>) -> bool {
 }
 
 /// Psot=0 extends the final tile part up to, but excludes, EOC (T.800 A.4.2).
-/// Start after SOD so marker-like bytes in header segments are never examined.
-/// Returns the data length and whether EOC was found; without `strict`, data
-/// with no EOC runs to the end of the input.
+/// Start after SOD so marker-like bytes in header segments are never
+/// examined.
 fn open_ended_packet_length(reader: &BitCursor<'_>, strict: bool) -> Result<(usize, bool)> {
     let data = reader.remaining_bytes().ok_or(TileError::Invalid)?;
     let mut offset = 0;
@@ -316,7 +306,6 @@ fn open_ended_packet_length(reader: &BitCursor<'_>, strict: bool) -> Result<(usi
             // The two-byte SOP packet sequence number can itself equal FFD9.
             Some(&markers::SOP) => {
                 if !strict && data.len() < offset + 6 {
-                    // The data ends inside this SOP marker segment.
                     return Ok((data.len(), false));
                 }
                 if !data[offset + 2..].starts_with(&[0, 4]) {
@@ -335,15 +324,10 @@ fn open_ended_packet_length(reader: &BitCursor<'_>, strict: bool) -> Result<(usi
     }
 }
 
-/// The COD, QCD, COC and QCC segments of one tile-part header, read in the
-/// header's one walk and applied when it ends: COD and QCD to every
-/// component, then COC and QCC, which take precedence for their components
-/// wherever they appear in the header (T.800 Annex A). Of several COCs or
-/// QCCs for one component the last is used, so one slot per component holds
-/// them. Each segment is read inside its declared length: its fields must
-/// fit in it, and bytes after them are skipped. The main header reads COD,
-/// COC, QCD and QCC by their fields, whatever their lengths say, as earlier
-/// releases did.
+/// Apply COC and QCC after COD and QCD regardless of marker order (T.800 Annex
+/// A). The last override for each component wins, except that Scoc flags
+/// accumulate. Tile-part segment lengths bound the parser, while the main
+/// header reads these markers by field count.
 #[derive(Default)]
 struct TilePartCoding {
     cod: Option<CodingDefaults>,
@@ -394,7 +378,6 @@ impl TilePartCoding {
         allocations.track_temporary_vec(&coc.parameters.precinct_exponents)?;
         let slot = component_slot(&mut self.cocs, num_components, component_index, allocations)?;
         if let Some(replaced) = slot.take() {
-            // Every COC's Scoc flags apply, as when each was applied in turn.
             coc.style.0 |= replaced.style.0;
             release_coding_style(&replaced, allocations)?;
         }
@@ -467,8 +450,6 @@ impl TilePartCoding {
     }
 }
 
-/// The slot of component `index` in `slots`, which hold one per component
-/// once the first is needed.
 fn component_slot<'s, T>(
     slots: &'s mut Vec<Option<T>>,
     num_components: u16,
@@ -488,7 +469,6 @@ fn component_slot<'s, T>(
         .ok_or_else(|| ValidationError::InvalidComponentMetadata.into())
 }
 
-/// Release the precinct sizes of a coding style that another replaced.
 fn release_coding_style(
     style: &ComponentCoding,
     allocations: &mut TileMetadataTransaction<'_>,
@@ -497,7 +477,6 @@ fn release_coding_style(
         .release_temporary_capacity::<(u8, u8)>(style.parameters.precinct_exponents.capacity())
 }
 
-/// Release the step sizes of a quantization that another replaced.
 fn release_quantization(
     quantization: &ComponentQuantization,
     allocations: &mut TileMetadataTransaction<'_>,

@@ -691,8 +691,7 @@ fn normalized_region_controls_preserve_output_cancellation_and_bounded_cms_limit
         expected
     );
 
-    // A matrix/TRC profile's colour-management state is charged against a
-    // working cap: a generous one converts, a tiny one refuses before it.
+    // The working cap includes a matrix/TRC profile's colour-management state.
     control = J2kDecodeControl::default();
     control.max_working_memory_bytes = NonZeroUsize::new(usize::MAX);
     assert_eq!(

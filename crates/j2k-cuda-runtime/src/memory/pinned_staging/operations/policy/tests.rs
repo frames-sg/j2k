@@ -102,10 +102,7 @@ fn operation_gate_hold_is_tracked_per_thread() {
     let gate = Arc::new(Mutex::new(()));
     let held = lock_pinned_upload_operation(&gate).expect("lock operation gate");
     let peer_gate = Arc::clone(&gate);
-    let peer = std::thread::spawn(move || {
-        // A peer thread blocks on the gate rather than seeing this thread's hold.
-        lock_pinned_upload_operation(&peer_gate).map(drop)
-    });
+    let peer = std::thread::spawn(move || lock_pinned_upload_operation(&peer_gate).map(drop));
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert!(!peer.is_finished(), "peer must wait for the held gate");
     drop(held);

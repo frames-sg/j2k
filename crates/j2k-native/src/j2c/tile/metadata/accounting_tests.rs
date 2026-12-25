@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact boundary, allocator reconciliation, and transaction rollback tests.
-
 use super::*;
 use crate::error::{DecodeError, DecodingError};
 

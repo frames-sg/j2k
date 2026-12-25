@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The scalar functions against the standard library. In a build with `std` some of them are the
-//! methods of the standard library, so the builds without it are the ones that matter here.
+//! Without `std`, these functions use independent implementations. With `std`,
+//! some delegate to the reference itself.
 
 use super::common::{hard_sums, numbers, same, Random};
 use crate::math::lanes::{
@@ -30,7 +30,7 @@ fn rounding_with_every_exponent() {
     let mut random = Random::new();
     for exponent in 0..=0xff_u32 {
         let mut fractions = vec![0, 1, 2, 3, 0x7f_ffff, 0x7f_fffe, 0x7f_fffd];
-        // One bit, all bits above it, and all bits below it: the wholes and halves are among these.
+        // Whole and half values are among these.
         fractions.extend((0..23).flat_map(|bit| {
             let one = 1 << bit;
             [
@@ -143,7 +143,6 @@ fn mul_add_rounds_once() {
             random.near_one(12),
             random.near_one(24),
         );
-        // Subnormal results
         let tiny = f32::from_bits(random.bits() & 0x81ff_ffff);
         check(
             random.near_one(12) * 1e-19,

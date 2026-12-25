@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded, independently leased scratch with notification on either slot's release.
-
 use crate::{buffers::MetalBatchScratch, Error};
 use std::{
     ops::{Deref, DerefMut},
@@ -81,8 +79,6 @@ impl BatchScratchPool {
         Ok(None)
     }
 
-    /// Replaces idle scratch with empty scratch, dropping its buffers. Leased
-    /// or locked slots are left alone; their scratch returns intact.
     pub(super) fn release_idle(&self) -> Result<(), Error> {
         for slot in &self.slots {
             match slot.try_lock() {

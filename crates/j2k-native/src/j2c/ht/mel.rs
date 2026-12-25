@@ -7,13 +7,10 @@ use crate::j2c::ht::tables::{
 };
 
 pub(crate) struct Mel<'a> {
-    /// The suffix of the cleanup segment, as far as it has not been read.
     data: &'a [u8],
-    /// Bits of the bit-stream, the next one on top.
     bits: u64,
     count: u32,
     last: u8,
-    /// Where the entries for `MEL_k` begin.
     state: usize,
 }
 
@@ -28,7 +25,7 @@ impl<'a> Mel<'a> {
         }
     }
 
-    /// importMELBit, whole bytes at a time. After the last byte it delivers 0xFF.
+    /// importMELBit, whole bytes at a time.
     fn read(&mut self) {
         while self.count <= 56 {
             // The last twelve bits hold the suffix length and count as ones (modDcup).

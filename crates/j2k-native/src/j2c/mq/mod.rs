@@ -47,10 +47,8 @@ pub(crate) use encoder::MqEncoder;
 /// convention of C.1.2).
 const INTERVAL_MIN: u32 = 0x8000;
 
-/// Why encoding failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
-    /// The output could not be grown.
     OutOfMemory,
 }
 

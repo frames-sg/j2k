@@ -13,8 +13,6 @@ use j2k_test_support::{
     JPEG_BASELINE_420_16X16, JPEG_BASELINE_422_16X8, JPEG_BASELINE_422_16X8_RGB, JPEG_GRAYSCALE_8X8,
 };
 
-/// Whether libjpeg-turbo comparisons can run. They skip when it is missing,
-/// unless `J2K_REQUIRE_LIBJPEG_TURBO` makes that a failure.
 fn turbo_available() -> bool {
     let available = libjpeg_turbo::is_available();
     assert!(
@@ -479,7 +477,6 @@ fn rgb8_with_contrasting_rows_below(width: u32, height: u32, real_height: u32) -
     pixels
 }
 
-/// Rewrites the SOF0 frame height, walking marker segments from SOI.
 fn set_baseline_frame_height(jpeg: &mut [u8], height: u32) {
     let mut offset = 2;
     loop {
@@ -603,7 +600,6 @@ mod turbo_codec {
         ) -> c_int;
     }
 
-    /// Lossless (SOF3) encoding parameters for a generated fixture.
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Lossless {
         pub(crate) width: u32,
@@ -613,7 +609,6 @@ mod turbo_codec {
         pub(crate) restart_rows: c_int,
     }
 
-    /// Encoding parameters for a generated fixture.
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Encode {
         pub(crate) width: u32,
@@ -641,8 +636,8 @@ mod turbo_codec {
             panic!("{what}: {}", self.error_message());
         }
 
-        /// Require a warning and nothing worse. `TurboJPEG` writes the whole
-        /// image before it reports a warning as -1.
+        /// `TurboJPEG` writes the whole image before it reports a warning as
+        /// -1.
         fn check_warned(&self, rc: c_int, what: &str) {
             assert_ne!(rc, 0, "{what}: libjpeg-turbo did not warn");
             // SAFETY: the handle is live.
@@ -700,7 +695,6 @@ mod turbo_codec {
         c_int::try_from(value).expect("dimension fits c_int")
     }
 
-    /// Copies a TurboJPEG-allocated JPEG buffer out and frees it.
     fn take_jpeg(jpeg: *mut u8, size: usize) -> Vec<u8> {
         // SAFETY: TurboJPEG allocated `size` bytes at `jpeg` for this call.
         let bytes = unsafe { std::slice::from_raw_parts(jpeg, size) }.to_vec();
@@ -826,7 +820,6 @@ mod turbo_codec {
         out
     }
 
-    /// Full-frame 8-bit decode of a stream libjpeg-turbo warns about.
     pub(crate) fn decompress8_warned(
         jpeg: &[u8],
         width: u32,
@@ -851,7 +844,6 @@ mod turbo_codec {
         out
     }
 
-    /// Full-frame 12-bit decode of a stream libjpeg-turbo warns about.
     pub(crate) fn decompress12_warned(
         jpeg: &[u8],
         width: u32,
@@ -957,7 +949,6 @@ fn ycbcr440_matches_turbo_h1v2_fancy_upsampling() {
         return;
     }
     let mut turbo = libjpeg_turbo::TurboJpegDecoder::new().expect("turbojpeg decoder");
-    // Odd, even, and MCU-aligned heights; baseline and progressive.
     for (width, height) in [(64, 64), (67, 45), (40, 34), (33, 17)] {
         for (quality, progressive) in [(75, false), (95, false), (90, true)] {
             let rgb = textured_samples(width, height, 3, 255)
@@ -1048,8 +1039,6 @@ fn extended12_decodes_match_turbo() {
     }
 }
 
-/// Lossless streams from libjpeg-turbo's encoder, across predictors, restart
-/// intervals, and sample sizes, decode exactly as libjpeg-turbo decodes them.
 /// The 16-bit content jumps between extremes so differences wrap modulo 2^16
 /// and hit the 32768 (category 16) case.
 #[cfg(all(has_libjpeg_turbo, has_libjpeg_turbo_v3))]
@@ -1123,9 +1112,8 @@ fn lossless_decodes_match_turbo() {
     }
 }
 
-/// Progressive streams from libjpeg-turbo's default script, which includes
-/// successive-approximation refinement scans, decode exactly as turbo
-/// decodes them across subsamplings, qualities, and non-MCU-aligned sizes.
+/// libjpeg-turbo's default progressive script includes
+/// successive-approximation refinement scans.
 #[cfg(all(has_libjpeg_turbo, has_libjpeg_turbo_v3))]
 #[test]
 fn progressive_decodes_match_turbo() {
@@ -1189,11 +1177,9 @@ fn cmyk_to_rgb(cmyk: &[u16], max: u32) -> Vec<u16> {
         .collect()
 }
 
-/// A reserved Adobe APP14 transform byte. libjpeg-turbo warns and reads the
-/// samples as YCbCr for three components and YCCK for four; lenient j2k
-/// decode produces the same image, byte for byte, across every color layout,
-/// coding and precision of the scaled-decode matrix. Four-component output
-/// goes through djpeg's CMYK-to-RGB rule, as j2k's RGB output does.
+/// For a reserved Adobe APP14 transform, libjpeg-turbo warns and reads three
+/// components as YCbCr and four as YCCK. Four-component output goes through
+/// djpeg's CMYK-to-RGB rule, as j2k's RGB output does.
 #[cfg(all(has_libjpeg_turbo, has_libjpeg_turbo_v3))]
 #[test]
 fn reserved_adobe_transforms_decode_as_turbo_when_lenient() {

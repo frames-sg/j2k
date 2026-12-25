@@ -29,8 +29,7 @@ pub enum BackendRequest {
 }
 
 impl BackendRequest {
-    /// Adaptive accelerated route: let the codec choose CPU and device stages
-    /// for benchmark-approved workload shapes.
+    /// Let the codec select CPU and device stages for the requested workload.
     pub const ACCELERATED: Self = Self::Auto;
     /// Explicit portable CPU route.
     pub const CPU_ONLY: Self = Self::Cpu;
@@ -187,8 +186,7 @@ impl BackendCapabilities {
     /// Resolve a backend request to the concrete backend that should run.
     ///
     /// `Auto` resolves to CPU here. Choosing a device for a workload is left to
-    /// the codec-specific route planners, which use benchmark results for the
-    /// requested operation.
+    /// the codec-specific route planners and their generated policies.
     #[must_use]
     pub fn resolve(self, request: BackendRequest) -> Option<BackendKind> {
         match request {

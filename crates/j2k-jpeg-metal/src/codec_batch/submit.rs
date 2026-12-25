@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reusable-session tile submission boundary.
-
 use crate::{batch, Codec, Error, MetalDecodeRequest, MetalSession};
 use j2k_core::TileBatchDecodeSubmit;
 use j2k_jpeg::{DecoderContext as CpuDecoderContext, ScratchPool as CpuScratchPool};

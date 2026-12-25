@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decision-grade profile of the promoted staged CUDA baseline JPEG encoder.
-
 use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};

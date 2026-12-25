@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Quality decodes that also charge a caller's retained allocations.
-
 use alloc::vec::Vec;
 
 use j2k_native::DEFAULT_MAX_DECODE_BYTES;

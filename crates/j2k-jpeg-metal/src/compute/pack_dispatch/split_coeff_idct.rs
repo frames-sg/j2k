@@ -7,8 +7,6 @@ use super::super::{
     CommandBufferRef, ComputePipelineState, Error, JpegFast420BatchParams, PreparedHuffmanHost,
 };
 
-/// Encode the split coeff-decode + IDCT-deposit passes shared by the surfaces
-/// and texture drivers' `SplitCoeffIdct` debug mode.
 #[cfg(all(target_os = "macos", test))]
 #[derive(Clone, Copy)]
 pub(in crate::compute) struct SplitCoeffIdctPasses<'a> {

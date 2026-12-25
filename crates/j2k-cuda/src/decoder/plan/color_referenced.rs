@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained HTJ2K and classic color-plan construction.
-
 mod classic;
 mod ht;
 

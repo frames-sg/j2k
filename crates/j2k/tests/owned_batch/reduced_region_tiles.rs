@@ -64,7 +64,6 @@ fn assert_batch_matches_single_image(encoded: &Arc<[u8]>, requests: &[DecodeRequ
 
 #[test]
 fn every_half_scale_region_of_a_tiled_image_prepares_and_decodes() {
-    // The reproduction in #298: about a quarter of these failed to prepare.
     let fixture = openjph_batch_fixtures()
         .iter()
         .find(|fixture| fixture.name == "openjph-rgb-u8-53-raw")
@@ -116,10 +115,8 @@ fn reduced_regions_ending_at_rounded_tile_edges_prepare_for_every_fixture() {
     }
 }
 
-/// Reduced batch decodes of an image whose reference-grid origin is odd at
-/// every resolution write the samples `OpenJPEG` decodes at that reduction,
-/// whole and of a region, with classic and HTJ2K coding, as the single-image
-/// decoder does: a narrower image than `ceil(size / s)`.
+/// A reference-grid origin that is odd at every resolution gives a narrower
+/// reduced image than `ceil(size / s)`.
 #[test]
 fn reduced_batches_of_an_odd_origin_image_match_openjpeg() {
     use j2k::{CpuBatchSamples, PixelFormat};

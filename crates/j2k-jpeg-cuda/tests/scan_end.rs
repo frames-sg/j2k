@@ -102,10 +102,6 @@ fn compare(
     }
 }
 
-/// Every tail after the last MCU of 4:2:0, 4:2:2 and 4:4:4 images, with and
-/// without restart intervals, under both policies and in a tile batch:
-/// explicit CUDA RGB8 decode accepts and rejects what CPU decode does, with
-/// its bytes.
 #[test]
 fn explicit_cuda_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
     use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
@@ -133,7 +129,6 @@ fn explicit_cuda_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
                     &mut failures,
                 );
             }
-            // Tile batches decode with the default, strict options.
             let cpu = cpu_decode(&bytes, true);
             let label = format!("{name} {} batch", case.name);
             compare(&label, cpu, cuda_batch(&bytes, &mut session), &mut failures);

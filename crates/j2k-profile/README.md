@@ -6,8 +6,8 @@
 [![Documentation](https://docs.rs/j2k-profile/badge.svg)](https://docs.rs/j2k-profile)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-This crate shares profiling code between the other J2K crates; use
-[`j2k`](https://crates.io/crates/j2k) instead. It reads the `J2K_*` profiling
+Profiling support shared by the J2K crates; use
+[`j2k`](https://crates.io/crates/j2k) directly. It reads the `J2K_*` profiling
 environment variables and formats the timing and GPU-route rows the codecs
 print to stderr, and its API is hidden from the documentation. The variables
 are listed in [Environment variables](https://github.com/frames-sg/j2k/blob/main/book/environment-variables.md).

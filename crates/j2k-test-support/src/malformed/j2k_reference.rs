@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CPU reference decodes and seed selection for j2k adapter tests.
-
 use super::reference::{error_label, region_of, Op};
 use super::{
     generated_j2k_seed_bytes, j2k_case_by_id, j2k_cases, j2k_fixture_seed_bytes,
@@ -19,11 +17,9 @@ pub struct Seed {
     pub name: String,
     pub bytes: Arc<[u8]>,
     pub fmt: PixelFormat,
-    /// CPU full decode in `fmt`, when the CPU accepts the seed.
     pub expected: Option<Vec<u8>>,
 }
 
-/// Seeds shared by every target the factory builds.
 pub struct SeedSet {
     pub seeds: Vec<Seed>,
     pub mutation_seeds: Vec<J2kSeed>,
@@ -59,9 +55,6 @@ fn cpu_decode(bytes: &[u8], fmt: PixelFormat) -> Option<Vec<u8>> {
     cpu_request(bytes, Op::Full, fmt).ok()
 }
 
-/// The CPU decode of `op` on `bytes` as tightly packed rows, or the CPU's
-/// error label.
-///
 /// # Errors
 ///
 /// Returns the CPU decoder’s error label if parsing or decoding fails.
@@ -86,9 +79,6 @@ pub fn cpu_request(bytes: &[u8], op: Op, fmt: PixelFormat) -> Result<Vec<u8>, St
             let roi = region_of(dims);
             let stride = roi.w as usize * bpp;
             let mut out = vec![0u8; stride * roi.h as usize];
-            // The outcome says what the decode wrote: the region, or the
-            // component samples it holds when the components all share one
-            // subsampling.
             cpu.decode_region_into(&mut pool, &mut out, stride, fmt, roi)
                 .map(|outcome| packed_rows(&out, stride, outcome.decoded, bpp))
                 .map_err(|error| label(&error))
@@ -157,8 +147,6 @@ pub fn seed_set() -> Arc<SeedSet> {
     })
 }
 
-/// The cases of a run over `seeds`: the ids of `J2K_MALFORMED_CASE` that
-/// `keep` accepts, or `config.cases` generated cases when none are set.
 pub fn select_where(
     config: &MalformedConfig,
     seeds: &[J2kSeed],
@@ -179,8 +167,8 @@ pub fn select_where(
     )
 }
 
-/// [`select_where`] over a seed set. A generated schedule also holds the
-/// regression cases, whose indices lie past the default counts.
+/// A generated schedule also holds the regression cases, whose indices lie
+/// past the default counts.
 ///
 /// # Panics
 ///
@@ -207,17 +195,10 @@ pub fn select_from(
     cases
 }
 
-/// Every case of a run over a seed set (see [`select_from`]).
-///
-/// # Panics
-///
-/// Panics if a regression case names a seed that isn't in `seeds`.
 pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
     select_from(config, seeds, |_| true)
 }
 
-/// The `rect.w` x `rect.h` pixels at the start of `out`, whose rows are
-/// `stride` bytes apart, tightly packed.
 fn packed_rows(out: &[u8], stride: usize, rect: Rect, bpp: usize) -> Vec<u8> {
     let row = rect.w as usize * bpp;
     (0..rect.h as usize)
@@ -225,7 +206,6 @@ fn packed_rows(out: &[u8], stride: usize, rect: Rect, bpp: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Payload ranges from the CPU's prepared plan of a valid seed.
 fn plan_targets(bytes: &Arc<[u8]>) -> J2kTargets {
     let mut targets = J2kTargets::default();
     let Ok(prepared) = j2k::prepare_batch(
@@ -274,11 +254,10 @@ fn cpu_batch_bytes(bytes: &Arc<[u8]>) -> Option<Vec<u8>> {
     cpu_batch_decode(bytes).ok()
 }
 
-/// The CPU batch decode of `bytes` alone, or the CPU's error label.
-///
 /// # Errors
 ///
-/// Returns the CPU batch decoder’s error label or an unexpected output-layout error.
+/// Returns the CPU batch decoder’s error label or an unexpected output-layout
+/// error.
 pub fn cpu_batch_decode(bytes: &Arc<[u8]>) -> Result<Vec<u8>, String> {
     let mut cpu = CpuBatchDecoder::new(batch_options());
     let result = cpu
@@ -304,8 +283,6 @@ pub fn cpu_batch_decode(bytes: &Arc<[u8]>) -> Result<Vec<u8>, String> {
     }
 }
 
-/// A short label for a batch preparation error, with the codec error's
-/// message when there is one.
 pub fn batch_item_label(error: &BatchItemError) -> String {
     let detail = match error {
         BatchItemError::Codec { source, .. } => source.to_string(),
@@ -314,8 +291,6 @@ pub fn batch_item_label(error: &BatchItemError) -> String {
     format!("prepare:{}", short_label(&format!("{error:?}"), &detail))
 }
 
-/// Whether a batch preparation error is one the codec documents as
-/// unsupported input.
 pub fn batch_item_unsupported(error: &BatchItemError) -> bool {
     matches!(error, BatchItemError::Codec { source, .. } if source.is_unsupported())
 }

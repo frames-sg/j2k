@@ -59,7 +59,6 @@ fn outputs_keep_their_bytes_while_any_reference_is_held() {
     let retained = buffer.retain();
     drop(dropped);
 
-    // Later outputs of the same size come from the same heap.
     for seed in 2..10 {
         drop(decode(&gray16(seed)));
     }

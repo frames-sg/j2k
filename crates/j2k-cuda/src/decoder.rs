@@ -66,8 +66,6 @@ const CUDA_IDWT_TRACE_ENV_VAR: &str = "J2K_CUDA_IDWT_TRACE";
 /// samples of at most 16 bits.
 pub(crate) const MAX_CUDA_DECODE_PRECISION: u8 = 16;
 
-/// The capability rejection for a component wider than
-/// [`MAX_CUDA_DECODE_PRECISION`].
 #[cfg(feature = "cuda-runtime")]
 fn precision_rejection() -> Error {
     Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_bit_depth(
@@ -75,12 +73,9 @@ fn precision_rejection() -> Error {
     ))
 }
 
-/// Whether the header of `bytes` proves every `f32` reversible transform
-/// value of every tile exact, as decode plans require: `false` when the CPU
-/// decoder would decode a tile with integers or check its coefficients.
-/// Automatic selection keeps such images on the CPU; the plan builders
-/// reject them for an explicit CUDA request. Input that doesn't parse
-/// counts as proven, so that its route reports the error.
+/// `false` when the CPU decoder would decode a tile with integers or check its
+/// coefficients. Input that doesn't parse counts as proven, so that its route
+/// reports the error.
 #[cfg(feature = "cuda-runtime")]
 pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
     j2k_native::input_transforms_proven_exact(bytes)
@@ -138,8 +133,6 @@ pub struct J2kDecoder<'a> {
     inner: CpuDecoder<'a>,
     transfer_syntax: Option<j2k_core::CompressedTransferSyntax>,
     payload_kind: Option<j2k_core::CompressedPayloadKind>,
-    /// Whether the components differ in sampling. `Auto` keeps such images
-    /// on the CPU.
     differing_sampling: bool,
     pool: CpuJ2kScratchPool,
     #[cfg(feature = "cuda-runtime")]
@@ -264,7 +257,6 @@ struct CudaDecodedComponent {
     timings: CudaDecodeStageTimings,
 }
 
-/// The sampling of a colour plan whose components are all on the image grid.
 #[cfg(feature = "cuda-runtime")]
 const UNIT_COMPONENT_SAMPLING: [(u8, u8); 3] = [(1, 1); 3];
 
@@ -714,9 +706,6 @@ mod auto_subsampling_tests {
         .expect("encode fixture")
     }
 
-    /// `Auto` keeps an image on the CPU when its components differ in
-    /// sampling. Uniformly sampled images, including a shared subsampling,
-    /// keep their ordinary routing decision.
     #[test]
     fn the_decoder_knows_whether_components_differ_in_sampling() {
         for (samplings, differing) in [

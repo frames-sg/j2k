@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared marker-segment serialization and sequential DCT frame assembly.
-//!
 //! DCT frames retain the baseline encoder's DQT, DRI, SOF, DHT, SOS order.
 //! Lossless callers choose their APP metadata and place DRI after DHT.
 
@@ -11,18 +9,13 @@ use crate::encoder::{EncodedJpeg, JpegBackend, JpegEncodeError};
 use crate::optimal_huffman::HuffmanSpec;
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 
-/// Bytes every marker segment other than the entropy-coded data can need:
-/// four 16-bit DQT tables, four full DHT tables, and the remaining headers.
+/// Four 16-bit DQT tables, four full DHT tables, and the remaining headers.
 const HEADER_CAPACITY: usize = 4 * 133 + 4 * 277 + 256;
 
-/// SOF marker codes this module writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameKind {
-    /// SOF0, baseline sequential DCT.
     Baseline,
-    /// SOF1, extended sequential DCT, Huffman coded.
     ExtendedSequential,
-    /// SOF3, lossless sequential, Huffman coded.
     Lossless,
 }
 
@@ -36,7 +29,6 @@ impl FrameKind {
     }
 }
 
-/// Borrowed code counts and symbols, in JPEG DHT order.
 #[derive(Clone, Copy)]
 pub(crate) struct HuffmanTable<'a> {
     pub(crate) bits: &'a [u8; 16],
@@ -52,7 +44,6 @@ impl<'a> From<&'a HuffmanSpec> for HuffmanTable<'a> {
     }
 }
 
-/// Explicit tables and format for one sequential DCT frame.
 #[derive(Clone, Copy)]
 pub(crate) struct DctFrame<'a> {
     pub(crate) kind: FrameKind,
@@ -60,12 +51,11 @@ pub(crate) struct DctFrame<'a> {
     pub(crate) dimensions: (u32, u32),
     pub(crate) sampling: JpegBaselineSampling,
     pub(crate) quant: &'a [[u16; 64]; 2],
-    /// Each used table set contains its DC and AC tables, in that order.
+    /// Each used set is `[DC, AC]`.
     pub(crate) huffman: [Option<[HuffmanTable<'a>; 2]>; 2],
     pub(crate) restart_interval: Option<u16>,
 }
 
-/// One component's SOF entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameComponent {
     pub(crate) id: u8,
@@ -74,7 +64,6 @@ pub(crate) struct FrameComponent {
     pub(crate) quant_table: u8,
 }
 
-/// One component's SOS entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScanComponent {
     pub(crate) id: u8,
@@ -82,8 +71,7 @@ pub(crate) struct ScanComponent {
     pub(crate) ac_table: u8,
 }
 
-/// The SOS spectral and approximation parameters: for lossless frames, `ss`
-/// is the predictor and `al` the point transform.
+/// For lossless frames, `ss` is the predictor and `al` the point transform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScanParameters {
     pub(crate) ss: u8,
@@ -92,22 +80,18 @@ pub(crate) struct ScanParameters {
     pub(crate) al: u8,
 }
 
-/// Markers that tell decoders how to read the color components.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorMarker {
     /// JFIF APP0, as libjpeg writes for grayscale and YCbCr.
     Jfif,
-    /// Adobe APP14 with transform 0: components are stored untransformed.
     AdobeUntransformed,
 }
 
-/// Builder for one complete JPEG codestream.
 pub(crate) struct FrameWriter {
     out: CappedBytes,
 }
 
 impl FrameWriter {
-    /// Start a frame that will carry `entropy_len` entropy-coded bytes.
     pub(crate) fn new(entropy_len: usize) -> Result<Self, JpegEncodeError> {
         let capacity =
             entropy_len
@@ -131,7 +115,6 @@ impl FrameWriter {
         Ok(Self { out })
     }
 
-    /// Write a complete sequential DCT frame using the supplied tables.
     pub(crate) fn assemble_dct(
         mut self,
         frame: DctFrame<'_>,
@@ -220,14 +203,11 @@ impl FrameWriter {
         }
     }
 
-    /// Append complete marker segments the caller has already validated, such
-    /// as a source's color `APPn` segments.
+    /// `segments` must be complete, already validated marker segments.
     pub(crate) fn raw_segments(&mut self, segments: &[u8]) -> Result<(), JpegEncodeError> {
         self.out.extend_from_slice(segments)
     }
 
-    /// Write a quantization table given in natural order; 16-bit precision
-    /// (`Pq = 1`) is used only when an entry exceeds 255.
     pub(crate) fn dqt(&mut self, table_id: u8, natural: &[u16; 64]) -> Result<(), JpegEncodeError> {
         let wide = natural.iter().any(|&value| value > 255);
         write_segment_header(&mut self.out, 0xDB, if wide { 129 } else { 65 }, "DQT")?;
@@ -279,8 +259,7 @@ impl FrameWriter {
         Ok(())
     }
 
-    /// Write one Huffman table; `class` is 0 for DC and lossless tables, 1
-    /// for AC tables.
+    /// `class` is 0 for DC and lossless tables, 1 for AC tables.
     pub(crate) fn dht(
         &mut self,
         class: u8,
@@ -318,7 +297,6 @@ impl FrameWriter {
         self.out.push((parameters.ah << 4) | parameters.al)
     }
 
-    /// Append the entropy-coded data, end the image, and return it.
     pub(crate) fn finish(
         mut self,
         entropy: &[u8],

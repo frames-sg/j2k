@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sampling-aware high-bit tile geometry.
-
 use super::super::{maximum_decomposition_levels, EncodeTypedComponentPlane};
 
 #[expect(

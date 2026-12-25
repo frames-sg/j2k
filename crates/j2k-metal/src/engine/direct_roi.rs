@@ -133,9 +133,8 @@ fn allocate_roi_band_maps(steps: &[PreparedDirectGrayscaleStep]) -> Result<RoiBa
     })
 }
 
-/// Narrows a plan whose stores already cover only its output region, such as
-/// a referenced region plan, so its coefficient and IDWT windows hold only
-/// what those stores read instead of whole sub-bands.
+/// For plans whose stores already cover only the output region, such as
+/// referenced region plans.
 #[cfg(target_os = "macos")]
 pub(crate) fn prune_prepared_direct_grayscale_plan_to_stores(
     plan: &mut PreparedDirectGrayscalePlan,
@@ -517,10 +516,6 @@ fn job_intersects_required_region<J: RequiredRegionJob>(
     required.intersects(output_x, output_y, job.width(), job.height())
 }
 
-/// Stores a cropped sub-band's coefficients over the bounding box of its
-/// remaining code blocks and its `required` region instead of over the whole
-/// sub-band: moves `origin` and the stored size to the box and rebases the
-/// jobs' outputs to it. Returns whether the jobs cover the box.
 #[cfg(target_os = "macos")]
 pub(super) fn store_over_job_bounds<J: RequiredRegionJob>(
     jobs: &mut [J],
@@ -592,8 +587,8 @@ pub(super) fn retain_ht_jobs_for_required_region(
     retain_jobs_for_required_region(jobs, required);
 }
 
-/// Retains the sub-band's jobs that intersect `required`, and with referenced
-/// payloads the payload range of each retained job, which shares its index.
+/// Referenced payload ranges share their job's index, so both are retained
+/// together.
 #[cfg(target_os = "macos")]
 fn retain_ht_sub_band_jobs_for_required_region(
     sub_band: &mut PreparedHtSubBand,

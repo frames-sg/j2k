@@ -5,9 +5,9 @@ use j2k_cuda_j2k_engine::{CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbaNativeJob};
 
 use crate::decoder::CudaHtj2kTransform;
 
-/// The exact-native store's transform selector. The wavelet, not `mct`,
-/// decides whether centered samples round before the level shift: 9/7 output
-/// without MCT still rounds ties-to-even first, as the CPU store does.
+/// The wavelet, not `mct`, decides whether centered samples round before the
+/// level shift: 9/7 output without MCT still rounds ties-to-even first, as
+/// the CPU store does.
 pub(super) fn transform_selector(mct: bool, transform: CudaHtj2kTransform) -> u32 {
     match (mct, transform) {
         (false, CudaHtj2kTransform::Reversible53) => 0,

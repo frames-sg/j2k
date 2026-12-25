@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public JPEG capability introspection for backend routing.
-
 mod cpu;
 mod cuda;
 mod metal;

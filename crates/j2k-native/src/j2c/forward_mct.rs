@@ -1,15 +1,11 @@
-//! The encoder's component transforms, the reverse of those in `mct`: RCT for
-//! lossless and ICT for lossy images.
-
 use alloc::vec::Vec;
 
 use super::transform::{self, ForwardIct};
 use crate::math::{dispatch, floor_f32, mul_add, Level};
 use j2k_codec_math::mct;
 
-/// The reversible transform of the first three components, in place (T.800 G.2.1).
-///
-/// They become `(R + 2G + B) / 4` rounded down, `B - G` and `R - G`.
+/// The reversible transform of the first three components, in place (T.800
+/// G.2.1).
 pub(crate) fn forward_rct<T: transform::Sample>(components: &mut [Vec<T>]) {
     let [first, second, third, ..] = components else {
         debug_assert!(false, "a component transform needs three components");
@@ -20,7 +16,6 @@ pub(crate) fn forward_rct<T: transform::Sample>(components: &mut [Vec<T>]) {
     debug_assert!(transformed.is_ok(), "the components have one size");
 }
 
-/// The forward RCT of one (R, G, B) sample triple.
 #[expect(clippy::inline_always, reason = "runs once per pixel")]
 #[inline(always)]
 pub(crate) fn rct_pixel(r: f32, g: f32, b: f32) -> [f32; 3] {
@@ -31,8 +26,8 @@ pub(crate) fn rct_pixel(r: f32, g: f32, b: f32) -> [f32; 3] {
     ]
 }
 
-/// The irreversible transform of the first three components, in place (T.800
-/// G.3.1). The factors are in `j2k_codec_math::mct`.
+/// The irreversible transform of the first three components, in place
+/// (T.800 G.3.1).
 pub(crate) fn forward_ict(components: &mut [Vec<f32>]) {
     let [first, second, third, ..] = components else {
         debug_assert!(false, "a component transform needs three components");
@@ -50,7 +45,6 @@ const FORWARD_ICT: ForwardIct = ForwardIct {
     cr: [mct::ICT_FWD_CR_R, mct::ICT_FWD_CR_G, mct::ICT_FWD_CR_B],
 };
 
-/// The forward ICT of one (R, G, B) sample triple.
 #[expect(clippy::inline_always, reason = "runs once per pixel")]
 #[inline(always)]
 pub(crate) fn ict_pixel(r: f32, g: f32, b: f32) -> [f32; 3] {
@@ -77,7 +71,6 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    /// What a transform makes of one pixel.
     fn transformed(forward: impl Fn(&mut [Vec<f32>]), pixel: [f32; 3]) -> [f32; 3] {
         let mut planes = pixel.map(|sample| vec![sample]);
         forward(&mut planes);
@@ -95,7 +88,6 @@ mod tests {
 
     #[test]
     fn rct_has_the_values_of_the_equations() {
-        // (100 + 2 * 150 + 200) / 4, 200 - 150, 100 - 150
         let pixel = transformed(forward_rct, [100.0, 150.0, 200.0]);
         assert_eq!(pixel, [150.0, 50.0, -50.0]);
         // -129 / 4 is rounded down.

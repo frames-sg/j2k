@@ -132,7 +132,6 @@ fn self_hosted_jobs_run_only_for_the_owner() {
                 _ => panic!("unreviewed self-hosted GPU job: {name}"),
             };
             let expected = if name.starts_with("mac-") && name != "mac-checks" {
-                // Full validation also starts them when the owner pushes to main.
                 format!(
                     "${{{{ github.repository == 'frames-sg/j2k' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && (github.event_name == 'workflow_dispatch' || ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) && ({selection}) }}}}"
                 )

@@ -138,8 +138,6 @@ fn allow_identical_rebuilds_partially_deduplicated_multi_table_markers() {
 
 #[test]
 fn empty_table_segments_are_kept_as_the_decoder_reads_them() {
-    // A DQT or DHT segment with no definitions is valid, as libjpeg-turbo
-    // and the decoder read it; normalization passes it through.
     for marker in [0xdb, 0xc4] {
         let segment = marker_segment(marker, &[]);
         let stream = table_stream(core::slice::from_ref(&segment));

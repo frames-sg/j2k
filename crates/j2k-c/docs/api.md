@@ -1,17 +1,13 @@
 # C API reference
 
 `include/j2k.h` declares the C API. It decodes full images, regions and
-reduced resolutions into buffers you own, streams full images row by row,
-reports the color specification that decoding applies, and encodes
-interleaved samples losslessly or lossy to rate, size or quality targets. It
-also decodes and encodes JPEG-LS codestreams and DICOM RLE Lossless frames. One
-decoder can move to a new codestream with `j2k_decoder_feed`, and
-`j2k_decoder_transfer_syntax` reports how the codestream it holds is coded.
-Full images decode through the batch route or the core whole-image route, and
-builds with the `metal` feature add a strict full-image Metal GPU route.
-`include/j2k.hpp` wraps it for C++17 with move-only ownership and turns error
-statuses into `j2k::error` exceptions. The library is the codec of the `j2k`
-Rust crate it is built and versioned with.
+reductions into caller-owned buffers, streams rows, reports color metadata,
+and encodes to rate, size or quality targets. It also handles JPEG-LS and
+DICOM RLE Lossless frames. A decoder can accept successive codestreams while
+retaining its configuration. The `metal` feature adds full-image GPU decode.
+
+`include/j2k.hpp` adds move-only C++17 ownership and `j2k::error` exceptions.
+Both interfaces use the codec of the `j2k` crate they were built with.
 
 ## Functions
 
@@ -36,8 +32,9 @@ Rust crate it is built and versioned with.
 In C++, `j2k::decoder` has `info()`, `completeness()`, `component(index)`,
 `color_info()`, `icc_profile()`, `output_info()`, `decode_into()`, `feed()`,
 `transfer_syntax()`, `output_info_native()`, `decode_full_into()`, `row_info()`,
-`decode_rows()`, `prepare_operations()`, `plan_region()`, `decode_region_into()`,
-`set_operation_cache_limit()`, `metal_init()` and `metal_decode_into()`.
+`decode_rows()`, `prepare_operations()`, `plan_region()`,
+`decode_region_into()`, `set_operation_cache_limit()`, `metal_init()` and
+`metal_decode_into()`.
 `j2k::cancellation_token` has `cancel()` and `native_handle()`, and
 `j2k::encode_lossless()` and `j2k::encode()` return a `std::vector<uint8_t>`.
 `j2k::jpegls_inspect()` returns a `j2k_jpegls_info`, and
@@ -48,13 +45,11 @@ In C++, `j2k::decoder` has `info()`, `completeness()`, `component(index)`,
 ## Persistent feed and transfer syntax
 
 `j2k_decoder_feed` replaces the codestream a live decoder holds and keeps its
-threads, settings, input and output limits, and Metal session. It applies the
-same signature and input-limit checks as `j2k_decoder_open` and inspects the new headers
-completely before replacing any state, so a failed feed leaves the previous
-codestream inspectable and decodable. The decoder keeps its own copy of the
-input, so you can release yours after the call. Feed is for successive
-independent images through one decoder configuration; it doesn't append or
-combine codestreams into one image.
+threads, settings, limits and Metal session. It applies the checks from
+`j2k_decoder_open` and inspects the new headers before replacing state. A
+failed feed leaves the previous codestream available. The decoder copies the
+input, so you can release yours after the call. Feed accepts successive
+independent images; it does not append or combine codestreams.
 
 `j2k_decoder_transfer_syntax` reports how the held codestream is coded:
 `J2K_SYNTAX_UNKNOWN` (0), `J2K_SYNTAX_JPEG2000_LOSSLESS` (1),
@@ -70,14 +65,13 @@ value. It describes the compressed coding, not the decoded sample layout; use
 1. Initialize a `j2k_open_options` with `J2K_OPEN_OPTIONS_INIT`, or pass
    `NULL` for the defaults. `flags` can set `J2K_OPEN_LENIENT` (see
    [Lenient decoding](#lenient-decoding)) and `J2K_OPEN_PARTIAL` (see
-   [Partial codestreams](#partial-codestreams)); `workers` picks the threads (see
-   [Limits and threading](#limits-and-threading)).
+   [Partial codestreams](#partial-codestreams)); `workers` picks the threads
+   (see [Limits and threading](#limits-and-threading)).
 2. Call `j2k_decoder_open` with a complete raw codestream, JP2 file or JPH
-   file (or, with `J2K_OPEN_PARTIAL`, the start of one). Input that starts with neither the JP2/JPH signature box nor the SOC
-   and SIZ markers returns `J2K_INVALID_INPUT`. On success the decoder owns a
-   copy of the input, so you can release yours. Opening reads the headers
-   only: it doesn't prove the pixel data is valid or that a given output can
-   be produced.
+   file. With `J2K_OPEN_PARTIAL`, you may pass the start of one. Input that
+   has neither a JP2/JPH signature box nor SOC and SIZ markers returns
+   `J2K_INVALID_INPUT`. The decoder copies the input. Opening reads headers;
+   it does not validate all pixel data or promise a particular output.
 3. Read the image and component metadata you need.
 4. Call `j2k_decoder_output_info` to prepare a request and learn its sample
    type, dimensions, channel count, significant bits and alpha.
@@ -120,16 +114,15 @@ reading 16-bit samples through a wider pointer type.
 
 ## Core whole-image route
 
-`j2k_decoder_output_info_native` works out the output layout of a full-image,
-full-resolution request from the headers alone, without the batch route's
-per-image planning. It covers raw codestreams with one or three unsigned
-components of equal 8- to 16-bit precision. JP2/JPH files, regions,
-reductions, signed components, mixed precision, samples under 8 or over 16
-bits, uniform component subsampling, and other channel counts return
-`J2K_UNSUPPORTED`; `j2k_decoder_output_info` stays the general route for
-those. Mixed component sampling is supported and upsampled onto the output
-grid. A successful result has the same layout fields as
-`j2k_decoder_output_info` for the same request.
+`j2k_decoder_output_info_native` derives a full-image, full-resolution layout
+from headers, without batch planning. It accepts raw codestreams with one or
+three unsigned components of equal 8- to 16-bit precision. Mixed component
+sampling is upsampled onto the output grid.
+
+JP2/JPH files, regions, reductions, signed components, mixed precision,
+samples under 8 or over 16 bits, uniform component subsampling and other
+channel counts return `J2K_UNSUPPORTED`. Use `j2k_decoder_output_info` for
+those cases. On supported input, both functions report the same layout.
 
 `j2k_decoder_decode_full_into` decodes such a request through the core
 whole-image decoder, with the same stride contract as
@@ -198,16 +191,16 @@ the same options and a byte stride. An error leaves the buffer unchanged. Its
 optional `j2k_output_info` result reports the actual metadata and warnings;
 sRGB warnings may only be known once the decode runs.
 
-`j2k_decoder_prepare_operations` parses the image for exact operations
-outside any operation's limits. It is optional: the first native operation
-on an unprepared decoder prepares the image itself, under that operation's
-working limit and cancellation, and keeps the result only if preparation
-succeeds, so a cancelled call can be retried. Once prepared, the parsed image
-and the compressed input don't count against later working limits, which
-cover derived plans, the codec's current output and scratch. Plans kept by
-`j2k_decoder_output_info` are released before a controlled operation runs.
-The limit is not a process memory (RSS) limit, and it can't raise the
-codec's own ceiling.
+`j2k_decoder_prepare_operations` parses the image outside any operation's
+limits. It is optional. The first native operation can prepare the image
+under its working limit and cancellation token. It retains the result only
+after success, so a cancelled call can be retried.
+
+After preparation, the parsed image and compressed input do not count against
+later working limits. Those limits cover derived plans, current codec output
+and scratch. Controlled operations release plans retained by
+`j2k_decoder_output_info`. A working limit is not an RSS limit and cannot
+raise the codec's own ceiling.
 
 Operation limits:
 
@@ -217,9 +210,9 @@ Operation limits:
 - `max_working_memory_bytes`, when nonzero, bounds the codec's working
   memory. sRGB operations also parse their source under the operation's
   limits and cancellation. Under a working limit, ICC conversion counts a
-  bound on its color-management state and returns `J2K_UNSUPPORTED` for any
-  profile that isn't a matrix/TRC or gray-TRC profile with an XYZ connection
-  space.
+  bound on its color-management state. ICC conversion requires an XYZ
+  connection space and a matrix/TRC or gray-TRC profile; other profiles
+  return `J2K_UNSUPPORTED`.
 - `cancellation` takes a token from `j2k_cancellation_create`. Cancel it with
   `j2k_cancellation_cancel`; the operation returns `J2K_CANCELLED`.
   Cancellation is permanent, so use a new token for later work. The
@@ -246,12 +239,11 @@ sample type, precision, alpha and row bytes. `options` must be `NULL` or
 select the full image at reduction 0; anything else returns
 `J2K_UNSUPPORTED`.
 
-The library holds at most `max_rows_per_stripe` decoded rows at a time (0
-means 64). No whole-image buffer is allocated, so an image too large for
-`j2k_decoder_output_info` can still be streamed. `max_output_bytes` limits the
-rows held instead: both calls return `J2K_RESOURCE_LIMIT` for a row larger than
-it, and a stripe holds fewer rows when `max_rows_per_stripe` rows would exceed
-it. The decoder's working memory still depends on the image:
+The decoder packs at most `max_rows_per_stripe` output rows at once (0
+selects 64). `max_output_bytes` can reduce that count. Both calls return
+`J2K_RESOURCE_LIMIT` if one row exceeds it. An image too large for
+`j2k_decoder_output_info` can still stream because the decoder needs no
+full-image packed output buffer. Internal storage depends on the image.
 
 - An image whose tiles don't span its width decodes each stripe as a region.
 - Coding the header can't describe in advance, such as HTJ2K code blocks
@@ -290,17 +282,16 @@ is idempotent. It returns `J2K_UNSUPPORTED` when Metal is unavailable on the
 host. A successful `j2k_decoder_feed` keeps the session. Every
 `j2k_decoder_metal_decode_into` call reuses that session.
 
-`j2k_decoder_metal_decode_into` decodes the full image at full resolution into
-a caller-owned strided buffer with the same stride and span contract as
-`j2k_decoder_decode_into`. The request must be the full image at reduction 0
-and representable by the core whole-image route, which accepts raw codestreams
-only; `J2K_OPEN_LENIENT` and `J2K_OPEN_PARTIAL` therefore do not apply.
-`j2k_decoder_metal_init` must have succeeded first. The call never falls back
-to the CPU: a Metal failure returns its `J2K_*` status, and no error path
-substitutes CPU output.
-The decoder downloads the result into its own staging buffer and copies rows
-only after a successful decode, so every failure leaves the destination
-untouched.
+`j2k_decoder_metal_decode_into` writes a full-resolution image to a
+caller-owned strided buffer with the same span rules as
+`j2k_decoder_decode_into`. The request must use reduction 0 and the core
+whole-image route, which accepts raw codestreams only. `J2K_OPEN_LENIENT` and
+`J2K_OPEN_PARTIAL` do not apply, and `j2k_decoder_metal_init` must succeed
+first.
+
+The call never falls back to the CPU. It downloads into an internal staging
+buffer and copies rows only after success, so every failure leaves the
+destination untouched.
 
 C++ callers use `decoder::metal_init` and `decoder::metal_decode_into`. On
 non-macOS hosts the feature builds, but initialization returns
@@ -446,37 +437,43 @@ color transforms and images wider or taller than 65535 with
 
 ## DICOM RLE
 
-`j2k_rle_decode` and `j2k_rle_encode` handle one DICOM RLE Lossless frame
-(transfer syntax 1.2.840.10008.1.2.5). Describe the frame with a
-`j2k_rle_layout` (`J2K_RLE_LAYOUT_INIT`) from the data set: `rows`,
-`columns`, `samples_per_pixel` (each 1 to 65535) and `bits_allocated` (8, 16
-or 32). Other bit widths, and layouts needing more than the 15 segments an
-RLE header holds (samples per pixel times bytes per sample), return
-`J2K_UNSUPPORTED`.
+Use `j2k_rle_decode` or `j2k_rle_encode` for one DICOM RLE Lossless frame
+(transfer syntax 1.2.840.10008.1.2.5). Initialize `j2k_rle_layout` with
+`J2K_RLE_LAYOUT_INIT` and fill it from the data set.
 
-Native samples are `bits_allocated / 8` little-endian bytes each.
-`planar_configuration` chooses their layout: 0 puts the samples of each pixel
-together, 1 stores each sample as its own plane. The RLE frame itself always
-stores each sample separately, whatever the data set's Planar Configuration
-says; the attribute describes the decoded pixel data. Choose 0 for a pixel
-array, or the attribute's value when the decoded frame replaces the
-encapsulated Pixel Data. With one sample per pixel both give the same bytes.
+| Field | Values |
+| --- | --- |
+| `rows`, `columns`, `samples_per_pixel` | 1 to 65535 each |
+| `bits_allocated` | 8, 16 or 32, little-endian |
+| `planar_configuration` | 0 interleaves samples by pixel. 1 separates planes. |
 
-`j2k_rle_decode` writes the first `rows * columns * samples_per_pixel *
-bits_allocated / 8` bytes of the output; the buffer may be longer. Decoding is
-strict. With `J2K_RLE_LENIENT` in `flags`, it also accepts frames whose
-segments carry data past the end of their rows, or whose unused header
-offsets aren't zero, as some encoders write them. The optional
-`j2k_rle_report` (`J2K_RLE_REPORT_INIT`) then lists what was accepted:
-`overlong_segments` has bit `i` set for segment `i`, and
-`nonzero_unused_offsets` is 1. A conformant frame reports zeros. Other
-violations, including a segment that ends before its rows, are errors in both
-modes. On error the buffer may hold part of the frame.
+The RLE frame always stores samples separately. Planar configuration applies
+to native pixels. Use 0 for a pixel array or the data set's value when
+replacing encapsulated Pixel Data. Both layouts coincide for one sample
+per pixel. Unsupported bit widths or more than 15 segments
+(`samples_per_pixel * bits_allocated / 8`) return `J2K_UNSUPPORTED`.
 
-`j2k_rle_encode` takes exactly one frame of native samples and writes the RLE
-encoding of DICOM PS3.5 Annex G.3, byte for byte the same as pydicom's.
-Release the output with `j2k_buffer_free`. `J2K_RLE_LENIENT` is for decoding
-only; encoding with it returns `J2K_INVALID_ARGUMENT`.
+### RLE decoding
+
+The decoder writes `rows * columns * samples_per_pixel * bits_allocated / 8`
+bytes. A larger buffer is valid. On error the buffer may hold a partial frame.
+
+Decoding is strict by default. Set `J2K_RLE_LENIENT` in `flags` to accept
+two exceptions. The optional `j2k_rle_report` (`J2K_RLE_REPORT_INIT`) records
+them.
+
+- Extra data after segment rows sets bit `i` of `overlong_segments` for
+  segment `i`.
+- Nonzero unused offsets set `nonzero_unused_offsets` to 1.
+
+Conformant input reports zeros. Short segments and all other violations
+fail in both modes.
+
+### RLE encoding
+
+Output follows DICOM PS3.5 Annex G.3 and matches pydicom byte for byte.
+Release it with `j2k_buffer_free`. Passing `J2K_RLE_LENIENT` returns
+`J2K_INVALID_ARGUMENT`.
 
 ## Limits and threading
 
@@ -488,14 +485,13 @@ output limit even at one byte per pixel, so forged image or tile dimensions
 can't make planning expensive. The exact output length is checked before
 decoding and before anything is written to your buffer.
 
-These limits don't cap the memory of the process or the codec. J2K enforces
-its own allocation and structure budgets, which a request can exceed after
+These limits do not cap process or codec memory. J2K has separate allocation
+and structure budgets, which a request can exceed after
 `j2k_decoder_output_info` succeeds (see
-[supported configurations](supported.md)). Decoding writes into memory the
-codec owns and then copies into your buffer, so peak memory includes a second
-copy of the output. The input copy is one allocation. If the allocator runs
-out of memory where Rust or a dependency allocates infallibly, including for
-that copy, the process aborts.
+[supported configurations](supported.md)). Decoding uses codec-owned memory
+before copying to your buffer, so peak memory includes a second output copy.
+The input copy is one allocation. Exhaustion in an infallible Rust or
+dependency allocation, including that copy, aborts the process.
 
 `workers` chooses where a decoder runs. 0 uses the codec's shared,
 process-wide thread pool, sized to the host; set `RAYON_NUM_THREADS` before
@@ -504,11 +500,10 @@ of exactly that many threads, started by `j2k_decoder_open` and stopped by
 `j2k_decoder_close`; preparation, decoding and row streaming run there while
 the call blocks. Higher values return `J2K_INVALID_ARGUMENT`.
 
-Serialize every call on one decoder, including metadata queries and
-`j2k_decoder_close`. A decoder may move between threads, and different
-decoders can run at the same time. There is no global error state or
-process-wide lock. Only the explicit `j2k_decoder_metal_*` calls route work to
-the GPU; every other function stays on the CPU.
+Serialize all calls on one decoder, including metadata queries and close. A
+decoder may move between threads, and different decoders may run together.
+There is no global error state or process-wide lock. Only explicit
+`j2k_decoder_metal_*` calls use the GPU.
 
 ## Errors
 
@@ -536,12 +531,13 @@ no thread-local "last error".
 | `J2K_INCOMPLETE` | A decoder opened with `J2K_OPEN_PARTIAL` doesn't yet have the data this decode needs. More input or a deeper reduction can succeed. |
 
 Result structures are written only on success. Ordinary errors leave pixel
-buffers unchanged, because J2K finishes decoding before it copies samples.
+buffers unchanged because J2K decodes before copying samples.
 `j2k_decoder_decode_full_into`, `j2k_jpegls_decode` and `j2k_rle_decode` are
 the exception: they decode straight into your buffer, which may hold part of an
 image after an error. `j2k_decoder_metal_decode_into` stages the GPU result
 and leaves the destination untouched on every failure, including builds
 without the `metal` feature.
+
 After `J2K_PANIC` or `J2K_INTERNAL_ERROR`, discard any output and close the
 decoder: every later call on it returns `J2K_PANIC`. A panic hook may still
 write to stderr. Process aborts and invalid pointer accesses can't be caught.
@@ -563,10 +559,8 @@ libraries; behavior a caller depends on needs explicit version or capability
 negotiation.
 
 ABI 1 is the first C ABI revision. Its struct layouts, status values,
-function signatures and ownership rules never change in place. The feed,
-transfer-syntax, core whole-image and Metal entry points are additive and
-introduce no new structure layouts or status values. A breaking change gets a
-new ABI revision and migration notes.
+function signatures and ownership rules never change in place. A breaking
+change gets a new ABI revision and migration notes.
 
 ## Static linking
 

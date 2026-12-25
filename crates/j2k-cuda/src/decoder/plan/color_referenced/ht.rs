@@ -14,9 +14,7 @@ use super::super::{
 };
 use super::{build_referenced_color_plans, color_plan, tile_color_geometry, HT_PLAN_MESSAGES};
 
-/// Build the narrow borrowed-payload route used by raw HT color batches.
-/// Multi-tile, mixed classic, and refinement inputs return `None` so callers
-/// can preserve the existing compact owned-payload path.
+/// `None` sends the caller to the owned-payload path.
 pub(in crate::decoder) fn build_cuda_htj2k_color_plan_from_referenced_direct_source(
     input: &[u8],
     referenced: &J2kReferencedHtj2kPlan,

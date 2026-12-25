@@ -58,8 +58,6 @@ use super::{
 #[cfg(feature = "cuda-runtime")]
 use crate::allocation::HostPhaseBudget;
 
-/// Allocates decode work for every component of every color image, in batch
-/// order.
 #[cfg(feature = "cuda-runtime")]
 fn build_color_component_work(
     context: &j2k_cuda_runtime::CudaContext,

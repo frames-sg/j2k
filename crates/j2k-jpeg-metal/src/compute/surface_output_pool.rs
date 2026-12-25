@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reuse of batch output buffers whose surfaces have all been dropped.
-//!
-//! Batch decodes that return [`Surface`](crate::Surface)s write every tile into
-//! one shared buffer, and each surface retains that buffer. Allocating a fresh
-//! buffer per call costs the driver about 0.26 ms of command-buffer scheduling
-//! for 16 RGB tiles of 512x512 (mapping the new pages), which is a quarter of
-//! the call. The pool hands a buffer out again only when it holds the sole
-//! reference: every live surface and every in-flight command buffer that used
-//! the buffer retains it, so no output a caller can still read is overwritten.
-//!
-//! A reused buffer still holds the previous batch's pixels, so it is zeroed
-//! before it is handed out. A decode that leaves part of its output unwritten
-//! then returns zeros, as it would from a new allocation, never another
-//! image's pixels.
+//! A batch shares one buffer across surfaces. Reuse it only when the pool owns the
+//! last reference, since live surfaces and pending commands retain it. Clear the
+//! entire allocation so unwritten pixels cannot expose a previous batch.
 
 use std::sync::Mutex;
 
@@ -26,13 +15,7 @@ use crate::Error;
 
 /// Two slots let a caller keep one batch's surfaces while decoding the next.
 const SURFACE_OUTPUT_POOL_SLOTS: usize = 2;
-/// Smaller outputs are allocated per call, as before: the driver serves them
-/// without a page-mapping cost, and reusing one measured slower (64 RGB tiles
-/// of 16x16, 49 KiB: +9% to +17% per batch).
 const SURFACE_OUTPUT_POOL_MIN_BUFFER_BYTES: usize = 1024 * 1024;
-/// Larger outputs are allocated per call, as before, so an idle session
-/// retains at most `SLOTS x 64 MiB` of output buffers (64 RGB tiles of 512x512
-/// need 48 MiB).
 const SURFACE_OUTPUT_POOL_MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
@@ -41,8 +24,6 @@ pub(super) struct SurfaceOutputPool {
 }
 
 impl SurfaceOutputPool {
-    /// Returns a zero-filled shared buffer of at least `bytes`, reusing a
-    /// pooled buffer that nothing else references.
     pub(super) fn acquire(&self, device: &DeviceRef, bytes: usize) -> Result<Buffer, Error> {
         if !(SURFACE_OUTPUT_POOL_MIN_BUFFER_BYTES..=SURFACE_OUTPUT_POOL_MAX_BUFFER_BYTES)
             .contains(&bytes)
@@ -76,15 +57,14 @@ impl SurfaceOutputPool {
         if slots.len() < SURFACE_OUTPUT_POOL_SLOTS {
             slots.push(buffer.clone());
         } else if let Some(slot) = slots.iter_mut().find(|buffer| is_free(buffer)) {
-            // A free slot was too small; keep the larger buffer instead.
             *slot = buffer.clone();
         }
         drop(slots);
         Ok(buffer)
     }
 
-    /// Forgets every pooled buffer. Surfaces keep their own references, so a
-    /// buffer still in use is freed only when its last surface drops.
+    /// Surfaces keep their own references, so a buffer still in use is freed only
+    /// when its last surface drops.
     pub(super) fn release(&self) -> Result<(), Error> {
         self.slots
             .lock()

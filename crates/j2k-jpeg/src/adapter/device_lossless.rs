@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hybrid device decode planning for lossless (SOF3) JPEG.
-//!
-//! The CPU runs the serial Huffman stage and stores every visible
-//! difference; device kernels then reconstruct samples with each scan's
-//! predictor, apply the point transform, replicate subsampled components,
-//! convert color, and pack the output exactly as CPU decode does.
-
 use crate::decoder::{Decoder, DeviceLosslessScan};
 use crate::error::JpegError;
 use crate::info::ColorSpace;
@@ -201,8 +194,6 @@ pub fn decode_device_lossless_differences_into(
             reason: "device lossless difference storage disagrees with the layout",
         });
     }
-    // Split the storage into frame-order planes, then hand each scan its
-    // components' planes in scan order.
     let mut frame_planes: [Option<&mut [u16]>; JPEG_DEVICE_LOSSLESS_MAX_COMPONENTS] =
         [None, None, None];
     let mut rest = diffs;

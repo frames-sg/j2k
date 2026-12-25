@@ -1,8 +1,5 @@
-//! Shared traits and value types for the `j2k` workspace.
-//!
-//! Codec crates use this crate to expose common pixel formats, decode
-//! outcomes, row sinks, caller-owned scratch pools, and CPU/GPU backend
-//! selection contracts without depending on each other.
+//! Shared pixel formats, decode results, row sinks, scratch pools, and
+//! backend selection for the J2K codecs.
 
 #![no_std]
 #![warn(unreachable_pub)]
@@ -41,32 +38,22 @@ macro_rules! __j2k_fnv1a64_bytes {
 
 /// Shared accelerator runtime contracts.
 pub mod accelerator;
-/// Backend selection and capability discovery.
 mod backend;
-/// Shared helpers for ordered tile-batch work.
 mod batch;
 mod buffer;
-/// Reusable codec context wrappers.
 mod context;
-/// Shared device-output request policies.
 mod device;
-/// Common error classifications and helper error types.
 mod error;
 mod host_allocation;
 mod host_memory;
 mod passthrough;
-/// Pixel layout and format descriptors.
 mod pixel;
 mod rejection;
 mod row_sink;
-/// Integer sample type descriptors.
 mod sample;
-/// Decode downscale options.
 mod scale;
 mod scratch;
-/// Facade traits implemented by codec crates.
 mod traits;
-/// Shared metadata and geometry types.
 mod types;
 
 pub use accelerator::{

@@ -53,8 +53,6 @@ fn public_precomputed_53_keeps_invalid_input_and_accelerator_categories() {
     );
 }
 
-/// Precomputed 5/3 shares the 9/7 rule: a caller's `component_sampling` must
-/// equal the coefficient image's sampling and is never overwritten.
 #[test]
 fn precomputed_53_rejects_requested_sampling_that_differs_from_the_image() {
     for (requested, accepted) in [

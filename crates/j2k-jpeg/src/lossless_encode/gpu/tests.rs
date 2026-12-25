@@ -24,7 +24,6 @@ fn sample(params: &JpegLosslessGpuEncodeParams, input: &[u8], row: u32, index: u
     }
 }
 
-/// Stage 1: tokens and the category histogram.
 fn classify(params: &JpegLosslessGpuEncodeParams, input: &[u8]) -> (Vec<u32>, [u64; 17]) {
     let row_samples = params.width * params.components;
     let mut histogram = [0_u64; DIFFERENCE_SYMBOLS];
@@ -73,7 +72,6 @@ fn chunk_tokens(params: &JpegLosslessGpuEncodeParams, chunk: u32) -> core::ops::
     (base + x0 * params.components) as usize..(base + x1 * params.components) as usize
 }
 
-/// Stages 3-5: offsets and the packed word buffer, in memory byte order.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "stream words are the low 32 bits of the bit accumulator, as on the device"
@@ -182,7 +180,6 @@ fn check(format: PixelFormat, width: u32, height: u32, options: JpegLosslessEnco
             u16::try_from(value.min(max)).expect("sample")
         })
         .collect();
-    // A padded device layout: two spare bytes at the front, four per row.
     let sample_bytes = if wide { 2 } else { 1 };
     let pitch = (width * components) as usize * sample_bytes + 4;
     let mut input = vec![0xAB_u8; 2 + pitch * height as usize];

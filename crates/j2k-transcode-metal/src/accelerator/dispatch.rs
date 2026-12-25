@@ -12,7 +12,6 @@ use super::{CounterEvent, MetalDctToWaveletStageAccelerator, MAX_AUTO_DWT97_STAG
 #[cfg(target_os = "macos")]
 use crate::metal;
 
-/// Why an explicit Metal accelerator refuses `TranscodePrecision::F64`.
 const METAL_DWT97_F64_UNSUPPORTED: &str =
     "Metal computes the 9/7 transcode in binary32 only; TranscodePrecision::F64 is CPU-only";
 
@@ -22,8 +21,6 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
         true
     }
 
-    /// Explicit Metal refuses binary64 9/7 work instead of falling back to
-    /// the CPU; Auto leaves it to the CPU path, which handles it.
     fn check_dwt97_precision(
         &self,
         precision: TranscodePrecision,

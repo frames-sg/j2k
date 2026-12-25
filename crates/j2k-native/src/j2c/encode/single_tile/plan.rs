@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validated and phase-accounted standard single-tile encode plans.
-
 use crate::j2c::encode::{
     CodeBlockGeometry, CodestreamHeaderValues, ComponentRoiEncodePlan, ComputedStepSize, Vec,
 };
@@ -39,10 +37,8 @@ pub(super) struct SingleTilePlan {
     pub(super) step_sizes: Vec<ComputedStepSize>,
     pub(super) quant_params: Vec<(u16, u16)>,
     pub(super) component_step_sizes: Vec<Vec<ComputedStepSize>>,
-    /// Whether a reversible subband's exponent may be raised when its
-    /// coefficients need more bitplanes than the nominal count. A tile of a
-    /// multi-tile image is coded against the main header's exponents, which
-    /// it cannot change, so it must keep them.
+    /// A tile of a multi-tile image is coded against the main header's
+    /// exponents, which it cannot change.
     pub(super) reversible_exponents_may_grow: bool,
     pub(super) roi_plans: Vec<ComponentRoiEncodePlan>,
     pub(super) roi_component_shifts: Vec<u8>,
@@ -52,7 +48,6 @@ pub(super) struct SingleTilePlan {
     pub(super) params: CodestreamHeaderValues,
 }
 
-/// Marker-only state retained after transform, Tier-1, and packetization.
 pub(super) struct CodestreamFinalPlan {
     pub(super) params: CodestreamHeaderValues,
     pub(super) step_sizes: Vec<(u16, u16)>,

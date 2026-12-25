@@ -13,21 +13,15 @@ pub(crate) struct Cod<I> {
     /// `Scod`. Bit 0 is not looked at: it is written as 1 if there are
     /// [`precincts`](Self::precincts) and as 0 if not.
     pub(crate) style: CodingStyle,
-    /// The progression order.
     pub(crate) progression: ProgressionOrder,
-    /// The number of layers.
     pub(crate) layers: u16,
-    /// Whether components 0 to 2 went through the component transformation.
     pub(crate) component_transformation: bool,
-    /// The number of decomposition levels.
     pub(crate) levels: u8,
     /// `xcb`, at least 2.
     pub(crate) code_block_width_exponent: u8,
     /// `ycb`, at least 2.
     pub(crate) code_block_height_exponent: u8,
-    /// How the code-blocks are coded.
     pub(crate) code_block_style: CodeBlockStyle,
-    /// The wavelet transformation.
     pub(crate) transformation: Transformation,
     /// The precinct sizes from resolution level 0 up, or nothing for the
     /// largest size everywhere. Readers expect one for each resolution level;

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validated parameters of one lossless encode, shared by the CPU encoder and
-//! the device encoders.
-
 use j2k_codec_math::jpeg::lossless::{initial_predictor, MAX_PREDICTOR};
 use j2k_core::PixelFormat;
 
@@ -54,7 +51,6 @@ impl JpegLosslessEncodePlan {
         if self.restart_rows == 0 {
             return None;
         }
-        // The plan proved the product fits the 16-bit DRI field.
         #[expect(
             clippy::cast_possible_truncation,
             reason = "validated against u16::MAX when the plan was built"

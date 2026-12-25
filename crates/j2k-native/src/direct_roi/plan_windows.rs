@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region-sized copies of referenced direct plans for the CPU executors.
-//!
-//! A region's referenced plan holds only the code-blocks the region needs,
-//! but its sub-bands and IDWT levels span whole resolution levels so that
-//! every backend reads the same geometry. The CPU executors honour each
-//! band's rectangle, so they can run a copy whose bands hold only what the
-//! stores read: the IDWT windows native region decode uses, with each
-//! sub-band grown to the whole code-blocks it decodes. Execution memory then
-//! follows the region instead of the level.
+//! Shared plans describe whole levels even for small regions. CPU executors
+//! honor each band's rectangle, so the copy can retain just the IDWT windows
+//! expanded to complete code-blocks.
 
 #[cfg(test)]
 mod tests;
@@ -198,13 +192,10 @@ pub fn window_referenced_classic_plan_to_stores_with_retained_baseline(
     }))
 }
 
-/// A windowed copy trades the banded whole-level IDWT for the slower
-/// windowed one, so it pays off once it at least halves the coefficients a
-/// plan holds, or once the whole-level plan is large enough that its memory
-/// matters more: 16 Mi coefficients, 64 MiB as `f32`.
+/// Use windowed copies once they halve the coefficients held by a plan, or
+/// once the whole-level plan reaches 16 Mi coefficients (64 MiB as `f32`).
 const ALWAYS_WINDOW_COEFFICIENTS: u64 = 1 << 24;
 
-/// Windowed copies of `tiles`, or `None` when windowing would not pay off.
 fn windowed_tiles(
     tiles: &[J2kReferencedTilePlan],
     budget: &mut WindowBudget,
@@ -314,8 +305,6 @@ fn try_copy_plans(
     Ok(copies)
 }
 
-/// Copy one component plan through fallible allocations, as the plan
-/// builders allocate it.
 fn try_copy_plan(
     plan: &J2kDirectGrayscalePlan,
     budget: &mut WindowBudget,
@@ -364,13 +353,11 @@ fn geometry_component_plans(
     }
 }
 
-/// The rectangle each band of one component plan keeps.
 struct BandWindows {
     rects: Vec<(J2kDirectBandId, J2kRect)>,
 }
 
 impl BandWindows {
-    /// Coefficients the windowed bands hold.
     fn area(&self) -> u64 {
         self.rects
             .iter()
@@ -386,8 +373,6 @@ impl BandWindows {
     }
 }
 
-/// Windows for one component plan, computed from its whole-level geometry,
-/// or `None` when every store reads its whole input band.
 fn band_windows(
     plan: &J2kDirectGrayscalePlan,
     budget: &mut WindowBudget,
@@ -481,8 +466,6 @@ fn band_windows(
     Ok(Some(BandWindows { rects }))
 }
 
-/// Rewrite one component plan's bands, jobs, IDWT levels and stores to the
-/// rectangles in `windows`.
 fn apply_band_windows(plan: &mut J2kDirectGrayscalePlan, windows: &BandWindows) -> Result<()> {
     for step in &mut plan.steps {
         match step {
@@ -531,9 +514,8 @@ fn apply_band_windows(plan: &mut J2kDirectGrayscalePlan, windows: &BandWindows) 
     Ok(())
 }
 
-/// Coefficients a whole-level component plan holds across its bands. A band
-/// split across classic and HT steps appears as adjacent steps and counts
-/// once.
+/// A band split across classic and HT steps appears as adjacent steps and
+/// counts once.
 fn plan_area(plan: &J2kDirectGrayscalePlan) -> u64 {
     let mut previous_sub_band = None;
     plan.steps.iter().fold(0_u64, |area, step| {
@@ -555,7 +537,6 @@ fn rect_area(rect: J2kRect) -> u64 {
     u64::from(rect.width()) * u64::from(rect.height())
 }
 
-/// The absolute input-band region one store copies, if any.
 fn store_copy_region(store: &J2kDirectStoreStep) -> Result<Option<J2kRequiredBandRegion>> {
     let x0 = checked_add(store.input_rect.x0, store.source_x)?;
     let y0 = checked_add(store.input_rect.y0, store.source_y)?;
@@ -567,8 +548,6 @@ fn store_copy_region(store: &J2kDirectStoreStep) -> Result<Option<J2kRequiredBan
     ))
 }
 
-/// The absolute bounds of the jobs a sub-band decodes, from band-relative
-/// `(x, y, width, height)` placements.
 fn job_bounds(
     rect: J2kRect,
     jobs: impl Iterator<Item = (u32, u32, u32, u32)>,

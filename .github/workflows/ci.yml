@@ -43,7 +43,6 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          # The maintainer's own branches use the maintainer's Mac runner.
           OWN_MAC: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'jcwal1516' }}
         run: python3 scripts/ci_plan.py plan --base "${BASE_SHA}" --head "${HEAD_SHA}" --own-mac "${OWN_MAC}"
 
@@ -82,7 +81,6 @@ jobs:
         with:
           toolchain: "1.96"
       - run: cargo +1.96 check -p j2k-types -p j2k-codec-math --no-default-features
-      # 1.97 is the workspace's minimum supported Rust.
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
         with:
           toolchain: "1.97"

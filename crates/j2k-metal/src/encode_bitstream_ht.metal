@@ -52,7 +52,6 @@ inline uint j2k_ht_output_size(J2kHtEncodeParams params) {
     return j2k_ht_ms_size(params) + J2K_HT_MEL_SIZE + J2K_HT_VLC_SIZE;
 }
 
-// ---------------------------------------------------------------------------------------------
 // Byte-streams with stuffed bits (F.4).
 //
 // Bits collect in a register and go to memory 32 at a time. Only then it matters which bytes
@@ -63,15 +62,14 @@ struct J2kHteStream {
     uint bits;
     // Always less than 32.
     uint count;
-    // How many words have been written.
     uint words;
     // Whether the last byte written has an influence on the next one: it was 0xFF, or above 0x8F
     // in a stream that is read backward.
     bool guarded;
 };
 
-// Where the words of a stream go. A stream that does not fit writes its last word again and
-// again. That is found out from its length later.
+// A stream that does not fit overwrites the end of its room, which is detected
+// later from its length.
 struct J2kHteRoom {
     device uint *start;
     uint words;
@@ -142,7 +140,7 @@ inline void j2k_hte_put_two(thread J2kHteStream &s, J2kHteRoom room, uint2 value
         j2k_hte_put<false>(s, room, value.y, length.y);
         return;
     }
-    // Words that are not full yet are written again later. That is faster than a decision.
+    // Store speculatively; words that are not full are overwritten later.
     *(device packed_uint2 *)(room.start + min(s.words, room.words - 2u)) = word.xy;
     s.words += full;
     s.guarded = full == 0u ? s.guarded : (full == 1u ? guarded : word.y >= 0xFF000000u);
@@ -150,7 +148,6 @@ inline void j2k_hte_put_two(thread J2kHteStream &s, J2kHteRoom room, uint2 value
     s.count = count % 32u;
 }
 
-// ---------------------------------------------------------------------------------------------
 // MEL (F.3 and F.4).
 
 struct J2kHteMel {
@@ -158,9 +155,7 @@ struct J2kHteMel {
     uint bits;
     uint count;
     uint words;
-    // Whether the last byte written is 0xFF.
     bool guarded;
-    // MEL_k and MEL_run.
     uint k;
     uint run;
     // Symbols that are not coded yet, the first one lowest.
@@ -185,7 +180,6 @@ inline void j2k_hte_put_mel(thread J2kHteMel &m, J2kHteRoom room, uint value, ui
     uint word = raw;
     uint gaps = 0u;
     for (uint shift = 0u; shift < 32u; shift += 8u) {
-        // A stuffed bit goes to the top of the byte.
         const uint below = ~0u >> shift;
         if (m.guarded) {
             word = (word & ~below) | (word & below) >> 1u;
@@ -204,9 +198,8 @@ inline void j2k_hte_note_symbol(thread J2kHteMel &m, bool present, bool symbol) 
     m.waiting += uint(present);
 }
 
-// encodeMEL for all symbols that wait. Each turn makes one codeword, or finds that the symbols
-// that are left are only a part of one. There are no branches for these cases, because then the
-// threads of a group would wait for each other in each turn.
+// encodeMEL for all waiting symbols. The cases use selects because threads of
+// a group would wait for each other at divergent branches.
 inline void j2k_hte_code_symbols(thread J2kHteMel &m, J2kHteRoom room) {
     while (m.waiting != 0u) {
         const uint e = j2k_hte_mel_exponent(m.k);
@@ -224,14 +217,12 @@ inline void j2k_hte_code_symbols(thread J2kHteMel &m, J2kHteRoom room) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
 // The cleanup pass (F.2 and F.3).
 
 struct J2kHteCoder {
     J2kHteStream mag_sgn;
     J2kHteStream vlc;
     J2kHteMel mel;
-    // The largest magnitude so far.
     uint largest;
 };
 
@@ -241,7 +232,6 @@ struct J2kHteRooms {
     J2kHteRoom vlc;
 };
 
-// Two lines, and the line above them.
 struct J2kHteLines {
     device const int *above;
     device const int *top;
@@ -252,7 +242,6 @@ struct J2kHteLines {
     uint bottom_plane;
 };
 
-// What a pair of quads takes from its neighbours to the left.
 struct J2kHteBefore {
     // The part of the context that depends on the quad to the left.
     uint context;
@@ -300,7 +289,7 @@ struct J2kHteColumns {
     int4 after;
 };
 
-// Codes a pair of quads. `outside` are the columns that the block does not have.
+// `outside` are the columns that the block does not have.
 template <bool first_row, bool refined>
 inline uint j2k_hte_code_pair(
     thread J2kHteCoder &s,
@@ -455,7 +444,6 @@ inline J2kHteColumns j2k_hte_load_last(J2kHteLines lines, uint4 x, bool4 outside
     return columns;
 }
 
-// Codes a row of quads.
 template <bool first_row, bool refined>
 inline void j2k_hte_code_row(
     thread J2kHteCoder &s,
@@ -492,7 +480,6 @@ inline void j2k_hte_code_row(
     j2k_hte_code_symbols(s.mel, rooms.mel);
 }
 
-// ---------------------------------------------------------------------------------------------
 // SigProp and MagRef (7.4 and 7.5).
 
 struct J2kHteRefiner {
@@ -560,7 +547,6 @@ inline uint2 j2k_hte_gather(uint value, uint mask) {
         (fours >> 12u) << (places >> 12u & 0xFu);
 }
 
-// Codes the stripe whose first quads are in row `row`. It has `lines` lines.
 inline void j2k_hte_refine_stripe(
     thread J2kHteRefiner &r, thread J2kHteNotes &notes, uint row, uint width, uint lines, bool with_mag_ref
 ) {
@@ -609,7 +595,6 @@ inline void j2k_hte_refine_stripe(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
 // The ends of the byte-streams (F.4), and putting them together.
 
 // The bytes of a stream that do not make a whole word, in the order they have in memory.
@@ -628,7 +613,6 @@ inline void j2k_hte_push_front(thread J2kHteTail &tail, uint byte) {
     ++tail.length;
 }
 
-// Takes whole bytes off a stream.
 inline J2kHteTail j2k_hte_tail_forward(thread J2kHteStream &s) {
     J2kHteTail tail = {0ul, 0u};
     for (uint most = s.guarded ? 7u : 8u; s.count >= most; most = s.guarded ? 7u : 8u) {
@@ -708,7 +692,6 @@ inline void j2k_hte_end_mel_and_vlc(
     }
 }
 
-// Appends bytes to the segments. It writes whole words.
 struct J2kHteWriter {
     device uint *to;
     // Bytes that do not make a word yet, and the number of their bits.
@@ -716,7 +699,6 @@ struct J2kHteWriter {
     uint count;
 };
 
-// Appends up to four bytes.
 inline void j2k_hte_write(thread J2kHteWriter &w, uint bytes, uint length) {
     const uint word = w.held | bytes << w.count;
     const uint next = bytes >> 1u >> (31u - w.count);
@@ -756,7 +738,6 @@ inline void j2k_hte_write_rest(thread const J2kHteWriter &w) {
     }
 }
 
-// The outcome for a block: `code` and `detail` of its status, and the lengths of the segments.
 struct J2kHteResult {
     uint code;
     uint detail;
@@ -875,7 +856,6 @@ inline J2kHteResult j2k_hte_encode(
     J2kHteWriter writer = {out + s.mag_sgn.words, 0u, 0u};
     j2k_hte_write_tail(writer, mag_sgn_tail);
     if (mag_sgn_length < 4u * s.mag_sgn.words + mag_sgn_tail.length) {
-        // Takes the last byte away.
         if (writer.count == 0u) {
             writer.held = *--writer.to;
             writer.count = 32u;
@@ -926,7 +906,7 @@ inline J2kHteResult j2k_hte_encode(
     return result;
 }
 
-// Moves `length` bytes from `words` to `out`, which is `distance` bytes before: 1 to 3.
+// `out` is `distance` bytes (1 to 3) before `words`.
 inline void j2k_hte_move_down(device uchar *out, device uint *words, uint distance, uint length) {
     device const uchar *from = (device const uchar *)words;
     for (uint i = 0u; i < distance; ++i) {

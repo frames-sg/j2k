@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tensor-shaped batches: same-size JPEGs decoded into one dense RGB8 buffer.
-
 use alloc::vec::Vec;
 
 use j2k_core::{
@@ -19,9 +17,7 @@ mod admission;
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct JpegBatchInput<'a> {
-    /// Complete JPEG interchange bytes.
     bytes: &'a [u8],
-    /// Decode options, such as a container-derived color-transform override.
     options: DecodeOptions,
 }
 
@@ -341,7 +337,6 @@ impl JpegBatchDecoder {
     }
 }
 
-/// Write one interleaved RGB image as three planes.
 fn to_planar(interleaved: &[u8], planar: &mut [u8], pixels: usize) {
     let (red, rest) = planar.split_at_mut(pixels);
     let (green, blue) = rest.split_at_mut(pixels);

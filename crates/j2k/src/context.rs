@@ -4,7 +4,7 @@ use j2k_core::{CacheStats, CodecContext};
 
 use crate::CpuDecodeParallelism;
 
-/// Reusable JPEG 2000 decode context and cache state.
+/// Reusable JPEG 2000 decode context with a CPU parallelism policy.
 #[derive(Debug, Default, Clone)]
 pub struct J2kContext {
     cpu_decode_parallelism: CpuDecodeParallelism,

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{
-    allocation::{capacity_bytes, checked_add_bytes, ParseAllocationBudget},
-    CodestreamHeader, ParsedImageInfo,
-};
+use super::{CodestreamHeader, ParsedImageInfo};
+use crate::allocation::{checked_add_bytes, element_bytes, AllocationBudget};
 use crate::{J2kComponentInfo, J2kError, J2kFileMetadata};
 use j2k_core::{InputError, TileLayout, Unsupported};
 use j2k_native::{
@@ -18,7 +16,7 @@ pub(super) struct InspectedImage {
     pub(super) header: CodestreamHeader,
     pub(super) file_metadata: Option<J2kFileMetadata>,
     components: Vec<J2kCodestreamComponentHeader>,
-    budget: ParseAllocationBudget,
+    budget: AllocationBudget,
 }
 
 impl InspectedImage {
@@ -36,8 +34,6 @@ pub(crate) fn looks_like_codestream(input: &[u8]) -> bool {
     looks_like_j2k_codestream(input)
 }
 
-/// Where the image and tiles of raw codestream `input` lie on the reference
-/// grid, from its main header alone.
 pub(crate) fn parse_reference_grid(input: &[u8]) -> Result<crate::J2kReferenceGrid, J2kError> {
     let grid = j2k_native::inspect_j2k_reference_grid(input).map_err(map_header_error)?;
     Ok(crate::J2kReferenceGrid {
@@ -49,8 +45,6 @@ pub(crate) fn parse_reference_grid(input: &[u8]) -> Result<crate::J2kReferenceGr
     })
 }
 
-/// The coding-style defaults of raw codestream `input`'s main-header COD
-/// marker.
 pub(crate) fn parse_coding_style(input: &[u8]) -> Result<crate::J2kCodingStyle, J2kError> {
     let style = j2k_native::inspect_j2k_coding_style(input).map_err(map_header_error)?;
     coding_style(style)
@@ -100,7 +94,7 @@ pub(super) fn inspect_codestream(
 ) -> Result<InspectedImage, J2kError> {
     let metadata = inspect_j2k_codestream_header(input).map_err(map_header_error)?;
     let source_capacity = metadata.component_info.capacity();
-    let source_bytes = capacity_bytes::<J2kCodestreamComponentHeader>(
+    let source_bytes = element_bytes::<J2kCodestreamComponentHeader>(
         source_capacity,
         "native codestream component metadata",
     )?;
@@ -118,7 +112,7 @@ pub(super) fn inspect_codestream(
         header: CodestreamHeader::from(&metadata),
         components: metadata.component_info,
         file_metadata: None,
-        budget: ParseAllocationBudget::from_live_bytes(live_bytes)?,
+        budget: AllocationBudget::for_inspection(live_bytes)?,
     })
 }
 
@@ -139,7 +133,7 @@ pub(super) fn from_image(
         }
         None => None,
     };
-    let mut budget = ParseAllocationBudget::from_live_bytes(retained_bytes)?;
+    let mut budget = AllocationBudget::for_inspection(retained_bytes)?;
     let component_info = collect_components(header.components(), &mut budget)?;
     let header = image_header(image, &header, component_info.iter().copied())?;
     Ok(header.into_parsed(component_info, file_metadata))
@@ -183,7 +177,7 @@ fn tile_layout(
 
 fn collect_components(
     source: impl ExactSizeIterator<Item = J2kCodestreamComponentHeader>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Vec<J2kComponentInfo>, J2kError> {
     let mut components = budget.try_vec(source.len(), "codestream component metadata")?;
     components.extend(source.map(component_info));
@@ -218,8 +212,6 @@ fn map_header_error(error: J2kCodestreamHeaderError) -> J2kError {
         J2kCodestreamHeaderError::Unsupported { what } => {
             J2kError::Unsupported(Unsupported { what })
         }
-        // Malformed segments other than SIZ and COD, CAP and CPF faults, and
-        // allocation failures keep the native error as their source.
         source => J2kError::CodestreamHeader {
             context: "JPEG 2000 codestream header inspection failed",
             source: crate::NativeBackendError::codestream_header(source),

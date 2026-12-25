@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive scan entropy traversal and coefficient refinement.
-
 use crate::entropy::huffman::RawHuffmanDecoder;
 use crate::entropy::invalid_huffman_symbol as invalid_symbol;
 use crate::entropy::ZIGZAG;
@@ -106,7 +104,6 @@ struct ComponentCoefficients<'b> {
     nonzero: &'b mut [u64],
 }
 
-/// Every component's coefficients during the scans.
 struct CoefficientState<'a, 'b> {
     components: &'a mut [ComponentCoefficients<'b>],
 }
@@ -173,8 +170,8 @@ const AC_FIRST: u8 = 2;
 const AC_REFINE: u8 = 3;
 const SEQ_FULL: u8 = 4;
 
-/// Decode every MCU of one scan of kind `KIND`. Kept out of line per kind:
-/// its callee chain is inlined so the reader stays in registers.
+/// Kept out of line per kind: its callee chain is inlined so the reader
+/// stays in registers.
 fn decode_scan_mcus<const KIND: u8>(
     context: &ScanContext<'_>,
     br: &mut BitReader<'_>,
@@ -182,8 +179,8 @@ fn decode_scan_mcus<const KIND: u8>(
     (dc_predictors, eob_run): (&mut [i32], &mut u32),
     (restart, total_mcus): (u32, u32),
 ) -> Result<(), JpegError> {
-    // Decode through a local copy so the accumulator stays in registers; it
-    // is written back even on error.
+    // A local copy keeps the accumulator in registers. Write it back even on
+    // error.
     let mut local = br.clone();
     let decoded = decode_scan_mcus_local::<KIND>(
         context,
@@ -236,7 +233,6 @@ fn decode_scan_mcus_local<const KIND: u8>(
     Ok(())
 }
 
-/// Per-scan state shared by every block of the scan.
 struct ScanContext<'p> {
     plan: &'p PreparedProgressivePlan,
     scan: &'p PreparedProgressiveScan,
@@ -267,8 +263,6 @@ fn scan_mcu_count(
     }
 }
 
-/// A non-interleaved scan, whose MCU is one block: walk the coded blocks row
-/// by row (the order of `mcu_index`) without per-block index arithmetic.
 #[expect(
     clippy::inline_always,
     reason = "inlining keeps the caller's local bit reader in registers for the whole scan"
@@ -506,8 +500,8 @@ fn decode_progressive_block_first<const KIND: u8>(
         return Ok(());
     }
 
-    // `usize` band positions: `k <= se <= 63` wherever a coefficient is
-    // stored, so the mask only drops a bounds check.
+    // `k <= se <= 63` at every store, so the `& 63` masks only drop bounds
+    // checks.
     let (mut k, se) = (usize::from(scan.ss), usize::from(scan.se));
     while k <= se {
         let symbol = ac_table.decode(br)?;
@@ -675,8 +669,7 @@ pub(super) fn decode_eob_run(br: &mut BitReader<'_>, run_bits: u8) -> Result<u32
     Ok(eob_run)
 }
 
-/// Coefficient-by-coefficient refinement (T.81 G.1.2.3), kept as the
-/// reference that [`refine_band`] is tested against.
+/// Test reference for [`refine_band`] (T.81 G.1.2.3).
 #[cfg(test)]
 pub(super) fn refine_non_zeroes(
     br: &mut BitReader<'_>,
@@ -733,7 +726,6 @@ pub(super) fn refine_band(
         return Ok(end);
     }
     let band = (u64::MAX >> (63 - last)) & (u64::MAX << first);
-    // The run ends at the zero that follows `zero_run_length` skipped zeros.
     let mut zeros = !nonzero & band;
     let stop = if zero_run_length < zeros.count_ones() as usize {
         for _ in 0..zero_run_length {

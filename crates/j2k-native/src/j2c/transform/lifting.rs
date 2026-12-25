@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Lifting steps that run along a line, several of them in one pass.
-//!
-//! A line is cut into pairs of vectors: `Pair(a, b)` holds the samples at the positions
-//! 0, 2, 4, ... and 1, 3, 5, ... from the start of the pair. Two lifting steps in a row
-//! need one pair of look-ahead, so a `Stage` takes in pair `k` and gives out the
-//! finished pair `k - 1`.
+//! `Pair(a, b)` splits a line into even and odd samples. Two successive
+//! lifting steps need one pair of lookahead, so pair `k` completes pair `k -
+//! 1`.
 
 use crate::j2c::transform::lanes::{Lanes, Real, Reversible};
 
-/// Consecutive samples, separated into every first and every second one.
 #[derive(Clone, Copy)]
 pub(crate) struct Pair<L>(pub(crate) L, pub(crate) L);
 
-/// One lifting step for a sample `x`, given the sum of its two neighbours.
 pub(crate) trait Step<L>: Copy {
     fn apply(self, x: L, sum: L) -> L;
 }
@@ -70,7 +65,6 @@ impl<L: Reversible> Step<L> for Update {
     }
 }
 
-/// A filter that runs along a line, one pair of vectors at a time.
 pub(crate) trait Filter<L: Lanes>: Copy {
     /// How many pairs the output is behind the input.
     const DELAY: usize;
@@ -80,25 +74,20 @@ pub(crate) trait Filter<L: Lanes>: Copy {
     /// samples at the start of the line. The last of the three pairs is ignored if `DELAY`
     /// is 1.
     fn open(self, input: [Pair<L>; 3]) -> (Self::State, Pair<L>);
-    /// Takes the next pair and gives the next finished one.
     fn push(self, state: &mut Self::State, input: Pair<L>) -> Pair<L>;
 }
 
-/// Two lifting steps, of which the first changes the first sample of every two.
 #[derive(Clone, Copy)]
 pub(crate) struct FirstThenSecond<X, Y>(pub(crate) X, pub(crate) Y);
 
-/// Two lifting steps, of which the first changes the second sample of every two.
 #[derive(Clone, Copy)]
 pub(crate) struct SecondThenFirst<X, Y>(pub(crate) X, pub(crate) Y);
 
-/// What a pass remembers of the pairs before the one that comes in next.
 pub(crate) struct Carried<L> {
     /// First samples of the last pair, in `FirstThenSecond` after its first step.
     a: L,
     /// Second samples of the last pair as they came in.
     b: L,
-    /// `a.ahead()`.
     a_ahead: L,
     /// [`Lanes::behind`] of the second samples to the left of those that the first samples
     /// need next: of `b` in `FirstThenSecond`, and of the finished samples of the pair
@@ -183,7 +172,6 @@ impl<L: Lanes, X: Step<L>, Y: Step<L>> Filter<L> for SecondThenFirst<X, Y> {
     }
 }
 
-/// One filter after another.
 #[derive(Clone, Copy)]
 pub(crate) struct Chain<F, G>(pub(crate) F, pub(crate) G);
 
@@ -207,7 +195,6 @@ impl<L: Lanes, F: Filter<L>, G: Filter<L>> Filter<L> for Chain<F, G> {
     }
 }
 
-/// Factors for the first and the second sample of every two.
 pub(crate) trait Gain<L>: Copy {
     fn apply(self, pair: Pair<L>) -> Pair<L>;
 }
@@ -229,7 +216,6 @@ impl<L: Real> Gain<L> for Pair<L> {
     }
 }
 
-/// A filter with a multiplication before and after it.
 #[derive(Clone, Copy)]
 pub(crate) struct Scaled<B, F, A> {
     pub(crate) before: B,

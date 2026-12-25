@@ -124,10 +124,6 @@ pub(super) fn test_resident_encode_failure_index() -> Option<usize> {
     TEST_RESIDENT_ENCODE_FAILURE_INDEX.get()
 }
 
-// Pre-8c permutation shims: the public API collapsed to the request-based
-// entries, but the device tests keep their original entry-point coverage
-// (and the single-tile report tests their exact staged routing) through
-// these test-only equivalents of the removed wrappers.
 pub(super) struct TestSubmittedSingleLosslessEncode {
     inner: SubmittedJ2kLosslessMetalEncodeBatch,
 }

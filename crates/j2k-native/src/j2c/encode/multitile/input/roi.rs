@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tile-local clipping for caller-provided ROI regions.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{checked_element_bytes, host_allocation_failed};

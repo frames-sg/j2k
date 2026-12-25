@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Per-thread J2K batch worker state and disjoint-slot execution.
-
 use j2k_core::{BatchInfrastructureError, PixelFormat};
 use std::sync::Arc;
 
@@ -17,34 +15,25 @@ use crate::{CpuDecodeParallelism, J2kContext, J2kError, J2kScratchPool};
 
 mod owned;
 
-/// One stack-owned worker. Dynamic native/direct ownership is covered by the
-/// authoritative per-worker claim in `allocation`; these exact owners are also
-/// counted structurally in the batch metadata plan.
+/// The per-worker claim in `allocation` covers native and direct allocations.
+/// The metadata plan also counts these owners.
 pub(crate) struct BatchWorker {
     ctx: J2kContext,
     pool: J2kScratchPool,
     direct: DirectWorkerState,
     native_workspace: j2k_native::DecoderWorkspace,
     prepared_plan_scratch: j2k_native::J2kDirectCpuScratch,
+    #[cfg(test)]
     prepared_entropy_workspace: j2k_native::J2kDirectCpuEntropyWorkspace,
     preparation_calls: u64,
     preparation_worker_reuses: u64,
     prepared_plan_decode_calls: u64,
     native_output_plan_decode_calls: u64,
     allocation_budget: Option<Arc<BatchAllocationBudget>>,
-    /// Parallelism one owned-batch image decode may use; set per submission
-    /// by the retained scheduler.
     owned_inner_parallelism: CpuDecodeParallelism,
-    /// Whether this batch's threads may parallelize inside an image; when
-    /// not, every parallelism this worker is given decodes serially.
     inner_parallel_allowed: bool,
-    /// Whether the current claim parallelizes only because it comes late
-    /// in the batch (see `scheduler::claim_parallelism`), not by the plan.
     tail_claim: bool,
-    /// The leased pool a worker on a spawned thread runs its parallel
-    /// region decodes on, after taking its admission claim here.
     inner_pool: Option<Arc<rayon::ThreadPool>>,
-    /// Test-only count of offset-plan executions with nested parallelism.
     #[cfg(test)]
     parallel_plan_decode_calls: u64,
 }
@@ -62,6 +51,7 @@ impl BatchWorker {
             direct: DirectWorkerState::default(),
             native_workspace: j2k_native::DecoderWorkspace::default(),
             prepared_plan_scratch: j2k_native::J2kDirectCpuScratch::new(),
+            #[cfg(test)]
             prepared_entropy_workspace: j2k_native::J2kDirectCpuEntropyWorkspace::default(),
             preparation_calls: 0,
             preparation_worker_reuses: 0,
@@ -162,8 +152,8 @@ impl BatchWorker {
                                 job.scale,
                             )
                         };
-                        // The claim is held on this thread; only the decode
-                        // and its parallel work move to the leased pool.
+                        // Keep the admission claim on this thread while the
+                        // shared pool runs the decode.
                         let outcome = match &self.inner_pool {
                             Some(inner) => inner.install(decode),
                             None => decode(),
@@ -189,8 +179,6 @@ fn heap_free_decode_result(
     result.map_err(J2kError::into_heap_free_batch_decode_error)
 }
 
-/// Parallelism for a worker outside the tile scheduler: a lone job may
-/// parallelize internally, a worker in a larger batch stays serial.
 pub(crate) const fn inner_parallelism_for_batch(batch_size: usize) -> CpuDecodeParallelism {
     if batch_size > 1 {
         CpuDecodeParallelism::Serial

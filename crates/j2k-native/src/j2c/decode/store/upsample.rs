@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Full-resolution placement of a subsampled component: every sample is
-//! replicated over its `scale_x` x `scale_y` footprint on the reference grid,
-//! clipped to the image. Footprints tile the grid without overlap, so each
-//! output row of a footprint row is a copy of the first.
+//! `place_subsampled` replicates each sample over its clipped footprint. At
+//! full resolution the footprints do not overlap, so rows within a footprint
+//! can share the first row's values.
 
 use core::ops::Range;
 
@@ -25,7 +24,6 @@ pub(super) struct SubsampledPlacement<'a> {
     pub(super) image_offset: (u32, u32),
 }
 
-/// Place the samples into `output`, an image-sized row-major plane.
 pub(super) fn place_subsampled(placement: &SubsampledPlacement<'_>, output: &mut [f32]) {
     let (scale_x, scale_y) = placement.scale;
     let (image_width, image_height) = placement.image_size;
@@ -68,7 +66,6 @@ fn fill_row(samples: &[f32], out_row: &mut [f32], placement: &SubsampledPlacemen
     let x_offset = placement.image_offset.0;
     let (x0, x1) = (placement.columns.start, placement.columns.end);
     if scale_x * x0 < x_offset || scale_x * x1 > placement.image_size.0 + x_offset {
-        // A footprint is clipped at the image edge.
         for (x, &sample) in (x0..x1).zip(samples) {
             let first = (scale_x * x).max(x_offset);
             let end = (scale_x * x + scale_x).min(placement.image_size.0 + x_offset);
@@ -94,8 +91,6 @@ fn fill_row(samples: &[f32], out_row: &mut [f32], placement: &SubsampledPlacemen
     }
 }
 
-/// One axis of a plane of the output, and how far apart a component's samples
-/// are on it.
 pub(super) struct Axis {
     /// Positions of the grid from one sample to the next, before the division
     /// by `shrink`.
@@ -103,13 +98,10 @@ pub(super) struct Axis {
     /// By how much the whole image shrinks because no component uses the grid
     /// fully.
     shrink: u32,
-    /// The part of the grid that the plane has.
     plane: Range<u32>,
 }
 
 impl Axis {
-    /// The plane has `plane` of an image that is `image` long and begins at
-    /// `offset` on the grid.
     pub(super) fn new(
         (separation, shrink): (u8, u32),
         (offset, image): (u32, u32),
@@ -122,8 +114,6 @@ impl Axis {
         }
     }
 
-    /// The positions in the plane that `samples` fill. Each one fills
-    /// `separation` positions, or up to the next one if that is nearer.
     fn filled(&self, samples: Range<u32>) -> Range<usize> {
         let place = |sample: u32| self.separation * sample / self.shrink;
         let start = place(samples.start).max(self.plane.start);
@@ -142,9 +132,6 @@ impl Axis {
     }
 }
 
-/// Fills `output`, the plane that `columns` and `rows` describe, with the
-/// samples of `needed`. `input` covers `input_rect`. Each sample goes through
-/// `convert`, and each row of samples starts with `check`.
 pub(super) fn spread<T: Copy>(
     (input, input_rect): (&[T], Rect),
     needed: Rect,
@@ -176,7 +163,6 @@ pub(super) fn spread<T: Copy>(
         for (x, &sample) in (needed.x.start()..needed.x.end()).zip(samples) {
             row[columns.filled(x..x + 1)].fill(convert(sample));
         }
-        // The other rows that these samples fill are the same.
         if rows.end * width > output.len() {
             return Err(missing.into());
         }
@@ -195,7 +181,6 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    /// The per-sample placement loop this module replaces at full resolution.
     fn place_reference(placement: &SubsampledPlacement<'_>, output: &mut [f32]) {
         let (scale_x, scale_y) = placement.scale;
         let (image_width, image_height) = placement.image_size;
@@ -261,7 +246,6 @@ mod tests {
         }
     }
 
-    /// What each position of the plane gets, worked out one position at a time.
     fn by_position(
         input: Rect,
         needed: Rect,

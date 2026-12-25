@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible multi-layer Tier-1 and rate-control state machine.
-
 use super::super::rate_control::classic_rate_target_tolerance;
 use super::super::tier1_allocation::{prepared_packets_ownership, Tier1PhaseTracker};
 use super::super::{

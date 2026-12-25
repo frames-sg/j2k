@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SOF/SOS validation shared by the header and progressive-script walkers.
-
 use crate::error::JpegError;
 use crate::info::SofKind;
 use crate::parse::scan::ParsedScan;
@@ -36,9 +34,7 @@ fn invalid_scan_parameters(scan: &ParsedScan, offset: usize) -> JpegError {
     }
 }
 
-/// Reads a DRI payload (T.81 B.2.4.4): exactly two bytes holding the
-/// restart interval in MCUs, where zero means restart markers are off.
-/// `marker_offset` locates a wrong-length segment in the error.
+/// T.81 B.2.4.4. The interval is in MCUs, and zero turns restart markers off.
 pub(crate) fn parse_dri_payload(
     payload: &[u8],
     marker_offset: usize,
@@ -82,9 +78,6 @@ pub(super) fn validate_sequential_scan_components(
     Ok(())
 }
 
-/// Whether `scan` opens a split (multi-scan) frame: a sequential or lossless
-/// SOF whose first scan codes fewer components than the frame, the rest
-/// following in later scans.
 pub(super) fn is_split_frame_scan(sof: &ParsedSof, scan: &ParsedScan) -> bool {
     matches!(
         sof.sof_kind,
@@ -92,9 +85,6 @@ pub(super) fn is_split_frame_scan(sof: &ParsedSof, scan: &ParsedScan) -> bool {
     ) && scan.components.len() < sof.component_ids.len()
 }
 
-/// Validates one scan of a split frame over known, unique components:
-/// sequential scans follow [`validate_scan_parameters`]; lossless scans
-/// select predictor 1..=7 with a point transform below the precision.
 pub(super) fn validate_split_scan(
     sof: &ParsedSof,
     scan: &ParsedScan,

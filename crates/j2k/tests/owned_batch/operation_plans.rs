@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact-operation planning: the plans the C and Python bindings report come
-//! from these facade calls, so each plan must describe the decode it precedes.
+//! The plans exposed by the C and Python bindings must describe the decode
+//! that follows.
 
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -88,8 +88,6 @@ fn planned_operations_report_the_errors_their_decode_reports() {
     .unwrap();
     let image = &prepared.groups()[0].images()[0];
     let mut session = CpuBatchDecoder::new(BatchDecodeOptions::default());
-    // A region past the image's right edge is invalid; the other operation
-    // is valid, and its plan is unaffected by its sibling's error.
     let outside = Rect {
         x: 60,
         y: 3,
@@ -209,7 +207,6 @@ fn planar_srgb8_output_keeps_both_copies_within_the_working_limit() {
     let image = J2kDecoder::new(&bytes).unwrap().decode_srgb8().unwrap();
     let packed = image.data().len();
     let mut control = J2kDecodeControl::default();
-    // The packed samples alone fit; they and their planar copy do not.
     control.max_working_memory_bytes = NonZeroUsize::new(packed + packed / 2);
     let refused = image.into_planar_data_with_control(&control);
     assert!(
@@ -218,7 +215,6 @@ fn planar_srgb8_output_keeps_both_copies_within_the_working_limit() {
     );
 }
 
-/// A signed ramp over every value of `precision` bits, one byte per sample.
 fn signed_narrow_fixture(precision: u8) -> Arc<[u8]> {
     let span = 1_i32 << precision;
     let count = i32::try_from(SIZE.0 * SIZE.1).unwrap();
@@ -245,7 +241,6 @@ fn signed_narrow_fixture(precision: u8) -> Arc<[u8]> {
     .into()
 }
 
-/// 16-bit output samples read back as their signed values.
 fn signed_values(bytes: &[u8]) -> Vec<f32> {
     bytes
         .as_chunks::<2>()
@@ -255,10 +250,6 @@ fn signed_values(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// Signed sources of at most eight bits keep their values in 16-bit output,
-/// as 16-bit two's complement: a whole-image and a region decode to Gray16
-/// match the decoded component planes and the I16 samples of the native
-/// batch operations, which the native region plan describes.
 #[test]
 fn signed_narrow_sources_keep_their_values_in_sixteen_bit_output() {
     for precision in [1, 4, 7, 8] {

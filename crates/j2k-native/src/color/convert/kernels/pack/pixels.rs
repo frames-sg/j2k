@@ -18,7 +18,6 @@ pub(crate) fn every_pixel<S: Simd, const N: usize>(_: S, planes: [&[f32]; N], ou
     }
 }
 
-/// Eight pixels of [`pack_3`](crate::color::convert::pack_3), for a loop that computes them.
 #[cfg(all(test, not(feature = "simd")))]
 #[inline(always)]
 pub(crate) fn pack_3_block<S: Simd>(simd: S, planes: [[f32; 8]; 3], out: &mut [u8; 24]) {

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact operations prepared for accelerators whose prepared routes consume
-//! offset plans.
-
 use alloc::sync::Arc;
 use core::mem::size_of;
 
@@ -112,7 +109,6 @@ pub struct PreparedDeviceOperationGroup {
     info: BatchGroupInfo,
     operations: Vec<PreparedDeviceOperation>,
     source_indices: Vec<usize>,
-    /// The one cancellation token every operation of the group carries.
     cancellation: Option<J2kCancellationToken>,
 }
 

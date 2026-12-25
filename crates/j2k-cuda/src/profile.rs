@@ -114,7 +114,6 @@ impl CudaHtj2kProfileReport {
         Self::default()
     }
 
-    /// Emit the report using `J2K_PROFILE_STAGES`, when enabled.
     #[cfg(feature = "cuda-runtime")]
     pub(crate) fn emit(&self, path: &str) {
         emit::emit_htj2k_profile_row(path, self);
@@ -179,7 +178,6 @@ impl CudaHtj2kEncodeProfileReport {
         Self::default()
     }
 
-    /// Emit the report using `J2K_PROFILE_STAGES`, when enabled.
     pub(crate) fn emit(&self, path: &str) {
         emit::emit_htj2k_encode_profile_row(path, self);
         trace::export_encode_trace_if_requested(path, self);

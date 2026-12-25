@@ -46,7 +46,6 @@ fn sampled_high_bit_tiles_preserve_absolute_component_origins() {
         let decoded = Image::new(&encoded, &DecodeSettings::strict())
             .and_then(|image| image.decode_native_components())
             .expect("decode sampled high-bit tiles");
-        // Native component output is expanded onto the reference grid.
         assert_eq!(decoded.planes()[0].dimensions(), (width, height));
         for y in 0..height {
             for x in 0..width {
@@ -1106,8 +1105,8 @@ fn exact_native_regions_match_openjpeg_at_nonzero_image_origin() {
 
 #[test]
 fn subsampled_nonzero_origin_decodes_full_and_reduced_regions() {
-    // Minimized wsi-rs open_jp2k_codestream_bytes fuzz regression: XOsiz=2,
-    // and component 1 has vertical sampling 47 with two decomposition levels.
+    // The second component combines vertical sampling 47 with two decomposition
+    // levels at XOsiz=2.
     let bytes = include_bytes!("../fixtures/subsampled-origin.j2c");
     for reduction in 0..=2 {
         let image = Image::new_with_reduction(bytes, &DecodeSettings::strict(), reduction)
@@ -1209,8 +1208,8 @@ fn sampled_expected_packet_count(case: &SampledPrecinctCase) -> usize {
 const P677: &[(u8, u8)] = &[(6, 6), (7, 7), (7, 7)];
 
 const SAMPLED_PRECINCT_CASES: [SampledPrecinctCase; 4] = [
-    // Smallest failing shape: the (2,2) component is one 4x4 precinct, while
-    // the reference-grid tile would split it into four.
+    // The (2,2) component is one 4x4 precinct, while the reference-grid tile
+    // would split it into four.
     SampledPrecinctCase {
         size: (8, 8),
         bit_depth: 8,
@@ -1335,8 +1334,6 @@ fn sampled_components_with_custom_precincts_round_trip_exactly() {
     }
 }
 
-/// Whole-component ROI shifts reach the codestream at every typed bit depth,
-/// including the >24-bit exact route, and the planes still round-trip exactly.
 #[test]
 fn typed_component_planes_keep_whole_component_roi_shifts_at_every_bit_depth() {
     // HTJ2K codes at most 31 bitplanes, so 29-bit samples plus the shift are
@@ -1415,7 +1412,6 @@ fn typed_component_planes_keep_whole_component_roi_shifts_at_every_bit_depth() {
     }
 }
 
-/// A >24-bit typed ROI shift list is validated like every other route.
 #[test]
 fn typed_high_bit_component_planes_validate_roi_shifts() {
     let data: Vec<u8> = (0_u32..8 * 8)

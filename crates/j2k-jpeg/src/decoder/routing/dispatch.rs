@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Output-format dispatch after routing has validated geometry and scratch.
-
 use super::super::{
     output_format_from_parts, scaled_rect_covering, CroppedWriter, DecodeOutcome, Decoder,
     Downscale, DownscaleFactor, FastRgbRequest, Gray8Writer, JpegError, OutputFormat, PixelFormat,
@@ -279,7 +277,6 @@ impl Decoder<'_> {
         self.decode_rgb_with_writer(pool, &mut writer, downscale, source_roi)
     }
 
-    /// The fast RGB route a region decode into `fmt` at `downscale` takes.
     fn region_fast_rgb8_family(
         &self,
         fmt: OutputFormat,
@@ -292,10 +289,8 @@ impl Decoder<'_> {
         })
     }
 
-    /// The fast RGB route an interleaved-RGB decode of `decoded` at
-    /// `downscale` streams the whole scan through: a partial 4:2:0 decode
-    /// streams it through the cropping writer; other fast shapes need a whole
-    /// image.
+    /// A partial 4:2:0 decode streams the whole scan through the cropping
+    /// writer. Other fast shapes need a whole image.
     pub(in crate::decoder) fn whole_scan_fast_rgb_family(
         &self,
         downscale: DownscaleFactor,
@@ -308,13 +303,8 @@ impl Decoder<'_> {
         })
     }
 
-    /// The MCU rows CPU decode of `source_roi` into `fmt` at `scale` reads.
-    ///
-    /// For single-scan 8-bit sequential frames these are the rows the route
-    /// the request takes reads, entered at the decoder's resume point for the
-    /// first of them; a decode whose rows reach the last also checks the end
-    /// of the scan. `None` for other frames, whose decodes read every scan in
-    /// full.
+    /// `None` for frames whose decodes read every scan in full. A decode whose
+    /// rows reach the last also checks the end of the scan.
     pub(crate) fn sequential_decode_rows(
         &self,
         fmt: PixelFormat,
@@ -333,7 +323,6 @@ impl Decoder<'_> {
         let fmt = output_format_from_parts(self.info.sof_kind, fmt, scale)?;
         let downscale = fmt.downscale();
         let output_rect = scaled_rect_covering(source_roi, downscale)?;
-        // The routes `dispatch_region_output` sends each format down.
         let rows = match fmt {
             OutputFormat::Rgb8 | OutputFormat::Rgb8Scaled { .. } => {
                 if let Some(family) = self.region_fast_rgb8_family(fmt, downscale) {

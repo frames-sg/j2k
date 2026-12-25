@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tests of the public interface. The examples are written down from the
-//! tables of T.800; `naive` is a second reading of the same formats that
-//! shares no code with the crate.
+//! The examples follow the T.800 tables.
 
 mod box_contents;
 mod box_structure;

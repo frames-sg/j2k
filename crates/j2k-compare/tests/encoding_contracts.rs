@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Same-byte marker, source-sample and independent `OpenJPEG` checks.
-
 use j2k::{encode_j2k_lossy, J2kLossyEncodeOptions, J2kLossySamples};
 use j2k_compare::openjpeg;
 use j2k_native::{
@@ -9,7 +7,6 @@ use j2k_native::{
     EncodeTypedComponentPlane, Image, IrreversibleQuantizationSubbandScales,
 };
 
-// Read length-delimited main-header segments independently of the codec parser.
 fn marker(bytes: &[u8], wanted: u8) -> &[u8] {
     assert_eq!(&bytes[..2], &[0xff, 0x4f]);
     let mut offset = 2;
@@ -72,7 +69,6 @@ fn edge_tile_profiles_signal_resolved_depth_and_decode_in_openjpeg() {
             depth,
             "COD depth {width}x{height}"
         );
-        // The profile scales LL by 1.5 and leaves the default detail steps.
         let qcd = steps(&plain, 0x5c);
         let qcc = steps(&encoded, 0x5d);
         assert_eq!(qcc.len(), 1 + 3 * usize::from(depth));
@@ -188,8 +184,6 @@ fn sampled_signed_high_bit_tiles_match_openjpeg_source_samples() {
                 .decode_native_components()
                 .unwrap();
             let plane = &ours.planes()[0];
-            // This single sampled component is exposed on its own grid.
-            // Both sides use signed i32 values; native bytes are little-endian.
             assert_eq!(plane.dimensions(), (component_width, component_height));
             let actual: Vec<_> = plane
                 .data()

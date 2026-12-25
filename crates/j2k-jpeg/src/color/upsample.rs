@@ -1,30 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Chroma upsamplers:
-//!
-//! - **`upsample_1x1`** (4:4:4): identity copy; no resampling.
-//! - **`upsample_replicate_row`** (4:1:1 and the other layouts libjpeg-turbo
-//!   has no filter for): each sample repeated across its output columns.
-//! - **`upsample_h2v1_fancy`** (4:2:2): 2× horizontal triangle filter.
-//! - **`upsample_h2v2_fancy`** (4:2:0): 2× horizontal + 2× vertical triangle
-//!   filter (the libjpeg-turbo default for 4:2:0).
-//!
-//! The "fancy" name is libjpeg-turbo's; the filter weights are `(3, 1)` for
-//! the two nearest chroma samples. At image edges the far sample is clamped
-//! to the nearest (replicate) so the filter always has valid taps. The 4:2:2
-//! path alternates `+1`/`+2` quarter-sample rounding biases, matching
-//! libjpeg-turbo's ordered-dither rule instead of biasing every half-tie up.
+//! Match libjpeg-turbo's triangle filter for 4:2:2 and 4:2:0. Weight the
+//! nearest chroma samples 3:1 and replicate edges. For 4:2:2, alternate `+1`
+//! and `+2` rounding biases to avoid rounding all ties up. Replicate samples
+//! for layouts without a filter.
 
-/// Identity upsample: one output row is the input row unchanged. Output width
-/// equals input width. Used for 4:4:4 where no upsample is needed.
 pub(crate) fn upsample_1x1(input: &[u8], output: &mut [u8]) {
     let n = input.len().min(output.len());
     output[..n].copy_from_slice(&input[..n]);
 }
 
-/// Replicating upsample: `output[x]` is `input[x / h_ratio]`, and the columns
-/// past the last input sample repeat it. This is what libjpeg-turbo's
-/// `int_upsample` writes along a row. An empty `input` writes nothing.
+/// Matches libjpeg-turbo's `int_upsample` along a row.
 pub(crate) fn upsample_replicate_row<T: Copy>(input: &[T], h_ratio: usize, output: &mut [T]) {
     // The common ratios get a loop whose run length the compiler knows.
     match h_ratio {
@@ -45,8 +31,6 @@ fn replicate_runs<T: Copy>(input: &[T], ratio: usize, output: &mut [T]) {
     let Some(&last) = input.last() else {
         return;
     };
-    // Whole runs that have a source sample, then what is left: part of the
-    // next sample's run, or columns past the last sample.
     let whole_runs = (output.len() / ratio).min(input.len());
     let (runs, rest) = output.split_at_mut(whole_runs * ratio);
     for (run, &sample) in runs.chunks_exact_mut(ratio).zip(input) {
@@ -55,8 +39,6 @@ fn replicate_runs<T: Copy>(input: &[T], ratio: usize, output: &mut [T]) {
     rest.fill(input.get(whole_runs).copied().unwrap_or(last));
 }
 
-/// Horizontal fancy upsample (4:2:2). `input_row` has length `input_cols`;
-/// `output_row` must have length `2 * input_cols`.
 #[cfg(test)]
 pub(crate) fn upsample_h2v1_fancy(input_row: &[u8], output_row: &mut [u8]) {
     let n = input_row.len();
@@ -64,7 +46,6 @@ pub(crate) fn upsample_h2v1_fancy(input_row: &[u8], output_row: &mut [u8]) {
     upsample_h2v1_fancy_row(input_row, output_row.len(), output_row);
 }
 
-/// Horizontal fancy upsample that emits only the visible output width.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "libjpeg-compatible weighted sums are divided back into the u8 chroma range"
@@ -115,13 +96,9 @@ pub(crate) fn upsample_h2v1_fancy_row(
     }
 }
 
-/// Produce two output rows for 4:2:0 vertical+horizontal fancy upsample.
-///
-/// Matches libjpeg-turbo's `h2v2_fancy_upsample` in `jdsample.c` bit-for-bit:
-/// alternating `+8`/`+7` rounding across the two output columns of each
-/// chroma sample, with distinct formulas at the first and last column so
-/// boundary pixels stay consistent with interior pixels under the same
-/// 3:1 / 1:3 blend.
+/// Matches libjpeg-turbo's `h2v2_fancy_upsample` in `jdsample.c` bit-for-bit,
+/// alternating `+8`/`+7` rounding across the two output columns of each chroma
+/// sample.
 #[cfg(test)]
 pub(crate) fn upsample_h2v2_fancy(
     prev: &[u8],
@@ -142,7 +119,6 @@ pub(crate) fn upsample_h2v2_fancy(
     upsample_h2v2_fancy_rows(prev, curr, next, 2 * n, out_top, out_bot);
 }
 
-/// Vertical+horizontal fancy upsample that emits only the visible output width.
 pub(crate) fn upsample_h2v2_fancy_rows(
     prev: &[u8],
     curr: &[u8],
@@ -197,7 +173,6 @@ pub(crate) fn upsample_h1v2_fancy_row(
     }
 }
 
-/// Emit one visible output row from a 4:2:0 fancy-upsampled chroma triple.
 pub(crate) fn upsample_h2v2_fancy_row(
     prev: &[u8],
     curr: &[u8],
@@ -210,14 +185,9 @@ pub(crate) fn upsample_h2v2_fancy_row(
     emit_h2v2_row(near, curr, output_width, out);
 }
 
-/// Blend one "near" chroma row against `curr` using libjpeg-turbo's 3:1
-/// vertical weighting, then run the 3:1 horizontal blend and emit one
-/// upsampled luma row. `near` = chroma row above (for the top output) or
-/// below (for the bottom output) the current chroma row.
-///
-/// Equal to [`h2v2_fancy_sample_with_len`] at every visible column, but one
-/// pass over column-sum pairs: each pair of chroma samples `(a, b)` yields the
-/// odd output right of `a` and the even output left of `b`.
+/// libjpeg-turbo blends chroma 3:1 vertically and then horizontally. Use the
+/// row above for the top output and below for the bottom. Match
+/// [`h2v2_fancy_sample_with_len`] at every visible column.
 fn emit_h2v2_row(near: &[u8], curr: &[u8], output_width: usize, out: &mut [u8]) {
     emit_h2v2_row_with(near, curr, output_width, out, |_, _, _| 0);
 }
@@ -260,21 +230,16 @@ pub(crate) fn emit_h2v2_row_with(
         interior[2 * i + 1] = ((3 * right + left + 8) >> 4) as u8;
     }
     if visible_width.is_multiple_of(2) {
-        // The last odd column of a full row, or an odd visible width.
         visible[visible_width - 1] =
             h2v2_fancy_sample_with_len(near, curr, n, n * 2, visible_width - 1);
     }
 }
 
-/// Loop driver for the SIMD `vector_pairs` of [`emit_h2v2_row_with`]: calls
-/// `block(c0, c1, n0, n1, out)` for each run of sixteen interior pairs that
-/// fits, where `c0`/`n0` are `curr`/`near` samples `i..i + 16`, `c1`/`n1`
-/// samples `i + 1..i + 17`, and `out` the 32 outputs of pairs `i..i + 16`.
-/// With column sums `cs(i) = 3 * curr[i] + near[i]`, pair `i` is
-/// `interior[2i] = (3 * cs(i) + cs(i + 1) + 7) >> 4` and
-/// `interior[2i + 1] = (3 * cs(i + 1) + cs(i) + 8) >> 4`, exactly as
-/// libjpeg-turbo's `h2v2_fancy_upsample`; each ISA supplies only that
-/// arithmetic. Returns how many pairs were filled.
+/// For `cs(i) = 3 * curr[i] + near[i]`, libjpeg-turbo's `h2v2_fancy_upsample`
+/// rounds the two halves of an interior pair differently. Weight the closer
+/// column 3:1 and add 7 for the first output or 8 for the second before
+/// shifting right four bits. Each SIMD block needs 17 inputs per row for 16
+/// pairs.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[expect(
     clippy::inline_always,
@@ -289,7 +254,6 @@ pub(crate) fn h2v2_fancy_pair_blocks(
 ) -> usize {
     let pairs = interior.len() / 2;
     let mut done = 0;
-    // Each step reads samples `done..done + 17` and writes 32 outputs.
     while done + 16 <= pairs {
         let (Some(c0), Some(c1), Some(n0), Some(n1)) = (
             curr.get(done..).and_then(<[u8]>::first_chunk::<16>),
@@ -314,8 +278,6 @@ pub(crate) fn h2v2_fancy_sample(near: &[u8], curr: &[u8], x: usize) -> u8 {
     h2v2_fancy_sample_with_len(near, curr, curr.len(), curr.len() * 2, x)
 }
 
-// Only the NEON row filler samples by explicit output width; the scalar and
-// x86 paths go through h2v2_fancy_sample.
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(crate) fn h2v2_fancy_sample_for_width(
@@ -344,8 +306,6 @@ fn h2v2_fancy_sample_with_len(
         return 0;
     }
     let sample = (x / 2).min(n - 1);
-    // Column sums: `colsum[i] = 3 * curr[i] + near[i]`. libjpeg-turbo streams
-    // these as `this/next/last` without materializing the whole array.
     let colsum = |i: usize| 3 * u32::from(curr[i]) + u32::from(near[i]);
     if n == 1 {
         return ((4 * colsum(0) + 8) >> 4) as u8;
@@ -381,8 +341,6 @@ mod tests {
 
     #[test]
     fn replicate_row_repeats_each_sample_and_then_the_last() {
-        // Every ratio, with outputs that stop inside a run, end on one, and
-        // run past the last sample.
         for h_ratio in 1..=9usize {
             for input_len in 1..=9u8 {
                 let input: alloc::vec::Vec<u8> = (0..input_len).map(|i| 10 + i * 7).collect();

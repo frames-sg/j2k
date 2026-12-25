@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Irreversible (9/7) RGB without a multi-component transform must match the
-//! CPU sample for sample. The CPU rounds each centered sample ties-to-even and
-//! only then adds the unsigned level shift; the exact-native CUDA store once
-//! derived that rounding from `mct`, so 9/7 without MCT rounded half away from
-//! zero after the shift (centered -9.5 stored 119 where the CPU stores 118).
-//!
-//! Without decomposition levels and with a unit LL step (scale 4 against the
-//! two guard bits), every non-zero coefficient reconstructs to `q ± 0.5`, so
-//! each sample is a tie that distinguishes the two rounding orders.
+//! With no decomposition and a unit LL step, every nonzero coefficient
+//! reconstructs to a tie. Round to even before the unsigned level shift, even
+//! without MCT.
 
 use std::sync::Arc;
 
@@ -69,7 +63,6 @@ fn fixture_bytes(fixture: Fixture) -> Vec<u8> {
         let ramp = (x * 7 + y * 11 + component * 29) * (span / 256).max(1);
         (ramp + state % (span / 8)) & (span - 1)
     });
-    // Signed fixtures store the same codes as two's complement around zero.
     let centered = move |code: u32| code.wrapping_sub(span / 2);
     match (fixture.bit_depth, fixture.signed) {
         (8, false) => samples.map(|code| code as u8).collect(),

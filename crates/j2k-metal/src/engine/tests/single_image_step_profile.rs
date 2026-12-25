@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! GPU time by step kind for the single-image grayscale route. Each step kind
-//! is encoded once and then `EXTRA + 1` times; the difference in median decode
-//! time over `EXTRA` is that kind's cost. One decoder is reused per image, so
-//! its plan is prepared once and the timings cover submission and GPU work.
-//! `J2K_STEP_PROFILE_FILES` (a path list) profiles those `Gray16` codestreams
-//! instead of the generated images, and `J2K_STEP_PROFILE_INTO` decodes into
-//! one reused destination instead of a new surface each time.
-//! `J2K_STEP_PROFILE_LOSSY` encodes the generated images with the 9/7
-//! transform, and `J2K_STEP_PROFILE_COMPARE_IDWT` also times the inverse
-//! transform with the single-pass tile kernels turned off.
-//!
-//! ```sh
-//! J2K_REQUIRE_METAL_RUNTIME=1 cargo test --profile gpu-quick -p j2k-metal --lib -- \
-//!     single_image_step_profile --include-ignored --nocapture --test-threads=1
-//! ```
+//! Subtract the single-step median from the repeated-step median and divide by
+//! `EXTRA`. Reuse each image's decoder to exclude planning.
 
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -28,7 +15,6 @@ use crate::{J2kDecoder, MetalDecodeRequest};
 const EXTRA: u8 = 4;
 const SAMPLES: usize = 41;
 
-/// Restores single encoding even if a probe panics.
 struct SingleStepsOnDrop;
 
 impl Drop for SingleStepsOnDrop {
@@ -46,8 +32,6 @@ impl Drop for SingleStepsOnDrop {
     }
 }
 
-/// A 16-bit lossless HTJ2K grayscale codestream with smooth content and
-/// noise, roughly like a medical image.
 fn gray16(width: u32, height: u32, reversible: bool) -> Vec<u8> {
     let mut state = 0x9E37_79B9_u32;
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 2);

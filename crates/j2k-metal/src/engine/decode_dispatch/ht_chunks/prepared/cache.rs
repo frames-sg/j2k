@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Session cache policy for immutable prepared HT executions.
-
 #[cfg(target_os = "macos")]
 use core::mem::size_of;
 use std::sync::Arc;

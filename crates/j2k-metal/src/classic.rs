@@ -720,8 +720,6 @@ mod tests {
             .collect()
     }
 
-    /// The pass count, segments and data of `encoded` as if its encoder had
-    /// stopped after `passes` passes.
     #[cfg(target_os = "macos")]
     fn truncate_coding_passes(
         encoded: &j2k_native::EncodedJ2kCodeBlock,
@@ -748,10 +746,9 @@ mod tests {
             return;
         }
 
-        // Stopping a block after each of its coding passes ends it on every
-        // kind of pass, so reversible coefficients take the T.800 Equation
-        // E-8 midpoint below each bit-plane on the per-block and batched
-        // kernels. The truncations sit side by side in one sub-band.
+        // Stopping a block after each of its coding passes ends it on every kind of
+        // pass, so reversible coefficients take the T.800 Equation E-8 midpoint
+        // below each bit-plane on the per-block and batched kernels.
         let (width, height, total_bitplanes) = (13_u32, 9_u32, 10_u8);
         let coefficients = patterned_coefficients(width * height);
         let plain = J2kCodeBlockStyle {
@@ -1193,13 +1190,8 @@ mod tests {
         job.missing_bit_planes = encoded.missing_bit_planes;
         job.strict = true;
 
-        // Drop the trailing bytes of one raw segment so its coding passes read
-        // past its coded data, which both decoders pad with one bits. The
-        // following segments keep their own data (their offsets slide down), so
-        // the coding-pass chain and the total payload length stay consistent.
-        // Keep at least one byte, not ending in 0xFF, so a cleanly exhausted
-        // read is exercised rather than a missing stuff bit, which strict mode
-        // rejects on both decoders.
+        // The kept bytes must not end in 0xFF, or strict mode rejects the
+        // missing stuff bit on both decoders.
         let raw = job
             .segments
             .iter()

@@ -7,7 +7,6 @@ use crate::{
     memory::CudaDeviceBuffer,
 };
 
-/// Store kernels that take one device array of job descriptors.
 #[derive(Clone, Copy)]
 pub(super) enum BatchStoreKernel {
     Gray8,

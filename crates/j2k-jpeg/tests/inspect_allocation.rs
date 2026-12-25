@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `Decoder::inspect` allocates nothing, whatever it reads or rejects.
-//!
-//! This binary installs a global allocator that counts the allocations made
-//! on each thread, so a measurement sees only its own thread's work.
+//! Allocations are counted per thread so a measurement sees only its own
+//! thread's work.
 
 use core::cell::Cell;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -17,8 +15,7 @@ thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Count one allocation on this thread. A thread being torn down has no
-/// counter left, and nothing measures it.
+/// A thread being torn down has no counter left, and nothing measures it.
 fn count_allocation() {
     ALLOCATIONS
         .try_with(|count| count.set(count.get() + 1))
@@ -57,7 +54,6 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// Inputs of every frame kind, intact, cut short, and malformed.
 fn inputs() -> Vec<(String, Vec<u8>)> {
     let mut intact = vec![
         ("baseline".to_owned(), fixtures::minimal_baseline_jpeg()),
@@ -102,8 +98,6 @@ fn inputs() -> Vec<(String, Vec<u8>)> {
     inputs
 }
 
-/// Inspection reads the header, counts scans, validates tables, and builds
-/// `Info` and any error without allocating.
 #[test]
 fn inspect_allocates_nothing() {
     let inputs = inputs();
@@ -119,14 +113,12 @@ fn inspect_allocates_nothing() {
         inputs.len()
     );
 
-    // The meter works: the full header parse keeps tables and scans.
     let progressive = fixtures::progressive_8x8_jpeg();
     let (parsed, allocations) = allocations_during(|| j2k_jpeg::JpegView::parse(&progressive));
     assert!(parsed.is_ok());
     assert!(allocations > 0, "the full parse allocates");
 }
 
-/// `run`'s result and the allocations it made on this thread.
 fn allocations_during<T>(run: impl FnOnce() -> T) -> (T, usize) {
     let before = ALLOCATIONS.with(Cell::get);
     let result = run();

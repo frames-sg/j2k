@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region, scaled and RGBA8 Metal decodes of multi-tile codestreams.
-
 use super::*;
 
 /// A region of the 200 x 136 fixture that crosses tile boundaries both
@@ -35,8 +33,6 @@ fn cpu_request_pixels(bytes: &[u8], request: MetalDecodeRequest) -> Vec<u8> {
         .into_owned()
 }
 
-/// The pixels of one explicit Metal decode and the command buffers it
-/// committed.
 fn metal_request(bytes: &[u8], request: MetalDecodeRequest) -> (Vec<u8>, usize) {
     let mut decoder = J2kDecoder::new(bytes).expect("Metal decoder");
     reset_metal_command_buffers_for_test();
@@ -51,12 +47,6 @@ fn metal_request(bytes: &[u8], request: MetalDecodeRequest) -> (Vec<u8>, usize) 
     )
 }
 
-/// Region and reduced-resolution Metal decodes of a tiled image plan its
-/// tiles together and decode them in a couple of command buffers, to the
-/// CPU's pixels. They decoded tile by tile through the native decoder's
-/// hooks, one command buffer for each sub-band, transform and store of each
-/// tile, so a half-size decode of a 2048 x 2048 image in 256 x 256 tiles
-/// took seconds.
 #[test]
 fn tiled_region_and_scaled_decodes_take_the_grouped_route() {
     if !should_run_metal_runtime()
@@ -90,8 +80,6 @@ fn tiled_region_and_scaled_decodes_take_the_grouped_route() {
     }
 }
 
-/// A region decode over the group budget decodes in several groups of the
-/// region's tiles, each command buffer within the budget, to the same pixels.
 #[test]
 fn tiled_region_decode_splits_into_groups_under_the_device_budget() {
     if !should_run_metal_runtime() {
@@ -118,9 +106,6 @@ fn tiled_region_decode_splits_into_groups_under_the_device_budget() {
     }
 }
 
-/// RGBA8 output of a tiled RGB image decodes each group as RGB8 and makes
-/// it opaque as it lands in the output, to the CPU's pixels. It took the
-/// per-tile hooks route.
 #[test]
 fn tiled_rgba8_decodes_take_the_grouped_route() {
     if !should_run_metal_runtime()
@@ -151,12 +136,9 @@ fn tiled_rgba8_decodes_take_the_grouped_route() {
     }
 }
 
-/// A tile group whose code blocks the Metal kernels reject decodes alone
-/// through the native decoder's hooks, and the image's other groups keep the
-/// grouped route, for every kind of request, to the CPU's pixels. The whole
-/// image fell back to the hooks, which hold every component of the image on
-/// the host, so a large image failed with the native decoder's 512 MiB
-/// limit where the CPU decodes it.
+/// The hooks keep all components in host memory. Use them only for the
+/// rejected group because a whole image can exceed the native decoder's 512
+/// MiB limit.
 #[test]
 fn tiled_decodes_take_the_hooks_for_a_rejected_group_alone() {
     if !should_run_metal_runtime() {

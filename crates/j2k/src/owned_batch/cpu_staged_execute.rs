@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cross-image staged CPU entropy and tile execution.
-
 use super::cpu_execute::CpuTypedDecodeJob;
-use super::{
+use super::cpu_fast::CpuGroupFastWorkspace;
+use super::cpu_prepared::{
     execute_staged_entropy_job, finish_staged_plan_samples, finish_staged_tile,
-    prepare_staged_entropy_worker, prepare_staged_image, prepare_staged_tile, run_retained_chunks,
-    staged_tile_count, BatchCodecRoute, BatchInfrastructureError, BatchWorker, CpuEntropyOutcome,
-    CpuGroupFastWorkspace, CpuStagedWorkspace, J2kError, Ordering, PreparedBatchGroupRef, Range,
-    TileBatchOptions, CPU_ENTROPY_IMAGES_PER_WINDOW,
+    prepare_staged_entropy_worker, prepare_staged_image, prepare_staged_tile, staged_tile_count,
+};
+use super::cpu_staged::{CpuEntropyOutcome, CpuStagedWorkspace, CPU_ENTROPY_IMAGES_PER_WINDOW};
+use super::{
+    run_retained_chunks, BatchCodecRoute, BatchInfrastructureError, BatchWorker, J2kError,
+    PreparedBatchGroupRef, TileBatchOptions,
 };
 use crate::batch::allocation::batch_execution_cap_bytes;
+use core::{ops::Range, sync::atomic::Ordering};
 
 struct StagedWindowContext<'a> {
     group: PreparedBatchGroupRef<'a>,
@@ -111,9 +113,8 @@ pub(super) fn run_staged_typed_group<T: Copy + Send>(
     let route = flattened
         .route()
         .ok_or(BatchInfrastructureError::MissingResult { index: 0 })?;
-    // Every image of a window keeps its own whole-image scratch until the
-    // window is materialized. Keep the summed planned executions within the
-    // same cap the generic scheduler uses; windows run one after another.
+    // Every image keeps its whole-image scratch until its window is
+    // materialized, so the window's summed plans must fit the scheduler's cap.
     let window_budget = group
         .working_memory_limit
         .map_or(batch_execution_cap_bytes(), |limit| {
@@ -163,10 +164,8 @@ pub(super) fn run_staged_typed_group<T: Copy + Send>(
     Ok(())
 }
 
-/// Images in the next staged window (at least one, at most
-/// [`CPU_ENTROPY_IMAGES_PER_WINDOW`]) whose planned execution claims together
-/// fit `budget`, and their summed claim, never above `budget`: one image's
-/// claim is at most one worst-case decode, which the cap always admits.
+/// One image's claim is at most one worst-case decode, which the cap always
+/// admits.
 fn staged_window_len(claims: impl IntoIterator<Item = usize>, budget: usize) -> (usize, usize) {
     let mut count = 0;
     let mut bytes = 0usize;
@@ -490,13 +489,10 @@ mod tests {
     #[test]
     fn staged_windows_fit_their_summed_plans_in_the_cap() {
         const MIB: usize = 1024 * 1024;
-        // The smallest cap (four worst-case decodes) holds six images
-        // planned at 330 MiB.
         assert_eq!(
             staged_window_len([330 * MIB; 8], 4 * 512 * MIB),
             (6, 6 * 330 * MIB)
         );
-        // A larger cap keeps full windows.
         assert_eq!(
             staged_window_len([330 * MIB; 8], 32 * 512 * MIB),
             (CPU_ENTROPY_IMAGES_PER_WINDOW, 8 * 330 * MIB)
@@ -505,7 +501,6 @@ mod tests {
             staged_window_len([3 * MIB; 64], 4 * 512 * MIB),
             (CPU_ENTROPY_IMAGES_PER_WINDOW, 8 * 3 * MIB)
         );
-        // A window always makes progress, and its claim stays in budget.
         assert_eq!(staged_window_len([600 * MIB], 512 * MIB), (1, 512 * MIB));
         assert_eq!(staged_window_len([], 512 * MIB), (0, 0));
     }

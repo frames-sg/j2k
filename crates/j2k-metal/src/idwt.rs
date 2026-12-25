@@ -755,9 +755,6 @@ mod tests {
                 assert!(decoder.kernel_dispatches() >= 3);
                 drop(actual);
 
-                // The prepared image and CPU workspace are retained. Each
-                // iteration still executes the actual synchronous host-slice
-                // callbacks, including their Metal transfers and completion.
                 let mut decode = || {
                     let output = image
                         .decode_components_with_ht_decoder(&mut context, &mut decoder)
@@ -770,8 +767,6 @@ mod tests {
                     decode();
                     warm_iterations += 1;
                 }
-                // Fifty samples of roughly 200 ms, based on the three-second
-                // warmup. Raw batch durations permit external CI analysis.
                 let iterations = (warm_iterations / 15).max(1);
                 for sample in 0..50 {
                     crate::engine::reset_idwt_host_transfer_counters_for_test();

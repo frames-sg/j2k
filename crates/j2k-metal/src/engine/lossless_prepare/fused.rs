@@ -16,7 +16,6 @@ use super::{
 const FUSED_DWT53_TILE: u32 = 32;
 const FUSED_DWT53_THREADS: usize = 256;
 
-/// The `(width, height)` of each 5/3 level the forward transform runs.
 pub(super) fn forward_dwt53_levels(
     job: J2kLosslessDevicePrepareJob<'_>,
 ) -> Result<Vec<(u32, u32)>, Error> {
@@ -30,8 +29,6 @@ pub(super) fn forward_dwt53_levels(
     Ok(levels)
 }
 
-/// Runs the job's RCT and every 5/3 level with one fused dispatch per level,
-/// which writes the coefficients straight into their code blocks.
 #[cfg(target_os = "macos")]
 pub(super) fn prepare_fused_lossless_device_code_blocks(
     session: &crate::MetalBackendSession,
@@ -131,9 +128,8 @@ pub(super) fn prepare_fused_lossless_device_code_blocks(
     })
 }
 
-/// Each level's LL, HL, LH and HH band per component, and the code-block size
-/// exponents. Fails unless every code block sits where the kernel writes its
-/// samples and every band the kernel writes fits the coefficient buffer.
+/// Fails unless every code block sits where the kernel writes its samples and
+/// every band the kernel writes fits the coefficient buffer.
 fn fused_dwt53_bands(
     job: J2kLosslessDevicePrepareJob<'_>,
     levels: &[(u32, u32)],

@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Transform-stage orchestration and representation handoffs.
-
 mod accelerated_dwt;
 mod component_samples;
 mod dwt53_output;
 mod mct;
 mod reversible;
 
-#[expect(
-    unused_imports,
-    reason = "preserve sibling-visible transform helpers while the implementation is split"
-)]
-pub(super) use accelerated_dwt::{
-    convert_forward_dwt53_output, convert_forward_dwt97_output, validate_dwt53_level,
-    validate_dwt97_level,
-};
 pub(super) use accelerated_dwt::{
     encode_forward_dwt, forward_dwt53_output_retained_bytes, validate_band_len, ForwardDwtRequest,
 };

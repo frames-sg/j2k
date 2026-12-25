@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! An 8-bit full-image decode whose component planes would pass the decode
-//! budget, or for which streaming is the faster route, runs as a region
-//! decode of the whole image that streams its rows (several tiles at once
-//! when it has them and the pool to run them). A decoder whose planes budget
-//! is fixed takes either route on demand, and the streamed route must write
-//! the bytes the planes route writes, at every scale, stride and
-//! parallelism, and fail where it fails.
+//! A fixed planes budget lets the same small fixture exercise both full-image
+//! routes. Their bytes and errors must agree.
 
 #[path = "support/full_image_streaming.rs"]
 mod streaming;
@@ -39,8 +34,6 @@ fn codestream(components: u16, options: &EncodeOptions) -> Vec<u8> {
     encode(&pixels, WIDTH, HEIGHT, components, 8, false, options).expect("encode fixture")
 }
 
-/// Decodes of one codestream and request that must all fail, and for one
-/// reason.
 #[derive(Default)]
 struct OneFailure(Option<Failure>);
 
@@ -155,10 +148,8 @@ fn streamed_full_image_matches_planes() {
     assert!(decoded >= 9 * 3 * 2, "{decoded} decodes succeeded");
 }
 
-/// Tiles whose coarse resolutions are empty while finer ones are not (a
-/// one-sample tile row or column at an odd position, with two levels)
-/// stream past a lowered budget like any other, and the streamed route
-/// writes what the planes route writes.
+/// A one-sample tile row or column at an odd position has empty coarse
+/// resolutions but nonempty finer ones.
 #[test]
 fn tiles_with_empty_coarse_levels_stream_as_the_planes_decode() {
     let gray: &[u8] = include_bytes!(
@@ -184,8 +175,6 @@ fn tiles_with_empty_coarse_levels_stream_as_the_planes_decode() {
     }
 }
 
-/// A decoder that streamed one full-image decode decodes the next on the
-/// planes, and the other way round, from the context it kept.
 #[test]
 fn routes_alternate_on_one_decoder() {
     let bytes = codestream(
@@ -218,11 +207,9 @@ fn routes_alternate_on_one_decoder() {
     }
 }
 
-/// Data a tile-part holds after its tile's last packet is no packet's: bytes
-/// after it, or PLT lengths past it, change no sample. Every route decodes
-/// such a codestream as it decodes the codestream without them, on a pool of
-/// one thread and of four (a half-resolution decode of the 512 x 512 RGB image
-/// streams on 2 to 11 pool threads and keeps the planes on one).
+/// Bytes after a tile's last packet, or PLT lengths past it, belong to no
+/// packet. A half-resolution decode of the 512 x 512 RGB image streams on 2 to
+/// 11 pool threads and keeps the planes on one.
 #[test]
 fn data_after_a_tiles_last_packet_decodes_as_without_it_on_every_route() {
     const SIDE: u32 = 512;
@@ -324,8 +311,6 @@ fn data_after_a_tiles_last_packet_decodes_as_without_it_on_every_route() {
     }
 }
 
-/// A PLT length past the last packet of a tile-part while the tile's packets
-/// go on in the next one disagrees with the packets: every route fails.
 #[test]
 fn surplus_packet_length_before_a_later_tile_part_fails_on_every_route() {
     let split = codestream(
@@ -424,8 +409,8 @@ fn last_packet_shorter_than_its_plt_length_fails_on_every_route() {
     }
 }
 
-/// The packets of a one-precinct-per-resolution tile in progression order,
-/// as (resolution, layer) per packet, with `components` components.
+/// Each packet's (resolution, layer) in a tile with one precinct per
+/// resolution.
 fn packet_order(
     order: EncodeProgressionOrder,
     resolutions: usize,
@@ -459,17 +444,12 @@ fn packet_order(
     packets
 }
 
-/// One damage case: a codestream whose packets selected by `damaged` (from
-/// (resolution, layer)) are overwritten with 0xff in every tile-part, coded
-/// with `options` at three resolutions and two layers.
 struct Damage {
     label: &'static str,
     components: u16,
     options: EncodeOptions,
     damaged: fn(usize, usize) -> bool,
-    /// An edit of the damaged codestream's markers, packets unchanged.
     markers: fn(&[u8]) -> Vec<u8>,
-    /// Whether a half-resolution decode reads none of the damaged packets.
     half_succeeds: bool,
 }
 
@@ -488,7 +468,6 @@ fn with_lrcp_poc(codestream: &[u8]) -> Vec<u8> {
     [&codestream[..sot], &poc[..], &codestream[sot..]].concat()
 }
 
-/// `codestream` without the PLT marker of its second tile-part.
 fn without_second_plt(codestream: &[u8]) -> Vec<u8> {
     let mut part_index = 0;
     edit_tile_parts(codestream, |part| {
@@ -561,8 +540,6 @@ fn damaged_codestream(damage: &Damage) -> (Vec<u8>, Vec<u8>) {
     ((damage.markers)(&clean), (damage.markers)(&edited))
 }
 
-/// Damage to the finest or the first layer's finest packets, in the
-/// progressions and layouts a half-resolution decode skips them in.
 fn finest_damage_cases() -> [Damage; 6] {
     let base = EncodeOptions {
         num_decomposition_levels: 2,
@@ -645,10 +622,6 @@ fn finest_damage_cases() -> [Damage; 6] {
     ]
 }
 
-/// The other damage cases of
-/// [`reduced_decodes_read_the_same_packets_on_every_route`]: packets a
-/// half-resolution decode must parse or read, and more finest packets it
-/// skips, with PCRL or several tile-parts per tile.
 fn other_damage_cases() -> [Damage; 6] {
     let base = EncodeOptions {
         num_decomposition_levels: 2,
@@ -744,12 +717,8 @@ fn coarsest(resolution: usize, _layer: usize) -> bool {
     resolution == 0
 }
 
-/// A decode below full resolution reads the packets of the resolutions it
-/// keeps, and of the finer ones only those it has to parse to find a later
-/// packet it needs. Damage confined to the others leaves its output that of
-/// the undamaged codestream on every route and pool size; damage in a
-/// packet it needs or has to parse fails on every route, as the
-/// full-resolution decode of every damaged codestream does.
+/// A reduced decode reads the packets of the resolutions it keeps and parses
+/// finer ones only to reach a later packet it needs.
 #[test]
 fn reduced_decodes_read_the_same_packets_on_every_route() {
     let cases = finest_damage_cases()
@@ -879,7 +848,6 @@ fn misplaced_plt_length_before_a_needed_packet_fails_on_every_route() {
     }
 }
 
-/// A direct plan of `bytes`, RGB, at `scale`: `Ok` when it builds.
 fn direct_plan(bytes: &[u8], scale: Downscale) -> Result<(), Failure> {
     let image = j2k_native::Image::new(bytes, &j2k_native::DecodeSettings::default())
         .expect("parse header");
@@ -896,13 +864,9 @@ fn direct_plan(bytes: &[u8], scale: Downscale) -> Result<(), Failure> {
         .map_err(|error| Failure::Native(error.classify()))
 }
 
-/// Every packet holds at least the first byte of its header, so a zero PLT
-/// length is no packet's. Skipping an unneeded packet by such a length would
-/// read the next needed packet from the skipped one's bytes: here, in a flat
-/// image whose finest packets are empty, the second component's finest packet
-/// as the third component's coarsest, whose data a half-resolution decode
-/// needs and would never read. Every route, pool size and direct plan
-/// rejects it, at both resolutions.
+/// An inline packet header takes at least one byte. A zero PLT length would
+/// let a half-resolution decode read the second component's empty packet as
+/// the third component's required packet.
 #[test]
 fn zero_plt_length_before_a_needed_packet_fails_on_every_route() {
     let flat: Vec<u8> = (0..WIDTH * HEIGHT).flat_map(|_| [200, 50, 120]).collect();
@@ -961,13 +925,8 @@ fn zero_plt_length_before_a_needed_packet_fails_on_every_route() {
     }
 }
 
-/// With EPH markers every packet holds at least three bytes, its header's
-/// first byte and the marker, so PLT lengths of one and two are no packet's.
-/// Skipping by them would misplace the next needed packet as a zero length
-/// does: in a flat CPRL image with three resolutions, lengths of one and two
-/// for the second component's finer packets make a quarter-resolution decode
-/// read the second one as the third component's coarsest, needed, packet.
-/// Every route, pool size and direct plan rejects it, at every resolution.
+/// With EPH, every packet needs at least one header byte and two marker bytes.
+/// Skipping a shorter PLT length would misalign the next required packet.
 #[test]
 fn plt_lengths_shorter_than_an_eph_packet_fail_on_every_route() {
     let flat: Vec<u8> = (0..WIDTH * HEIGHT).flat_map(|_| [200, 50, 120]).collect();
@@ -1024,8 +983,6 @@ fn plt_lengths_shorter_than_an_eph_packet_fail_on_every_route() {
     }
 }
 
-/// Every forced route and pool size gives `expected` for `bytes` at `scale`:
-/// the bytes it holds, or one failure for all.
 fn assert_same_on_every_route(
     bytes: &[u8],
     fmt: PixelFormat,
@@ -1051,13 +1008,9 @@ fn assert_same_on_every_route(
     }
 }
 
-/// With packet headers packed in PPM or PPT, PLT lengths hold only packet
-/// bodies, so a reduced decode parses every header up to the last packet it
-/// needs: in a flat image, whose packets after the first hold one-byte empty
-/// headers, damage to the header of a finest packet that precedes a needed
-/// one fails every route at half resolution; damage to the last packet's
-/// header, after every packet a half-resolution decode needs, decodes as the
-/// undamaged codestream there; both fail at full resolution.
+/// With PPM or PPT, PLT counts only packet bodies. A reduced decode must parse
+/// every header through the last packet it needs. Only later header damage can
+/// go unnoticed.
 #[test]
 fn damaged_packed_headers_fail_reduced_decodes_that_must_parse_them() {
     let flat = vec![90; (WIDTH * HEIGHT) as usize];
@@ -1102,21 +1055,15 @@ fn damaged_packed_headers_fail_reduced_decodes_that_must_parse_them() {
         let navigation = damaged_at(4);
         assert_same_on_every_route(&navigation, fmt, Downscale::Half, None, label);
         assert_same_on_every_route(&navigation, fmt, Downscale::None, None, label);
-        // The second layer's finest header, the last.
         let last = damaged_at(1);
         assert_same_on_every_route(&last, fmt, Downscale::Half, Some(&expected), label);
         assert_same_on_every_route(&last, fmt, Downscale::None, None, label);
     }
 }
 
-/// Tile-parts of several tiles may take turns in the codestream. Completion
-/// is per tile, across its tile-parts: with one RPCL packet per tile-part,
-/// damage to every tile's finest packet, in the last round of tile-parts,
-/// decodes at half resolution as the undamaged interleaved codestream does,
-/// and damage to every tile's coarsest packet, in the first round, fails;
-/// both fail at full resolution. Twelve 64 x 64 tiles stream as one region;
-/// eight 512 x 512 ones, at half resolution on four threads, tile by tile at
-/// once.
+/// Interleaved tile-parts finish independently per tile. Half resolution skips
+/// each tile's finest RPCL packet. The small tiles stream as one region and
+/// the large ones exercise parallel tile decoding.
 #[test]
 fn interleaved_tile_parts_spare_reduced_decodes_per_tile() {
     let options = |tile: u32| EncodeOptions {
@@ -1201,10 +1148,8 @@ fn interleaved_tile_parts_spare_reduced_decodes_per_tile() {
     }
 }
 
-/// A tile-part cut inside its tile's last packet, a finest-resolution one,
-/// fails at full resolution and decodes at half resolution as the uncut
-/// codestream does, on every route, wherever the cut falls in that packet
-/// (with EPH markers after the packet headers too).
+/// The cut falls in a finest-resolution packet, which a half-resolution decode
+/// does not need.
 #[test]
 fn truncated_last_packet_spares_reduced_decodes_on_every_route() {
     for write_eph in [false, true] {

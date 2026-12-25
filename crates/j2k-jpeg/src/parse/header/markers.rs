@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Post-entropy marker payload and scan-count helpers.
-
 use crate::error::JpegError;
 use crate::parse::markers::{is_standalone_marker, next_entropy_marker, EntropyMarker};
 

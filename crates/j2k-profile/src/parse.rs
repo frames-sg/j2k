@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded parsing for the workspace profile-line grammar.
-
 use alloc::string::String;
 use alloc::vec::Vec;
 

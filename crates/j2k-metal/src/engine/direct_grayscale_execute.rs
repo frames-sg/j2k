@@ -107,11 +107,6 @@ pub(crate) fn execute_prepared_direct_grayscale_plan(
     execute_prepared_direct_grayscale_plan_with_tier1_share(plan, fmt, false)
 }
 
-/// [`execute_prepared_direct_grayscale_plan`] with the plan's first classic
-/// Tier-1 group decoded by the GPU and the CPU pool together, as a colour
-/// decode shares each component's (see
-/// [`encode_split_classic_first_groups`]). A tiled image's groups decode
-/// this way, a merged group of its tiles' code blocks at a time.
 #[cfg(target_os = "macos")]
 pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1(
     plan: &PreparedDirectGrayscalePlan,
@@ -120,7 +115,6 @@ pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1(
     execute_prepared_direct_grayscale_plan_with_tier1_share(plan, fmt, true)
 }
 
-/// [`execute_prepared_direct_grayscale_plan_sharing_tier1`] on `device`.
 #[cfg(target_os = "macos")]
 pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1_with_device(
     plan: &PreparedDirectGrayscalePlan,
@@ -132,9 +126,6 @@ pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1_with_device(
     })
 }
 
-/// The plan's first classic group decoded by the GPU and the CPU pool
-/// together, or `None` when the plan doesn't start with one or the split
-/// doesn't apply.
 #[cfg(target_os = "macos")]
 fn share_first_gray_classic_group(
     runtime: &MetalRuntime,
@@ -220,7 +211,6 @@ fn execute_prepared_direct_grayscale_plan_with_tier1_share(
     })
 }
 
-/// Records the device bytes a direct command buffer holds when committed.
 #[cfg(test)]
 fn record_held_bytes_for_test(
     retained_buffers: &[Buffer],
@@ -239,10 +229,6 @@ fn record_held_bytes_for_test(
     );
 }
 
-/// [`execute_prepared_direct_grayscale_plan`], storing into `destination`
-/// with the same format conversion instead of a new surface. Returns once
-/// the GPU work has completed.
-///
 /// An error returned before the command buffer is committed leaves the
 /// destination untouched. One returned after leaves its pixels zeroed: the
 /// store has already run by the time the Tier-1 statuses are read, over

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Caller-owned Metal texture batch validation, resizing, and submission.
-
 use super::request::{
     MetalTextureBatchTarget, Rgb8MetalBatchOp, Rgb8MetalBatchRequest, Rgb8MetalBatchSource,
 };

@@ -166,8 +166,6 @@ pub(super) fn scaled_dimensions(dims: (u32, u32), factor: DownscaleFactor) -> (u
     (dims.0.div_ceil(denom), dims.1.div_ceil(denom))
 }
 
-/// Reject a source rectangle that has no pixels or leaves the image.
-///
 /// The region routes compute the last row and column as `y + h - 1` and
 /// `x + w - 1`, so an empty rectangle is rejected like one out of bounds, as
 /// `lossless_crop` already does.

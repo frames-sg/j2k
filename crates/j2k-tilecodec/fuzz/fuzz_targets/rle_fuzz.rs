@@ -1,11 +1,5 @@
 #![no_main]
 
-//! TIFF PackBits and DICOM RLE decoding of arbitrary bytes. Neither may
-//! panic. PackBits must decode exactly the length `expected_size` reports.
-//! The first four bytes choose a DICOM RLE layout and the rest is the frame:
-//! a frame the strict decoder accepts must decode the same leniently with a
-//! conformant report, and must survive an encode and decode round trip.
-
 use j2k_tilecodec::{
     DicomRleCodec, DicomRleLayout, DicomRlePlanarConfiguration, NoPool, PackBitsCodec,
     TileDecompress,

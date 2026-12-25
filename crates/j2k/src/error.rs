@@ -336,15 +336,10 @@ impl core::fmt::Display for ResourceLimitDisplay<'_> {
 }
 
 impl J2kError {
-    /// Construct an internal facade/cache invariant failure.
     pub(crate) const fn internal_backend(what: &'static str) -> Self {
         Self::InternalInvariant { what }
     }
 
-    /// Translate a native decoder failure into the facade error taxonomy.
-    ///
-    /// This hidden SPI exists for sibling accelerator adapters. Applications
-    /// should receive [`J2kError`] through the public codec APIs instead.
     #[cold]
     #[inline(never)]
     pub(crate) fn from_native_decode_error(error: NativeDecodeError) -> Self {
@@ -389,8 +384,6 @@ impl J2kError {
         }
     }
 
-    /// Normalize a CPU batch decode failure to the heap-free error subset.
-    ///
     /// Encode-only heap-owning variants cannot arise from the batch worker
     /// methods. Converting an unexpected legacy backend variant to a static
     /// invariant prevents one overlooked path from retaining unbounded error

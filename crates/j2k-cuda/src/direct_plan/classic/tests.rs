@@ -8,7 +8,6 @@ use j2k_native::{
 use super::validate_classic_job;
 use crate::Error;
 
-/// An 8 x 8 block of a sub-band with four bit-planes, at most ten passes.
 fn job(
     missing_bit_planes: u8,
     number_of_coding_passes: u8,
@@ -45,7 +44,6 @@ fn job(
     }
 }
 
-/// The native decode error behind `error`, if any.
 fn native(error: &Error) -> Option<&DecodeError> {
     let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(current) = next {

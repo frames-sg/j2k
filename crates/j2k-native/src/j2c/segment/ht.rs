@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K packet contributions and codeword-segment lengths.
-
 use super::{
-    classic, code_block_is_read, decode_num_coding_passes, read_inclusion, read_segment_length,
-    Inclusion, PacketResult, PacketSkips, SegmentSink, MAX_BITPLANE_COUNT,
+    classic, decode_num_coding_passes, read_inclusion, read_segment_length, Inclusion,
+    PacketResult, PacketSkips, SegmentSink, MAX_BITPLANE_COUNT,
 };
 use crate::j2c::build::{CodeBlockRecord, LayerRecord, SegmentShareRecord};
 use crate::j2c::codestream::{CodeBlockStyle, ComponentParameters};
@@ -60,11 +58,8 @@ pub(super) fn resolve_segments(
         // contributions are checked the same way and then skipped. The
         // progression yields each packet once, so a skipped code-block can't
         // see a layer twice.
-        let read = code_block_is_read(
-            storage,
-            sub_band_index,
-            &storage.code_blocks[code_block_idx],
-        );
+        let read =
+            storage.code_block_required(sub_band_index, &storage.code_blocks[code_block_idx]);
         #[cfg(feature = "std")]
         let read = read && !skips.discard_contributions;
         let layer_num = usize::from(packet.layer);

@@ -3,9 +3,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Each thread zeroes four words with one 16-byte store; the buffer is bound
-// at offset 0, so every full group of four is aligned. The thread covering
-// the tail stores word by word.
+// The buffer must be bound at offset 0 so each 16-byte store is aligned.
 kernel void j2k_zero_u32_buffer(
     device uint *buffer [[buffer(0)]],
     constant uint &word_count [[buffer(1)]],
@@ -31,8 +29,6 @@ struct J2kZeroRect {
     uint stride;
 };
 
-// Zeroes one rectangle per threadgroup, rows across the threadgroup's rows
-// and words across its lanes.
 kernel void j2k_zero_u32_rects(
     device uint *buffer [[buffer(0)]],
     device const J2kZeroRect *rects [[buffer(1)]],
@@ -49,10 +45,9 @@ kernel void j2k_zero_u32_rects(
     }
 }
 
-// Marks `failed[0]` when any of `count` Tier-1 statuses is not OK. A status
-// record is `stride_words` words and starts with its code, where zero is OK.
-// With `indexed` set, status `indices[gid]` is read instead of status `gid`.
-// Every thread that writes stores the same value, so the order is irrelevant.
+// A status record is `stride_words` words and starts with its code, where zero
+// is OK. Every thread that writes stores the same value, so the order is
+// irrelevant.
 struct J2kFailedStatusScanParams {
     uint count;
     uint stride_words;
@@ -76,10 +71,8 @@ kernel void j2k_flag_failed_statuses(
     }
 }
 
-// The pixel bytes of an image group bound at its first row: `rows` rows of
-// `row_bytes` bytes, `row_pitch` bytes apart, in each of `images` images
-// `image_stride` bytes apart. Offsets are 64-bit: a caller-owned group may
-// span more than 4 GiB.
+// Strides are in bytes from the group's first pixel row. They are 64-bit
+// because a caller-owned group may span more than 4 GiB.
 struct J2kZeroImageRowsParams {
     ulong image_stride;
     ulong row_pitch;
@@ -89,10 +82,8 @@ struct J2kZeroImageRowsParams {
     uint reserved;
 };
 
-// Zeroes every pixel byte of the group when `failed[0]` is set and writes
-// nothing otherwise, so a decode whose Tier-1 failed leaves no samples that
-// later stages derived from stale scratch. Row padding is never written.
-// One thread per row.
+// Prevents a failed Tier-1 decode from leaving samples that later stages
+// derived from stale scratch. Row padding is never written.
 kernel void j2k_zero_image_rows_if_failed(
     device uchar *output [[buffer(0)]],
     device const uint *failed [[buffer(1)]],
@@ -186,8 +177,7 @@ struct J2kCopyRowsParams {
     uint dst_stride;
 };
 
-// Copies `rows` rows of `row_bytes` bytes between buffers of different row
-// strides. The offsets are applied here, so they need no binding alignment.
+// The offsets are applied here, so they need no binding alignment.
 kernel void j2k_copy_rows(
     device const uchar *src [[buffer(0)]],
     device uchar *dst [[buffer(1)]],
@@ -201,8 +191,6 @@ kernel void j2k_copy_rows(
         src[params.src_offset + gid.y * params.src_stride + gid.x];
 }
 
-// As j2k_copy_rows, from RGB8 rows to RGBA8 rows of `row_bytes` (four per
-// pixel) whose alpha is opaque.
 kernel void j2k_copy_rows_rgb8_to_rgba8(
     device const uchar *src [[buffer(0)]],
     device uchar *dst [[buffer(1)]],

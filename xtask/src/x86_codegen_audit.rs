@@ -1,21 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Audit of the baseline x86-64 machine code of `j2k-native` and of the `j2k`
-//! facade, which converts decoded samples to output pixels, for two
-//! regressions the source cannot show:
-//!
-//! - A floor, round or fused multiply-add on scalar `f32` outside a runtime
-//!   SIMD dispatch. Baseline x86-64 (SSE2) has no instruction for these, so
-//!   each one is a C library call per sample (see `j2k_native::math`).
-//! - A generic SIMD helper instantiated for AVX2 or AVX-512 but compiled out
-//!   of line, such as a function item's `Fn` shim. Out of line it lacks the
-//!   dispatch's target features, so every vector operation it performs is a
-//!   call.
-//!
-//! Code generated for the SSE2, SSE4.2 and scalar fallback levels may call
-//! the library: those levels serve CPUs without the instructions. So may a
-//! function that calls into the AVX2 level, since its other levels are
-//! inlined into it.
+//! Audit baseline x86-64 code in `j2k-native` and `j2k` for scalar math calls
+//! and out-of-line SIMD helpers. A helper compiled outside the target-feature
+//! boundary can turn each vector operation into a call. SSE2, SSE4.2 and
+//! scalar fallbacks may need library calls. Allow them in dispatchers where
+//! those fallbacks are inlined alongside AVX2 or AVX-512.
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -27,7 +16,6 @@ use crate::process::retry_executable_busy;
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const TARGET_DIR: &str = "target/x86-codegen-audit";
 
-/// The audited crates and their library files.
 const CRATES: [(&str, &str); 2] = [("j2k-native", "libj2k_native.rlib"), ("j2k", "libj2k.rlib")];
 
 /// Library routines baseline x86-64 calls for scalar rounding and fused
@@ -122,7 +110,6 @@ fn build_audited_libraries() -> Result<(), String> {
     )
 }
 
-/// Disassemble `library` with `objdump` (or `$OBJDUMP`) and audit it.
 fn audit_library(library: &Path) -> Result<Vec<String>, String> {
     let objdump = std::env::var_os("OBJDUMP").unwrap_or_else(|| "objdump".into());
     let mut command = Command::new(&objdump);

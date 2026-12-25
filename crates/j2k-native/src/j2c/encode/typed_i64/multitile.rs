@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Multi-tile typed high-bit orchestration.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{checked_add_bytes, checked_element_bytes};

@@ -248,12 +248,12 @@ fn wrap_with_selection<'a>(
         }
     };
 
-    let retained_bytes = allocation::checked_retained_bytes(
+    let retained_bytes = crate::allocation::checked_retained_bytes(
         external_retained_bytes,
         source_owned_bytes,
         "JP2/JPH retained source owners",
     )?;
-    let retained_bytes = allocation::checked_retained_bytes(
+    let retained_bytes = crate::allocation::checked_retained_bytes(
         retained_bytes,
         parsed.allocated_bytes()?,
         "JP2/JPH retained inspection metadata",

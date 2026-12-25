@@ -5,10 +5,8 @@ use std::sync::OnceLock;
 
 pub(crate) const CUDA_SUCCESS: CuResult = 0;
 
-/// `CUDA_ERROR_INVALID_VALUE`: a synchronous argument rejection.
 pub(crate) const CUDA_ERROR_INVALID_VALUE: CuResult = 1;
 
-/// `CUDA_ERROR_OUT_OF_MEMORY`: the allocation could not be satisfied.
 pub(crate) const CUDA_ERROR_OUT_OF_MEMORY: CuResult = 2;
 
 pub(crate) const CUDA_ERROR_NOT_READY: CuResult = 600;

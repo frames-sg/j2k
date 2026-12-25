@@ -43,7 +43,6 @@ fn chunk_plan_invariant_error() -> Error {
     ))
 }
 
-/// Flatten, pass-bucket, and asynchronously enqueue bounded HTJ2K arenas.
 #[expect(
     clippy::too_many_arguments,
     reason = "the helper keeps explicit ownership of CUDA context, tables, group arena, outputs, and limits"

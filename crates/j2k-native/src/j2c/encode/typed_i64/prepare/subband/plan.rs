@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Validated packed-subband geometry and prepared-output metadata.
-
 use alloc::vec::Vec;
 
 use super::PackedSubbandRequest;

@@ -26,7 +26,6 @@ impl<'a> CudaPinnedUploadOperationGuard<'a> {
 }
 
 thread_local! {
-    /// Pinned-upload gates held by this thread, keyed by gate address.
     static HELD_GATES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -39,9 +38,8 @@ pub(super) fn held_by_current_thread(gate: &Mutex<()>) -> bool {
     HELD_GATES.with_borrow(|held| held.contains(&key))
 }
 
-/// A locked pinned-upload gate that stays registered as held by this thread
-/// until it is dropped. The gate is not re-entrant, so work that runs while
-/// this thread already holds it must reuse that hold instead of locking again.
+/// The gate is not re-entrant, so work that runs while this thread already
+/// holds it must reuse that hold instead of locking again.
 pub(super) struct TrackedPinnedUploadGate<'a> {
     key: usize,
     _guard: MutexGuard<'a, ()>,
@@ -73,7 +71,6 @@ pub(super) struct HeldPinnedUploadGate<'a> {
 }
 
 impl<'a> HeldPinnedUploadGate<'a> {
-    /// The current thread's existing hold on `context`'s gate, if it has one.
     pub(super) fn of_current_thread(context: &'a CudaContext) -> Option<Self> {
         held_by_current_thread(&context.inner.pinned_upload_operation).then_some(Self { context })
     }

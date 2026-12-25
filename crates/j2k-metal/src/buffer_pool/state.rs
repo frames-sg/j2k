@@ -9,14 +9,11 @@ use crate::metal_types::{Buffer, Device};
 
 use super::MetalBufferPoolDiagnostics;
 
-/// Retained-byte bounds for one pool. A pool keeps completed buffers cached for
-/// exact-size reuse; decodes still allocate what they need beyond it. Each
-/// runtime owns a private and a shared pool, so one session can retain up to
-/// twice the per-pool cap until it is dropped.
+/// Bounds cached completed buffers only. A session owns a private and a shared
+/// pool and can retain up to twice the cap until dropped.
 const MIN_RETAINED_BYTES_PER_POOL: usize = 256 * 1024 * 1024;
 const MAX_RETAINED_BYTES_PER_POOL: usize = 1024 * 1024 * 1024;
-/// Share of the device's recommended working set one pool may retain: about
-/// 680 MB on an 8 GB Mac, the 1 GiB ceiling from 16 GB up.
+/// About 680 MB on an 8 GB Mac, the 1 GiB ceiling from 16 GB up.
 const RETAINED_WORKING_SET_DIVISOR: u64 = 8;
 const DEFAULT_PRIVATE_RETAINED_BUFFERS_PER_POOL: usize =
     crate::resident_limits::RESIDENT_PRIVATE_POOL_BUFFER_LIMIT;
@@ -65,8 +62,6 @@ impl PoolLimits {
     }
 }
 
-/// Per-pool retained-byte cap: an eighth of the recommended working set,
-/// clamped to [256 MiB, 1 GiB] and never above the largest single buffer.
 pub(super) fn retained_bytes_for_device(
     max_buffer_length: usize,
     recommended_working_set_bytes: u64,

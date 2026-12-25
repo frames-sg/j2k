@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Each malformed main header gets the inspection error that names its
-//! fault, at the offset of the segment at fault.
-
 use alloc::{format, string::String, vec, vec::Vec};
 
 use super::agreement_tests::{
@@ -12,12 +9,10 @@ use super::agreement_tests::{
 use super::{inspect_j2k_codestream_header, resource_error, J2kCodestreamHeaderError as E};
 use crate::error::{DecodeError, DecodingError, MarkerError, ValidationError};
 
-/// The offset of segment `index` of `segments` in `codestream(segments)`.
 fn marker_at(segments: &[Vec<u8>], index: usize) -> usize {
     2 + segments[..index].iter().map(Vec::len).sum::<usize>()
 }
 
-/// The offset of the length field of segment `index`.
 fn length_at(segments: &[Vec<u8>], index: usize) -> usize {
     marker_at(segments, index) + 2
 }
@@ -27,8 +22,6 @@ const STEPS: &str = "QCD or QCC lacks step sizes for the decomposition levels";
 const PLM: &str = "PLM segments do not list whole packet lengths for each tile-part";
 const PPM: &str = "PPM segments are out of sequence, or a packet header runs past them";
 
-/// Headers whose fault is a misplaced, unknown or unsupported marker, or a
-/// missing one.
 fn marker_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     let second_siz = vec![siz(), cod(), siz(), qcd()];
     let plt = vec![siz(), cod(), qcd(), segment(0x58, &[0, 5])];
@@ -132,7 +125,6 @@ fn marker_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     ]
 }
 
-/// Headers with a malformed segment, reported at that segment.
 fn segment_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     let short_poc = vec![siz(), cod(), qcd(), segment(0x5F, &[0, 0, 0, 1, 3, 3])];
     let bad_qcc = vec![siz(), cod(), qcd(), qcc(5, 7)];
@@ -231,8 +223,6 @@ fn segment_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     ]
 }
 
-/// Headers whose segments disagree with each other, reported at the segment
-/// the check stopped in.
 fn series_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     let thin_qcd = vec![siz(), cod(), segment(0x5C, &[0x40, 0x48, 0x50]), poc()];
     let short_component_qcc = vec![siz(), qcc(1, 3), cod(), qcd()];
@@ -316,7 +306,6 @@ fn series_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     ]
 }
 
-/// Inputs that end too soon.
 fn truncation_cases() -> Vec<(&'static str, Vec<u8>, E)> {
     let segments = [siz(), cod(), qcd()];
     let full = valid();

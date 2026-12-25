@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible owned profile fields.
-
 use alloc::string::String;
 use core::fmt;
 
@@ -11,13 +9,8 @@ use crate::{ProfileError, ProfileLimits, ProfileResult};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ProfileFieldKind {
-    /// Field is intended to identify/group rows.
     Label,
-    /// Field is a metric and may be aggregated by summaries.
-    Metric {
-        /// Whether summaries should aggregate this metric.
-        summarize: bool,
-    },
+    Metric { summarize: bool },
 }
 
 /// A typed profiling field that still formats as `key=value` for compatibility.

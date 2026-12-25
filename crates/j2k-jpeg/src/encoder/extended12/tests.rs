@@ -13,8 +13,8 @@ fn options(subsampling: JpegSubsampling, quality: u8) -> JpegEncodeOptions {
     }
 }
 
-/// A smooth 12-bit field spanning most of the range: gradients whose slope
-/// differs per channel, so chroma varies across the image.
+/// Gradients whose slope differs per channel, so chroma varies across the
+/// image.
 fn field(width: u32, height: u32, channels: usize) -> Vec<u16> {
     let mut data = Vec::new();
     for y in 0..height {
@@ -63,7 +63,6 @@ fn grayscale_round_trips_within_quantization_error() {
         options(JpegSubsampling::Gray, 100),
     )
     .expect("encode");
-    // SOF1, 12-bit precision.
     let sof = encoded
         .data
         .windows(2)

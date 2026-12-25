@@ -5,8 +5,6 @@ use super::{
     UVLC_TABLE0, UVLC_TABLE1, VLC_TABLE0, VLC_TABLE1,
 };
 
-/// Every codeword that the encoder tables have is one that the decoder tables
-/// decode to the same quad.
 #[test]
 fn encoder_codewords_decode_to_their_quad() {
     for (encode, decode) in [
@@ -17,8 +15,6 @@ fn encoder_codewords_decode_to_their_quad() {
         for (index, &entry) in encode.iter().enumerate() {
             let (context, rho, pattern) = (index >> 8, index >> 4 & 15, index & 15);
             if entry == 0 {
-                // No codeword: nothing is significant in context 0, or the
-                // pattern has bits of samples that are not.
                 assert!(
                     context == 0 && rho == 0 || pattern & !rho != 0,
                     "{index:#x}"
@@ -40,8 +36,6 @@ fn encoder_codewords_decode_to_their_quad() {
     }
 }
 
-/// A pair of residuals written with the encoder table reads back from the
-/// decoder tables.
 #[test]
 fn residual_pairs_read_back() {
     for u0 in 0..=32_u32 {

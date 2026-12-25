@@ -185,10 +185,6 @@ fn cuda_lossy_htj2k_facade_require_device_dispatches_supported_stages_when_runti
     assert_eq!(accelerator.packetization_dispatches(), 1);
 }
 
-/// PPM, PPT and a tile-part packet limit are packetized on the CPU by the
-/// native encoder, so a `RequireDevice` lossy encode with any of them succeeds
-/// on CUDA with every other stage on the device, rather than failing for a
-/// device packetization stage it was never offered (99181b91).
 #[cfg(feature = "cuda-runtime")]
 #[test]
 fn cuda_lossy_htj2k_require_device_accepts_cpu_packetization_options_when_runtime_required() {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Low-level compiled-kernel contracts shared by codec engines.
-
 use std::hash::{Hash, Hasher};
 
 use crate::CudaError;

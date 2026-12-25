@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Arithmetic on whole rows: the same operation on every position of several rows.
-
 use crate::j2c::transform::lanes::{F32s, Lanes, Real};
 use crate::j2c::transform::lifting::{Predict, Step, UndoPredict, UndoUpdate, Update, Weighted};
 use crate::j2c::transform::{same_length, Error, Sample};
 use crate::math::Simd;
 
-/// Samples in one round of the main loop, a multiple of every vector length.
+/// A multiple of every vector length.
 const BLOCK: usize = 16;
 
 type Block<T> = [T; BLOCK];
 
-/// Visits the blocks of `N` rows together.
-///
-/// Nested `zip`s have a single counter, so no block needs a range check. That is why this
-/// is written out for every number of rows instead of indexing them.
+/// Nested `zip`s have a single counter, so no block needs a range check. That
+/// is why this is written out for every number of rows instead of indexing
+/// them.
 pub(crate) trait Zip<const N: usize> {
     fn blocks<T>(rows: [&[T]; N]) -> impl Iterator<Item = [&Block<T>; N]>;
     fn blocks_mut<T>(rows: [&mut [T]; N]) -> impl Iterator<Item = [&mut Block<T>; N]>;
 }
 
-/// Carries [`Zip`] for `N` rows.
 pub(crate) struct Count<const N: usize>;
 
 macro_rules! zip_rows {
@@ -77,7 +73,6 @@ impl Zip<0> for Count<0> {
     }
 }
 
-/// Applies `f` to every position of `W` rows that change and `R` rows that do not.
 /// The caller has checked that all rows have the same length.
 // Without optimization every intermediate vector has its own place on the stack, and
 // inlining this everywhere would need hundreds of kilobytes.
@@ -140,7 +135,6 @@ pub(crate) fn for_each<L: Lanes, const W: usize, const R: usize>(
     }
 }
 
-/// The vectors at `at` in every row.
 #[inline(always)]
 fn load<L: Lanes, Row: AsRef<[L::Sample]>, const N: usize>(
     token: L::Token,
@@ -165,7 +159,6 @@ fn store<L: Lanes, Row: AsMut<[L::Sample]>, const N: usize>(
     }
 }
 
-/// One lifting step on a row, from the rows above and below it.
 #[inline(always)]
 pub(crate) fn one_step<L: Lanes>(
     token: L::Token,
@@ -183,7 +176,6 @@ pub(crate) fn one_step<L: Lanes>(
     );
 }
 
-/// Two lifting steps. The first one changes the lower row, the second one the upper row.
 #[inline(always)]
 pub(crate) fn two_steps<L: Lanes>(
     token: L::Token,
@@ -205,7 +197,6 @@ pub(crate) fn two_steps<L: Lanes>(
     );
 }
 
-/// Four lifting steps, from the lowest of the four rows to the highest.
 #[inline(always)]
 pub(crate) fn four_steps<L: Lanes>(
     token: L::Token,
@@ -228,7 +219,6 @@ pub(crate) fn four_steps<L: Lanes>(
     );
 }
 
-/// [`four_steps`] on the first four rows, then on the last four.
 #[inline(always)]
 pub(crate) fn four_steps_twice<L: Lanes>(
     token: L::Token,
@@ -255,8 +245,7 @@ pub(crate) fn four_steps_twice<L: Lanes>(
     );
 }
 
-/// One inverse 5-3 step on a low-pass row, from the high-pass rows above and below it:
-/// Equation (F-5) for all columns.
+/// Equation (F-5). `above` and `below` are high-pass rows.
 #[inline(always)]
 pub(crate) fn inverse_low_row_53<S: Simd, T: Sample>(
     simd: S,
@@ -269,8 +258,7 @@ pub(crate) fn inverse_low_row_53<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// One inverse 5-3 step on a high-pass row, from the finished low-pass rows above and
-/// below it: Equation (F-6).
+/// Equation (F-6). `above` and `below` are finished low-pass rows.
 #[inline(always)]
 pub(crate) fn inverse_high_row_53<S: Simd, T: Sample>(
     simd: S,
@@ -283,8 +271,7 @@ pub(crate) fn inverse_high_row_53<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// One forward 5-3 step on an odd row, from the even rows above and below it: Equation
-/// (F-9).
+/// Equation (F-9). `above` and `below` are even rows.
 #[inline(always)]
 pub(crate) fn forward_high_row_53<S: Simd, T: Sample>(
     simd: S,
@@ -297,8 +284,7 @@ pub(crate) fn forward_high_row_53<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// One forward 5-3 step on an even row, from the finished high-pass rows above and below
-/// it: Equation (F-10).
+/// Equation (F-10). `above` and `below` are finished high-pass rows.
 #[inline(always)]
 pub(crate) fn forward_low_row_53<S: Simd, T: Sample>(
     simd: S,
@@ -311,9 +297,8 @@ pub(crate) fn forward_low_row_53<S: Simd, T: Sample>(
     Ok(())
 }
 
-/// One 9-7 step on a row, from the rows above and below it: `row + factor * (above +
-/// below)`, steps 3 to 6 of Equation (F-7) or 1 to 4 of Equation (F-11). The factors are
-/// `INVERSE_97` and `FORWARD_97`.
+/// `row + factor * (above + below)`, steps 3 to 6 of Equation (F-7) or 1 to 4
+/// of Equation (F-11).
 #[inline(always)]
 pub(crate) fn lift_row_97<S: Simd>(
     simd: S,
@@ -327,7 +312,7 @@ pub(crate) fn lift_row_97<S: Simd>(
     Ok(())
 }
 
-/// Multiplies a row by `factor`: steps 1 and 2 of Equation (F-7), 5 and 6 of (F-11).
+/// Steps 1 and 2 of Equation (F-7), or 5 and 6 of (F-11).
 #[inline(always)]
 pub(crate) fn scale_row<S: Simd>(simd: S, row: &mut [f32], factor: f32) {
     let factor = F32s::<S>::splat(simd, factor);

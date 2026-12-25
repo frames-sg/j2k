@@ -9,9 +9,7 @@ mod encode;
 use crate::{error::unsupported, TileCodecError};
 use j2k_core::BufferError;
 
-/// Length of the RLE header that starts every frame.
 const HEADER_LEN: usize = 64;
-/// Most segments an RLE header can describe.
 const MAX_SEGMENTS: usize = 15;
 
 /// Arrangement of the samples of multi-sample pixels in a native
@@ -153,9 +151,6 @@ impl DicomRleLayout {
         usize::from(self.rows) * usize::from(self.columns)
     }
 
-    /// Where segment `segment` lives in the native frame: the index of its
-    /// first byte and the distance between its consecutive bytes.
-    ///
     /// Segments go by sample, then by byte significance, most significant
     /// first (PS3.5 Annex G.2). Native samples are little-endian, so the most
     /// significant byte is the last byte of each sample.

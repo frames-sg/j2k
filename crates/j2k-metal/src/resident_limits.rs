@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Default resident chunk used to size warm private-buffer retention.
 pub(crate) const DEFAULT_RESIDENT_CHUNK_TILES: usize = 512;
 
 const MAX_RESIDENT_COMPONENTS: usize = 3;
@@ -22,7 +21,6 @@ const fn private_pool_record_limit(working_set: usize) -> usize {
     working_set.next_power_of_two()
 }
 
-/// Power-of-two structural ceiling above the default resident working set.
 pub(crate) const RESIDENT_PRIVATE_POOL_BUFFER_LIMIT: usize =
     private_pool_record_limit(DEFAULT_RESIDENT_PRIVATE_WORKING_SET_BUFFERS);
 

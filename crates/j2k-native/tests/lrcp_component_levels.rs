@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! An LRCP codestream whose components have different numbers of
-//! decomposition levels, from a COC marker, decodes. The test builds it by
-//! splicing two single-component codestreams from the encoder, one with 5
-//! levels and one with 1, so every packet in it is valid; `OpenJPEG` 2.5.4
-//! decodes the same construction exactly.
+//! Splicing two single-component streams keeps every LRCP packet valid despite
+//! the different decomposition counts. `OpenJPEG` 2.5.4 decodes the same
+//! construction exactly.
 
 use j2k_native::{encode, DecodeSettings, EncodeOptions, EncodeProgressionOrder, Image};
 
 const SIZE: u32 = 32;
 
-/// A single-component LRCP codestream with one layer and PLT markers, and
-/// its samples.
 fn single_component(levels: u8, seed: u32) -> (Vec<u8>, Vec<u8>) {
     let pixels = (0..SIZE * SIZE)
         .map(|i| u8::try_from((i % SIZE * 5 + i / SIZE * 3 + i * seed % 17 * 4) % 256).unwrap())
@@ -27,7 +23,6 @@ fn single_component(levels: u8, seed: u32) -> (Vec<u8>, Vec<u8>) {
     (codestream, pixels)
 }
 
-/// The SIZ, COD and QCD bodies and the packets, one per resolution level.
 struct Parts {
     siz: Vec<u8>,
     cod: Vec<u8>,
@@ -84,8 +79,6 @@ fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-/// Component 0 from `first` (COD, QCD) and component 1 from `second` (COC,
-/// QCC), with packets in LRCP order.
 fn splice(first: &Parts, second: &Parts) -> Vec<u8> {
     let mut siz = first.siz[..34].to_vec();
     siz.extend_from_slice(&2u16.to_be_bytes());
@@ -130,7 +123,6 @@ fn lrcp_components_with_different_decomposition_levels_decode() {
     let (one, one_pixels) = single_component(1, 11);
     let (five, one) = (parts(&five), parts(&one));
 
-    // Fewer levels in the second component, then in the first.
     for (first, second, expected) in [
         (&five, &one, [&five_pixels, &one_pixels]),
         (&one, &five, [&one_pixels, &five_pixels]),

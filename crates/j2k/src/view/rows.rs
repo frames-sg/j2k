@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded row-decode planning, scratch ownership, and sink emission.
-
 use super::{J2kDecoder, J2kRowDecodeOptions};
 use crate::{
     decode::{
@@ -319,16 +317,11 @@ impl J2kDecoder<'_> {
         result
     }
 
-    /// Whether this decoder's image decodes its rows in one streamed region
-    /// decode (see [`rows_stream_whole`]).
     fn rows_stream_whole(&self) -> bool {
         self.cached_image()
             .is_ok_and(|image| rows_stream_whole(image, self.info.resolution_levels))
     }
 
-    /// Decode the whole image in one streamed region decode, handing its
-    /// rows to `deliver` a stripe of `stripe` at a time (see
-    /// [`decode_image_rows_in_stripes`]).
     fn decode_rows_streamed<E: core::error::Error + 'static>(
         &mut self,
         fmt: PixelFormat,
@@ -341,16 +334,13 @@ impl J2kDecoder<'_> {
             )));
         };
         let decoded = decode_image_rows_in_stripes(image, native_context, fmt, stripe, deliver);
-        // As after a region decode, release the decode buffers rather than
-        // hold them while the decoder is idle.
+        // Release decode buffers while the decoder is idle.
         self.native_context = self.fresh_native_context();
         decoded
     }
 
-    /// Decode the whole image once and hand its rows to `deliver` a stripe
-    /// of `stripes` at a time, as the planes route of `decode_into` writes
-    /// them: rows of images deeper than 24 bits, whose exact samples no
-    /// region decode streams.
+    /// For images deeper than 24 bits, whose exact samples no region decode
+    /// streams.
     fn decode_rows_from_whole<E: core::error::Error + 'static>(
         &mut self,
         stripes: WholeStripes,
@@ -401,14 +391,10 @@ impl J2kDecoder<'_> {
             }
             y += rows;
         }
-        // As after a region decode, release the decode buffers rather than
-        // hold them while the decoder is idle.
         self.native_context = self.fresh_native_context();
         Ok(())
     }
 
-    /// The outcome of a rows decode that handed over every row: the whole
-    /// image, with the warnings of the image it decoded.
     fn full_rows_outcome(&self) -> J2kDecodeOutcome {
         let (dimensions, warnings) = self.image.as_ref().map_or_else(
             || (self.info.dimensions, Vec::new()),
@@ -423,7 +409,6 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// The stripes [`J2kDecoder::decode_rows_from_whole`] hands rows over in.
 #[derive(Clone, Copy)]
 struct WholeStripes {
     fmt: PixelFormat,
@@ -480,7 +465,6 @@ fn pump_u16_rows<R: RowSink<u16>>(
     Ok(())
 }
 
-/// The 16-bit samples of a packed little-endian row.
 fn widen_row_u16(packed: &[u8], row: &mut [u16]) {
     for (dst, src) in row.iter_mut().zip(packed.as_chunks::<2>().0) {
         *dst = u16::from_le_bytes(*src);
@@ -558,7 +542,6 @@ mod tests {
     use crate::decode::{InjectedFailure, INJECTED_FAILURE, STREAMED_ROW_DECODES};
     use j2k_native::EncodeOptions;
 
-    /// A sink error carrying the row the sink refused.
     #[derive(Debug, PartialEq, Eq)]
     struct Refused(u32);
 
@@ -570,8 +553,6 @@ mod tests {
 
     impl core::error::Error for Refused {}
 
-    /// Rows as little-endian bytes and every row index handed over, in
-    /// order, refusing row `refuse` when it is set.
     #[derive(Default)]
     struct Collect {
         bytes: Vec<u8>,
@@ -622,7 +603,6 @@ mod tests {
         j2k_native::encode(&pixels, 64, 48, 3, 8, false, &options).expect("encode")
     }
 
-    /// The `decode_into` output in `fmt`.
     fn full_decode(bytes: &[u8], fmt: PixelFormat) -> Vec<u8> {
         let mut decoder = J2kDecoder::new(bytes).expect("decoder");
         let stride = 64 * fmt.bytes_per_pixel();
@@ -633,8 +613,6 @@ mod tests {
         full
     }
 
-    /// A bounded decode in 7-row stripes into `sink`, with `injected` set
-    /// for it, and the streamed decodes it started.
     fn decode_rows(
         bytes: &[u8],
         fmt: PixelFormat,
@@ -697,7 +675,6 @@ mod tests {
             assert_eq!(streamed, 1, "{fmt:?}");
             assert_eq!(sink.order, (0..48).collect::<Vec<_>>(), "{fmt:?}");
             assert!(sink.bytes == full, "{fmt:?}: rows differ from decode_into");
-            // The stripe-at-a-time decode meets the caller's sink as it is.
             let mut sink = Collect {
                 refuse: Some(10),
                 ..Collect::default()
@@ -723,11 +700,8 @@ mod tests {
                 decode_rows(&bytes, fmt, Some(InjectedFailure::AfterRows), &mut sink);
             assert!(matches!(result, Err(DecodeRowsError::Decode(_))), "{fmt:?}");
             assert_eq!(streamed, 1, "{fmt:?}");
-            // Six whole 7-row stripes; the last one, which the failure
-            // ended, is held back, and nothing is handed over twice.
             assert_eq!(sink.order, (0..42).collect::<Vec<_>>(), "{fmt:?}");
             assert!(sink.bytes == full[..42 * row_bytes], "{fmt:?}");
-            // A sink error comes first.
             let mut sink = Collect {
                 refuse: Some(10),
                 ..Collect::default()

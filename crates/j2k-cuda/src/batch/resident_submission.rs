@@ -244,8 +244,6 @@ impl CudaBatchDecoder {
         )
     }
 
-    /// Submit homogeneous groups in order, keeping indexed preparation errors
-    /// and recoverable per-group failures.
     pub(super) fn submit_group_views<'g>(
         &mut self,
         group_count: usize,

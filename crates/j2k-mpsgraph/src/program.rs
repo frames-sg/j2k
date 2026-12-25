@@ -129,7 +129,6 @@ impl MpsGraphProgram {
         ))
     }
 
-    /// Submit a direct codec decode and graph run on the decoder's shared queue.
     pub(crate) fn submit_prepared_group(
         &self,
         decoder: &mut MpsGraphBatchDecoder,
@@ -440,8 +439,7 @@ impl SubmittedMpsGraphRun {
 
 impl Drop for SubmittedMpsGraphRun {
     fn drop(&mut self) {
-        // Cleanup only waits: metadata/result extraction belongs to explicit wait.
-        // This is also safe after codec failure consumed part of the run state.
+        // May run after a codec failure consumed part of the run state.
         let _ = self.graph.wait();
         if let Some(codec) = self.codec.take() {
             let _ = codec.wait();

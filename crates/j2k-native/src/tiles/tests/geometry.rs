@@ -1,27 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The geometry against a version that looks at every sample.
-//!
-//! A sample belongs to a component if its reference grid point is a multiple of
-//! the subsampling (B.2). Every second sample of a level goes to the next lower
-//! resolution level and the low-pass sub-band, the others to the high-pass one
-//! (B.5 and Annex F). Precincts and code-blocks are the cells of partitions
-//! anchored at 0 (B.6, B.7). Nothing here divides and rounds a corner.
+//! The reference visits every sample to avoid repeating the decoder's rounding
+//! logic. It uses the sampling grid (B.2), even and odd sub-band positions (B.5
+//! and Annex F), and partitions anchored at zero (B.6, B.7).
 
 use crate::tiles::tests::common::{random_area, Parameters, Random};
 use crate::tiles::{CodeBlockGrid, Orientation, Rect, Span};
 use std::collections::BTreeSet;
 use std::prelude::rust_2021::*;
 
-/// The samples in a rectangle.
 fn samples(area: Rect) -> BTreeSet<(u32, u32)> {
     (area.y.start()..area.y.end())
         .flat_map(|y| (area.x.start()..area.x.end()).map(move |x| (y, x)))
         .collect()
 }
 
-/// The coordinates kept from `tile` by keeping each `spacing`-th, from
-/// `offset` on, and numbering them from there.
 fn kept(tile: &[u32], spacing: u32, offset: u32) -> Vec<u32> {
     let belongs = |v: &&u32| **v % spacing == offset;
     tile.iter().filter(belongs).map(|v| v / spacing).collect()
@@ -32,7 +25,6 @@ fn product(columns: &[u32], rows: &[u32]) -> BTreeSet<(u32, u32)> {
     rows.iter().flat_map(row).collect()
 }
 
-/// The samples of a tile-component on both axes.
 struct Samples {
     x: Vec<u32>,
     y: Vec<u32>,
@@ -85,7 +77,6 @@ fn check_resolution(tile: Rect, parameters: &Parameters, samples_of: &Samples, r
     let expected = samples_of.resolution(parameters.levels - r);
     assert_eq!(samples(resolution.area()), expected);
 
-    // Precincts: the cells with samples, in raster order.
     let (ppx, ppy) = parameters.precincts[usize::from(r)];
     let cells: BTreeSet<_> = expected.iter().map(|&s| cell(s, ppx, ppy)).collect();
     let across: BTreeSet<_> = cells.iter().map(|&(_, x)| x).collect();
@@ -112,7 +103,6 @@ fn check_resolution(tile: Rect, parameters: &Parameters, samples_of: &Samples, r
     assert_eq!(resolution.precinct(resolution.precinct_count()), None);
 }
 
-/// `inside` has the samples of the sub-band that belong to precinct `k`.
 fn check_precinct(
     resolution: &crate::tiles::Resolution,
     orientation: Orientation,
@@ -153,7 +143,6 @@ fn check_precinct(
     assert_eq!(grid.code_block(0, grid.rows()), None);
 }
 
-/// Up to 32 by 32 points, all parameters random.
 #[test]
 fn random_small_tiles() {
     let mut random = Random(1);
@@ -165,8 +154,6 @@ fn random_small_tiles() {
     }
 }
 
-/// On one axis everything small: all spans up to 17, subsampling up to 4, up to
-/// 3 levels and all precinct widths up to 8.
 #[test]
 fn all_small_spans() {
     for (x0, x1) in (0..17).flat_map(|x0| (x0 + 1..=17).map(move |x1| (x0, x1))) {
@@ -183,10 +170,8 @@ fn all_small_spans() {
     }
 }
 
-/// A sub-band or precinct can be empty in one direction only.
 #[test]
 fn counts_each_direction_on_its_own() {
-    // One column at x = 4: the HL sub-band has no width, LL and LH have one.
     let tile = Rect::new(4, 0, 5, 9).unwrap();
     let component = Parameters::plain(1, (15, 15)).component();
     let resolution = component.resolution(tile, 1).unwrap();
@@ -200,7 +185,6 @@ fn counts_each_direction_on_its_own() {
     let lh = grid(Orientation::Lh);
     assert_eq!((lh.columns(), lh.rows(), lh.count()), (1, 1, 1));
 
-    // Subsampling by 4 leaves no column between 1 and 4, but two rows.
     let mut parameters = Parameters::plain(0, (0, 0));
     parameters.xrsiz = 4;
     let tile = Rect::new(1, 6, 4, 8).unwrap();

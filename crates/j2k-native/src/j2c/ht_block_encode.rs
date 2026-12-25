@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K code-blocks for the encoder: the checks, the memory, the choice
-//! between coded versions of a block, and statistics. [`ht`] codes the passes.
-
 use alloc::vec::Vec;
 
 use super::bitplane_encode::EncodedBlock;
@@ -42,7 +39,6 @@ const MAGNITUDE_TOO_LARGE: EncodeError = EncodeError::InvalidInput {
     what: "HTJ2K block magnitude exceeds configured bitplane count",
 };
 
-/// The encoder with its memory, one for each CPU worker.
 pub(crate) struct HtEncodeWorkspace {
     encoder: ht::Encoder,
 }
@@ -52,14 +48,12 @@ impl HtEncodeWorkspace {
     /// 64 by 64 has the most of.
     const LARGEST: (usize, usize, u8) = (64, 64, 3);
 
-    /// Allocates nothing. The blocks do, as much as they need.
     pub(crate) const fn new() -> Self {
         Self {
             encoder: ht::Encoder::new(),
         }
     }
 
-    /// Allocates what any code-block can need, so that none of them does.
     pub(crate) fn try_with_all_memory() -> EncodeResult<Self> {
         let mut workspace = Self::new();
         let (width, height, passes) = Self::LARGEST;
@@ -67,7 +61,6 @@ impl HtEncodeWorkspace {
         Ok(workspace)
     }
 
-    /// The most memory that one workspace takes for any code-blocks.
     pub(crate) fn allocation_bytes() -> EncodeResult<usize> {
         let (width, height, passes) = Self::LARGEST;
         Ok(ht::Encoder::needed_bytes(width, height, passes)?)
@@ -89,12 +82,9 @@ impl HtEncodeWorkspace {
     }
 }
 
-/// The most memory that coding a block takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HtWorkerAllocation {
-    /// For the coded block.
     pub(crate) output_bytes: usize,
-    /// For the worker's [`HtEncodeWorkspace`].
     pub(crate) scratch_bytes: usize,
 }
 
@@ -146,8 +136,7 @@ fn validate_coding_passes(target_coding_passes: u8) -> EncodeResult<()> {
     })
 }
 
-/// The passes that a block gets if `requested` are asked for. A sub-band with
-/// a single bit-plane has none below it to refine.
+/// A sub-band with a single bit-plane has none below it to refine.
 pub(crate) const fn effective_coding_passes(total_bitplanes: u8, requested: u8) -> u8 {
     if total_bitplanes > 1 && requested > 1 {
         requested
@@ -156,7 +145,6 @@ pub(crate) const fn effective_coding_passes(total_bitplanes: u8, requested: u8) 
     }
 }
 
-/// Encode the cleanup pass of all bit-planes.
 pub(crate) fn try_encode_code_block(
     coefficients: &[i32],
     width: u32,
@@ -166,8 +154,6 @@ pub(crate) fn try_encode_code_block(
     try_encode_code_block_with_passes(coefficients, width, height, total_bitplanes, 1)
 }
 
-/// Encode a block with its own workspace, see
-/// [`try_encode_code_block_with_passes_in_workspace`].
 pub(crate) fn try_encode_code_block_with_passes(
     coefficients: &[i32],
     width: u32,
@@ -187,8 +173,7 @@ pub(crate) fn try_encode_code_block_with_passes(
 }
 
 /// Encode a block so that its last pass codes bit-plane 0: with one pass that
-/// is the cleanup pass, with more it is a refinement pass. `max_magnitude` is
-/// the largest magnitude if the caller has it.
+/// is the cleanup pass, with more it is a refinement pass.
 pub(crate) fn try_encode_code_block_with_passes_in_workspace(
     coefficients: &[i32],
     width: u32,
@@ -208,8 +193,6 @@ pub(crate) fn try_encode_code_block_with_passes_in_workspace(
     )
 }
 
-/// Encode the HT set whose cleanup pass codes `cleanup_bitplane`, with the
-/// distortion that each pass takes away.
 pub(crate) fn try_encode_code_block_set_with_workspace(
     coefficients: &[i32],
     width: u32,
@@ -229,7 +212,6 @@ pub(crate) fn try_encode_code_block_set_with_workspace(
     set.encode(block, None, true, workspace)
 }
 
-/// Which passes of a block are coded.
 #[derive(Clone, Copy)]
 struct HtSet {
     total_bitplanes: u8,
@@ -239,7 +221,6 @@ struct HtSet {
 }
 
 impl HtSet {
-    /// The set that reaches down to bit-plane 0 with `requested` passes.
     fn finest(total_bitplanes: u8, requested: u8) -> Self {
         Self {
             total_bitplanes,
@@ -288,8 +269,8 @@ impl HtSet {
         let parameters = ht::Parameters {
             width: block.width(),
             height: block.height(),
-            // The coder is faster if it knows that a block has fewer bit-planes
-            // than its sub-band. That only changes how many are missing.
+            // A block may have fewer bitplanes than its sub-band; this changes
+            // only the missing-bitplane count.
             bitplanes: block_bitplanes.max(self.cleanup_bitplane + 1),
             plane: self.cleanup_bitplane,
             // Decoders leave refinement out after 29 or more missing ones.
@@ -327,7 +308,6 @@ impl HtSet {
     }
 }
 
-/// A block without coding passes, which packets leave out.
 fn empty_block(total_bitplanes: u8) -> EncodedBlock {
     EncodedBlock {
         bytes: Vec::new(),

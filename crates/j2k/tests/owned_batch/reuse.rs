@@ -151,9 +151,8 @@ fn exact_operation_controls_do_not_leak_through_cached_preparation() {
         matches!(&refused.errors()[0].source, BatchItemError::Codec { source, .. } if matches!(source.as_ref(), J2kError::Unsupported(_)))
     );
 
-    // Find the smallest fitting allowance using tiny deterministic allocations.
-    // An unused offset plan from an earlier ordinary call must not make the
-    // same controlled operation fail when a fresh session can run it.
+    // An unused offset plan from an earlier ordinary call must not make a
+    // controlled operation fail when a fresh session can run it.
     let cold_at_limit = |bytes| {
         let mut control = J2kDecodeControl::default();
         control.max_working_memory_bytes = NonZeroUsize::new(bytes);
@@ -292,7 +291,6 @@ fn controlled_preparation_bounds_the_whole_call_and_keeps_only_actual_plans() {
             .collect::<Vec<_>>(),
         [1]
     );
-    // A batch prepared under a tight limit decodes as any other.
     let mut decoder = CpuBatchDecoder::new(BatchDecodeOptions::default());
     let ordinary_one = decoder.prepare(one()).unwrap();
     assert_eq!(
@@ -577,10 +575,6 @@ fn cpu_session_reuses_preparation_workers_across_one_shot_batches() {
     assert_eq!(second_stats.preparation_worker_reuses(), 1);
 }
 
-/// A JP2 only a lenient parse recovers fails preparation under strict
-/// settings, and under lenient settings prepares and decodes through shared
-/// preparation, CPU preparation and the one-shot decode, reporting the
-/// recovery among its warnings as a single-image decode does.
 #[test]
 fn lenient_batches_recover_trailing_metadata_and_report_it() {
     let (width, height) = (5, 3);
@@ -633,9 +627,8 @@ fn assert_recovered_gray(decoded: &CpuBatchDecodeResult, pixels: &[u8], route: &
     );
 }
 
-/// A four-component sRGB JP2 without channel definitions has no alpha a
-/// strict batch can name, while a lenient decode takes the fourth component
-/// as straight alpha, as a lenient single-image decode does.
+/// The four-component sRGB JP2 has no channel definitions, so a strict batch
+/// cannot identify its alpha.
 #[test]
 fn lenient_batches_infer_undeclared_alpha_as_single_image_decodes_do() {
     let (width, height) = (3_u32, 2_u32);

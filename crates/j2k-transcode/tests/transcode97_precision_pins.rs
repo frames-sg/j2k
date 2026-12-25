@@ -1,23 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Byte pins for the irreversible 9/7 JPEG-to-HTJ2K transcode at both
-//! [`TranscodePrecision`] settings.
-//!
-//! `F64` keeps the binary64 arithmetic that was the CPU default before 0.14.
-//! `F32` is the canonical binary32 path that the Metal and CUDA backends
-//! reproduce; its digests change only when the canonical arithmetic in
-//! `j2k_codec_math::transcode97` changes.
-//!
-//! The synthetic fixtures are encoded at test time by j2k-jpeg's baseline
-//! encoder, whose output is the same on every architecture. [`FIXTURES`] pins
-//! those bytes, so an encoder change fails here as an unpinned fixture rather
-//! than as a transcode change. The `F64` pins of the six conformance fixtures
-//! and the two grayscale synthetic fixtures were checked against the binary64
-//! output of `c25a226b`. The integer forward DCT re-encoded the other seven
-//! synthetic fixtures; their `F64` pins come from the same binary64 path on
-//! the new bytes. The two-layer pins at both settings were redone when
-//! the HT encoder's refinement passes were fixed, and five of them again when
-//! refinement data stopped ending with 0xFF.
+//! CPU, Metal, and CUDA share the binary32 arithmetic in
+//! `j2k_codec_math::transcode97`. CPU binary64 has separate expected bytes.
+//! [`FIXTURES`] checks the generated JPEG inputs first so an encoder change
+//! cannot be mistaken for a transcode regression.
 
 use j2k_transcode::{
     jpeg_to_htj2k, jpeg_to_htj2k_batch, JpegTileBatchInput, JpegToHtj2kError, TranscodePrecision,
@@ -26,7 +12,6 @@ use j2k_transcode_test_support::transcode97_matrix::{
     fnv1a64, matrix_jpegs, matrix_options, MATRIX_VARIANTS,
 };
 
-/// `(length, FNV-1a 64)` of one matrix codestream at each precision.
 struct Pin {
     jpeg: &'static str,
     variant: &'static str,
@@ -48,7 +33,6 @@ const fn pin(
     }
 }
 
-/// FNV-1a 64 of every matrix JPEG; [`PINS`] belong to these bytes.
 #[rustfmt::skip]
 const FIXTURES: [(&str, u64); 15] = [
     ("conformance_grayscale_8x8", 0x2235_331d_9ead_15bd),
@@ -68,7 +52,6 @@ const FIXTURES: [(&str, u64); 15] = [
     ("synthetic_420_1100x1030_restart", 0xfd0f_dd2f_706f_c810),
 ];
 
-/// `(length, FNV-1a 64)` of every matrix codestream at `F64` and at `F32`.
 #[rustfmt::skip]
 const PINS: [Pin; 60] = [
     pin("conformance_grayscale_8x8", "default", (143, 0xc6d6_a1d5_ce6f_650f), (143, 0xc6d6_a1d5_ce6f_650f)),
@@ -133,8 +116,6 @@ const PINS: [Pin; 60] = [
     pin("synthetic_420_1100x1030_restart", "levels2_layers2", (1_332_693, 0x984c_9a40_d22e_e32a), (1_332_697, 0x6b5f_f9d8_4ac3_f8fc)),
 ];
 
-/// The pins for fixture `name`, after checking that it encoded to the pinned
-/// bytes.
 fn pins_for_fixture(name: &str, bytes: &[u8]) -> &'static [Pin] {
     let digest = fnv1a64(bytes);
     assert!(

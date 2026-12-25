@@ -1,6 +1,5 @@
 use crate::ProfileStageMode;
 
-/// Returns whether an optional environment value is a recognized truthy flag.
 pub(crate) fn env_flag_from_value(value: Option<&str>) -> bool {
     let Some(value) = value else {
         return false;

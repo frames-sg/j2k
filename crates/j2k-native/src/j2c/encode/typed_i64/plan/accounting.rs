@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained-capacity accounting for typed high-bit plans.
-
 use alloc::vec::Vec;
 
 use super::{TypedI64ExecutionPlan, TypedI64HighBitPlan};

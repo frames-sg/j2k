@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Restart-segment chunk planning, preallocation, and parallel fill.
-
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 

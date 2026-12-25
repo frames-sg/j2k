@@ -12,9 +12,6 @@ use crate::{
     output::{InterleavedRgbWriter, OutputWriter},
 };
 
-/// Converts MCU rows of a full-size 4:4:4 (YCbCr or identity RGB) or 4:2:2
-/// stripe to the writer, for the rows of `roi` (the writer's row 0 is
-/// `roi.y`) and the `crop` columns of the decoded window.
 #[derive(Clone, Copy)]
 pub(in crate::entropy::sequential) struct FastRgbRowsEmitter<'p> {
     pub(in crate::entropy::sequential) plan: &'p PreparedDecodePlan,
@@ -24,10 +21,8 @@ pub(in crate::entropy::sequential) struct FastRgbRowsEmitter<'p> {
 }
 
 impl FastRgbRowsEmitter<'_> {
-    /// Convert MCU row `stripe_index` of `stripe`. 4:2:2 chroma is
-    /// fancy-upsampled across the whole decoded window into `upsampled`, so
-    /// its edge columns see the same neighbours as a full-width decode, then
-    /// converted for the requested columns.
+    /// 4:2:2 chroma is upsampled across the whole decoded window so its edge
+    /// columns see the same neighbours as a full-width decode.
     pub(in crate::entropy::sequential) fn emit_stripe_rgb_rows<W>(
         self,
         stripe: &StripeBuffer,

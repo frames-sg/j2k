@@ -262,12 +262,10 @@ fn extended12_plan_with_huge_dimensions_is_rejected_by_memory_cap() {
 
 #[test]
 fn lossless_gray16_region_scaled_with_huge_dimensions_errors_before_allocating() {
-    // Grayscale direct decode streams to the caller's buffer, so plan
-    // scratch stays 0 — but the region/scaled path materializes the full
-    // frame (~8.6 GB here) and must be stopped at the allocation site.
+    // The region path must reject the full-frame allocation even when the
+    // streaming decode plan fits.
     let mut bytes = minimal_lossless_jpeg(65_500, 65_500, 16, false);
     let p = bytes.windows(2).position(|w| w == [0xFF, 0xC3]).unwrap();
-    // Rewrite SOF to a single grayscale component.
     bytes[p + 3] = 11;
     bytes[p + 9] = 1;
     bytes[p + 10] = 1;
@@ -575,11 +573,9 @@ fn cpu_checkpoint_budget_charges_the_shared_context_reserve_once() {
         dec.checkpoint_for_mcu(scan_bytes, target_mcu, external)
     };
 
-    // Room for one reserve beside the decode phase: the cache may grow.
     assert!(decode_phase_bytes(MAX_DECODER_CONTEXT_ALLOCATION_BYTES)
         .expect("one context reserve fits")
         .is_some());
-    // No room for the reserve: growth must fail with a typed cap error.
     assert!(matches!(
         decode_phase_bytes(0),
         Err(JpegError::MemoryCapExceeded { cap: CAP, .. })

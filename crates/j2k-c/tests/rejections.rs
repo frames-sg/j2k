@@ -330,8 +330,8 @@ fn resource_limits_geometry_and_stride_overflow_are_checked_before_output() {
             J2K_OK
         );
         assert_eq!(j2k_decoder_close(&raw mut handle, &raw mut error), J2K_OK);
-        // A fuzzed 2 KiB codestream declaring a 27248 x 840957983 image in 64-pixel-wide
-        // tiles. Codec planning once spent about 30 s of CPU per call before the limit applied.
+        // This 2 KiB stream declares a 27,248 × 840,957,983 image in 64-pixel-wide
+        // tiles. Reject it before tile planning.
         let forged = include_bytes!("fixtures/forged_tile_geometry.j2c");
         output.fill(0xA5);
         assert_eq!(
@@ -392,8 +392,6 @@ fn truncated_and_foreign_inputs_fail_with_documented_statuses_and_no_output() {
     let foreign = [0x5A; 16];
     let mut no_components = encoded.clone();
     no_components[40..42].fill(0); // SIZ Csiz = 0
-                                   // J2K 0.13.1 reports missing tile data as an unclassified backend failure,
-                                   // which docs/api.md maps to J2K_DECODE_FAILED.
     for (input, opened, decoded) in [
         (&encoded[..0], J2K_INVALID_INPUT, None),
         (&encoded[..1], J2K_INVALID_INPUT, None),
@@ -452,7 +450,6 @@ fn truncated_and_foreign_inputs_fail_with_documented_statuses_and_no_output() {
 
 const HEADER: &str = include_str!("../include/j2k.h");
 
-/// Field names and C offsets of `typedef struct name { ... } name;` in the header.
 fn c_layout(name: &str) -> (Vec<(String, usize)>, usize) {
     let start = HEADER
         .find(&format!("typedef struct {name} {{"))
@@ -888,7 +885,6 @@ fn valid_high_precision_input_is_inspectable_but_not_silently_narrowed() {
             J2K_OK
         );
         assert_eq!(component.precision, 18);
-        // ICC-tagged input is inspectable and flagged, but pixel decode rejects it.
         let mut info = J2kCImageInfo::default();
         let icc = j2k::wrap_j2k_codestream(
             &support::gray_fixture(false).0,
@@ -951,10 +947,8 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
     }
     assert!(!handle.is_null());
 
-    // 1. j2k_decoder_feed:
     // SAFETY: Testing null decoder and null buffer inputs.
     unsafe {
-        // null decoder
         assert_eq!(
             j2k_decoder_feed(
                 ptr::null_mut(),
@@ -964,36 +958,30 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
             ),
             J2K_INVALID_ARGUMENT
         );
-        // null input with nonzero length
         assert_eq!(
             j2k_decoder_feed(handle, ptr::null(), 16, &raw mut error),
             J2K_INVALID_ARGUMENT
         );
     }
 
-    // 2. j2k_decoder_transfer_syntax:
     let mut syntax = 0x1234_5678_u32;
     // SAFETY: Testing null decoder and null output pointers.
     unsafe {
-        // null decoder
         assert_eq!(
             j2k_decoder_transfer_syntax(ptr::null_mut(), &raw mut syntax, &raw mut error),
             J2K_INVALID_ARGUMENT
         );
         assert_eq!(syntax, 0x1234_5678, "syntax was written on null decoder");
-        // null out
         assert_eq!(
             j2k_decoder_transfer_syntax(handle, ptr::null_mut(), &raw mut error),
             J2K_INVALID_ARGUMENT
         );
     }
 
-    // 3. j2k_decoder_output_info_native:
     let default_options = J2kCDecodeOptions::default();
     let mut native_info = J2kCOutputInfo::default();
     // SAFETY: Testing null arguments, bad options, and reserved fields.
     unsafe {
-        // null decoder
         assert_eq!(
             j2k_decoder_output_info_native(
                 ptr::null_mut(),
@@ -1008,7 +996,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
             "native_info was written on null decoder"
         );
 
-        // null options -> succeeds using default options
         assert_eq!(
             j2k_decoder_output_info_native(
                 handle,
@@ -1020,7 +1007,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
         );
         assert_eq!(native_info.width, 32);
 
-        // invalid options header (abi mismatch)
         let mut bad_options = J2kCDecodeOptions::default();
         bad_options.header.abi_version = 99;
         native_info = J2kCOutputInfo::default();
@@ -1038,7 +1024,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
             "native_info was written on bad options"
         );
 
-        // null out
         assert_eq!(
             j2k_decoder_output_info_native(
                 handle,
@@ -1049,7 +1034,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
             J2K_INVALID_ARGUMENT
         );
 
-        // reserved != 0
         let reserved_options = J2kCDecodeOptions {
             reserved: 1,
             ..Default::default()
@@ -1070,7 +1054,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
         );
     }
 
-    // 4. j2k_decoder_decode_full_into:
     let row_bytes = 32_usize;
     let height = 24_usize;
     let stride = row_bytes + 4;
@@ -1078,7 +1061,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
     let mut output = vec![0xA5_u8; length];
     // SAFETY: Testing invalid decoder, null options, bad options, null buffer, bad stride and short buffer.
     unsafe {
-        // null decoder
         assert_eq!(
             j2k_decoder_decode_full_into(
                 ptr::null_mut(),
@@ -1092,7 +1074,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
         );
         assert!(output.iter().all(|&b| b == 0xA5));
 
-        // null options -> succeeds using default options
         assert_eq!(
             j2k_decoder_decode_full_into(
                 handle,
@@ -1105,7 +1086,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
             J2K_OK
         );
 
-        // invalid options header (abi mismatch)
         output.fill(0xA5);
         let mut bad_options = J2kCDecodeOptions::default();
         bad_options.header.abi_version = 99;
@@ -1122,7 +1102,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
         );
         assert!(output.iter().all(|&b| b == 0xA5));
 
-        // null output with nonzero length
         assert_eq!(
             j2k_decoder_decode_full_into(
                 handle,
@@ -1135,7 +1114,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
             J2K_INVALID_ARGUMENT
         );
 
-        // stride < row_bytes
         assert_eq!(
             j2k_decoder_decode_full_into(
                 handle,
@@ -1149,7 +1127,6 @@ fn null_arguments_and_invalid_options_are_rejected_by_persistent_and_native_entr
         );
         assert!(output.iter().all(|&b| b == 0xA5));
 
-        // short buffer
         assert_eq!(
             j2k_decoder_decode_full_into(
                 handle,
@@ -1195,7 +1172,6 @@ fn mixed_precision_codestreams_are_rejected_by_native_route_without_writing() {
     // SIZ component entries are 3 bytes each starting at pos + 40 (Component 0 Ssiz).
     assert_eq!(encoded[pos + 40], 7); // 8-bit unsigned
     assert_eq!(encoded[pos + 43], 7);
-    // Patch component 1 to declare 12-bit unsigned (11)
     encoded[pos + 43] = 11;
 
     let mut handle = ptr::null_mut();

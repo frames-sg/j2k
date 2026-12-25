@@ -25,14 +25,8 @@ ABI_HEADER = CRATE / "include" / "j2k.h"
 # a trailing reset would otherwise become part of the last native library flag.
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
-# The workspace's own license texts, for members without a crate-local copy.
 WORKSPACE_LICENSES = ("LICENSE", "LICENSE-MIT", "LICENSE-APACHE")
-# Cargo's file name; the packaged file, its development symlink and its import
-# library, as package-relative paths; the runtime name recorded by consumers
-# (ELF SONAME or Mach-O install name); and extra linker arguments.
 Library = namedtuple("Library", "built packaged link implib soname linker_args")
-# What a build produced: the shared library, its Windows import library, and
-# on macOS and GNU/Linux the static archive and the native libraries it needs.
 Build = namedtuple("Build", "library implib static_archive static_libs")
 ARCHIVE_FORMATS = ("tar.gz", "zip")
 # A package name is one path component: the archive's file name and top directory.
@@ -405,7 +399,6 @@ def build_library(host, library, sysroot, target_dir):
     env["CARGO_TERM_COLOR"] = "never"
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
         user_rustflags() + [f"--remap-path-prefix={source}={virtual}" for source, virtual in remaps.items()])
-    # Keep only exported/dynamic symbols in the distributed library.
     stderr = run_and_capture_stderr("cargo", "rustc", "--locked", "--release", "-p", "j2k-c", "--lib",
                                     "--target", host, "--", "-C", "strip=symbols",
                                     "--print", "native-static-libs",

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! An RGB8 decode whose one tile covers its three 8-bit components leaves
-//! their last IDWT level to the pack, which reconstructs it a row at a time
-//! with the inverse MCT. That must match the staged decode, which stores the
-//! last level as planes first, bit for bit, at odd sizes and origins, for
-//! both transforms, serial or parallel, and every other image must keep the
-//! staged path.
+//! When one tile covers three 8-bit components, the RGB8 pack reconstructs the
+//! last IDWT level a row at a time with the inverse MCT. Other images take the
+//! staged path, which stores that level as planes first.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::{encode, CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions, Image};
 
-/// Deterministic noise, so every sub-band carries significant coefficients.
+/// Noise keeps every sub-band significant.
 fn noisy_samples(len: u32) -> Vec<u8> {
     let mut state = 0x9e37_79b9_u32;
     (0..len)
@@ -57,7 +54,6 @@ const CASES: [Case; 10] = [
     // A plane whose sample count is not a multiple of SIMD_WIDTH (203 * 157 = 31,871)
     // still fuses because component-layout coefficient storage reserves SIMD tail capacity.
     rgb((203, 157), 4, true),
-    // A single level, tiles, 4 components, and >8-bit stay staged.
     rgb((96, 75), 1, false),
     Case {
         tile: Some((128, 64)),
@@ -160,7 +156,6 @@ fn fused_last_level_matches_the_staged_decode() {
 
 #[test]
 fn fused_last_level_matches_at_an_odd_image_origin() {
-    // See `fixtures/image_origin`.
     let fixtures: [(&str, &[u8]); 2] = [
         (
             "5/3 75x56 at (5, 3)",
@@ -223,7 +218,6 @@ fn fused_region_pack_matches_staged_samples() {
     }
 }
 
-/// The rows `roi` of an RGB8 image of `width` samples per row.
 fn crop(rgb: &[u8], width: u32, (x, y, w, h): (u32, u32, u32, u32)) -> Vec<u8> {
     (y..y + h)
         .flat_map(|row| {
@@ -233,10 +227,6 @@ fn crop(rgb: &[u8], width: u32, (x, y, w, h): (u32, u32, u32, u32)) -> Vec<u8> {
         .collect()
 }
 
-/// The streamed rows of `bytes`, packed into an RGB8 destination or handed
-/// over as rows, must be the staged decode's bytes, on one thread and on
-/// pools whose components reconstruct through one reader or a reader each,
-/// for the whole image, a reduced one, and regions.
 fn assert_streamed_rows_match_staged(bytes: &[u8], label: &str) {
     #[cfg(feature = "parallel")]
     let pools: Vec<(usize, rayon::ThreadPool)> = [1, 2, 4, 12]
@@ -304,9 +294,6 @@ fn assert_streamed_rows_match_staged(bytes: &[u8], label: &str) {
     }
 }
 
-/// The streamed route finishes each row of the last level in the IDWT's
-/// ring, as the planes' fused last level finishes its rows in its own: at
-/// the fused level's sizes and origins, and at the staged ones.
 #[test]
 fn streamed_rows_match_the_fused_last_level() {
     for case in CASES

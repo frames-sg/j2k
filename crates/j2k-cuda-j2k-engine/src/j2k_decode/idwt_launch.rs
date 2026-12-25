@@ -18,15 +18,12 @@ use super::idwt::launch_geometry::{
 mod batch;
 mod profiling;
 
-/// Widths from which the generic horizontal pass uses the tiled kernel.
 const TILED_HORIZONTAL_MIN_WIDTH: usize = 128;
-/// Heights the generic vertical pass handles with the strip kernels.
 const VERTICAL_STRIP_HEIGHTS: core::ops::RangeInclusive<usize> = 128..=1024;
-/// Heights above this use the tall strip kernel.
 const TALL_STRIP_MIN_EXCLUSIVE_HEIGHT: usize = 512;
 
-/// Generic-mode horizontal kernel and geometry. Launch validation and launch
-/// both use it, so validation checks exactly the geometry that launches.
+/// Shared by launch validation and launch so validation checks the geometry
+/// that launches.
 pub(in crate::j2k_decode) fn generic_horizontal_idwt_route(
     max_width: usize,
     max_rows: usize,
@@ -46,7 +43,6 @@ pub(in crate::j2k_decode) fn generic_horizontal_idwt_route(
     }
 }
 
-/// Generic-mode vertical kernel and geometry, shared by validation and launch.
 pub(in crate::j2k_decode) fn generic_vertical_idwt_route(
     max_columns: usize,
     max_height: usize,

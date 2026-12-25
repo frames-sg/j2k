@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Geometry and workspace ownership for row-streamed window reconstruction.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -41,7 +39,6 @@ pub(crate) struct WindowedTile<'a> {
     pub(crate) stores: [J2kDirectStoreStep; 3],
 }
 
-/// Allocation-free validation of a dense, ordered multi-tile cropped output.
 pub(crate) struct WindowedImagePlan<'a> {
     geometry: J2kReferencedImageGeometry<'a>,
     kind: WindowedImageKind,
@@ -50,8 +47,6 @@ pub(crate) struct WindowedImagePlan<'a> {
 }
 
 impl<'a> WindowedImagePlan<'a> {
-    /// Validate reversible Gray or RGB tile geometry and dense destination
-    /// coverage. Returns `None` when any tile has no active IDWT level.
     pub(crate) fn new(geometry: J2kReferencedImageGeometry<'a>) -> Result<Option<Self>> {
         let output = geometry.output_rect();
         let output_dimensions = (output.width(), output.height());
@@ -320,32 +315,22 @@ pub(crate) struct WindowScratchSize {
     pub(crate) metadata_bytes: usize,
 }
 
-/// The geometry-independent owner of one component's cropped row IDWT.
-///
 /// `windows` already include the synthesis halo chosen by the ROI planner.
 /// Band slots address the caller's [`super::SubBandRows`] implementation; the
-/// first LL slot is read only by the coarsest level, and each later level uses
-/// the previous level's reconstructed output as its LL input.
+/// first LL slot is read only by the coarsest level, and each later level
+/// uses the previous level's reconstructed output as its LL input.
 pub(crate) struct WindowedLinePlan {
     windows: Vec<Rect>,
     sub_bands: Vec<[usize; 3]>,
     ll_sub_band: usize,
     transform: Transformation,
     copy: Rect,
-    /// With the data check (see `decode::reversible_exact`), the levels the
-    /// header proves exact, and the decomposition of the first window.
     checked: Option<(HeaderLevels, usize)>,
-    /// Whether the levels lift in `i32` lanes (see `super::integer`),
-    /// unchecked.
     lanes: bool,
     direct_band_ids: Option<Vec<J2kDirectBandId>>,
 }
 
 impl WindowedLinePlan {
-    /// Own a validated explicit window plan whose band slots are already
-    /// mapped into the caller's [`super::SubBandRows`] implementation. Its
-    /// levels run the data check, or lift in `i32` lanes, as `(checked,
-    /// lanes)` say; never both.
     pub(crate) fn new(
         windows: Vec<Rect>,
         sub_bands: Vec<[usize; 3]>,
@@ -373,11 +358,6 @@ impl WindowedLinePlan {
         })
     }
 
-    /// Build the window plan and band-slot mapping from a retained direct
-    /// component plan. Returns `None` when the plan has no IDWT level.
-    ///
-    /// The returned store places the crop in the output. The band identifiers
-    /// are in the slot order read through [`super::SubBandRows`].
     pub(crate) fn from_direct_steps(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<(Self, J2kDirectStoreStep)>> {
@@ -426,7 +406,6 @@ impl WindowedLinePlan {
         Ok(Some((windowed, summary.store)))
     }
 
-    /// Size the retained f32 row storage and the live geometry and reconstruction descriptors.
     pub(crate) fn direct_scratch_size(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<WindowScratchSize>> {
@@ -454,14 +433,12 @@ impl WindowedLinePlan {
         }))
     }
 
-    /// Validated final store for a direct plan with active IDWT levels.
     pub(crate) fn direct_store(
         plan: &J2kDirectGrayscalePlan,
     ) -> Result<Option<J2kDirectStoreStep>> {
         Ok(direct_summary(plan)?.map(|summary| summary.store))
     }
 
-    /// Exact f32 elements required beside decoded band storage.
     pub(crate) fn workspace_elements(&self) -> Result<usize> {
         let rings = ring_samples(self.windows.iter().copied(), self.transform)?;
         if self.checked.is_none() {
@@ -472,7 +449,6 @@ impl WindowedLinePlan {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Bytes retained by this plan's owned geometry and direct-band mapping.
     pub(crate) fn metadata_bytes(&self) -> Result<usize> {
         self.windows
             .capacity()
@@ -493,12 +469,11 @@ impl WindowedLinePlan {
             .ok_or(ValidationError::ImageTooLarge.into())
     }
 
-    /// Direct-plan band identifiers in the slot order read by reconstruction.
+    /// In the slot order read by reconstruction.
     pub(crate) fn into_direct_band_ids(self) -> Option<Vec<J2kDirectBandId>> {
         self.direct_band_ids
     }
 
-    /// Start reconstruction in an exactly admitted workspace.
     pub(crate) fn reconstruction<'r>(
         &self,
         workspace: &'r mut [f32],
@@ -522,7 +497,6 @@ impl WindowedLinePlan {
         )
     }
 
-    /// Whether the reconstruction runs the data check.
     pub(crate) const fn is_checked(&self) -> bool {
         self.checked.is_some()
     }
@@ -531,7 +505,6 @@ impl WindowedLinePlan {
         self.windows[self.windows.len() - 1]
     }
 
-    /// Absolute source rectangle whose rows reconstruction returns.
     pub(crate) const fn copy_rect(&self) -> Rect {
         self.copy
     }

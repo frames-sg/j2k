@@ -42,33 +42,24 @@ pub fn library_path() -> &'static str {
     "openjpeg-sys vendored openjp2"
 }
 
-/// Native component image decoded by the vendored `OpenJPEG` reference implementation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenJpegDecodedImage {
     /// Reference-grid image dimensions.
     pub dimensions: (u32, u32),
-    /// Decoded components in codestream order.
     pub components: Vec<OpenJpegDecodedComponent>,
 }
 
-/// One native component decoded by the vendored `OpenJPEG` reference implementation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenJpegDecodedComponent {
-    /// Component-grid dimensions.
     pub dimensions: (u32, u32),
-    /// Horizontal and vertical SIZ sampling factors.
     pub sampling: (u32, u32),
-    /// Significant component precision.
     pub bit_depth: u8,
-    /// Whether component samples are signed.
     pub signed: bool,
-    /// Row-major decoded component samples.
     pub samples: Vec<i32>,
 }
 
 crate::external_decode_wrappers!(decode);
 
-/// Decode native component samples without display scaling or interleaving.
 pub fn decode_components(bytes: &[u8]) -> Result<OpenJpegDecodedImage, String> {
     decode_with_image(bytes, ExternalDecodeRequest::gray(), pack_components)
 }
@@ -128,8 +119,6 @@ fn decode(bytes: &[u8], request: ExternalDecodeRequest) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// Decode `request` and pack its pixels straight into `out`, whose length
-/// must equal the output's.
 pub fn decode_request_into(
     bytes: &[u8],
     request: ExternalDecodeRequest,
@@ -141,8 +130,6 @@ pub fn decode_request_into(
     })
 }
 
-/// Where [`pack_request`] puts the pixels: a vector it sizes, or a caller's
-/// buffer of exactly the output's length.
 trait PackTarget {
     fn sized(&mut self, len: usize) -> Result<&mut [u8], String>;
 }
@@ -179,8 +166,6 @@ fn pack_request(
     pack_image(image, channels, out)
 }
 
-/// Packs component 0 as native-endian `u16` samples holding each value
-/// unscaled, clamped to `0..=65535`.
 #[expect(
     unsafe_code,
     reason = "dereferences the OpenJPEG image the caller's guard owns"
@@ -483,7 +468,6 @@ fn read_component(
     Ok(scale_to_u8(value, precision, comp.sgnd != 0))
 }
 
-/// Component `index` of `image` with its `w * h` decoded samples.
 #[expect(
     unsafe_code,
     reason = "views a validated OpenJPEG component and its sample plane"
@@ -511,11 +495,8 @@ fn component_plane(image: &opj_image, index: usize) -> Result<(&opj_image_comp, 
     Ok((component, samples))
 }
 
-/// Packs components that are all at the output resolution (no subsampling)
-/// with each component's checks done once instead of per sample. For such
-/// components `read_component` reads `data[row * width + col]`, so the output
-/// is identical. Returns `false`, writing nothing, when a component is
-/// subsampled; the caller then uses the general per-sample path.
+/// For full-resolution components, one bounds check covers every sample. Leave the
+/// output untouched if subsampling requires the general path.
 fn pack_full_resolution(
     image: &opj_image,
     channels: usize,
@@ -557,12 +538,8 @@ fn pack_full_resolution(
     Ok(true)
 }
 
-/// A component's samples, precision and signedness.
 type Plane<'a> = (&'a [i32], ComponentPrecision, bool);
 
-/// Rows of `used` (1 or 3) full-resolution `planes` into `out` of `channels`
-/// (1 or 3) bytes per pixel, converting each sample with `convert`; one plane
-/// fills every channel when `used` is 1.
 fn pack_rows(
     planes: &[Plane<'_>; 3],
     used: usize,

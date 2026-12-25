@@ -14,7 +14,6 @@ struct Decoded {
     samples: Vec<u8>,
 }
 
-/// Decode through an odd, padded stride; return tightly packed rows.
 fn decode(bytes: &[u8], options: J2kCDecodeOptions) -> Decoded {
     let mut handle = ptr::null_mut();
     let mut image = J2kCImageInfo::default();
@@ -245,9 +244,8 @@ fn jp2_and_jph_wrappers_preserve_rgba_samples_and_alpha_metadata() {
     }
 }
 
-/// An image whose reference-grid origin is odd at every resolution reduces to
-/// the dimensions and samples `OpenJPEG` reports: each reduction covers
-/// `ceil(origin / 2^r)..ceil((origin + size) / 2^r)`, not `ceil(size / 2^r)`.
+/// Reduction `r` covers `ceil(origin / 2^r)..ceil((origin + size) / 2^r)`,
+/// whose length can differ from `ceil(size / 2^r)`.
 #[test]
 fn odd_origin_reductions_match_openjpeg_dimensions_and_samples() {
     use j2k_test_support::{

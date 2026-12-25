@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Run retained component steps in codestream order. Both payload formats feed
-//! the same wavelet, store and color-transform operations.
-
 use crate::error::{DecodingError, Result};
 use crate::{
     HtCodeBlockPayloadRanges, J2kClassicCodeBlockPayload, J2kCodestreamRange,
@@ -144,7 +141,6 @@ impl<'a> ReferencedDecoder<'a> {
     }
 }
 
-/// One decoder workspace, plus the workers admitted for parallel code blocks.
 pub(in crate::direct_cpu) struct BlockWorkspaces<'a, Main, Task> {
     pub(in crate::direct_cpu) main: &'a mut Main,
     #[cfg_attr(
@@ -196,8 +192,7 @@ pub(in crate::direct_cpu) fn finish_tile_components(
     signed: bool,
     scratch: &mut J2kDirectCpuScratch,
 ) -> Result<()> {
-    // Staged execution has decoded the bands and initialized the destination
-    // planes before the first tile. It finishes wavelet steps serially.
+    // Staged execution already decoded the bands and initialized the planes.
     let output = PlaneOutput {
         planes: &mut scratch.component_planes,
         initialized: &mut [true; 4],
@@ -214,8 +209,6 @@ pub(in crate::direct_cpu) fn finish_tile_components(
     )
 }
 
-/// Consume steps in plan order. Staged tiles supply bands from the preceding
-/// entropy stage. Native-output tiles hand those bands to the fused writer.
 fn execute_components(
     components: &[J2kDirectGrayscalePlan],
     transform: Option<([u8; 3], bool, J2kWaveletTransform)>,

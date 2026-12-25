@@ -26,14 +26,10 @@ use crate::color::scaled_sampling::{ScaledComponent, ScaledSampling, Upsample};
 use crate::color::upsample::upsample_replicate_row;
 use crate::idct::downscale::{idct_islow_12bit_1x1, idct_islow_12bit_2x2, idct_islow_12bit_4x4};
 
-/// How 12-bit component samples become output pixels.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Extended12Color {
-    /// One component written as `Gray16`, or as `Rgb16` with equal channels.
     Gray(Extended12Output),
-    /// Three components written as `Rgb16`.
     Rgb(Extended12RgbProjection),
-    /// Inverted CMYK or YCCK written as `Rgb16`.
     FourComponent(ColorSpace),
 }
 
@@ -47,9 +43,6 @@ impl Extended12Color {
     }
 }
 
-/// Whether a 12-bit decode needs libjpeg-turbo's scaled geometry: any reduced
-/// scale, or a full-size 2:1 component that libjpeg-turbo replicates because
-/// it is at most two samples wide.
 pub(super) fn needs_scaled_extended12_route(
     scaled: &ScaledSampling,
     downscale: DownscaleFactor,
@@ -61,7 +54,6 @@ pub(super) fn needs_scaled_extended12_route(
         })
 }
 
-/// A component plane at its scaled resolution, padded to whole blocks.
 struct ScaledPlane {
     samples: Vec<u16>,
     stride: usize,
@@ -107,8 +99,6 @@ impl ScaledPlanes {
     }
 }
 
-/// Allocates one plane per component, `blocks[i]` (columns, rows) blocks of
-/// the component's IDCT size, charging `cap`.
 fn allocate_scaled_planes(
     scaled: &ScaledSampling,
     blocks: &[(usize, usize)],
@@ -138,8 +128,6 @@ fn allocate_scaled_planes(
     })
 }
 
-/// Reduced IDCT of one dequantized block into `pixels` (`size * size`
-/// samples); `dc_only` lets the full-size transform take its DC shortcut.
 fn idct_12bit_block(
     backend: Backend,
     coefficients: &[i16; 64],
@@ -167,8 +155,6 @@ fn idct_12bit_block(
 }
 
 impl Decoder<'_> {
-    /// Decodes `roi` of a 12-bit image at `downscale` with libjpeg-turbo's
-    /// per-component reduced IDCTs and upsamplers.
     pub(super) fn decode_extended12_scaled_region_into(
         &self,
         out: &mut [u8],
@@ -339,7 +325,6 @@ impl Decoder<'_> {
     }
 }
 
-/// One component's output row `y`, upsampled across the full scaled width.
 fn upsample_row(plane: &ScaledPlane, y: usize, out: &mut [u16]) {
     let ScaledComponent {
         h_ratio,
@@ -386,13 +371,10 @@ fn upsample_row(plane: &ScaledPlane, y: usize, out: &mut [u16]) {
     }
 }
 
-/// Output geometry and memory budget for writing scaled planes.
 #[derive(Clone, Copy)]
 struct ScaledWrite {
     output_rect: Rect,
-    /// Width of the scaled image; every upsampled row spans it.
     output_width: usize,
-    /// Bytes already live (the planes) and the cap they share with the rows.
     live_bytes: usize,
     cap: usize,
 }

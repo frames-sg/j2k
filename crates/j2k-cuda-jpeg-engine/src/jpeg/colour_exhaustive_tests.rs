@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The encode kernel converts every 8-bit RGB colour, all 2^24, to the YCbCr
-//! of the CPU encoder's scalar transform, `j2k_codec_math::jpeg::ycbcr`.
-//!
 //! The precompute stage codes one 4:4:4 frame per red value, whose 8x8 block
 //! `(green, blue)` is flat `(red, green, blue)`. Under quantizers of one a
 //! flat block's only coefficient is the exact DC `8 * (sample - 128)`, so the

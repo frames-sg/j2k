@@ -93,7 +93,6 @@ kernel void j2k_encode_deinterleave_mct(
         return;
     }
 
-    // Match the CPU ICT's target-independent nested fused rounding.
     plane0[gid] = fma(
         CODEC_MATH_ICT_FWD_Y_B, b, fma(CODEC_MATH_ICT_FWD_Y_R, r, CODEC_MATH_ICT_FWD_Y_G * g));
     plane1[gid] = fma(

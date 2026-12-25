@@ -361,9 +361,6 @@ impl ColorGroupEncoder<'_> {
         Ok(false)
     }
 
-    /// Replicates `count` stacked planes of component `index` onto the image
-    /// grid when that component is subsampled. Unit-sampled planes pass
-    /// through unchanged.
     fn expand_sampled_component(
         &self,
         plan: &PreparedDirectColorPlan,

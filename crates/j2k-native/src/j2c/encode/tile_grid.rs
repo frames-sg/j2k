@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Absolute tile/subband geometry and selection of zero-origin fused encoders.
-//!
-//! The staged encoder carries absolute origins. Fused whole-tile kernels can
-//! use local coordinates only when their wavelet, block, and precinct
+//! The staged encoder carries absolute origins. Fused whole-tile kernels
+//! can use local coordinates only when their wavelet, block, and precinct
 //! partitions are equivalent to the absolute partitions (T.800 B.5-B.7).
 
 use super::{NativeEncodePipelineError, NativeEncodePipelineResult, SubBandKind};
@@ -60,17 +58,15 @@ pub(super) fn tile_bounds(
     })
 }
 
-/// Default precinct exponent when no precinct partition is signalled.
 const DEFAULT_PRECINCT_EXPONENT: u8 = 15;
 
 #[cfg(test)]
 pub(super) const MISALIGNED_TILE_GRID: &str =
     "multi-tile encode requires tile origins on the wavelet, code-block, and precinct grids";
 
-/// Whether a component tile spanning `origin..end` on one axis can be coded
-/// as a standalone image. `code_block_exponent` is the full code-block size
-/// exponent and `precinct_exponent(r)` the precinct exponent for resolution
-/// `r` in COD order.
+/// `code_block_exponent` is the full code-block size exponent and
+/// `precinct_exponent(r)` the precinct exponent for resolution `r` in COD
+/// order.
 pub(super) fn component_tile_axis_is_aligned(
     origin: u32,
     end: u32,
@@ -111,15 +107,10 @@ pub(super) fn component_tile_axis_is_aligned(
     })
 }
 
-/// True when the partition of `start..end` anchored at `start` matches the
-/// partition anchored at zero: either `start` is on the grid, or the range
-/// does not cross a grid line.
 fn range_respects_grid(start: u64, end: u64, grid: u64) -> bool {
     start.is_multiple_of(grid) || (start / grid + 1) * grid >= end
 }
 
-/// Validate every tile origin of a rectangular tile grid on one axis for a
-/// component with sampling factor `sampling`.
 #[cfg(test)]
 pub(super) fn tile_axis_is_aligned(
     image_extent: u32,
@@ -149,9 +140,7 @@ pub(super) fn tile_axis_is_aligned(
     true
 }
 
-/// Validate a tile grid for components with the given sampling factors.
-/// `code_block_exponents` and `precinct_exponents` use the
-/// [`super::EncodeOptions`] conventions.
+/// Exponents follow the [`super::EncodeOptions`] conventions.
 #[cfg(test)]
 pub(super) fn validate_tile_grid(
     image: (u32, u32),
@@ -229,9 +218,7 @@ mod tests {
         // 48 px tiles with one level put sub-band 48..72 across 64.
         assert!(!axis(203, 48, 1));
         assert!(!axis(301, 48, 1));
-        // Without a wavelet level the tile itself crosses 64 and 128.
         assert!(!axis(301, 96, 0));
-        // 48 px tiles whose sub-bands never cross a boundary are fine.
         assert!(axis(96, 48, 1));
     }
 
@@ -248,7 +235,8 @@ mod tests {
 
     #[test]
     fn applies_component_sampling_to_tile_origins() {
-        // A 64 px tile grid on a component sampled by 3 starts at 22.
+        // With sampling 3, tile origin 128 maps to 43, which is off the
+        // one-level wavelet grid.
         assert!(!tile_axis_is_aligned(301, 64, 3, 1, 6, NO_PRECINCTS));
         assert!(tile_axis_is_aligned(301, 64, 2, 1, 6, NO_PRECINCTS));
     }

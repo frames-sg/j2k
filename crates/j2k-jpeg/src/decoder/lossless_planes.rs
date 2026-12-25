@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Plane-rendered lossless color: subsampled layouts, split (multi-scan)
-//! frames, and YCbCr at precisions other than 8 and 16 bits. Every scan
-//! reconstructs its components into full-size planes in frame order. Output
-//! then replicates each component by its sampling ratio, as libjpeg-turbo's
-//! lossless upsampler (`int_upsample`) does, and converts YCbCr at the frame
-//! precision.
+//! Every scan reconstructs its components into full-size planes in frame
+//! order. Output then replicates each component by its sampling ratio, as
+//! libjpeg-turbo's lossless upsampler (`int_upsample`) does, and converts
+//! YCbCr at the frame precision.
 
 use super::{
     checked_scratch_len, checked_usize_product, lossless_color_sampling, merged_warnings,
@@ -19,18 +17,15 @@ use crate::lossless::scan::append_scan_end_warnings;
 #[cfg(test)]
 mod tests;
 
-/// One component plane of a plane-rendered frame, in samples.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct LosslessPlane {
     pub(super) offset: usize,
     pub(super) width: usize,
     pub(super) height: usize,
-    /// Output pixels each sample covers: `Hmax / h` by `Vmax / v`.
     pub(super) h_expand: usize,
     pub(super) v_expand: usize,
 }
 
-/// Frame-order component planes stored back to back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LosslessPlaneLayout {
     pub(super) planes: [LosslessPlane; 3],
@@ -38,8 +33,6 @@ pub(super) struct LosslessPlaneLayout {
     pub(super) total_bytes: usize,
 }
 
-/// Plane layout of a three-component frame whose factors divide the maximum
-/// factors, or `None` for any other frame.
 pub(super) fn lossless_plane_layout(
     info: &Info,
     cap: usize,
@@ -87,15 +80,12 @@ pub(super) fn lossless_plane_layout(
     }))
 }
 
-/// Whether lossless color renders through planes instead of streaming one
-/// interleaved 4:4:4 scan row by row.
 pub(super) fn lossless_color_uses_planes(info: &Info, plan: &PreparedLosslessPlan) -> bool {
     !plan.split_scans.is_empty()
         || lossless_color_sampling(info) == Some(LosslessColorSampling::Sampled)
         || (info.color_space == ColorSpace::YCbCr && !matches!(plan.bit_depth, 8 | 16))
 }
 
-/// YCbCr to RGB at `precision`, with the 8- and 16-bit converters there.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "8-bit lossless samples fit u8"
@@ -111,8 +101,6 @@ fn lossless_ycbcr_to_rgb(y: u16, cb: u16, cr: u16, precision: u8) -> (u16, u16, 
     }
 }
 
-/// Fill output row `y` (`width` interleaved RGB pixels of `P`) from the
-/// planes: every component's sample covering each pixel, color converted.
 pub(super) fn fill_lossless_plane_row<P: LosslessSample>(
     row: &mut [u8],
     y: usize,
@@ -142,8 +130,6 @@ pub(super) fn fill_lossless_plane_row<P: LosslessSample>(
 }
 
 impl Decoder<'_> {
-    /// Reconstruct every scan of a color frame into frame-order planes,
-    /// shifted by each scan's point transform.
     fn decode_lossless_planes<P: LosslessSample>(
         &self,
         plan: &PreparedLosslessPlan,
@@ -212,7 +198,6 @@ impl Decoder<'_> {
         Ok((plan, layout))
     }
 
-    /// Plane-rendered color into `out`.
     pub(super) fn decode_lossless_color_planes_into<P: LosslessSample>(
         &self,
         out: &mut [u8],
@@ -238,8 +223,6 @@ impl Decoder<'_> {
         )
     }
 
-    /// Plane-rendered color streamed through `sink`, assembling each row in
-    /// `row`.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "row indices are bounded by validated u32 image dimensions"

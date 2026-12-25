@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Capacity accounting for the owners retained across nested tile encodes.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed};

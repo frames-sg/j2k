@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic Tier-1 of a single-image colour decode, shared by the GPU and the
-//! CPU pool, which decode code blocks at comparable rates. Each component's
-//! finest sub-bands go to the pool, whole, up to the runtime's CPU share of
-//! the coded bytes; the GPU decodes the other jobs in a command buffer
-//! committed first. Both write one shared buffer: every component's GPU
-//! coefficients, then every component's CPU coefficients.
-//!
-//! The share does not change the outcome: the plan was checked against the
-//! GPU's limits before execution, and a CPU decode error leaves the GPU to
-//! decode every job and report its own error. Other work on rayon's global
-//! pool delays the CPU part (and lowers the share).
+//! Split classic Tier-1 at whole sub-band boundaries, assigning the finest
+//! bands to the CPU by coded bytes. The shared buffer holds all GPU
+//! coefficients before all CPU coefficients. Validate the entire plan against
+//! GPU limits because a CPU failure sends every job to the GPU for its own
+//! error report.
 
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
@@ -38,10 +32,6 @@ use crate::profile_env::label_command_buffer;
 use crate::{batch_allocation::try_vec, error::metal_kernel_support_error, Error};
 use j2k_native::J2kWaveletTransform;
 
-/// Decodes each component's first classic group, which covers all of its code
-/// blocks, on the GPU and the CPU pool together. `None` when a component has
-/// no such group, the caller runs on the pool, [`plan_classic_splits`] finds
-/// no split, or the CPU part fails.
 pub(in crate::engine) fn encode_split_classic_first_groups(
     runtime: &MetalRuntime,
     components: &[PreparedDirectGrayscalePlan],
@@ -154,12 +144,10 @@ pub(in crate::engine) fn encode_split_classic_first_groups(
     Ok(Some(decoded))
 }
 
-/// Each group's first CPU job and coefficient. Round by round, each group
-/// gives the CPU its finest remaining member unless that would take the CPU
-/// past `share` of `total` bytes; the CPU gets at least the smallest such
-/// non-empty member, so its rate is always measured, and each group's first
-/// member stays on the GPU. `None` when a group's jobs are not in output
-/// order (e.g. precinct-partitioned).
+/// The CPU gets at least one non-empty member, even past `share`, so both
+/// rates can be observed, and each group's first member stays on the GPU.
+/// `None` when a group's jobs are not in output order (e.g.
+/// precinct-partitioned).
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -174,7 +162,6 @@ fn plan_classic_splits(
     let mut member_starts = try_vec(groups.len(), "J2K Metal split members")?;
     for group in groups {
         let jobs = &group.jobs;
-        // Unordered jobs or members keep the unsplit route.
         if !jobs.is_sorted_by(|a, b| a.output_offset < b.output_offset)
             || !group
                 .members
@@ -234,10 +221,6 @@ fn coded_bytes(jobs: &[J2kClassicCleanupBatchJob]) -> u64 {
     jobs.iter().map(|job| u64::from(job.coded_len)).sum()
 }
 
-/// Decodes the CPU's jobs into `output` from `gpu_len` to `len` elements:
-/// each group's coefficients from its first CPU one on, in group order,
-/// zeroed first where the group needs it. Returns the decode time without the
-/// zeroing.
 fn decode_cpu_share(
     groups: &[&PreparedClassicSubBandGroup],
     splits: &[(usize, usize)],

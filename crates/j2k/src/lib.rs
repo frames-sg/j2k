@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pure-Rust JPEG 2000 Part 1 and HTJ2K Part 15 codec APIs.
+//! JPEG 2000 Part 1 and HTJ2K Part 15 in Rust.
 //!
-//! This crate provides inspection, decode, encode, lossless J2K-to-HTJ2K
-//! recoding, still-image container wrapping, and device-decode planning. Shared
-//! encode-stage SPI types are re-exported at the crate root for adapter
-//! interoperability, while concrete CUDA and Metal device surfaces and runtime
-//! integration live in the `j2k-cuda` and `j2k-metal` crates.
+//! Inspect, decode or encode images, convert JPEG 2000 to lossless HTJ2K,
+//! or wrap codestreams in JP2 and JPH. The crate also exposes device decode
+//! plans and encode-stage types. Use `j2k-cuda` or `j2k-metal` for GPU buffers
+//! and execution.
 
 #![deny(missing_docs)]
 extern crate alloc;
@@ -31,7 +30,6 @@ pub use error::{BackendError, BackendErrorKind, J2kError, NativeBackendError};
 mod scratch;
 pub use scratch::J2kScratchPool;
 
-/// Adapter-facing encode-stage contracts shared with GPU crates.
 mod adapter;
 pub use adapter::device_plan::{DeviceDecodePlan, DeviceDecodeRequest};
 #[doc(hidden)]

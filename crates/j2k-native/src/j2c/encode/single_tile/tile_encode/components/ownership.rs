@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared-subband owner transitions for one component packet graph.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{

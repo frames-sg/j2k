@@ -58,7 +58,6 @@ macro_rules! emit_cuda_encode_route {
     }};
 }
 
-// Each wavelet supplies its typed device kernel and output conversion.
 macro_rules! forward_dwt_stage {
     ($accelerator:ident, $job:ident, $origin:ident, $operation:ident,
      $attempts:ident, $dispatches:ident, $kernel:ident, $convert:ident, $timer:literal, $error:literal) => {{
@@ -142,7 +141,6 @@ pub struct CudaEncodeStageAccelerator {
     context: Option<CudaContext>,
     #[cfg(feature = "cuda-runtime")]
     encode_resources: Option<Arc<CudaHtj2kEncodeResources>>,
-    /// Device buffers reused across this accelerator's encodes.
     #[cfg(feature = "cuda-runtime")]
     encode_pool: Option<CudaBufferPool>,
     #[cfg(feature = "cuda-runtime")]
@@ -225,15 +223,12 @@ impl CudaEncodeStageAccelerator {
         }
     }
 
-    /// Create the hybrid host-output HTJ2K encode route that the routing
-    /// benchmark measures against the CPU.
+    /// Create a hybrid HTJ2K encoder for host output. CUDA runs the DWT and HT
+    /// code-block stages. The CPU handles forward RCT and Tier-2 packetization.
     ///
-    /// CUDA keeps the DWT and HT code-block stages, while forward RCT and
-    /// Tier-2 packetization stay on the CPU for the current host-pixel path.
-    /// Passing this accelerator to an encode runs those stages on CUDA
-    /// whatever the shape. The routing runs measured it slower than the CPU,
-    /// so [`CudaLosslessEncoder`](crate::CudaLosslessEncoder) under `Auto`
-    /// does not use it until the routing evidence lists a shape.
+    /// This accelerator bypasses the shape checks that
+    /// [`CudaLosslessEncoder`](crate::CudaLosslessEncoder) applies under
+    /// `Auto`.
     #[must_use]
     pub fn for_auto_host_output() -> Self {
         Self::default()
@@ -250,9 +245,8 @@ impl CudaEncodeStageAccelerator {
 
     /// Prefer scalar CPU Tier-2 packetization while keeping CUDA Tier-1/HT block coding enabled.
     ///
-    /// This is useful for batches of many small tiles where launching a CUDA
-    /// packetization kernel and copying several tiny descriptor buffers per tile
-    /// costs more than forming the packet body on the host.
+    /// This keeps per-tile packetization and tiny descriptor transfers on the
+    /// host for batches of small tiles.
     #[must_use]
     pub fn prefer_cpu_packetization(mut self, prefer_cpu_packetization: bool) -> Self {
         self.prefer_cpu_packetization = prefer_cpu_packetization;
@@ -261,9 +255,8 @@ impl CudaEncodeStageAccelerator {
 
     /// Prefer host sub-band quantization while keeping batched CUDA HT code-block encode enabled.
     ///
-    /// This avoids launching one CUDA quantize/subband path for every prepared
-    /// subband in multi-resolution precomputed transcode outputs, where the
-    /// many tiny launches cost more than CPU quantization.
+    /// This avoids one CUDA quantize/subband launch for every prepared subband
+    /// in multi-resolution precomputed transcode outputs.
     #[must_use]
     pub fn prefer_cpu_ht_subband(mut self, prefer_cpu_ht_subband: bool) -> Self {
         self.prefer_cpu_ht_subband = prefer_cpu_ht_subband;
@@ -274,8 +267,7 @@ impl CudaEncodeStageAccelerator {
     ///
     /// Multi-resolution transcode workloads can contain thousands of small
     /// subbands; for those, CPU quantization plus one batched HT code-block
-    /// encode per tile is currently faster than launching CUDA quantization for
-    /// every subband.
+    /// encode per tile avoids one CUDA quantization launch per subband.
     #[must_use]
     pub fn prefer_cpu_quantize_subband(mut self, prefer_cpu_quantize_subband: bool) -> Self {
         self.prefer_cpu_quantize_subband = prefer_cpu_quantize_subband;
@@ -382,14 +374,9 @@ fn cuda_runtime_required() -> bool {
     std::env::var_os("J2K_REQUIRE_CUDA_RUNTIME").is_some()
 }
 
-/// Run one CUDA encode stage, timing it with default-stream events when
-/// profiling.
-///
-/// Every stage closure calls one `J2kCudaEngine` method, and each of those
-/// waits for its own kernels (or reads their results back) before returning,
-/// so the stage's buffers are idle when `work` returns. Without profiling, a
-/// further context synchronization would only add host latency and is
-/// skipped; the stage reports 0 µs then, as before.
+/// Each stage waits for its kernels or reads back the results before returning.
+/// Without profiling, skip the redundant synchronization and report zero
+/// elapsed time.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn time_cuda_stage<T>(
     name: &'static str,

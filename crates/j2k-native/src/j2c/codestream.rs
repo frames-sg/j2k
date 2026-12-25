@@ -1,5 +1,3 @@
-//! The headers of a codestream (T.800 Annex A).
-
 pub(crate) mod allocation;
 mod auxiliary;
 mod coding;

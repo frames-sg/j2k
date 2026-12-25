@@ -37,7 +37,6 @@ fn single_image_thresholds_match_verified_external_cells() {
         ((1296, 972), 1, Gray8, Lossless, ScaledHalf, true),
         ((640, 480), 1, Gray8, Lossy, Full, false),
         ((2592, 1944), 1, Gray8, Lossy, Full, true),
-        // Gray8 irreversible region and half-scale measured slower than the CPU.
         ((1296, 972), 1, Gray8, Lossy, Region, false),
         ((1296, 972), 1, Gray8, Lossy, ScaledHalf, false),
     ];

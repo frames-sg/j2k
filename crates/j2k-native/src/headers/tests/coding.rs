@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! COD and COC: Tables A.12 to A.23.
-
 use crate::headers::segments::{
     Coc, Cod, CodeBlockStyle, CodingStyle, Precinct, ProgressionOrder, SegmentError, Transformation,
 };
@@ -16,7 +14,6 @@ fn cod() -> Vec<u8> {
     hex("000C 00  01 0003 01  05 04 03 00 01")
 }
 
-/// The place of each field in [`cod`].
 const STYLE: usize = 2;
 const PROGRESSION: usize = 3;
 const LAYERS: usize = 4;
@@ -27,7 +24,6 @@ const HEIGHT: usize = 9;
 const CODE_BLOCK_STYLE: usize = 10;
 const TRANSFORMATION: usize = 11;
 
-/// The segment with one byte changed, or `None` if that is a fault.
 fn changed<T>(place: usize, byte: u8, field: impl Fn(Cod<'_>) -> T) -> Option<T> {
     let mut bytes = cod();
     bytes[place] = byte;
@@ -100,7 +96,6 @@ fn coding_style_bits() {
     assert_eq!(bits(0x01), (true, (false, false)));
     assert_eq!(bits(0x02), (false, (true, false)));
     assert_eq!(bits(0x04), (false, (false, true)));
-    // Reserved bits are kept.
     assert_eq!(changed(STYLE, 0xFE, |cod| cod.style.0), Some(0xFE));
 }
 

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The entropy stage alone: Huffman coding, DC prediction, restart intervals
-//! and byte stuffing of fixed coefficients produce the CPU encoder's entropy
-//! bytes. See `j2k_test_support::jpeg_entropy_stage_coefficients`.
-
 use crate::abi::{
     JpegBaselineEncodeHuffmanTable, JpegBaselineEncodeParams, JpegBaselineEncodeStatus,
     JPEG_BASELINE_ENCODE_STATUS_OK,
@@ -28,7 +24,6 @@ fn huffman(table: &JpegBaselineHuffmanTable) -> JpegBaselineEncodeHuffmanTable {
     }
 }
 
-/// Unsubsampled single-tile parameters: one block per component per MCU.
 fn params(components: u32, restart_interval: Option<u16>) -> JpegBaselineEncodeParams {
     JpegBaselineEncodeParams {
         input_offset_bytes: 0,

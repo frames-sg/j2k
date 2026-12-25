@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Decode a planned block using the payload and destination supplied by its caller.
-
 use crate::error::Result;
 use crate::scalar::{
     decode_ht_code_block_scalar_with_workspace,

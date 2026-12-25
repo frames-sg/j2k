@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device buffers and ordered launches of the lossless encode stages.
-
 use j2k_core::accelerator::GpuAbi;
 
 use super::{
@@ -17,8 +15,8 @@ use crate::{
     JpegCudaEngine,
 };
 
-/// Threads per block; the classify kernel's block histogram needs at least
-/// one thread per category.
+/// The classify kernel's block histogram needs at least one thread per
+/// category.
 const BLOCK_THREADS: u32 = 256;
 const STATUS_WORDS: usize = 4;
 const STATUS_BAD_INDEX: usize = 0;
@@ -76,8 +74,6 @@ impl JpegCudaEngine<'_> {
         )?)
     }
 
-    /// Stages 3-5: code lengths, offsets, and the packed stream, read back
-    /// with each interval's byte length.
     fn pack_lossless_stream(
         self,
         p: &CudaJpegLosslessEncodeParams,
@@ -96,7 +92,6 @@ impl JpegCudaEngine<'_> {
         let interval_bases = self.allocate(words(p.intervals)?)?;
         let interval_bytes = self.allocate(words(p.intervals)?)?;
         let packed = self.allocate(words(p.packed_words)?)?;
-        // Each launch completes before the next starts.
         self.launch(
             CudaKernel::JpegLosslessEncodeChunkBits,
             chunks,
@@ -184,8 +179,7 @@ impl JpegCudaEngine<'_> {
         })
     }
 
-    /// Launch `kernel` over `threads` threads and wait for it. `pointers`
-    /// are device-pointer kernel arguments in parameter order.
+    /// `pointers` are device-pointer kernel arguments in parameter order.
     fn launch(
         self,
         kernel: CudaKernel,

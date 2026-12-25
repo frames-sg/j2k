@@ -84,7 +84,6 @@ pub(super) use self::grayscale::{
     build_cuda_htj2k_grayscale_plans_from_referenced_with_profile,
 };
 
-/// Output geometry of one prepared CUDA batch input.
 #[cfg(feature = "cuda-runtime")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreparedInputGeometry {
@@ -97,7 +96,6 @@ pub(crate) enum PreparedInputGeometry {
 
 #[cfg(feature = "cuda-runtime")]
 impl PreparedInputGeometry {
-    /// Decoded width and height.
     pub(crate) fn output_dims(self) -> (u32, u32) {
         match self {
             Self::Request(plan) => plan.output_dims(),
@@ -113,8 +111,6 @@ impl PreparedInputGeometry {
         }
     }
 
-    /// The legacy request the parse-from-bytes route plans. Exact operations
-    /// have no such fallback.
     pub(crate) fn request_plan(self) -> Result<DeviceDecodePlan, Error> {
         match self {
             Self::Request(plan) => Ok(plan),
@@ -132,12 +128,9 @@ const fn rgba_bit_depths_from_rgb(bit_depths: [u8; 3]) -> [u8; 4] {
     [bit_depths[0], bit_depths[1], bit_depths[2], 0]
 }
 
-/// Plans `inputs` in parallel waves of up to one input per Rayon thread,
-/// splitting the remaining `host_cap` evenly across a wave's workers. `accept`
-/// receives results in input order and accounts what it retains in
+/// `accept` receives results in input order and accounts what it retains in
 /// `retained`. When a worker hits the host planning limit, the results before
-/// it are kept and planning resumes from that input with half as many
-/// workers.
+/// it are kept and planning resumes from that input with half as many workers.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn plan_in_waves<I, C, T>(
     inputs: &[I],
@@ -190,7 +183,6 @@ where
     Ok(())
 }
 
-/// Bytes needed to copy every referenced HT cleanup and refinement range.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn referenced_ht_payload_bytes(
     records: &[j2k_native::HtCodeBlockPayloadRanges],
@@ -205,7 +197,6 @@ pub(super) fn referenced_ht_payload_bytes(
         .ok_or_else(referenced_payload_overflow)
 }
 
-/// Bytes needed to copy every referenced classic code-block payload.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn referenced_classic_payload_bytes(
     tiles: &[j2k_native::J2kReferencedTilePlan],
@@ -226,7 +217,6 @@ fn referenced_payload_overflow() -> Error {
     ))
 }
 
-/// Offset of the next input's payload in a back-to-back batch upload.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn next_payload_base(payload_base: u64, payload_len: usize) -> Result<u64, Error> {
     u64::try_from(payload_len)
@@ -239,8 +229,7 @@ pub(super) fn next_payload_base(payload_base: u64, payload_len: usize) -> Result
         ))
 }
 
-/// Parses `input` with the host budget outside `host_cap` treated as already
-/// live, and starts a `host_cap` planning budget charged with the parsed image.
+/// Treats the host budget outside `host_cap` as already live while parsing.
 #[cfg(feature = "cuda-runtime")]
 pub(super) fn parse_with_host_cap<'a>(
     input: &'a [u8],
@@ -274,8 +263,6 @@ fn cached_plan_error(error: j2k::NativeBackendError) -> Error {
     map_cached_error(error, native_decode_error)
 }
 
-/// An error of the decoder's cached device source, with the native decode
-/// error behind it, if there is one, converted by `native`.
 pub(in crate::decoder) fn map_cached_error(
     error: j2k::NativeBackendError,
     native: impl FnOnce(j2k_native::DecodeError) -> Error,
@@ -303,7 +290,6 @@ fn cached_budget(
     )?)
 }
 
-/// Preserve an exact reduction across native planning, including its live owners.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "Downscale denominators are 1, 2, 4 or 8"
@@ -326,8 +312,7 @@ fn parse_at_scale<'a>(
     .map_err(native_decode_error)
 }
 
-/// Color stores share one signedness across their component planes. Validate
-/// it for owned, referenced, direct-source and tiled plans before flattening.
+/// Color stores share one signedness across their component planes.
 #[cfg(feature = "cuda-runtime")]
 fn validate_color_signedness(plans: &[j2k_native::J2kDirectGrayscalePlan]) -> Result<(), Error> {
     if let Some(first) = plans.first() {
@@ -342,8 +327,6 @@ fn validate_color_signedness(plans: &[j2k_native::J2kDirectGrayscalePlan]) -> Re
     Ok(())
 }
 
-/// Smallest host cap at which `plan` succeeds, found by bisection. Any error
-/// other than the host planning limit fails the calling test.
 #[cfg(test)]
 pub(super) fn minimum_planning_cap<T>(mut plan: impl FnMut(usize) -> Result<T, Error>) -> usize {
     let mut rejected = 0usize;

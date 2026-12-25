@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HTJ2K contiguous sub-band preparation.
-
 use std::sync::Arc;
 
 use super::{

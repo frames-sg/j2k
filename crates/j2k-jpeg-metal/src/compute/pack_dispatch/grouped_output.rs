@@ -55,9 +55,6 @@ pub(in crate::compute) fn batch_output_buffer_or_new(
 #[cfg(target_os = "macos")]
 pub(in crate::compute) type GroupedSurfaceResult = (usize, Result<Surface, Error>);
 
-/// The byte offset of output slot `index`, once the whole `out_tile_len` tile
-/// is known to lie inside the `output_len` bytes of the destination buffer.
-///
 /// A blit has no bounds trap, so every destination range is checked here
 /// before the encoder that copies it exists.
 #[cfg(target_os = "macos")]
@@ -85,11 +82,8 @@ fn checked_output_slot_offset(
     Ok(offset)
 }
 
-/// Copies each decoded tile into its slot of `output`.
-///
-/// Every source and destination range is validated against its allocation
-/// first. One range outside its buffer fails the whole call before any copy
-/// is encoded, so no tile is written and no surface is returned.
+/// Any out-of-range source or destination fails the whole call before a copy
+/// is encoded, so no tile is written.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn copy_grouped_surfaces_to_output(
     runtime: &MetalRuntime,

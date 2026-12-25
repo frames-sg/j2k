@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Original JPEG 2000 Tier-1 execution for one sub-band.
-
 use super::{
     add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, bitplane,
-    classic_decode_job_parameters, code_block_required_by_index, collect_pending_classic_blocks,
-    count_classic_code_blocks, cover_band_block, decode_j2k_code_block_scalar_with_workspace,
+    classic_decode_job_parameters, collect_pending_classic_blocks, count_classic_code_blocks,
+    cover_band_block, decode_j2k_code_block_scalar_with_workspace,
     decode_j2k_code_block_scalar_with_workspace_midpoint,
     should_decode_classic_sub_band_in_parallel, stored_placement, tier1_code_blocks,
     ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget, DecodingError,
@@ -26,7 +24,6 @@ use super::{
     release_coefficient_slab,
 };
 
-/// A sub-band's share of each classic code-block decode job.
 #[derive(Clone, Copy)]
 pub(super) struct ClassicJobParameters {
     pub(super) sub_band_kind: J2kSubBandType,
@@ -39,8 +36,6 @@ pub(super) struct ClassicJobParameters {
 }
 
 impl ClassicJobParameters {
-    /// The decode job for one code block of the sub-band, whose payload
-    /// `data` splits into `segments`, with rows `output_stride` samples apart.
     #[expect(
         clippy::too_many_arguments,
         reason = "the block's own job fields are passed explicitly, as the job names them"
@@ -72,8 +67,6 @@ impl ClassicJobParameters {
         }
     }
 
-    /// Decode `job` with the CPU decoder, reconstructing at the midpoint when
-    /// the sub-band asks for it.
     pub(super) fn decode(
         self,
         job: J2kCodeBlockDecodeJob<'_>,
@@ -228,7 +221,6 @@ pub(super) fn decode_sub_band_classic_blocks(
         return Ok(());
     }
 
-    // Only Auto can choose parallel decoding; serial decodes need no count.
     let code_block_count = if cpu_decode_parallelism == CpuDecodeParallelism::Auto {
         count_classic_code_blocks(sub_band_index, sub_band, records)?
     } else {
@@ -305,7 +297,7 @@ pub(super) fn decode_sub_band_classic_blocks(
             if code_block.block_coder != Some(BlockCoder::Part1) {
                 continue;
             }
-            if !code_block_required_by_index(records, sub_band_index, code_block) {
+            if !records.code_block_required(sub_band_index, code_block) {
                 workspace.debug_counters.skipped_code_blocks += 1;
                 continue;
             }
@@ -372,7 +364,7 @@ fn decode_sub_band_classic_blocks_i64(
         if code_block.block_coder != Some(BlockCoder::Part1) {
             continue;
         }
-        if !code_block_required_by_index(records, sub_band_index, code_block) {
+        if !records.code_block_required(sub_band_index, code_block) {
             workspace.debug_counters.skipped_code_blocks += 1;
             continue;
         }

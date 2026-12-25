@@ -92,7 +92,6 @@ impl SubmissionContext<'_, '_, '_> {
         Ok(())
     }
 
-    /// Coefficients of a step decoded by a dispatch shared with other groups.
     fn submit_classic_coefficients<'a>(
         &mut self,
         first: &PreparedDirectGrayscalePlan,
@@ -250,8 +249,6 @@ impl SubmissionContext<'_, '_, '_> {
     }
 }
 
-/// Byte offset of a band inside a Tier-1 output that starts `base` bytes into
-/// its buffer.
 fn checked_shared_offset(base: usize, offset: usize) -> Result<usize, Error> {
     base.checked_add(offset).ok_or_else(|| Error::MetalKernel {
         message: "J2K MetalDirect shared classic Tier-1 band offset overflow".to_string(),

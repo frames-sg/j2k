@@ -220,7 +220,6 @@ fn extension_matches(path: &Path, extensions: &[&str]) -> bool {
         })
 }
 
-/// Lowercases `value` into `[a-z0-9_]`, falling back when nothing survives.
 pub(crate) fn sanitize_id(value: &str, fallback: &str) -> String {
     let mut out = String::new();
     for ch in value.chars() {

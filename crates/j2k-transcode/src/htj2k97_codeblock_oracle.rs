@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared HTJ2K 9/7 code-block option validation and quantization metadata.
-
 use crate::{Htj2k97CodeBlockAxis, Htj2k97CodeBlockOptions, Htj2k97CodeBlockOptionsError};
 use j2k::J2kSubBandType;
 use j2k_native::irreversible_quantization_step_for_subband;
@@ -15,8 +13,6 @@ use j2k_native::irreversible_quantization_step_for_subband;
 /// `j2k_types::MAX_QUANTIZATION_GUARD_BITS`.
 pub(crate) const MAX_QUANTIZATION_GUARD_BITS: u8 = 7;
 
-/// The most coded bitplanes an HTJ2K code-block carries:
-/// `j2k_types::MAX_HTJ2K_CODED_BITPLANES`.
 pub(crate) const MAX_HTJ2K_CODED_BITPLANES: u8 = 31;
 
 /// The deepest component precision the native 9/7 coefficient-input routes
@@ -36,8 +32,7 @@ pub fn htj2k97_subband_delta(
     htj2k97_level_delta(options, sub_band_type, 1, 1)
 }
 
-/// Deadzone step `Δ` for a subband at decomposition `level` (1 is finest; LL
-/// lies at `levels`) of a `levels`-deep 9/7 decomposition.
+/// `level` 1 is finest, and LL lies at `levels`.
 pub(crate) fn htj2k97_level_delta(
     options: Htj2k97CodeBlockOptions,
     sub_band_type: J2kSubBandType,
@@ -54,8 +49,6 @@ pub(crate) fn htj2k97_level_delta(
     pow2i_f64(range_bits - i32::from(exponent)) * (1.0 + f64::from(mantissa) / 2048.0)
 }
 
-/// Declared bitplanes for every code-block of a subband at decomposition
-/// `level` of a `levels`-deep 9/7 decomposition.
 pub(crate) fn htj2k97_level_total_bitplanes(
     options: Htj2k97CodeBlockOptions,
     sub_band_type: J2kSubBandType,
@@ -139,9 +132,6 @@ pub fn validate_htj2k97_codeblock_options(
     Ok((cb_width, cb_height))
 }
 
-/// [`validate_htj2k97_codeblock_options`] for a `levels`-deep decomposition:
-/// every subband the native encoder codes, at every level, must have a
-/// representable step and at most [`MAX_HTJ2K_CODED_BITPLANES`] bitplanes.
 /// Deeper bands take finer steps and so more bitplanes than the one-level
 /// bands the shared validator checks.
 pub(crate) fn validate_htj2k97_levels(
@@ -155,7 +145,6 @@ pub(crate) fn validate_htj2k97_levels(
     Ok(dimensions)
 }
 
-/// The detail subbands of decomposition `level`, plus LL at the deepest level.
 fn validate_level_steps(
     options: Htj2k97CodeBlockOptions,
     level: u8,
@@ -191,8 +180,6 @@ fn checked_code_block_dim(
     )
 }
 
-/// Shared `(exponent, mantissa)` for the irreversible 9/7 quantizer.
-///
 /// Code-block jobs carry one decomposition level, so every subband uses the
 /// steps the native encoder signals for a one-level 9/7 decomposition.
 #[cfg(test)]
@@ -200,8 +187,6 @@ fn htj2k97_step(options: Htj2k97CodeBlockOptions, sub_band_type: J2kSubBandType)
     htj2k97_level_step(options, sub_band_type, 1, 1)
 }
 
-/// `(exponent, mantissa)` the native encoder signals for a subband at
-/// decomposition `level` of a `levels`-deep 9/7 decomposition.
 fn htj2k97_level_step(
     options: Htj2k97CodeBlockOptions,
     sub_band_type: J2kSubBandType,
@@ -255,7 +240,6 @@ mod tests {
                 IrreversibleQuantizationSubbandScales::default(),
         };
 
-        // Each case was accepted by the old Metal-only validator.
         let oversized_bit_depth = Htj2k97CodeBlockOptions {
             bit_depth: 31,
             ..valid
@@ -278,8 +262,6 @@ mod tests {
             );
         }
 
-        // guard_bits == 0 stays accepted (the old Metal validator rejected it,
-        // CUDA and the native encoder accept it).
         let zero_guard_bits = Htj2k97CodeBlockOptions {
             guard_bits: 0,
             ..valid
@@ -372,7 +354,6 @@ mod tests {
         );
     }
 
-    /// Guard bits and `(exponent, mantissa)` steps from the main-header QCD.
     fn main_header_qcd(codestream: &[u8]) -> (u8, Vec<(u8, u16)>) {
         let at = codestream
             .windows(2)

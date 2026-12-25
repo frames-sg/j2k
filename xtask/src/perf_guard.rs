@@ -941,8 +941,8 @@ mod tests {
 
     #[test]
     fn perf_guard_rejects_thresholds_that_disable_the_comparison() {
-        // `NaN` and infinities parse as `f64`, but no regression compares
-        // greater than them, so the guard could never fail.
+        // `NaN` and `inf` parse as `f64`, but no regression compares greater
+        // than them, so the guard could never fail.
         for threshold in ["NaN", "inf", "-inf", "-1"] {
             let error = PerfGuardOptions::parse(
                 [

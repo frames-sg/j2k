@@ -25,8 +25,6 @@ pub(crate) enum DirectDestinationConsumerOrdering {
 }
 
 impl DirectDestinationConsumerOrdering {
-    /// Whether GPU work may read the destination before the host has
-    /// validated the decode: every ordering except a host-side wait.
     pub(super) const fn orders_gpu_consumers(&self) -> bool {
         !matches!(self, Self::HostCompletionOnly)
     }
@@ -44,9 +42,7 @@ pub(crate) struct SubmittedDirectDestination {
     completed_dispatch_report: Option<MetalDecodeDispatchReport>,
     completion_dependency: Option<DirectDestinationCompletionDependency>,
     pub(in crate::engine::direct_grayscale_execute) consumer_waits: Vec<CommandBuffer>,
-    /// Earlier dispatch that decoded this group's classic coefficients.
     shared_tier1: Option<std::rc::Rc<SharedClassicTier1Pass>>,
-    /// Zeroes the destination's pixels when the submission ends in an error.
     scrub: FailedDecodeScrub,
     #[cfg(test)]
     known_consumer_event_ptr: Option<usize>,
@@ -111,7 +107,6 @@ impl SubmittedDirectDestination {
         (has_event, has_signal, self.consumer_waits.len())
     }
 
-    /// The dispatch report recorded when the group was committed.
     #[cfg(test)]
     pub(crate) fn submitted_dispatch_report_for_test(&self) -> Option<MetalDecodeDispatchReport> {
         self.metadata
@@ -152,8 +147,6 @@ impl SubmittedDirectDestination {
         self.finish()
     }
 
-    /// Makes completion also wait for, and report failure of, the shared
-    /// dispatch whose output this group's command buffer reads.
     pub(in crate::engine::direct_grayscale_execute) fn depend_on_shared_tier1(
         &mut self,
         pass: std::rc::Rc<SharedClassicTier1Pass>,
@@ -161,9 +154,8 @@ impl SubmittedDirectDestination {
         self.shared_tier1 = Some(pass);
     }
 
-    /// Retires the committed work once. An error leaves the destination's
-    /// pixels zeroed, never with samples of a decode that did not succeed:
-    /// a failed Tier-1 kernel leaves stale scratch under the final store.
+    /// A failed Tier-1 kernel can leave stale coefficients for the final store.
+    /// Clear those pixels before returning an error.
     fn finish(&mut self) -> Result<MetalDecodeDispatchReport, Error> {
         let Some(command_buffer) = self.command_buffer.take() else {
             return self
@@ -177,8 +169,7 @@ impl SubmittedDirectDestination {
         self.scrub.fail_closed(&self.runtime, result)
     }
 
-    /// Waits for `command_buffer`, validates its statuses and recycles its
-    /// resources. The command buffer has completed when this returns.
+    /// The command buffer has completed when this returns.
     fn retire(
         &mut self,
         command_buffer: &CommandBuffer,

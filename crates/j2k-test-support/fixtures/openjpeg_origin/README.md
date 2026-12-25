@@ -1,17 +1,19 @@
 # Odd-origin fixtures
 
-OpenJPEG and OpenJPH fixtures placed at odd reference-grid origins.
+`rgb_23x17_origin_3_5.j2k` (OpenJPEG) and `rgb_23x17_origin_3_5_ht.j2c`
+(OpenJPH) encode the same 23 × 17 RGB8 image at origin (3, 5).
+At scale `s`, each axis spans `[ceil(origin / s), ceil(extent / s))`
+(ITU-T T.800 B.5). Rounding the size alone gives the wrong height at
+all three reductions.
 
-`rgb_23x17_origin_3_5.j2k` (classic block coding, from OpenJPEG) and
-`rgb_23x17_origin_3_5_ht.j2c` (HTJ2K block coding, from OpenJPH) place one
-23 x 17 RGB8 image at reference-grid origin (3, 5), which is odd at every
-resolution. A reduced image spans `[ceil(origin / s), ceil(extent / s))` on
-each axis (ITU-T T.800 B.5), so at every reduction it is narrower than
-`ceil(size / s)`: 11 x 8 rather than 12 x 9 at one level, 6 x 4 rather than
-6 x 5 at two, and 3 x 2 rather than 3 x 3 at three. The `reduced_r*.rgb`
-files are OpenJPEG's own decodes at those reductions, which the tests use as
-an independent reference for reduced-resolution and region decodes of images
-with such origins.
+| Levels discarded | Decoded size | Rounding size alone |
+| --- | --- | --- |
+| 1 | 11 × 8 | 12 × 9 |
+| 2 | 6 × 4 | 6 × 5 |
+| 3 | 3 × 2 | 3 × 3 |
+
+OpenJPEG's `reduced_r*.rgb` files serve as references for reduced images
+and regions.
 
 `generate.sh` regenerates every file with OpenJPEG 2.5.4 (`opj_compress` and
 `opj_decompress`, openjp2 library v2.5.4, Homebrew `openjpeg`) and OpenJPH

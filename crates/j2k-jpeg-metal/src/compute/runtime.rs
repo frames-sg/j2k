@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal device/session lifecycle and mutable runtime cache ownership.
-
 use std::{
     cell::RefCell,
     sync::{Arc, Mutex, MutexGuard},
@@ -37,7 +35,6 @@ fn default_tile_session_slot(
         })
 }
 
-/// The process-wide backend session for `MetalSession`s created without one.
 pub(crate) fn default_tile_backend_session() -> Result<crate::MetalBackendSession, Error> {
     let mut slot = default_tile_session_slot()?;
     if let Some(session) = slot.as_ref() {
@@ -72,8 +69,6 @@ pub fn release_default_session_buffers() -> Result<(), Error> {
     }
 }
 
-/// Registers a libdispatch memory-pressure source (warning and critical
-/// levels) that calls `release_default_session_buffers`, once per process.
 fn install_memory_pressure_release() {
     use dispatch2::{
         dispatch_source_memorypressure_flags_t as PressureFlags, DispatchObject, DispatchQoS,
@@ -139,8 +134,8 @@ impl MetalRuntime {
         Self::new_with_device(device)
     }
 
-    /// Builds an uncached runtime whose pipelines are compiled from
-    /// `shader_source`, so the kernel harness can A/B shader variants.
+    /// Bypasses the pipeline cache so the kernel harness can A/B shader
+    /// variants.
     #[cfg(test)]
     pub(in crate::compute) fn new_with_shader_source(
         shader_source: &str,
@@ -184,14 +179,10 @@ impl MetalRuntime {
         self.batch_scratch.try_acquire()
     }
 
-    /// Shared output buffer of at least `bytes` for batch surfaces that the
-    /// caller keeps after this call; see `surface_output_pool`.
     pub(in crate::compute) fn surface_output_buffer(&self, bytes: usize) -> Result<Buffer, Error> {
         self.surface_outputs.acquire(&self.device, bytes)
     }
 
-    /// Drops pooled surface outputs and idle batch scratch; see
-    /// `release_default_session_buffers`.
     pub(in crate::compute) fn release_pooled_buffers(&self) -> Result<(), Error> {
         self.surface_outputs.release()?;
         self.batch_scratch.release_idle()
@@ -314,9 +305,7 @@ mod tests {
             .expect("leased status");
         runtime.release_pooled_buffers().expect("release");
         assert_eq!(runtime.pooled_surface_outputs_for_test(), 0);
-        // A buffer the caller still holds survives the release.
         assert!(kept_output.length() >= 2 * 1024 * 1024);
-        // Leased scratch is untouched and returns to its slot on drop.
         assert!(runtime.batch_scratch_in_use_for_test());
         let bytes = crate::buffers::checked_buffer_slice::<u8>(&status, 2, "leased status")
             .expect("read leased status");

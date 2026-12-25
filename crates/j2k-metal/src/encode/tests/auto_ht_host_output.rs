@@ -46,10 +46,8 @@ fn repeated_host_output_encodes_match_cpu_with_pooled_buffers() {
         return;
     }
 
-    // Same-shape encodes on one thread reuse the previous encode's pooled
-    // buffers, so stale contents must never reach the codestream. The
-    // benchmark accelerator runs the Auto host-output route without its size
-    // gate, so a 1024x1024 image exercises it.
+    // Same-shape encodes reuse buffers on this thread. Bypass the size gate to
+    // expose stale contents on a small fixture.
     let patterned = j2k_test_support::patterned_rgb8(1024, 1024);
     let inverted: Vec<u8> = patterned.iter().map(|sample| !sample).collect();
     let flat = vec![128u8; patterned.len()];

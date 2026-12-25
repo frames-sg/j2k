@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! External-corpus and implementation-under-test runner support. Any
-//! validation failure stops the run.
-
 mod archive;
 mod cache;
 mod cases;

@@ -12,8 +12,6 @@ use super::{record_encode_dispatch_delta, EncodedTileBatchResult, IndexedEncoded
 use crate::allocation::try_vec_with_capacity;
 use crate::jpeg_to_htj2k::native_rules::packet_route_accepts;
 
-/// Whether the native batch API, a packet-input route, accepts these tiles:
-/// the options must suit it, and every component must be float bands.
 pub(super) fn can_encode_float97_precomputed_tiles_batch(
     prepared_tiles: &[Float97BatchTile],
     options: &JpegToHtj2kOptions,

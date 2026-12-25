@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// Code-block style, Table A.19. The default has no option set.
+/// Table A.19.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -10,9 +10,7 @@ pub(crate) struct Style {
     /// Selective arithmetic coding bypass (D.6): from the fifth coded bit-plane
     /// on, only the cleanup passes use the arithmetic coder.
     pub(crate) bypass: bool,
-    /// All contexts return to their initial states before each coding pass.
     pub(crate) reset_contexts: bool,
-    /// Every coding pass ends its codeword segment.
     pub(crate) terminate_each_pass: bool,
     /// Contexts treat the rows below the current stripe as insignificant (D.7).
     pub(crate) vertically_causal: bool,
@@ -22,13 +20,11 @@ pub(crate) struct Style {
     pub(crate) segmentation_symbols: bool,
 }
 
-/// First coding pass that bypasses the arithmetic coder: the significance
-/// propagation pass of the fifth coded bit-plane (Table D.9).
+/// Significance propagation pass of the fifth coded bit-plane (Table D.9).
 const FIRST_RAW_PASS: u32 = 10;
 
 impl Style {
-    /// Reads the style byte of an `SPcod` or `SPcoc` parameter. The two top bits,
-    /// which T.800 allows decoders to ignore, are ignored.
+    /// The two top bits, which T.800 allows decoders to ignore, are ignored.
     #[must_use]
     #[cfg(test)]
     pub(crate) const fn from_bits(bits: u8) -> Self {
@@ -42,7 +38,6 @@ impl Style {
         }
     }
 
-    /// The style byte of an `SPcod` or `SPcoc` parameter.
     #[must_use]
     #[cfg(test)]
     pub(crate) const fn to_bits(self) -> u8 {
@@ -54,8 +49,7 @@ impl Style {
             | (self.segmentation_symbols as u8) << 5
     }
 
-    /// Whether coding pass `pass`, counted from 0, takes its bits directly from
-    /// the segment instead of through the arithmetic coder (Table D.9).
+    /// Table D.9. Passes are counted from 0.
     #[must_use]
     pub(crate) const fn is_raw(self, pass: u32) -> bool {
         self.bypass && pass >= FIRST_RAW_PASS && !matches!(PassKind::of(pass), PassKind::Cleanup)
@@ -72,40 +66,29 @@ impl Style {
                 && !matches!(PassKind::of(pass), PassKind::Significance)
     }
 
-    /// Whether a codeword segment ends after one of the passes from `first` up to
-    /// but not including `end`.
     pub(crate) fn terminates_within(self, first: u32, end: u32) -> bool {
         (first..end).any(|pass| self.terminates_after(pass))
     }
 }
 
-/// The sub-band a code-block belongs to, which selects a column of Table D.1.
+/// Selects a column of Table D.1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Orientation {
-    /// Low-pass in both directions.
     LL,
-    /// Horizontal high-pass.
     HL,
-    /// Vertical high-pass.
     LH,
-    /// High-pass in both directions.
     HH,
 }
 
-/// The three coding passes of D.3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PassKind {
-    /// Significance propagation pass (D.3.1).
     Significance,
-    /// Magnitude refinement pass (D.3.3).
     Refinement,
-    /// Cleanup pass (D.3.4).
     Cleanup,
 }
 
 impl PassKind {
-    /// The kind of coding pass `pass`, counted from 0. The first bit-plane has a
-    /// cleanup pass only, all others have three passes.
+    /// The first bit-plane has only a cleanup pass.
     #[must_use]
     pub(crate) const fn of(pass: u32) -> Self {
         match pass % 3 {
@@ -116,7 +99,6 @@ impl PassKind {
     }
 }
 
-/// How many bit-planes the first `passes` passes reach.
 pub(crate) const fn planes_of(passes: u32) -> u32 {
     if passes == 0 {
         0
@@ -125,12 +107,11 @@ pub(crate) const fn planes_of(passes: u32) -> u32 {
     }
 }
 
-/// Number of the bit-plane that a pass codes, counted from the highest one.
+/// Counted from the highest bit-plane.
 pub(crate) const fn plane_of(pass: u32) -> u32 {
     pass.div_ceil(3)
 }
 
-/// The number of passes that `bitplanes` bit-planes have.
 pub(crate) const fn max_passes(bitplanes: u32) -> u32 {
     (3 * bitplanes).saturating_sub(2)
 }

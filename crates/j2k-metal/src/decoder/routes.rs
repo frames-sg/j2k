@@ -10,8 +10,8 @@ use crate::{routing, Error, MetalBackendSession, Surface};
 
 impl J2kDecoder<'_> {
     pub(super) fn decode_to_cpu_surface(&mut self, fmt: PixelFormat) -> Result<Surface, Error> {
-        // The grid the decode writes: smaller than the image area when every
-        // component shares one sampling other than (1, 1).
+        // Smaller than the image area when every component shares one sampling other
+        // than (1, 1).
         let dims = DeviceDecodePlan::for_reference_grid(
             self.inner.reference_grid(),
             j2k::DeviceDecodeRequest::Full,
@@ -62,8 +62,6 @@ impl J2kDecoder<'_> {
         upload_surface(out, dims, fmt, BackendRequest::Cpu)
     }
 
-    /// Decodes `roi` at `scale` of a multi-tile image a group of tiles at a
-    /// time, or returns `None` for an image that doesn't take that route.
     #[cfg(target_os = "macos")]
     fn decode_tiled_region_scaled_to_metal_surface(
         &mut self,
@@ -193,12 +191,9 @@ impl J2kDecoder<'_> {
         }
     }
 
-    /// Rejects a Metal decode into `fmt` that the CPU decoder rejects for the
-    /// image's component precisions or colour space, with the CPU's error,
-    /// before any Metal work. An image of many components would otherwise
-    /// decode every one of them on the GPU before the final pack refuses
-    /// them, and 16-bit output of components of different precisions would
-    /// succeed where the CPU refuses it.
+    /// An image of many components would otherwise decode every one of them on
+    /// the GPU before the final pack refuses them, and 16-bit output of
+    /// components of different precisions would succeed where the CPU refuses it.
     #[cfg(target_os = "macos")]
     fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<Option<Srgb8Output>, Error> {
         if let Some(source) = self.inner.cached_device_source(Downscale::None) {
@@ -217,11 +212,8 @@ impl J2kDecoder<'_> {
         check_cpu_output_layout(image, fmt)
     }
 
-    /// Whether this image's header doesn't prove the device's `f32`
-    /// reversible transforms exact (see
-    /// [`routing::reversible_transforms_proven_exact`]): automatic selection
-    /// keeps it on the CPU, and explicit Metal rejects it. An image that
-    /// doesn't parse counts as proven, so that its route reports the error.
+    /// An image that doesn't parse counts as proven, so that its route reports
+    /// the error.
     #[cfg(target_os = "macos")]
     pub(super) fn transforms_not_proven_exact(&mut self) -> bool {
         if let Some(source) = self.inner.cached_device_source(Downscale::None) {
@@ -255,8 +247,6 @@ impl J2kDecoder<'_> {
             request.op.device_request(),
         )?;
 
-        // The routing measurements cover single-tile codestreams only, so
-        // `Auto` keeps multi-tile RGB8 and half-size decodes on the CPU.
         #[cfg(target_os = "macos")]
         let single_tile = self
             .inner
@@ -304,9 +294,8 @@ impl J2kDecoder<'_> {
         };
         #[cfg(not(target_os = "macos"))]
         let selected = request.backend;
-        // Metal declines components wider than it decodes exactly: Auto stays
-        // on the CPU despite the promotion above, and explicit Metal is
-        // rejected.
+        // Keep Auto on CPU above Metal's exact precision limit. Explicit Metal
+        // must fail.
         let max_precision = self.inner.info().bit_depth;
         let selected = if request.backend == BackendRequest::Auto
             && max_precision > routing::MAX_METAL_DECODE_PRECISION
@@ -420,10 +409,9 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Rejects a request whose `output` holds no sample of the grid decodes
-/// write, such as one column between two sampled columns of an image whose
-/// components all share one subsampling, with the CPU decoder's error and
-/// before any Metal work.
+/// When all components share one subsampling, a region can fall between
+/// sampled columns. Reject it with the CPU decoder's error before any Metal
+/// work.
 #[cfg(target_os = "macos")]
 pub(crate) fn require_samples(output: Rect) -> Result<(), Error> {
     if output.w == 0 || output.h == 0 {
@@ -473,8 +461,6 @@ fn check_color_layout(
     }
 }
 
-/// The CPU decoder's error for an image whose colour space it can't write
-/// in `fmt`.
 #[cfg(target_os = "macos")]
 fn unmappable_layout_error(fmt: PixelFormat) -> Error {
     let what = if fmt.bytes_per_sample() == 2 {
@@ -485,7 +471,6 @@ fn unmappable_layout_error(fmt: PixelFormat) -> Error {
     Error::Decode(j2k_core::Unsupported { what }.into())
 }
 
-/// A native decode error as the CPU decoder reports an unsupported one.
 #[cfg(target_os = "macos")]
 fn cpu_native_error(error: j2k_native::DecodeError) -> Error {
     match error.classify() {
@@ -496,8 +481,6 @@ fn cpu_native_error(error: j2k_native::DecodeError) -> Error {
     }
 }
 
-/// The CPU decoder's rejection of `image` decoded into `fmt`, if it rejects
-/// it for its component precisions or colour space.
 #[cfg(target_os = "macos")]
 fn check_cpu_output_layout(
     image: &j2k_native::Image<'_>,

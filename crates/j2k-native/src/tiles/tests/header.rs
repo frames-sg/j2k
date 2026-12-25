@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The fields of packet headers against a version that takes one bit after the
-//! other, with every truncation.
-
 use crate::tiles::header::{
     read_coding_passes, read_first_inclusion, read_included_again, read_lblock,
     read_zero_bit_planes,
@@ -16,7 +13,6 @@ use std::num::NonZeroU8;
 use std::prelude::rust_2021::*;
 use std::{format, vec};
 
-/// Bits from a list. Panics if anything is read after the end has been met.
 #[derive(Clone, Debug)]
 pub(crate) struct TestBits {
     bits: Vec<bool>,
@@ -25,7 +21,6 @@ pub(crate) struct TestBits {
 }
 
 impl TestBits {
-    /// From a text of 0 and 1; anything else is ignored.
     pub(crate) fn new(text: &str) -> Self {
         let digits = text.chars().filter(|c| matches!(c, '0' | '1'));
         Self::from(digits.map(|c| c == '1').collect::<Vec<_>>())
@@ -36,7 +31,6 @@ impl TestBits {
         Self::from((0..count).map(|_| bit()).collect::<Vec<_>>())
     }
 
-    /// Runs of equal bits, mostly short and now and then up to 400 long.
     fn random_runs(random: &mut Random, long_one_in: u32) -> Self {
         let mut bits = Vec::new();
         while bits.len() < 900 {
@@ -90,7 +84,6 @@ impl HeaderBits for TestBits {
 /// that is final.
 #[derive(Clone, Debug)]
 pub(crate) struct TestTree {
-    /// From the leaves to the top: the width and the nodes.
     levels: Vec<(u32, Vec<(u32, bool)>)>,
 }
 
@@ -135,7 +128,6 @@ impl TagTree for TestTree {
 
 type Outcome<T> = Result<T, HeaderError>;
 
-/// The fields once more, one bit at a time.
 mod slow {
     use super::{HeaderError, Outcome, TestBits};
 
@@ -151,7 +143,6 @@ mod slow {
         words
     }
 
-    /// Adds bits to a word until it is in the table.
     pub(crate) fn passes(bits: &mut TestBits, words: &[String]) -> Outcome<u8> {
         let mut word = String::new();
         loop {
@@ -173,7 +164,6 @@ mod slow {
     }
 
     pub(crate) fn length(lblock: u32, passes: u8, bits: &mut TestBits) -> Outcome<u32> {
-        // floor(log2(passes)): how often it can be halved before it is 1.
         let halvings = (0..8).filter(|&n| passes >> n > 1).count() as u64;
         let count = u64::from(lblock) + halvings;
         if count > 255 {
@@ -187,7 +177,6 @@ mod slow {
     }
 }
 
-/// The result and how many bits were read.
 fn both<T>(mut bits: TestBits, read: impl FnOnce(&mut TestBits) -> T) -> (T, usize) {
     let result = read(&mut bits);
     (result, bits.at)
@@ -198,7 +187,6 @@ fn every_codeword_for_passes() {
     let words = slow::codewords();
     assert_eq!(words.len(), 164);
     for (count, word) in (1..).zip(&words) {
-        // Something behind it stays there.
         let (found, read) = both(TestBits::new(&format!("{word}101")), read_coding_passes);
         assert_eq!(
             (found, read),
@@ -232,7 +220,6 @@ fn lengths_of_all_sizes() {
     }
 }
 
-/// Only ones, and it counts how many have been read.
 struct Ones {
     left: u64,
 }
@@ -254,7 +241,6 @@ fn long_runs_of_ones() {
     );
     assert_eq!(bits.left, 0);
 
-    // The last value that fits, and the first that does not.
     for start in [u32::MAX, u32::MAX - 1, u32::MAX - 100] {
         let room = (u32::MAX - start) as usize;
         let text = format!("{}0", "1".repeat(room));
@@ -268,7 +254,6 @@ fn long_runs_of_ones() {
     }
 }
 
-/// A run of ones up to the end of what 32 bits hold, starting with 3.
 #[test]
 #[ignore = "takes some seconds: reads 2^32 bits"]
 fn lblock_overflows_from_its_start() {
@@ -304,7 +289,6 @@ fn zero_bit_planes_up_to_255() {
 
 #[test]
 fn inclusion() {
-    // One leaf that is first included in layer 2: 001.
     let place = |layer| CodeBlockPlace {
         layer,
         column: 0,
@@ -318,7 +302,7 @@ fn inclusion() {
         );
         assert_eq!(bits.at, usize::from(layer) + 1);
     }
-    // The last layer has threshold 256.
+    // The largest `u8` layer index needs an inclusion threshold of 256.
     let mut bits = TestBits::new(&"0".repeat(300));
     let found = read_first_inclusion(&mut TestTree::new(1, 1), place(255), &mut bits);
     assert_eq!((found, bits.at), (Ok(false), 256));
@@ -329,7 +313,6 @@ fn inclusion() {
     assert_eq!(read_included_again(&mut bits), Err(HeaderError::EndOfData));
 }
 
-/// Everything that reading a packet changes.
 #[derive(Clone, Debug)]
 struct Precinct {
     states: Vec<CodeBlockState>,
@@ -348,7 +331,6 @@ impl Precinct {
         }
     }
 
-    /// (passes, length) of all code-blocks of a packet up to the first error.
     fn read(&mut self, layer: u8, bits: &mut TestBits) -> Vec<Outcome<Option<(u8, u32)>>> {
         let mut found = Vec::new();
         for (index, state) in (0..).zip(&mut self.states) {
@@ -375,7 +357,6 @@ impl Precinct {
         found
     }
 
-    /// The same one bit at a time.
     fn read_slowly(
         &mut self,
         layer: u8,
@@ -433,7 +414,6 @@ impl Precinct {
     }
 }
 
-/// Random packets of up to three layers, and each packet cut at every bit.
 #[test]
 fn random_packets_with_every_truncation() {
     let mut random = Random(7);

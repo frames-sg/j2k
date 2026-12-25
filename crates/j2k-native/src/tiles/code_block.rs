@@ -6,7 +6,6 @@ use crate::tiles::cells::{cells_up_to, CellSize, Cells};
 use crate::tiles::component::GeometryError;
 use crate::tiles::rect::{Rect, Span};
 
-/// The code-blocks of one sub-band that belong to one precinct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CodeBlockGrid {
     sub_band: Rect,
@@ -15,20 +14,14 @@ pub(crate) struct CodeBlockGrid {
 }
 
 impl CodeBlockGrid {
-    /// The grid for a sub-band and a precinct of the same resolution level:
-    /// [`Resolution::sub_band`](crate::tiles::Resolution::sub_band),
-    /// [`Resolution::precinct`](crate::tiles::Resolution::precinct) and
-    /// [`Resolution::code_block_size`](crate::tiles::Resolution::code_block_size).
-    ///
-    /// Columns and rows are counted on their own: a sub-band without width has
-    /// no columns, but it can have rows.
+    /// Use the sub-band, precinct and code-block size from one resolution.
+    /// Count rows and columns independently. A zero-width sub-band can still
+    /// have rows.
     ///
     /// # Errors
     ///
-    /// [`GeometryError::PrecinctOutsideSubBand`] if the precinct starts behind
-    /// the sub-band or ends before it, with at least one code-block boundary
-    /// between them. That does not happen for a sub-band and a precinct of the
-    /// same resolution level.
+    /// [`GeometryError::PrecinctOutsideSubBand`] indicates a code-block
+    /// boundary separates the precinct and sub-band.
     pub(crate) fn new(
         sub_band: Rect,
         precinct: Rect,
@@ -41,33 +34,26 @@ impl CodeBlockGrid {
         })
     }
 
-    /// The number of code-blocks across.
     #[must_use]
     pub(crate) const fn columns(&self) -> u32 {
         self.across.count()
     }
 
-    /// The number of code-blocks down.
     #[must_use]
     pub(crate) const fn rows(&self) -> u32 {
         self.down.count()
     }
 
-    /// The number of code-blocks.
     #[must_use]
     pub(crate) fn count(&self) -> u64 {
         u64::from(self.columns()) * u64::from(self.rows())
     }
 
-    /// The upper left corner (x, y) of the first code-block before it is
-    /// clipped: multiples of the code-block width and height.
     #[must_use]
     pub(crate) const fn corner(&self) -> (u32, u32) {
         (self.across.corner(), self.down.corner())
     }
 
-    /// The samples of the code-block in `column` and `row`: its cell of the
-    /// partition, clipped to the sub-band. `None` outside the grid.
     #[must_use]
     pub(crate) fn code_block(&self, column: u32, row: u32) -> Option<Rect> {
         Some(Rect {
@@ -77,13 +63,10 @@ impl CodeBlockGrid {
     }
 }
 
-/// What both spans have in common, or `None` if one starts behind the end of
-/// the other.
 fn clip(a: Span, b: Span) -> Option<Span> {
     Span::new(a.start().max(b.start()), a.end().min(b.end()))
 }
 
-/// The code-blocks on one axis that meet both the sub-band and the precinct.
 fn common_cells(sub_band: Span, precinct: Span, exponent: u8) -> Result<Cells, GeometryError> {
     if let Some(common) = clip(sub_band, precinct) {
         return Ok(Cells::meeting(common, exponent));

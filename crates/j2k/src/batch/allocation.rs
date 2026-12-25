@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate J2K batch allocation constants and fallible vector helpers.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -14,31 +12,21 @@ use super::planning::BatchPlan;
 use super::J2kBatchResultSlot;
 use crate::J2kDecodeWarning;
 
-/// Generic native-decode claims admitted concurrently when the host does not
-/// report its memory, and the floor on every host.
 pub(crate) const BASELINE_GENERIC_BATCH_WORKERS: usize = 4;
 
-/// Worst-case native claims may together account for `1 / divisor` of the
-/// memory available to the process.
 const HOST_MEMORY_SHARE_DIVISOR: u64 = 2;
 
-/// Fixed ceiling for batch-owned slots, handles, outcomes, and warnings.
-///
 /// This is a facade policy allowance rather than a codec memory requirement.
 pub(crate) const J2K_BATCH_METADATA_ALLOWANCE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Authoritative worst-case claim for one generic native decoder worker.
 pub(crate) const GENERIC_WORKER_CLAIM_BYTES: usize = j2k_native::DEFAULT_MAX_DECODE_BYTES;
 
-/// Largest claim count whose execution cap plus metadata still fits `usize`.
 const MAX_SCALED_GENERIC_BATCH_WORKERS: usize =
     (usize::MAX - J2K_BATCH_METADATA_ALLOWANCE_BYTES) / GENERIC_WORKER_CLAIM_BYTES;
 
 const _: [(); 1] =
     [(); (BASELINE_GENERIC_BATCH_WORKERS <= MAX_SCALED_GENERIC_BATCH_WORKERS) as usize];
 
-/// Maximum number of generic native-decode claims admitted concurrently.
-///
 /// Each claim accounts for one worst-case native decode. Claims may together
 /// account for half of the memory available to the process (physical memory,
 /// lowered by a Linux cgroup limit), and never fewer than
@@ -60,17 +48,14 @@ fn generic_worker_limit_for_memory(memory_bytes: Option<u64>) -> usize {
     )
 }
 
-/// Maximum number of scheduled region-scaled workers when weighted runtime
-/// admission is active. At most [`generic_batch_worker_limit`] worst-case
-/// generic claims execute at once; twice as many workers may hold
-/// independently accounted small direct ROIs without creating an unbounded
-/// number of blocked operating-system threads.
+/// At most [`generic_batch_worker_limit`] worst-case generic claims execute at
+/// once; twice as many workers may hold independently accounted small direct
+/// ROIs without creating an unbounded number of blocked operating-system
+/// threads.
 pub(super) fn admitted_batch_worker_limit() -> usize {
     generic_batch_worker_limit().saturating_mul(2)
 }
 
-/// Aggregate execution cap: the admitted generic native claims.
-///
 /// A claim is conservative accounting for native ownership that cannot be
 /// estimated soundly before packet parsing.
 pub(crate) fn batch_execution_cap_bytes() -> usize {
@@ -78,7 +63,6 @@ pub(crate) fn batch_execution_cap_bytes() -> usize {
     generic_batch_worker_limit().saturating_mul(GENERIC_WORKER_CLAIM_BYTES)
 }
 
-/// Aggregate host cap: the execution cap plus bounded batch metadata.
 pub(super) fn batch_host_cap_bytes() -> usize {
     batch_execution_cap_bytes().saturating_add(J2K_BATCH_METADATA_ALLOWANCE_BYTES)
 }
@@ -241,7 +225,6 @@ mod tests {
 
     #[test]
     fn generic_worker_limit_scales_with_host_memory() {
-        // Half of the memory, in 512 MiB worst-case claims.
         assert_eq!(generic_worker_limit_for_memory(Some(48 * GIB)), 48);
         assert_eq!(generic_worker_limit_for_memory(Some(16 * GIB)), 16);
         assert_eq!(generic_worker_limit_for_memory(Some(8 * GIB)), 8);

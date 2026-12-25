@@ -177,7 +177,6 @@ impl<InputOwner> MpsGraphSubmission<InputOwner> {
 
 impl<InputOwner> Drop for MpsGraphSubmission<InputOwner> {
     fn drop(&mut self) {
-        // No metadata extraction or output allocation on the cleanup path.
         let _ = self.completion_state.wait();
     }
 }

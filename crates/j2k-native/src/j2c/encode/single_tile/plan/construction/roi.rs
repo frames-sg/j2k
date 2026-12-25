@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible construction of nested ROI plan owners.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::{

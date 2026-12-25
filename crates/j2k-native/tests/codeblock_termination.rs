@@ -4,8 +4,7 @@
 //! code-block must not end in a 0xFF." Code-block data and packet headers
 //! follow one another directly, so a trailing 0xFF would pair with the next
 //! byte; the rule keeps every byte-aligned value in 0xFF90..=0xFFFF out of
-//! packet data, where those values are markers (D.4, note). These tests check
-//! it on whole encoded codestreams.
+//! packet data, where those values are markers (D.4, note).
 
 use j2k_native::{encode, DecodeSettings, EncodeOptions, Image};
 
@@ -29,8 +28,6 @@ fn marker_segment_end(codestream: &[u8], at: usize) -> usize {
     at + 2 + usize::from(length)
 }
 
-/// The data of each tile-part: from just after its SOD to the end its Psot
-/// gives.
 fn tile_part_data(codestream: &[u8]) -> Vec<(usize, usize)> {
     assert_eq!(codestream[..2], [0xff, 0x4f], "SOC");
     let mut at = 2;

@@ -18,8 +18,6 @@ pub(crate) enum NativePackTransform {
     Rgb { mct: bool },
 }
 
-/// Undo the component transform of the first three planes.
-/// `parallel` lets the CPU transform run on the Rayon pool.
 pub(crate) fn apply_inverse(
     workspace: &mut TileWorkspace,
     component_list: &[super::codestream::ComponentParameters],
@@ -95,8 +93,6 @@ pub(crate) fn apply_inverse(
     Ok(())
 }
 
-/// Whether any of the first three of `components`, which the colour
-/// transform mixes, has samples that can be fractional.
 fn has_fractional_samples(components: &[ComponentParameters]) -> bool {
     components
         .iter()
@@ -104,8 +100,6 @@ fn has_fractional_samples(components: &[ComponentParameters]) -> bool {
         .any(ComponentParameters::has_fractional_samples)
 }
 
-/// The CPU transform [`apply_inverse`] applies to the first three planes,
-/// on one row of each: `components` are those it receives.
 pub(crate) fn apply_inverse_rows(
     components: &[ComponentParameters],
     round_irreversible_output: bool,
@@ -196,36 +190,25 @@ pub(crate) fn apply_inverse_rct_rows_exact_held(
     }
 }
 
-/// Samples per plane in one chunk: three planes' worth stays in cache
-/// between the transform and the rounding.
+/// Three planes' worth stays in cache between the transform and the rounding.
 const MCT_CHUNK: usize = 1 << 14;
 
-/// Samples per plane from which the chunks run on the pool. Below it, as for
-/// most region decodes, fanning the chunks out costs more than it saves once
-/// other decodes share the machine.
 #[cfg(any(feature = "parallel", test))]
 const MCT_POOL_SAMPLES: usize = 1 << 22;
 
-/// The CPU inverse transform of the first three planes that
-/// [`apply_inverse`] left to the RGB8 pack of a plain colour image.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DeferredMct {
     transform: Transformation,
     addends: [f32; 3],
     rounding: Option<[f32; 3]>,
-    /// The last IDWT level the decode also left to the pack: each plane
-    /// holds its sub-bands rather than samples.
+    /// When set, each plane holds the last IDWT level's sub-bands instead of
+    /// samples.
     last_level: Option<LastLevel>,
-    /// For a reversible transform of components coded without quantization,
-    /// whose coefficients are integers, the level shifts as integers (see
-    /// [`integer_rct_shifts`]).
     integer_shifts: Option<[i16; 3]>,
 }
 
-/// The level shifts of `components` as integers when `transform` is the
-/// reversible one and every component is coded without quantization, so its
-/// coefficients, and the samples the exact `f32` transforms make of them,
-/// are integers.
+/// `None` unless every component uses unquantized 5/3 coding, which keeps
+/// coefficients and transformed samples integral.
 fn integer_rct_shifts(
     transform: Transformation,
     components: &[ComponentParameters],
@@ -244,18 +227,14 @@ fn integer_rct_shifts(
     Some([shift(first)?, shift(second)?, shift(third)?])
 }
 
-/// Samples per plane in one fused pack chunk: the three planes' scratch
-/// stays small on the stack and in L1, and chunks are multiples of the SIMD
-/// width (see [`transform_planes`]).
+/// The three planes' scratch stays small on the stack and in L1, and chunks
+/// are multiples of the SIMD width (see [`transform_planes`]).
 const PACK_CHUNK: usize = 1 << 10;
 
-/// Fewest chunks per fused pack task.
 #[cfg(feature = "parallel")]
 const PACK_TASK_CHUNKS: usize = 64;
 
 impl DeferredMct {
-    /// The transform [`apply_inverse_rows`] applies to rows of
-    /// `components`, for a streamed decode to pack its rows with.
     pub(crate) fn for_rows(
         components: &[ComponentParameters],
         round_irreversible_output: bool,
@@ -272,10 +251,8 @@ impl DeferredMct {
         )
     }
 
-    /// The inverse transform of samples decoded with `transform`, then
-    /// their level shifts `addends`, rounding the centered output to whole
-    /// numbers, ties to even, before the shift when `round_centered`: for
-    /// integer output of samples that can be fractional (see
+    /// `round_centered` rounds ties to even before adding the level shifts.
+    /// Use it for integer output of samples that can be fractional (see
     /// [`ComponentParameters::has_fractional_samples`]).
     pub(crate) fn new(transform: Transformation, addends: [f32; 3], round_centered: bool) -> Self {
         Self {
@@ -287,11 +264,6 @@ impl DeferredMct {
         }
     }
 
-    /// Whether [`Self::pack_fused_rgb8`] packs: this build fuses the RCT
-    /// into the RGB8 pack for 5/3 samples on ARM64 with SIMD (they are
-    /// never rounded as centered output; on x86-64 the fused pack measured
-    /// no faster on AMD Zen 3), and the ICT for 9/7 samples (see
-    /// [`Self::pack_rgb8`]).
     pub(crate) fn fuses_rgb8_pack(self) -> bool {
         match self.transform {
             Transformation::Reversible53 => {
@@ -307,11 +279,8 @@ impl DeferredMct {
         }
     }
 
-    /// Transform `rows` and pack them as RGB8 into `output` in one pass,
-    /// reading the rows only; with the same expressions as
-    /// [`Self::transform_chunk`] and the standard RGB8 pack, so the bytes are
-    /// theirs. Only where [`Self::fuses_rgb8_pack`]; otherwise nothing is
-    /// written.
+    /// The bytes must match [`Self::transform_chunk`] followed by the standard
+    /// RGB8 pack.
     fn pack_fused_rgb8(self, rows: [&[f32]; 3], output: &mut [u8]) {
         if !self.fuses_rgb8_pack() {
             return;
@@ -322,13 +291,9 @@ impl DeferredMct {
         }
     }
 
-    /// Transform one row of each of the three components and pack it as
-    /// RGB8 into `output`: through the fused pack where this build has one
-    /// (see [`Self::fuses_rgb8_pack`]), which only reads the rows, otherwise
-    /// transformed in place and packed by `pack`, which must be the standard
-    /// RGB8 pack where the fused one exists. Both routes finish their rows
-    /// here: the planes' last level as it reconstructs them (see
-    /// [`Self::pack_rgb8`]) and the streamed IDWT's rows.
+    /// The fused RGB8 pack reads the input rows. The separate transform
+    /// overwrites them. Supply the standard RGB8 pack wherever
+    /// [`Self::fuses_rgb8_pack`] is true.
     #[expect(
         clippy::inline_always,
         reason = "the row finish inlines into the planes' dispatched row streamer"
@@ -348,8 +313,6 @@ impl DeferredMct {
         }
     }
 
-    /// Transform the planes in place, as [`apply_inverse`] would have. Planes
-    /// that hold a last level's sub-bands are left to [`Self::pack_rgb8`].
     pub(crate) fn apply(
         self,
         planes: (&mut [f32], &mut [f32], &mut [f32]),
@@ -368,17 +331,11 @@ impl DeferredMct {
         Ok(())
     }
 
-    /// Transform the planes chunk by chunk and pack each chunk as RGB8 with
-    /// `pack` while it is in cache, where [`Self::apply`] transforms the
-    /// whole planes and the pack reads them again. On the pool each chunk is
-    /// transformed in scratch, so the planes are not written back: the
-    /// workers share memory bandwidth. One thread transforms in place, which
-    /// costs less than the copy. With a last level, the planes hold its
-    /// high bands and the next component's LL band, with `first_ll` kept
-    /// separately. Each reconstructed row is transformed and packed. Where
-    /// [`Self::fuses_rgb8_pack`] (9/7 rows on hosted ARM64 and x86-64 with
-    /// SIMD, and 5/3 rows on ARM64), rows take the fused pack instead of
-    /// `pack`, so `pack` must be the standard RGB8 pack there.
+    /// Pool workers transform chunks in scratch to avoid writing back whole
+    /// planes. A single thread transforms in place. With a deferred last level,
+    /// planes hold high bands and the next component's LL, with `first_ll`
+    /// separate. Supply the standard RGB8 packer because
+    /// [`Self::fuses_rgb8_pack`] can bypass `pack`.
     pub(crate) fn pack_rgb8(
         self,
         [r, g, b]: [&mut [f32]; 3],
@@ -454,9 +411,6 @@ impl DeferredMct {
         }
     }
 
-    /// The loop of [`Self::pack_ict_rgb8`]: [`apply_inner`]'s 9/7
-    /// expressions, then [`round_centered_and_shift`] for centered output,
-    /// then the standard RGB8 pack's rounding and saturating cast.
     #[expect(
         clippy::inline_always,
         reason = "RGB8 samples use the same rounding and saturating cast as the standard pack; inlined into each SIMD dispatch target"
@@ -472,9 +426,6 @@ impl DeferredMct {
             .min(luma.len())
             .min(cb.len())
             .min(cr.len());
-        // Whole blocks of eight pixels are packed by hand first, which
-        // measured faster than LLVM's vectorization of the loop. For centered
-        // output that is so on x86-64 only.
         #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
         let start = if CENTERED && cfg!(target_arch = "aarch64") {
             0
@@ -505,10 +456,6 @@ impl DeferredMct {
         }
     }
 
-    /// The whole blocks of eight among the first `len` pixels of
-    /// [`Self::pack_ict_rgb8_at`], eight at a time: the expressions of
-    /// [`apply_inner`] and [`round_centered_and_shift`], then the RGB8
-    /// pack. Returns how many pixels it packed.
     #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     #[inline(always)]
     fn pack_ict_rgb8_blocks<const CENTERED: bool, S: Simd>(
@@ -554,17 +501,13 @@ impl DeferredMct {
         vector_len
     }
 
-    /// The fused RCT pack of [`Self::pack_fused_rgb8`], at the dispatched
-    /// SIMD level: [`apply_inner`]'s 5/3 expressions, then the standard
-    /// RGB8 pack's rounding and saturating cast. Kept out of line for the
-    /// same reason as [`Self::pack_ict_rgb8`].
+    /// Kept out of line for the same reason as [`Self::pack_ict_rgb8`].
     #[inline(never)]
     fn pack_rct_rgb8(self, planes: [&[f32]; 3], output: &mut [u8]) {
         dispatch!(Level::new(), simd => self.pack_rct_rgb8_at(simd, planes, output));
     }
 
-    /// The loop of [`Self::pack_rct_rgb8`]: an indexed loop over whole
-    /// pixels, which LLVM vectorizes.
+    /// An indexed loop over whole pixels, which LLVM vectorizes.
     #[expect(
         clippy::inline_always,
         reason = "RGB8 samples use the same rounding and saturating cast as the standard pack; inlined into each SIMD dispatch target"
@@ -625,8 +568,6 @@ fn store_whole_rgb8_x8<S: Simd>(
     }
 }
 
-/// One byte value per lane of eight whole-number samples: the saturating
-/// `as u8` cast (NaN to zero) through the native signed conversion.
 #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
 fn whole_u8_x8<S: Simd>(simd: S, value: fearless_simd::f32x8<S>) -> fearless_simd::u32x8<S> {
@@ -640,10 +581,8 @@ fn whole_u8_x8<S: Simd>(simd: S, value: fearless_simd::f32x8<S>) -> fearless_sim
     simd.cvt_i32_f32x8(clamped).bitcast()
 }
 
-/// The CPU inverse transform, then (for centered 9/7 output) the rounding
-/// and level shift, chunk by chunk so each chunk makes one trip to memory.
-/// Chunks are multiples of the SIMD width, so every sample sees the same
-/// operations as a whole-plane pass. `parallel` runs the chunks on the pool.
+/// Each chunk makes one trip to memory. Chunks are multiples of the SIMD
+/// width, so every sample sees the same operations as a whole-plane pass.
 fn transform_planes(
     transform: Transformation,
     (s0, s1, s2): (&mut [f32], &mut [f32], &mut [f32]),
@@ -675,8 +614,6 @@ fn transform_planes(
     }
 }
 
-/// The output step of one decoded component's samples: its level shift,
-/// after rounding to whole numbers for centered output.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SampleShift {
     Copy,
@@ -685,7 +622,6 @@ pub(crate) enum SampleShift {
 }
 
 impl SampleShift {
-    /// The step that adds `addend`, rounding first when `round`.
     pub(crate) fn new(addend: f32, round: bool) -> Self {
         if round {
             Self::RoundThenAdd(addend)
@@ -696,9 +632,6 @@ impl SampleShift {
         }
     }
 
-    /// The step for the samples of `component`: centered output that can be
-    /// fractional rounds when `round_irreversible_output` (see
-    /// [`ComponentParameters::has_fractional_samples`]).
     pub(crate) fn for_component(
         addend: f32,
         component: &ComponentParameters,
@@ -710,8 +643,7 @@ impl SampleShift {
         )
     }
 
-    /// What the step adds to a sample that is already an integer, which
-    /// rounding leaves as it is.
+    /// Rounding leaves integer samples unchanged.
     #[cfg(feature = "parallel")]
     pub(crate) fn integer_addend(self) -> f32 {
         match self {
@@ -720,7 +652,6 @@ impl SampleShift {
         }
     }
 
-    /// Transform `samples` in place, as [`Self::copy`] would.
     #[inline]
     pub(crate) fn apply(self, samples: &mut [f32]) {
         match self {
@@ -734,7 +665,7 @@ impl SampleShift {
         }
     }
 
-    /// Write the transformed `input` to `output`, of the same length.
+    /// `input` and `output` must have the same length.
     pub(crate) fn copy(self, input: &[f32], output: &mut [f32]) {
         match self {
             Self::Copy => output.copy_from_slice(input),
@@ -752,15 +683,10 @@ impl SampleShift {
     }
 }
 
-/// Round every sample to the nearest integer, ties to even, then add
-/// `addend`: the centered output step of 9/7 samples.
 pub(crate) fn round_centered_and_shift(samples: &mut [f32], addend: f32) {
     dispatch!(Level::new(), simd => round_centered_and_shift_at(simd, samples, addend));
 }
 
-/// [`round_centered_and_shift`] at the dispatched SIMD level (see `math`).
-/// On x86-64 whole blocks of eight are rounded by hand first, which measured
-/// faster there than LLVM's vectorization of the loop.
 #[expect(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
@@ -804,8 +730,6 @@ fn apply_inverse_i64(
         .map_err(|_| ColorError::Mct.into())
 }
 
-/// Undo the component transform that goes with `wavelet` on three planes of
-/// one size, then add each plane's level shift.
 pub(crate) fn apply_inner(
     wavelet: Transformation,
     s0: &mut [f32],
@@ -845,9 +769,7 @@ mod tests {
         reason = "the test pack rounds and saturates to 8 bits like the RGB8 output"
     )]
     fn chunked_inverse_mct_matches_whole_plane_passes() {
-        // Serial cases: planes a few chunks long with a ragged tail. Pool
-        // cases: planes past the pool floor, in a two-thread pool so the pool
-        // path runs on any machine.
+        // Use two workers so the pool path runs even on a single-core host.
         let small = 2 * MCT_CHUNK + 13;
         let large = MCT_POOL_SAMPLES + 13;
         let plane = |seed: u32, len: usize| {
@@ -900,7 +822,6 @@ mod tests {
                     "{transform:?} {rounding:?} {parallel}"
                 );
 
-                // The pack that fuses the deferred transform writes the same bytes.
                 let pack = |[r, g, b]: [&[f32]; 3], output: &mut [u8]| {
                     let samples = r.iter().zip(g).zip(b);
                     for (pixel, ((r, g), b)) in
@@ -1048,8 +969,6 @@ mod tests {
         reason = "the reference pack rounds and saturates to 8 bits like the RGB8 output"
     )]
     fn fused_ict_pack_matches_transform_then_pack() {
-        // Ties, saturation on both sides, NaN and infinities, in vector
-        // blocks and a ragged remainder.
         let mut values = vec![
             f32::NAN,
             f32::INFINITY,
@@ -1095,7 +1014,6 @@ mod tests {
                 let mut packed = vec![0xa5_u8; 3 * len];
                 deferred.pack_ict_rgb8([&luma[..len], &cb[..len], &cr[..len]], &mut packed);
                 assert_eq!(packed, expected[..3 * len], "{rounding:?} {len}");
-                // Output room past the planes' pixels stays untouched.
                 let mut packed = vec![0xa5_u8; 3 * len + 5];
                 deferred.pack_ict_rgb8([&luma[..len], &cb[..len], &cr[..len]], &mut packed);
                 assert_eq!(packed[..3 * len], expected[..3 * len], "{rounding:?} {len}");
@@ -1115,9 +1033,8 @@ mod tests {
         reason = "the reference pack rounds and saturates to 8 bits like the RGB8 output"
     )]
     fn fused_rct_pack_matches_transform_then_pack() {
-        // Integers on both sides of the 8-bit range, halves (a reversible
-        // plane past the exact range is not all integers), NaN and
-        // infinities, in vector blocks and a ragged remainder.
+        // A 5/3 component with scalar quantization can have fractional
+        // samples.
         let mut values = vec![
             f32::NAN,
             f32::INFINITY,
@@ -1159,9 +1076,7 @@ mod tests {
                 let mut packed = vec![0xa5_u8; 3 * len + 5];
                 deferred.pack_rct_rgb8(rows, &mut packed);
                 assert_eq!(packed[..3 * len], expected[..3 * len], "{addends:?} {len}");
-                // Output room past the rows' pixels stays untouched.
                 assert!(packed[3 * len..].iter().all(|&byte| byte == 0xa5));
-                // Every dispatched variant writes the same bytes.
                 for (index, simd_level) in crate::math::test_levels().into_iter().enumerate() {
                     let mut at_level = vec![0xa5_u8; 3 * len + 5];
                     dispatch!(simd_level, simd => deferred.pack_rct_rgb8_at(
@@ -1169,8 +1084,6 @@ mod tests {
                     ));
                     assert_eq!(at_level, packed, "{addends:?} {len} SIMD level {index}");
                 }
-                // Where rows take the fused pack, the rows themselves stay as
-                // read.
                 if !deferred.fuses_rgb8_pack() {
                     continue;
                 }
@@ -1201,7 +1114,6 @@ mod tests {
             samples.map(f32::to_bits),
             [119.0, 118.0, 120.0].map(f32::to_bits)
         );
-        // A full SIMD block and a remainder round the same way.
         let mut samples = [
             f32::from_bits(0xc117_fffc),
             -9.5,

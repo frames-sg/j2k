@@ -20,7 +20,6 @@ fi
 WIDTH=97
 HEIGHT=61
 
-# Interleaved RGB8 source, also the lossless oracle: source_97x61.rgb.
 python3 - "$WIDTH" "$HEIGHT" <<'PY'
 import sys
 
@@ -46,10 +45,8 @@ common=(-n 4 -b 8,8 -c "[32,32],[32,32],[16,16]" -r 40,10,1)
 for order in PCRL CPRL; do
     lower=$(echo "$order" | tr '[:upper:]' '[:lower:]')
     opj_compress -i source_97x61.ppm -o "${lower}_97x61.j2k" -p "$order" "${common[@]}"
-    # 64x64 tiles, so both tiles are partial, a new tile-part at every
-    # resolution change, and PLT packet lengths. With `-TP R` and 48x32
-    # tiles, OpenJPEG 2.5.3 writes codestreams that both Kakadu and OpenJPEG
-    # reject, so these use 64x64 tiles.
+    # With `-TP R` and 48x32 tiles, OpenJPEG 2.5.3 writes codestreams that both
+    # Kakadu and OpenJPEG reject, so these use 64x64 tiles.
     opj_compress -i source_97x61.ppm -o "${lower}_97x61_tiles_plt.j2k" -p "$order" \
         "${common[@]}" -t 64,64 -TP R -PLT
 done

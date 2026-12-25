@@ -1,32 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bit-level reader over an entropy-coded JPEG scan. Presents three core
-//! operations: `peek_bits(n)` to examine the next up-to-32 bits, `consume_bits(n)`
-//! to advance past them, and `read_bits(n)` which combines both. Internally
-//! refills a 64-bit accumulator from the scan bytes, inlines `0xFF 0x00`
-//! unstuffing (T.81 §F.1.2.3), and stops refilling when it hits a marker.
-//!
-//! When the reader hits a marker mid-refill, it sets `marker()` to `Some(code)`
-//! and leaves the input cursor pointing at the marker's leading `0xFF`. The
-//! MCU loop calls [`BitReader::take_marker`] at segment boundaries to observe
-//! and consume RST markers; observing a non-RST marker (e.g. EOI) is how the
-//! MCU loop detects end-of-scan without a separate length cursor.
+//! JPEG entropy data escapes 0xFF as 0xFF 0x00 (T.81 F.1.2.3). Refills stop on
+//! the marker's leading 0xFF. The MCU loop uses [`BitReader::take_marker`] to
+//! consume restarts or detect the end of the scan without a separate length
+//! cursor.
 
 use crate::error::{HuffmanFailure, JpegError};
 
 mod terminal;
 
-/// Maximum bits the accumulator can hold. Kept at 64 so a single `u64` is
-/// enough; refill replenishes up to 56 bits at a time, leaving 8 bits of head
-/// room so a peek of up to 8 bits never needs a refill.
 const ACC_BITS: u8 = 64;
 
-/// Refill threshold. Every call that consumes bits ensures `bits >= 56`
-/// before returning so the next 16-bit peek can always succeed without a
-/// mid-decode refill.
 const REFILL_THRESHOLD: u8 = 56;
 
-/// The error of a refill that ran out of scan data.
 #[cold]
 fn table_exhausted() -> JpegError {
     JpegError::HuffmanDecode {
@@ -49,44 +35,36 @@ pub(crate) struct BitReaderSnapshot {
 pub(crate) struct BitReader<'a> {
     bytes: &'a [u8],
     /// Cursor into `bytes`. Always either (a) past the last consumed byte, or
-    /// (b) pointing at the leading `0xFF` of a marker the refill paused at.
+    /// (b) pointing at the last `0xFF` before the code of a marker the refill
+    /// paused at.
     pos: usize,
     /// MSB-first bit accumulator. The `bits` most-significant bits contain
     /// the next coded bits. The lower (`64 - bits`) bits are either zero or a
     /// prefix of the not-yet-counted byte at `pos`, preloaded by the bulk
     /// refill; every later refill ORs identical values into those positions.
     acc: u64,
-    /// Number of valid bits in `acc`, 0..=64.
     bits: u8,
     /// Synthetic one bits appended for terminal Huffman lookahead since the
     /// last reset. Real bits are always consumed before synthetic ones, so
     /// the unread synthetic count is `min(synthetic_pushed, bits)`. Deriving
     /// it keeps this bookkeeping out of `consume_bits`.
     synthetic_pushed: u8,
-    /// Set when refill stopped at a marker. Cleared by [`Self::take_marker`].
     marker: Option<u8>,
-    /// Cursor immediately after the observed marker code, including FF fill.
     marker_end: usize,
-    /// Pad Huffman lookahead at the end of the input as at a marker, so a
-    /// scan cut off before its terminating marker decodes as if EOI followed.
     allow_eof_padding: bool,
 }
 
 impl<'a> BitReader<'a> {
-    /// Build a reader over an entropy-coded scan. `bytes` must start at the
-    /// first entropy byte — i.e. the byte *after* an SOS payload, what
-    /// `ParsedHeader.sos_offset` points at.
+    /// `bytes` must start at the first entropy byte — i.e. the byte *after* an
+    /// SOS payload, what `ParsedHeader.sos_offset` points at.
     ///
-    /// The end of `bytes` ends the scan as an EOI marker would: a file with
-    /// all its entropy data and no EOI decodes like the same file with one,
-    /// and the scan's finish reports `Warning::MissingEoi`.
+    /// The end of `bytes` ends the scan as an EOI marker would: a file with all
+    /// its entropy data and no EOI decodes like the same file with one, and the
+    /// scan's finish reports `Warning::MissingEoi`.
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self::new_with_eof_padding(bytes, true)
     }
 
-    /// [`Self::new`], with the end of `bytes` ending the scan only when
-    /// `allow_eof_padding` is set. Without it, Huffman lookahead that runs
-    /// off the end of the input is an error.
     pub(crate) fn new_with_eof_padding(bytes: &'a [u8], allow_eof_padding: bool) -> Self {
         Self {
             bytes,
@@ -100,8 +78,6 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Ensure at least `n` bits are in the accumulator, refilling as needed.
-    /// Returns `HuffmanDecode { TableExhausted }` if the scan is truncated.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -141,13 +117,10 @@ impl<'a> BitReader<'a> {
         Some(self)
     }
 
-    /// Branch-light refill: when the next eight input bytes contain no `0xFF`
-    /// (no stuffing and no marker), OR them in with one big-endian load and
-    /// count every whole byte that fits, leaving `bits` in `56..=63`. A window
-    /// containing one `FF00` pair is unstuffed in registers; other `0xFF`
-    /// windows contribute only their preceding ordinary bytes. Returns
-    /// whether the accumulator now contains `needed` bits, leaving it unchanged
-    /// when the checked byte-at-a-time path is still needed.
+    /// An eight-byte window without `0xFF` leaves `bits` in `56..=63`. One
+    /// `FF00` pair is unstuffed in registers, and other `0xFF` windows
+    /// contribute only their preceding ordinary bytes. Returns whether
+    /// `needed` bits are buffered, leaving the reader unchanged if not.
     #[inline(always)]
     fn try_refill_bulk(&mut self, needed: u8) -> bool {
         const ONES: u64 = 0x0101_0101_0101_0101;
@@ -214,18 +187,10 @@ impl<'a> BitReader<'a> {
         true
     }
 
-    /// Fill the accumulator to at least `n` bits, padding with `1` bits when
-    /// refill pauses at a marker (end of entropy segment). Matches
-    /// libjpeg-turbo's `FILL_BIT_BUFFER_SLOW` policy so a trailing short
-    /// Huffman code immediately before EOI still decodes; bits over-read past
-    /// the true end of the stream are guaranteed to be `1` — any such
-    /// over-read yields invalid Huffman codes rather than spurious short-code
-    /// matches.
-    ///
-    /// The end of the input pads the same way unless the reader was built
-    /// without EOF padding, which returns `TableExhausted` there. Only `0xFF`
-    /// fill bytes left at the end, the start of a marker that was cut off,
-    /// count as the end of the input.
+    /// Like libjpeg-turbo's `FILL_BIT_BUFFER_SLOW`, pad lookahead with ones at a
+    /// marker so a short final Huffman code can decode. EOF, including a
+    /// truncated marker containing only 0xFF bytes, pads the same way unless EOF
+    /// padding is disabled.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -244,9 +209,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// The refill behind [`Self::ensure_bits_padded`]; `None` when the scan
-    /// is truncated. An `Option` for the reason given on
-    /// [`Self::ensure_bits_slow`].
+    /// An `Option` for the reason given on [`Self::ensure_bits_slow`].
     #[cold]
     #[inline(never)]
     fn ensure_bits_padded_slow(mut self, n: u8) -> Option<Self> {
@@ -273,9 +236,6 @@ impl<'a> BitReader<'a> {
         Some(self)
     }
 
-    /// Refill one byte of data into the accumulator. Returns `true` if a
-    /// byte was added, `false` if the refill paused at a marker or ran out
-    /// of input.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -348,8 +308,6 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Whether `n` bits are buffered: the test with which [`Self::ensure_bits`]
-    /// and [`Self::ensure_bits_padded`] decide not to refill.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -359,7 +317,6 @@ impl<'a> BitReader<'a> {
         self.bits >= n
     }
 
-    /// Advance past `n` bits previously examined with `peek_bits`.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -375,7 +332,6 @@ impl<'a> BitReader<'a> {
         self.bits -= n;
     }
 
-    /// Combined peek + consume. Refills as needed.
     #[expect(
         clippy::inline_always,
         reason = "progressive refinement reads single bits per coefficient; an out-of-line call spills the reader"
@@ -389,15 +345,13 @@ impl<'a> BitReader<'a> {
         Ok(v)
     }
 
-    /// Read one bit like `read_bits(1)` but without the trailing top-up.
-    ///
-    /// A top-up loads the fewest bytes that leave at least 56 buffered bits
-    /// (or stops at a marker), and it never unloads bytes, so the loaded
-    /// frontier after a top-up depends only on the bits consumed so far. A
-    /// run of deferred reads followed by one [`Self::finish_deferred_bits`]
-    /// therefore leaves the same observable reader state as the same run of
-    /// `read_bits(1)` calls. Callers must finish before any Huffman decode,
-    /// restart marker, or end-of-scan check.
+    /// A top-up loads the fewest bytes that leave at least 56 buffered bits (or
+    /// stops at a marker), and it never unloads bytes, so the loaded frontier
+    /// after a top-up depends only on the bits consumed so far. A run of deferred
+    /// reads followed by one [`Self::finish_deferred_bits`] therefore leaves the
+    /// same observable reader state as the same run of `read_bits(1)` calls.
+    /// Callers must finish before any Huffman decode, restart marker, or
+    /// end-of-scan check.
     #[expect(
         clippy::inline_always,
         reason = "progressive refinement reads single bits per coefficient"
@@ -410,7 +364,6 @@ impl<'a> BitReader<'a> {
         Ok(bit)
     }
 
-    /// Complete a run of [`Self::read_bit_deferred`] calls.
     #[expect(
         clippy::inline_always,
         reason = "progressive refinement tops up once per run of correction bits"
@@ -420,8 +373,6 @@ impl<'a> BitReader<'a> {
         self.top_up_to_threshold();
     }
 
-    /// After consuming bits, top up the accumulator so the next Huffman peek
-    /// can always examine 16 bits without further refill.
     fn refill_to_threshold(&mut self) {
         if self.bits < REFILL_THRESHOLD && !self.try_refill_bulk(REFILL_THRESHOLD) {
             while self.bits < REFILL_THRESHOLD && self.refill_one_byte() {}
@@ -449,9 +400,8 @@ impl<'a> BitReader<'a> {
         self
     }
 
-    /// Signed-value extension per T.81 §F.2.2.1 ("EXTEND" procedure). `ssss`
-    /// is the category — a non-zero value in `1..=15` — and the return is the
-    /// signed coefficient value.
+    /// Signed-value extension per T.81 §F.2.2.1 ("EXTEND" procedure). `ssss` is
+    /// the category in `0..=15`; category 0 returns 0.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -476,9 +426,6 @@ impl<'a> BitReader<'a> {
         })
     }
 
-    /// Consume and return the marker that paused the last refill. Returns
-    /// `None` if no marker has been observed. The MCU loop calls this at
-    /// restart-interval boundaries to observe `RST0..=RST7` and resume.
     pub(crate) fn take_marker(&mut self) -> Option<u8> {
         let m = self.marker.take()?;
         self.pos = self.marker_end;
@@ -504,13 +451,11 @@ impl<'a> BitReader<'a> {
         (self, next_rst)
     }
 
-    /// Consume the next restart marker and return the following RST index.
-    ///
-    /// Entropy decoders normally prefetch far enough to observe the marker.
-    /// When at most one byte's legal alignment padding remains buffered, one
-    /// refill attempt probes the next byte without discarding an `ensure_bits`
-    /// error. A missing marker is a scan-position failure rather than a
-    /// Huffman-symbol failure, so it retains the caller's MCU coordinates.
+    /// Entropy decoders normally prefetch far enough to observe the marker. When
+    /// at most one byte's legal alignment padding remains buffered, one refill
+    /// attempt probes the next byte without discarding an `ensure_bits` error. A
+    /// missing marker is a scan-position failure rather than a Huffman-symbol
+    /// failure, so it retains the caller's MCU coordinates.
     pub(crate) fn consume_restart_marker(
         &mut self,
         expected_rst: u8,
@@ -536,8 +481,6 @@ impl<'a> BitReader<'a> {
         Ok((expected_rst + 1) & 0x07)
     }
 
-    /// Current cursor into the input. Used only by diagnostics; not part of
-    /// hot-path APIs.
     pub(crate) fn position(&self) -> usize {
         self.pos
     }
@@ -556,8 +499,6 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Reset the bit accumulator at a restart interval boundary. Called by
-    /// the MCU loop after observing an RST marker.
     pub(crate) fn reset_at_restart(&mut self) {
         self.acc = 0;
         self.bits = 0;
@@ -595,7 +536,6 @@ pub(crate) struct BitWindow {
 }
 
 impl BitWindow {
-    /// Whether `n` bits are buffered, as [`BitReader::has_bits`].
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -605,7 +545,6 @@ impl BitWindow {
         self.bits >= n
     }
 
-    /// The next `n` bits, `1..=32`, as [`BitReader::peek_bits`].
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -619,7 +558,6 @@ impl BitWindow {
         (self.acc >> (u32::from(ACC_BITS) - n)) as usize
     }
 
-    /// Advance past `n` buffered bits, as [`BitReader::consume_bits`].
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -648,17 +586,13 @@ impl BitWindow {
         debug_assert!(
             skip <= 16 && (1..=self.bits).contains(&len) && len <= skip + MOST_BITS_AFTER
         );
-        // The 15 bits after `skip`, cut down to the ones `len` covers: none
-        // when the count reaches 15.
         let following = ((self.acc << skip) >> (u32::from(ACC_BITS) - MOST_BITS_AFTER)) as u32;
         (following >> (skip + MOST_BITS_AFTER - len)) as i32
     }
 
-    /// The refill [`BitReader::ensure_bits`] and
-    /// [`BitReader::ensure_bits_padded`] perform when the next eight bytes of
-    /// `bytes` hold no `0xFF`. Returns `false`, leaving the window unchanged,
-    /// for every other input; the caller then refills through the reader.
-    /// A window with 56 or more bits has no room for another whole byte.
+    /// The fast refill needs eight bytes without `0xFF` and reserves one bit
+    /// in the accumulator. On failure the window stays unchanged so the reader
+    /// can handle markers and short tails.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -683,13 +617,11 @@ impl BitWindow {
     }
 }
 
-/// Most bits [`BitWindow::bits_after`] returns.
 const MOST_BITS_AFTER: u32 = 15;
 
-/// [`BitWindow::refill`] on the window's fields: the refilled accumulator and
-/// cursor, or both unchanged. A function of its own that takes and returns
-/// registers: inlined, its constants and the input slice would compete with
-/// the coefficient loop's state for registers.
+/// A function of its own that takes and returns registers: inlined, its
+/// constants and the input slice would compete with the coefficient loop's
+/// state for registers.
 #[inline(never)]
 fn refill_window(acc: u64, bits: u32, pos: usize, bytes: &[u8]) -> (u64, usize) {
     let Some(window) = bytes.get(pos..).and_then(|tail| tail.first_chunk::<8>()) else {
@@ -703,7 +635,6 @@ fn refill_window(acc: u64, bits: u32, pos: usize, bytes: &[u8]) -> (u64, usize) 
     (acc | (word >> bits), pos + whole_bytes as usize)
 }
 
-/// Whether any byte of `word` is `0xFF`.
 #[expect(
     clippy::inline_always,
     reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -718,7 +649,6 @@ fn word_has_ff(word: u64) -> bool {
 }
 
 impl BitReader<'_> {
-    /// The reader's refill state, for a block decoder's locals.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -732,9 +662,7 @@ impl BitReader<'_> {
         }
     }
 
-    /// Refill `window` to at least `n` bits as [`Self::ensure_bits_padded`]
-    /// does, for the inputs [`BitWindow::refill`] leaves to the reader. On
-    /// error the reader holds `window` unchanged.
+    /// On error the reader holds `window` unchanged.
     #[cold]
     #[inline(never)]
     pub(crate) fn refill_window_padded(
@@ -766,7 +694,6 @@ impl BitReader<'_> {
         )
     }
 
-    /// Write back a window taken from this reader with [`Self::window`].
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -832,14 +759,10 @@ impl<'a> BitReader<'a> {
         end.min(self.bytes.len())
     }
 
-    /// The input this reader reads.
     pub(crate) const fn input(&self) -> &'a [u8] {
         self.bytes
     }
 
-    /// Reader positioned at a [`Self::data_position`] of `bytes`, or `None`
-    /// when `byte`/`bit` cannot name a data bit there (past the end, or a
-    /// partly read byte that is not data).
     pub(crate) fn from_data_position(bytes: &'a [u8], byte: usize, bit: u8) -> Option<Self> {
         if bit >= 8 || byte > bytes.len() {
             return None;
@@ -885,9 +808,6 @@ fn previous_data_byte(bytes: &[u8], end: usize) -> usize {
 mod position_tests {
     use super::BitReader;
 
-    /// Readers rebuilt from `data_position` at every bit of a stream with
-    /// stuffing, filled stuffing, and a filled terminal marker read the same
-    /// bits and report the same position as the reader they came from.
     #[test]
     fn data_position_round_trips_at_every_bit() {
         let data = [
@@ -932,8 +852,6 @@ mod window_tests {
     use super::tests::next_random;
     use super::*;
 
-    /// Scan bytes with `0xFF` data, stuffing and a terminal marker roughly
-    /// every `ff_every` bytes (never when zero).
     fn window_test_bytes(state: &mut u64, len: usize, ff_every: u64) -> Vec<u8> {
         let mut bytes = Vec::new();
         while bytes.len() < len {
@@ -952,8 +870,6 @@ mod window_tests {
         bytes
     }
 
-    /// A window that refills where the reader does, and hands every refill
-    /// it cannot make to the reader, stays in the reader's state bit for bit.
     #[test]
     fn window_refills_and_consumes_exactly_as_the_reader() {
         let mut state = 0x243f_6a88_85a3_08d3u64;
@@ -973,8 +889,6 @@ mod window_tests {
                     window_refills += 1;
                     Ok(())
                 } else {
-                    // The window is unchanged, so the reader refills from
-                    // the same state.
                     assert_eq!(window.acc, through_window.acc);
                     through_window
                         .refill_window_padded(window, need)
@@ -1148,10 +1062,6 @@ pub(crate) mod tests {
         ));
     }
 
-    /// Huffman lookahead past the end of the input, or past the fill bytes
-    /// of a marker that was cut off, is padded with ones and leaves the data
-    /// read so far where it ended. Value bits are never padded, and a reader
-    /// built without EOF padding fails the lookahead.
     #[test]
     fn huffman_lookahead_is_padded_at_the_end_of_the_input() {
         for data in [&[0x55u8][..], &[0x55, 0xFF], &[0x55, 0xFF, 0xFF]] {
@@ -1299,7 +1209,6 @@ pub(crate) mod tests {
         assert_eq!(br.snapshot().bits, 0);
     }
 
-    /// Deterministic xorshift so failures reproduce from the printed seed.
     pub(crate) fn next_random(state: &mut u64) -> u64 {
         *state ^= *state << 13;
         *state ^= *state >> 7;
@@ -1307,8 +1216,6 @@ pub(crate) mod tests {
         *state
     }
 
-    /// Byte-stuffs `payload` (every data `0xFF` becomes `0xFF 0x00`) and
-    /// terminates it with `marker`, like an entropy segment.
     fn stuffed_segment(payload: &[u8], marker: u8) -> Vec<u8> {
         let mut segment = Vec::with_capacity(payload.len() * 2 + 2);
         for &byte in payload {

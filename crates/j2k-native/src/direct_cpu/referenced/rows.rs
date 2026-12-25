@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Row-parallel code-block dispatch shared by referenced HT and classic
-//! execution: borrowed jobs are grouped into disjoint rows of one sub-band
-//! and decoded on the Rayon pool, each row with a pooled task workspace.
-
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::{HtOwnedCodeBlockBatchJob, J2kOwnedCodeBlockBatchJob};
 
@@ -11,7 +7,6 @@ use super::super::{
     checked_sub_band_job_output_range, DirectWorkspaceBudget, SubBandJobOutputRange,
 };
 
-/// Output placement of one owned code-block job inside its sub-band.
 pub(in crate::direct_cpu) trait CodeBlockRowGeometry: Sync {
     fn output_x(&self) -> u32;
     fn output_y(&self) -> u32;
@@ -56,9 +51,6 @@ impl CodeBlockRowGeometry for J2kOwnedCodeBlockBatchJob {
     }
 }
 
-/// One code block of a parallel sub-band decode with its payload `D` and
-/// output range in the sub-band. HT borrows each payload as one input slice;
-/// classic carries the payload's input fragments for its task to join.
 pub(in crate::direct_cpu) struct RowJob<'p, J, D> {
     pub(in crate::direct_cpu) job: &'p J,
     pub(in crate::direct_cpu) data: D,
@@ -69,10 +61,8 @@ pub(in crate::direct_cpu) struct RowJob<'p, J, D> {
 /// A row of code blocks: its output rows, its jobs, and its first sample.
 type CodeBlockRow<'o, 'j, 'p, J, D> = (&'o mut [f32], &'j [RowJob<'p, J, D>], usize);
 
-/// Bytes owned together while one sub-band is dispatched in parallel, with
-/// `W` the pooled per-task workspace handle. Planning and execution share
-/// this helper so the private dispatch types cannot drift from their
-/// accounting.
+/// Planning and execution share this helper so the private dispatch types
+/// cannot drift from their accounting.
 pub(in crate::direct_cpu) fn row_dispatch_transient_bytes<J, D, W>(
     entry_capacity: usize,
     row_capacity: usize,
@@ -93,7 +83,6 @@ pub(in crate::direct_cpu) fn row_dispatch_transient_bytes<J, D, W>(
         .ok_or_else(|| ValidationError::ImageTooLarge.into())
 }
 
-/// Codec-specific payload access for a parallel row attempt.
 pub(in crate::direct_cpu) trait RowPayloads {
     type Job: CodeBlockRowGeometry;
     type Data: Sync;
@@ -104,12 +93,11 @@ pub(in crate::direct_cpu) trait RowPayloads {
     fn validate_job(_job: &Self::Job) -> Result<()> {
         Ok(())
     }
-    /// Borrow the next payload, or decline if the serial reader must assemble it.
     fn next_for_row(&mut self, job: &Self::Job) -> Result<Option<Self::Data>>;
 }
 
-/// Try disjoint row decoding. Ineligibility leaves the output and the payload
-/// position untouched for serial decoding. Validation and decode errors propagate.
+/// Ineligibility leaves the output and the payload position untouched for
+/// serial decoding.
 pub(in crate::direct_cpu) fn try_decode_rows<P: RowPayloads, W: Send>(
     jobs: &[P::Job],
     dimensions: (u32, u32),
@@ -184,8 +172,6 @@ fn collect_row_jobs<'p, P: RowPayloads, W>(
     Ok(Some(entries))
 }
 
-/// Split `output` into one slice per row of code blocks, or `None` when the
-/// jobs, sorted by position, do not form disjoint rows of equal-height blocks.
 fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, W>(
     entries: &'j [RowJob<'p, J, D>],
     output: &'o mut [f32],
@@ -232,8 +218,6 @@ fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, W>(
     Ok(Some(rows))
 }
 
-/// Decode rows of code blocks on the Rayon pool, each with a pooled task
-/// workspace taken from `main` and `tasks`.
 fn decode_rows<J, D, W, F>(
     rows: alloc::vec::Vec<CodeBlockRow<'_, '_, '_, J, D>>,
     entry_capacity: usize,

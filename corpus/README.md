@@ -20,6 +20,5 @@ outside the repository.
   images listed in a manifest you supply.
 - `fuzz-seeds/` and `regressions/` hold only a `.gitkeep`.
 
-Larger WSI, JPEG, JPEG 2000 and HTJ2K inputs are supplied through
-environment variables or external locations. Don't commit them. To see what
-is here, read the manifests and directory listings rather than this file.
+Keep large inputs outside Git. Set the [corpus paths](../contributor-book/environment-variables.md#external-test-data)
+for your local data.

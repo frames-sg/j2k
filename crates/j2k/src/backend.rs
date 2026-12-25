@@ -48,8 +48,6 @@ pub(crate) fn image_for_operation<'a>(
     })
 }
 
-/// Build the image for a power-of-two [`Downscale`] request.
-///
 /// Every halving must come from the codestream's resolution ladder. A request
 /// deeper than the shortest component ladder is rejected rather than clamped,
 /// because a clamped image would leave callers cropping a larger reduction.

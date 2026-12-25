@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cross-backend byte equality for the irreversible 9/7 JPEG-to-HTJ2K
-//! transcode: explicit CUDA (host-bounce and resident HT encode) must emit
-//! exactly the CPU codestream for every matrix input and option variant,
-//! single and batched. Binary64 precision is CPU-only: explicit CUDA rejects
-//! it and Auto leaves it on the CPU.
-//!
-//! The device tests need the `cuda-runtime` feature; set
-//! `J2K_REQUIRE_CUDA_RUNTIME=1` to fail instead of skipping when no CUDA
-//! device is available.
+//! Enable `cuda-runtime` and set `J2K_REQUIRE_CUDA_RUNTIME=1` to fail on
+//! missing hardware.
 
 use j2k_transcode::{
     JpegTileBatchInput, JpegToHtj2kError, JpegToHtj2kTranscoder, TranscodePrecision,
@@ -34,8 +27,6 @@ mod device {
         let mut transcoder = JpegToHtj2kTranscoder::default();
         for jpeg in matrix_jpegs() {
             for variant in MATRIX_VARIANTS.into_iter().chain(ROUTE_VARIANTS) {
-                // Route variants the encoder takes for no JPEG of this kind
-                // (an explicit tile with subsampled components) are skipped.
                 let Some(options) = matrix_options_for(variant, &jpeg.bytes) else {
                     continue;
                 };

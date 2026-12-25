@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Requested and allocator-returned capacity accounting for multi-tile plans.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};

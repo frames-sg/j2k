@@ -2,10 +2,6 @@ use alloc::vec::Vec;
 
 pub(crate) const SIMD_WIDTH: usize = 8;
 
-/// Number of bits required to represent an unsigned 32-bit magnitude.
-///
-/// The count is kept in its natural `0..=32` range instead of being
-/// calculated in a wider type and narrowed at each call site.
 pub(crate) const fn bit_width_u32(mut value: u32) -> u8 {
     let mut bits = 0_u8;
     while value != 0 {
@@ -15,7 +11,6 @@ pub(crate) const fn bit_width_u32(mut value: u32) -> u8 {
     bits
 }
 
-/// Number of bits required to represent an unsigned 64-bit magnitude.
 pub(crate) const fn bit_width_u64(mut value: u64) -> u8 {
     let mut bits = 0_u8;
     while value != 0 {
@@ -67,8 +62,6 @@ pub(crate) use lanes::{
     round_ties_even_then_add, simd_lift_mirror, simd_lift_predict, simd_lift_update, Level, Simd,
 };
 
-/// The native SIMD level, the portable fallback and, on x86, each lower
-/// level the CPU supports, so a test can run every dispatched variant.
 #[cfg(all(test, feature = "simd"))]
 pub(crate) fn test_levels() -> alloc::vec::Vec<Level> {
     let native = Level::new();
@@ -86,7 +79,6 @@ pub(crate) fn test_levels() -> alloc::vec::Vec<Level> {
         .collect()
 }
 
-/// The only level of a build without SIMD.
 #[cfg(all(test, not(feature = "simd")))]
 pub(crate) fn test_levels() -> alloc::vec::Vec<Level> {
     alloc::vec![Level::new()]
@@ -135,7 +127,7 @@ pub fn unsigned_native_max(bit_depth: u8) -> f32 {
 /// the value is added to 1.5 x 2^23 instead, which vectorizes: a whole value
 /// within 16 bits then lies in `[2^23, 2^24)`, where `f32` integers are
 /// exact and the mantissa bits hold 2^22 plus the value. Elsewhere the cast
-/// is one vector instruction (`fcvtzs` on aarch64), and faster.
+/// is one vector instruction (`fcvtzs` on aarch64).
 #[doc(hidden)]
 #[must_use]
 #[expect(
@@ -196,12 +188,10 @@ pub fn sample_as_u8_native(sample: f32, bit_depth: u8) -> u8 {
     round_f32((clamped / max_value) * f32::from(u8::MAX)) as u8
 }
 
-/// Samples followed by zeros up to a multiple of `N`, the lanes of a
-/// vector. Derefs to all of it, zeros included.
+/// Zero-padded to a multiple of `N` lanes. Derefs to the padding too.
 #[derive(Debug)]
 pub(crate) struct PaddedSamples<const N: usize> {
     padded: Vec<f32>,
-    /// Number of samples without the zeros.
     sample_count: usize,
 }
 
@@ -220,8 +210,6 @@ pub(crate) fn reset_retained_zeroed_samples() {
     RETAINED_ZEROED_SAMPLES.set(0);
 }
 
-/// Samples of retained (reset, not freshly allocated) buffers zeroed on this
-/// thread since the last reset.
 #[cfg(test)]
 pub(crate) fn retained_zeroed_samples() -> usize {
     RETAINED_ZEROED_SAMPLES.get()
@@ -233,7 +221,6 @@ fn note_retained_zeroed(samples: usize) {
 }
 
 impl<const N: usize> PaddedSamples<N> {
-    /// Create an empty buffer without allocating.
     pub(crate) const fn empty() -> Self {
         Self {
             padded: Vec::new(),
@@ -241,7 +228,6 @@ impl<const N: usize> PaddedSamples<N> {
         }
     }
 
-    /// A buffer that holds `samples`.
     #[cfg(test)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -253,7 +239,6 @@ impl<const N: usize> PaddedSamples<N> {
         buffer
     }
 
-    /// A buffer of `original_len` zeros, or an error if there is no memory for it.
     pub(crate) fn try_zeros(
         original_len: usize,
     ) -> core::result::Result<Self, SimdBufferAllocationError> {
@@ -268,9 +253,6 @@ impl<const N: usize> PaddedSamples<N> {
         })
     }
 
-    /// Create a zeroed buffer of `original_len` samples whose allocation also
-    /// holds `capacity_len` samples, for callers that later fill it through
-    /// [`Self::padded_scratch`].
     pub(crate) fn try_zeros_with_capacity(
         original_len: usize,
         capacity_len: usize,
@@ -288,11 +270,9 @@ impl<const N: usize> PaddedSamples<N> {
         })
     }
 
-    /// The first `len` samples of the allocation, which may extend past the
-    /// logical length into retained capacity. Returns `None` when the
-    /// allocation is smaller. Never reallocates. The logical samples keep their
-    /// values; samples past them are zero the first time they are exposed.
-    /// Callers must restore the layout with [`Self::compact_from_padding`].
+    /// The logical samples keep their values; samples past them are zero the
+    /// first time they are exposed. Callers must restore the layout with
+    /// [`Self::compact_from_padding`].
     pub(crate) fn padded_scratch(&mut self, len: usize) -> Option<&mut [f32]> {
         if len > self.padded.capacity() {
             return None;
@@ -303,10 +283,6 @@ impl<const N: usize> PaddedSamples<N> {
         Some(&mut self.padded[..len])
     }
 
-    /// Move a `width` x `height` window at (`x`, `y`) of a row-major image
-    /// `stride` samples wide, written through [`Self::padded_scratch`], to the
-    /// front as the buffer's `width`-wide samples, passing each moved row to
-    /// `finish_row`. Restores the logical length with zeroed SIMD padding.
     pub(crate) fn compact_from_padding(
         &mut self,
         stride: usize,
@@ -336,8 +312,7 @@ impl<const N: usize> PaddedSamples<N> {
         Ok(())
     }
 
-    /// Reset the logical length and zero every accessible sample while retaining
-    /// an existing allocation whenever it is large enough.
+    /// Fails instead of reallocating when the capacity is too small.
     pub(crate) fn try_reset_zeros(
         &mut self,
         original_len: usize,
@@ -354,10 +329,9 @@ impl<const N: usize> PaddedSamples<N> {
         Ok(())
     }
 
-    /// Reset the logical length for a decode that overwrites every sample in
-    /// `[0, original_len)`, retaining an existing allocation whenever it is
-    /// large enough. Those samples keep stale values until overwritten; only
-    /// newly grown samples and the SIMD padding tail are zeroed.
+    /// The decoder must overwrite `[0, original_len)` because only newly grown
+    /// samples and SIMD padding are zeroed. Insufficient capacity fails
+    /// without reallocation.
     pub(crate) fn try_reset_for_overwrite(
         &mut self,
         original_len: usize,
@@ -390,9 +364,6 @@ impl<const N: usize> PaddedSamples<N> {
         true
     }
 
-    /// Take `samples` as the logical samples of an unallocated buffer, when
-    /// they have room for the SIMD padding; `samples` is left empty. Returns
-    /// `false`, changing nothing, otherwise.
     pub(crate) fn adopt_samples(&mut self, samples: &mut Vec<f32>) -> bool {
         let Some(padded_len) = Self::padded_len(samples.len()) else {
             return false;
@@ -406,17 +377,14 @@ impl<const N: usize> PaddedSamples<N> {
         true
     }
 
-    /// The samples without the zeros that follow them.
     pub(crate) fn without_padding(&self) -> &[f32] {
         &self.padded[..self.sample_count]
     }
 
-    /// Allocated element capacity retained by this decode buffer.
     pub(crate) fn capacity(&self) -> usize {
         self.padded.capacity()
     }
 
-    /// The next multiple of `N`, or `None` if there is none.
     pub(crate) fn padded_len(original_len: usize) -> Option<usize> {
         if N == 0 {
             return None;
@@ -449,7 +417,6 @@ mod simd_buffer_padding_tests {
 
     #[test]
     fn a_window_written_into_padding_compacts_to_the_logical_samples() {
-        // A 3 x 2 plane whose allocation also holds a 5 x 4 window.
         let mut buffer =
             PaddedSamples::<SIMD_WIDTH>::try_zeros_with_capacity(6, 20).expect("alloc");
         let capacity = buffer.capacity();
@@ -540,8 +507,6 @@ mod simd_operator_tests {
 mod soft_rounding_tests {
     use super::lanes::plain as soft_rounding;
 
-    /// Each soft rounding helper returns the standard method's bits, or NaN
-    /// for NaN.
     fn assert_matches_std(x: f32) {
         for (name, soft, std) in [
             ("floor", soft_rounding::floor(x), x.floor()),
@@ -581,7 +546,6 @@ mod soft_rounding_tests {
             f32::INFINITY,
             f32::NAN,
         ]);
-        // Every half-integer up to 64 and its neighbours, for both parities.
         for half_steps in 0_u16..128 {
             let value = f32::from(half_steps) * 0.5;
             values.extend([value.next_down(), value, value.next_up()]);
@@ -695,8 +659,6 @@ mod floating_point_tests {
             }
         }
 
-        // A fixed generator makes this test reproducible while covering normal,
-        // subnormal, cancellation, overflow, and signed-zero results broadly.
         let mut state = 0x243f_6a88_85a3_08d3_u64;
         let mut next_finite = || loop {
             state ^= state << 13;

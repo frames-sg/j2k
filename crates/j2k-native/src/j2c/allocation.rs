@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared checked allocation primitives for codestream decode state.
-
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -17,7 +15,6 @@ pub(super) fn include_elements<T>(bytes: &mut usize, count: usize) -> Result<()>
     Ok(())
 }
 
-/// Push into capacity reserved and budgeted before the operation began.
 pub(super) fn push_preallocated<T>(values: &mut Vec<T>, value: T) -> Option<()> {
     if values.len() == values.capacity() {
         return None;

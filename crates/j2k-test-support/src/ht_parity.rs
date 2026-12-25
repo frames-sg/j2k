@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Compares the HTJ2K encoder of an accelerator with the CPU's, byte for byte.
-
 use j2k_native::{
     encode, encode_ht_code_block_scalar_with_passes, encode_with_accelerator, EncodeOptions,
     EncodedHtJ2kCodeBlock, J2kEncodeStageAccelerator, J2kHtCodeBlockEncodeJob,
@@ -75,8 +73,6 @@ fn blocks() -> Vec<Block> {
     blocks
 }
 
-/// Has `encode_blocks` encode batches of blocks with one to three passes.
-///
 /// # Panics
 ///
 /// If a block differs from the CPU encoder's.
@@ -137,9 +133,6 @@ pub fn assert_ht_blocks_match_cpu(
     }
 }
 
-/// Encodes images with one to five quality layers, with and without byte
-/// targets. `used` tells whether the accelerator coded blocks.
-///
 /// # Panics
 ///
 /// If a file differs from the CPU encoder's, or the accelerator was not used.

@@ -43,7 +43,6 @@ impl Profile {
     }
 }
 
-// Mirrors wsi-dicom's production CPU 9/7 batch adapter until it has a shared home.
 #[derive(Debug, Default)]
 struct RayonDwt97BatchAccelerator;
 

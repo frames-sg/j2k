@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `i32x8` against plain loops over arrays.
-
 use super::common::{every_level, panics, Random};
 use crate::math::lanes::{f32x8, i32x8, Simd};
 use std::array::from_fn;
@@ -24,7 +22,6 @@ fn floats<S: Simd>(vector: f32x8<S>) -> [f32; 8] {
     lanes
 }
 
-/// Numbers next to overflow, next to the limits of `f32`, and random ones.
 fn inputs() -> Vec<[i32; 8]> {
     let mut lanes = vec![0, 1, 2, i32::MAX, i32::MAX - 1, i32::MIN + 1, i32::MIN + 2];
     for exponent in [15, 23, 24, 25, 26, 30] {
@@ -58,7 +55,6 @@ fn bits_survive() {
         }
         assert_eq!(stored(i32x8::splat(simd, -5)), [-5; 8]);
 
-        // Only the first eight places count.
         let long = [f32::from_bits(0xff80_0001); 11];
         let mut copy = [0.5; 11];
         i32x8::from_bits(simd, &long).store_bits(&mut copy);

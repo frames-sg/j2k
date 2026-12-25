@@ -7,18 +7,14 @@ use j2k::{
 };
 use j2k_core::Colorspace;
 
-/// Wrap a four-channel HT codestream with its alpha channel definition.
 pub fn wrap_rgba_jph(codestream: &[u8], alpha: Htj2kRgbaAlpha) -> Vec<u8> {
     wrap_rgba_container(codestream, alpha, J2kFileWrapOptions::jph())
 }
 
-/// Wrap a four-channel classic codestream with its alpha channel definition.
 pub fn wrap_rgba_jp2(codestream: &[u8], alpha: Htj2kRgbaAlpha) -> Vec<u8> {
     wrap_rgba_container(codestream, alpha, J2kFileWrapOptions::jp2())
 }
 
-/// Encode the fixture with the requested classic decomposition depth and wrap it as JP2.
-///
 /// # Panics
 /// Panics if the fixture cannot be encoded.
 pub fn wrap_classic_rgba_jp2(fixture: &Htj2kRgbaFixture, levels: u8) -> Vec<u8> {

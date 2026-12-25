@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded, fallible CPU batch facade for independent J2K/HTJ2K tiles.
-
 use alloc::vec::Vec;
 
 pub use j2k_core::TileBatchOptions;

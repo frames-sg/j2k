@@ -48,7 +48,6 @@ impl<'a> BatchInput<'a> {
     }
 }
 
-/// Comma-separated positive integers from `var`, or from `default` when unset.
 fn env_list(var: &str, default: &str) -> Vec<usize> {
     let value = std::env::var(var).unwrap_or_else(|_| String::from(default));
     value
@@ -102,10 +101,9 @@ pub(super) fn bench_mixed(c: &mut Criterion, inputs: &[&[u8]], mode: DecodeMode)
     );
 }
 
-/// The first `batch_size` inputs, cycling through the corpus, or `None` when
-/// the batch would retain more than 256 MiB of decoded output (or, with
-/// distinct storage, of compressed copies) per codec, as a large single-image
-/// corpus supplied to this opt-in group can.
+/// `None` when the batch would retain more than 256 MiB of decoded output
+/// (or, with distinct storage, of compressed copies) per codec, as a large
+/// single-image corpus supplied to this opt-in group can.
 fn select_batch_inputs<'a>(
     inputs: &[BatchInput<'a>],
     batch_size: usize,
@@ -160,10 +158,7 @@ fn bench_inputs(
             continue;
         };
 
-        // The opt-in mixed case gives every logical job its own allocation.
-        // The output and compressed-input preflights above run before these
-        // copies. Keep them immutable and alive across both codec benchmarks,
-        // outside every timed iteration.
+        // Copied outside the timed iterations and shared by both codecs.
         let distinct_bytes = distinct_storage.then(|| {
             selected_inputs
                 .iter()
@@ -198,9 +193,9 @@ fn bench_inputs(
                 .iter()
                 .map(|input| vec![0u8; input.len])
                 .collect::<Vec<_>>();
-            // Each handle is set to full-frame, unscaled output once, outside
-            // the timed loop; tj3Decompress8 then parses every header itself,
-            // so each codec parses each header once per timed decode.
+            // Prepare the handles outside the timed loop. TurboJPEG 3 parses
+            // each header during decode. The v2 binding reuses the first
+            // input's dimensions.
             let mut decoders = (0..workers)
                 .map(|_| {
                     let mut decoder = TurboJpegDecoder::new().expect("libjpeg-turbo decoder");
@@ -242,8 +237,6 @@ fn bench_inputs(
     group.finish();
 }
 
-/// Both codecs run a batch on `min(jobs, workers)` workers that claim jobs as
-/// they finish earlier ones. Check j2k uses the same count turbo will.
 fn check_effective_workers(session: &JpegBatchSession, jobs: usize, workers: usize) {
     let effective_workers = jobs.min(workers);
     assert_eq!(

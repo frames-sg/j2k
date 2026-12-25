@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Derived offsets for repeated single-tile-part RPCL region decoding.
 //! Offsets never impersonate signalled PLT metadata.
 
 use alloc::vec::Vec;
@@ -95,8 +94,6 @@ impl PacketDirectory {
             ..PacketWalk::default()
         };
         parse_with_walk(tile, main_header, &mut records, Some(&selection), &mut walk)?;
-        // Exact expected coverage, including all layers, and the entire
-        // tile-part. No partial directory is ever published.
         if boundaries.len() != count || boundaries.last().copied() != u64::try_from(end).ok() {
             return Ok(None);
         }

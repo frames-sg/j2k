@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Consecutive sub-band grouping and classic JPEG 2000 group preparation.
-
 use super::super::{
     ClassicTier1Inputs, DirectTier1Mode, Error, J2kClassicCleanupBatchJob, J2kClassicSegment,
     PreparedBandGroupMember, PreparedClassicSubBand, PreparedClassicSubBandGroup,

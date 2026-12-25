@@ -4,8 +4,6 @@
 //! as high as real images can, for tests of lossless coding at precisions on
 //! both sides of the 20 bits through which it runs in `f32`.
 
-/// Sample precisions on both sides of the 20 bits through which reversible
-/// coding runs in `f32`.
 pub(crate) const DEEP_PRECISIONS: [u8; 6] = [17, 20, 21, 22, 23, 24];
 pub(crate) const DEEP_WIDTH: u32 = 96;
 pub(crate) const DEEP_HEIGHT: u32 = 80;
@@ -40,7 +38,6 @@ pub(crate) fn hostile_deep_samples(depth: u8, signed: bool, components: usize) -
     samples
 }
 
-/// Interleaved samples as the little-endian bytes the encoder takes.
 pub(crate) fn deep_sample_bytes(samples: &[i64], depth: u8) -> Vec<u8> {
     let width = usize::from(depth).div_ceil(8);
     samples
@@ -49,7 +46,6 @@ pub(crate) fn deep_sample_bytes(samples: &[i64], depth: u8) -> Vec<u8> {
         .collect()
 }
 
-/// The samples of packed little-endian bytes, as the decoder writes them.
 pub(crate) fn deep_samples_from_bytes(bytes: &[u8], depth: u8, signed: bool) -> Vec<i64> {
     let width = usize::from(depth).div_ceil(8);
     let shift = 64 - u32::from(depth);

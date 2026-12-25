@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared operation selection and CPU result formatting for adapter tests.
-
 use super::{CpuOutput, MalformedCase, SplitMix64};
 use j2k_core::Rect;
 
@@ -28,7 +26,6 @@ pub fn cpu_output(result: Result<Vec<u8>, String>) -> CpuOutput {
     }
 }
 
-/// The region a region case decodes: the middle half of each axis.
 pub const fn region_of(dims: (u32, u32)) -> Rect {
     Rect {
         x: dims.0 / 4,
@@ -38,7 +35,6 @@ pub const fn region_of(dims: (u32, u32)) -> Rect {
     }
 }
 
-/// `Variant(message prefix)` from an error's `Debug` and `Display` forms.
 pub fn error_label(debug: &str, message: &str, preserved_words: &[&str]) -> String {
     let variant = debug
         .split(|c: char| !c.is_alphanumeric() && c != '_')

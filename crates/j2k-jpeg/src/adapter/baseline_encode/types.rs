@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Public baseline JPEG adapter data, error, and host-interface types.
-
 use alloc::vec::Vec;
 
 use crate::encoder::{JpegBackend, JpegEncodeError, JpegSubsampling};

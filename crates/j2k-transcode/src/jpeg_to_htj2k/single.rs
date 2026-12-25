@@ -102,7 +102,6 @@ fn prepare_single_transcode(
     Ok((prepared, retained_pipeline))
 }
 
-/// Shared JPEG facts before single-image or grouped transform preparation.
 /// Caller admission runs after workspace validation, before DCT allocation.
 pub(super) fn prepare_jpeg_transcode(
     source: JpegTranscodeWorkspace<'_>,

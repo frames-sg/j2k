@@ -9,7 +9,6 @@ use j2k_jpegls::{
 const CASES_TSV: &str = include_str!("../../fixtures/jpegls_matrix/cases.tsv");
 const DATA: &[u8] = include_bytes!("../../fixtures/jpegls_matrix/data.bin");
 
-/// Who wrote a fixture's codestream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     /// `CharLS`; the reference is `CharLS`'s decode.
@@ -21,7 +20,6 @@ pub(crate) enum Source {
     Dicom,
 }
 
-/// One fixture case.
 #[derive(Debug, Clone)]
 pub(crate) struct MatrixCase {
     pub(crate) name: &'static str,
@@ -48,7 +46,6 @@ impl MatrixCase {
         samples(self.reference, self.bits)
     }
 
-    /// Encode options matching the case's parameters.
     pub(crate) fn options(&self) -> JpegLsEncodeOptions {
         let mut options = JpegLsEncodeOptions::new(self.bits)
             .with_near(self.near)
@@ -62,7 +59,6 @@ impl MatrixCase {
         options
     }
 
-    /// Runs `f` with the case's input as encoder samples.
     pub(crate) fn with_samples<R>(&self, f: impl FnOnce(JpegLsSamples<'_>) -> R) -> R {
         let (width, height, components) = (self.width, self.height, self.components);
         if self.bits > 8 {
@@ -110,7 +106,6 @@ fn number<T: core::str::FromStr>(field: &str) -> T {
         .unwrap_or_else(|_| panic!("numeric fixture field, got {field}"))
 }
 
-/// Every case in the matrix, in file order.
 pub(crate) fn matrix_cases() -> Vec<MatrixCase> {
     CASES_TSV
         .lines()
@@ -159,7 +154,6 @@ pub(crate) fn matrix_cases() -> Vec<MatrixCase> {
         .collect()
 }
 
-/// A case by name.
 pub(crate) fn matrix_case(name: &str) -> MatrixCase {
     matrix_cases()
         .into_iter()
@@ -167,7 +161,6 @@ pub(crate) fn matrix_case(name: &str) -> MatrixCase {
         .unwrap_or_else(|| panic!("no fixture case {name}"))
 }
 
-/// Decoded samples widened to `u16`.
 pub(crate) fn decoded_samples(samples: &DecodedSamples) -> Vec<u16> {
     match samples {
         DecodedSamples::U8(values) => values.iter().map(|&value| u16::from(value)).collect(),

@@ -122,8 +122,7 @@ impl<'a> JpegView<'a> {
         self.header.scan.as_ref().map(|scan| scan.ss)
     }
 
-    /// Whether every scan of a split (multi-scan) lossless frame selects
-    /// `predictor`; true for single-scan frames.
+    /// Vacuously true for single-scan frames.
     pub(crate) fn split_lossless_scans_use_predictor(&self, predictor: u8) -> bool {
         self.header
             .progressive_scans

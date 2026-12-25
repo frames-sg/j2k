@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HT code-block payload construction for one direct-plan sub-band.
-
 use super::{
-    add_roi_shift_to_bitplanes, code_block_required_by_index, direct_sub_band_job_capacity,
-    encoded_input_range, ht_block_decode, ht_code_block_has_decodable_passes, ComponentParameters,
-    DecodeAllocationBudget, HtCodeBlockPayloadRanges, HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan,
-    J2kCodestreamRange, J2kDirectBandId, J2kDirectGrayscaleStep, J2kRect, MainHeader,
-    PayloadRangeOwner, Result, SubBandRecord, TileRecords, Vec,
+    add_roi_shift_to_bitplanes, direct_sub_band_job_capacity, encoded_input_range, ht_block_decode,
+    ht_code_block_has_decodable_passes, ComponentParameters, DecodeAllocationBudget,
+    HtCodeBlockPayloadRanges, HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan, J2kCodestreamRange,
+    J2kDirectBandId, J2kDirectGrayscaleStep, J2kRect, MainHeader, PayloadRangeOwner, Result,
+    SubBandRecord, TileRecords, Vec,
 };
 use crate::error::DecodingError;
 use crate::j2c::decode::state::code_blocks_of;
@@ -43,7 +41,7 @@ pub(super) fn build_ht_sub_band_step(
 
     for code_block in code_blocks_of(&records.precincts, &records.code_blocks, sub_band) {
         if code_block.block_coder != Some(BlockCoder::HighThroughput)
-            || !code_block_required_by_index(records, sub_band_index, code_block)
+            || !records.code_block_required(sub_band_index, code_block)
             || !ht_code_block_has_decodable_passes(
                 code_block,
                 coded_bitplanes,

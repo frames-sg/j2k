@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-mod allocation;
+use crate::allocation;
 mod boxes;
 pub(crate) use boxes::channel_definition_from_native;
 mod codestream;
@@ -53,8 +53,6 @@ pub(crate) fn parse_image_info(input: &[u8]) -> Result<ParsedImageInfo, J2kError
     parse_image_info_with_settings(input, DecodeSettings::strict())
 }
 
-/// [`parse_image_info`] with the JP2/JPH metadata recoveries `settings`
-/// allows a decode: the metadata of a lenient decode's recovered container.
 /// Raw codestream parsing is strict under every setting.
 pub(crate) fn parse_image_info_with_settings(
     input: &[u8],
@@ -82,8 +80,8 @@ pub(crate) fn parse_batch_image(
     }
 }
 
-/// Build just the summary and layout a decoder retains. Only a view needs
-/// to materialize owned component descriptors, palettes and ICC profiles.
+/// Only a view needs to materialize owned component descriptors, palettes
+/// and ICC profiles.
 pub(crate) fn decoder_info(
     image: &j2k_native::Image<'_>,
     settings: DecodeSettings,
@@ -115,7 +113,6 @@ pub(crate) fn decoder_info(
 }
 
 /// The native image has already checked the boxes against the codestream.
-/// Export only the metadata the view owns, beside the retained decoder state.
 pub(crate) fn image_info_from_parsed(
     image: &j2k_native::Image<'_>,
     control: Option<&J2kDecodeControl>,
@@ -192,15 +189,11 @@ fn inspect_image(
     }))
 }
 
-/// Where the image and tiles of `input`, a raw codestream or JP2/JPH file,
-/// lie on the reference grid, from the codestream's main header alone.
 pub(crate) fn parse_reference_grid(input: &[u8]) -> Result<crate::J2kReferenceGrid, J2kError> {
     let payload = extract_j2k_codestream_payload(input)?;
     codestream::parse_reference_grid(payload.codestream())
 }
 
-/// The main-header coding-style defaults of `input`, a raw codestream or
-/// JP2/JPH file.
 pub(crate) fn parse_coding_style(input: &[u8]) -> Result<crate::J2kCodingStyle, J2kError> {
     let payload = extract_j2k_codestream_payload(input)?;
     codestream::parse_coding_style(payload.codestream())
@@ -281,7 +274,7 @@ impl ParsedImageInfo {
     }
 
     pub(crate) fn allocated_bytes(&self) -> Result<usize, J2kError> {
-        let mut bytes = allocation::capacity_bytes::<J2kComponentInfo>(
+        let mut bytes = allocation::element_bytes::<J2kComponentInfo>(
             self.components.capacity(),
             "codestream component metadata",
         )?;
@@ -296,10 +289,7 @@ impl ParsedImageInfo {
     }
 }
 
-/// The JP2-family file a codestream belongs in: JPH when it is HTJ2K, as
-/// [`j2k_native::J2kCodestreamHeaderMetadata::high_throughput`] reports it,
-/// JP2 otherwise. Native decoding applies the same rule to the files it
-/// opens.
+/// Native decoding applies the same rule to the files it opens.
 pub(crate) const fn file_kind_for_codestream(high_throughput: bool) -> CompressedPayloadKind {
     if high_throughput {
         CompressedPayloadKind::JphFile

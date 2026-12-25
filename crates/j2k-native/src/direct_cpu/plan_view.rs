@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Geometry shared by classic and HT direct CPU execution.
-
 use crate::error::{DecodingError, Result};
 use crate::{
     J2kDirectGrayscalePlan, J2kReferencedClassicPlan, J2kReferencedHtj2kPlan,

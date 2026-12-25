@@ -5,27 +5,17 @@ use serde::{Deserialize, Serialize};
 use super::{EncodeRouteStageName, EncoderCaseReport};
 use crate::report::{report_error, ExecutionLocation, ReportError};
 
-/// Completed accelerator dispatch counters for one encoder case.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderDispatchEvidence {
-    /// Pixel deinterleave and level-shift dispatches.
     pub deinterleave: usize,
-    /// Forward reversible colour-transform dispatches.
     pub forward_rct: usize,
-    /// Forward irreversible colour-transform dispatches.
     pub forward_ict: usize,
-    /// Forward reversible 5/3 DWT dispatches.
     pub forward_dwt53: usize,
-    /// Forward irreversible 9/7 DWT dispatches.
     pub forward_dwt97: usize,
-    /// Sub-band quantization dispatches.
     pub quantize_subband: usize,
-    /// Classic Tier-1 code-block dispatches.
     pub tier1_code_block: usize,
-    /// HTJ2K code-block dispatches.
     pub ht_code_block: usize,
-    /// Tier-2 packetization dispatches.
     pub packetization: usize,
 }
 

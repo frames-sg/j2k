@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Correctness-gated end-to-end CPU versus Metal HT Tier-1 encode benchmark.
-//!
 //! Budgeted lossy profiles exercise candidate sets. Reversible lossless
-//! profiles are controls because that public path does not accept byte budgets.
+//! profiles are controls because that public path does not accept byte
+//! budgets.
 
 #[cfg(target_os = "macos")]
 #[path = "htj2k_candidates/case.rs"]

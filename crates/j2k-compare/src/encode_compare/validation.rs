@@ -188,13 +188,9 @@ pub(super) struct CodProfile {
     /// 0x40, the HT code-block style bit, when native inspection reports the
     /// codestream as HTJ2K; 0 otherwise.
     pub(super) code_block_style: u8,
-    /// 1 when every component uses the reversible 5/3 wavelet, else 0.
     pub(super) transform: u8,
 }
 
-/// The coding style the decoder uses for `codestream`: everything but
-/// `Scod` from the native inspection of its main header, which reads it as
-/// the decoder does.
 pub(super) fn cod_profile(codestream: &[u8]) -> Result<CodProfile, String> {
     let header = j2k_native::inspect_j2k_codestream_header(codestream)
         .map_err(|error| format!("inspect codestream header: {error}"))?;

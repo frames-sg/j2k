@@ -83,8 +83,8 @@ const DERIVED_FORM_PROOF: (&str, &str) = (
 
 const SCANNED_EXTENSIONS: &[&str] = &["rs", "metal", "cu", "h", "c", "cc", "cpp", "hpp", "py"];
 
-/// Generated fragments, independent test oracles, benches and the xtask that
-/// renders the fragments may spell literals; product code may not.
+/// Test literals are independent oracles, and xtask renders the generated
+/// fragments.
 fn exempt(relative: &str) -> bool {
     relative.starts_with("crates/j2k-codec-math/generated/")
         || relative.starts_with("crates/j2k-test-support/")
@@ -204,13 +204,11 @@ fn collect_sources(root: &Path, directory: &Path, files: &mut Vec<String>) {
     }
 }
 
-/// Lines and normalized spellings of owned literals in `source`'s code.
 fn owned_literal_sites(
     relative: &str,
     source: &str,
     owners: &BTreeMap<&str, &str>,
 ) -> Vec<(usize, String)> {
-    // The scan admits only the exact lowercase SCANNED_EXTENSIONS.
     let extension = Path::new(relative).extension().and_then(OsStr::to_str);
     let python = extension == Some("py");
     let mut code = strip_comments(source, python);
@@ -322,9 +320,6 @@ fn blank_inline_test_modules(code: &str) -> String {
     out
 }
 
-/// Numeric tokens with their line: digits and dots on digit/dot boundaries,
-/// outside identifiers, with `_` separators and type suffixes removed. A
-/// leading `-` is outside the token, so signed spellings match too.
 fn numeric_tokens(code: &str) -> Vec<(usize, String)> {
     let bytes = code.as_bytes();
     let mut tokens = Vec::new();

@@ -451,10 +451,6 @@ fn strict_default_rejects_but_explicit_lenient_recovers_trailing_jp2_metadata() 
     );
 }
 
-/// The single-image entry points that decode a recovered image report the
-/// recovery: rows that stream from one whole-image decode (one level) or
-/// decode a stripe at a time (no levels, and 29-bit rows), at 8 and 16
-/// bits, and the 8-bit sRGB result.
 #[test]
 fn lenient_recovery_warns_from_every_single_image_entry_point() {
     let (width, height) = (16_u32, 12_u32);
@@ -1065,7 +1061,6 @@ fn decode_rejects_too_small_stride() {
     ));
 }
 
-/// The decode entry points [`decode_to_strided_buffer`] covers.
 #[derive(Debug, Clone, Copy)]
 enum StridedRoute {
     Full,
@@ -1074,12 +1069,6 @@ enum StridedRoute {
     RegionScaled,
 }
 
-/// Decode `bytes` on `route` to `fmt` at a stride three bytes past the
-/// output rows, into a buffer of exactly [`j2k_core::strided_output_len`]
-/// bytes when `tight`, which has no padding after its last row, and of one
-/// padded row per output row otherwise. Every byte starts as `0xa5`. A
-/// `planes_budget` holds full-image decodes' planes to it: 0 streams every
-/// decode that can stream, `usize::MAX` keeps them on the planes.
 fn decode_to_strided_buffer(
     bytes: &[u8],
     (parallelism, planes_budget): (CpuDecodeParallelism, Option<usize>),
@@ -1135,7 +1124,6 @@ fn decode_writes_the_last_row_of_a_buffer_without_trailing_padding() {
             .map(|i| (i * 37 + i / 11).to_le_bytes()[0])
             .collect();
         if bit_depth > 8 {
-            // Keep each little-endian sample within its bit depth.
             for sample in pixels.as_chunks_mut::<2>().0 {
                 sample[1] &= (1 << (bit_depth - 8)) - 1;
             }
@@ -1184,7 +1172,6 @@ fn decode_writes_the_last_row_of_a_buffer_without_trailing_padding() {
     for (name, bytes, formats) in cases {
         for &fmt in formats {
             for parallelism in [CpuDecodeParallelism::Auto, CpuDecodeParallelism::Serial] {
-                // The planes, the streamed rows, and the default route.
                 for budget in [Some(usize::MAX), Some(0), None] {
                     for route in [StridedRoute::Full, StridedRoute::Scaled] {
                         compare(name, bytes, (parallelism, budget), route, fmt);
@@ -2059,12 +2046,8 @@ fn assert_region_decode_matches_whole_decode_crop(bytes: &[u8], dims: (u32, u32)
 
 #[test]
 fn region_decode_inside_tiles_matches_whole_decode_crop() {
-    // Regions with margins on every side inside a tile chain the windowed
-    // region IDWT through intermediate windows that are not flush with the
-    // decomposition rectangles; their content shifted before the fix for
-    // the sub-band origin confusion (issue #62). Cover a grid with partial
-    // edge tiles and an exact grid, with interior, tile-origin-flush, and
-    // tile-boundary-straddling regions.
+    // Interior regions offset intermediate IDWT windows from the sub-band
+    // origins. Mixing those origins shifts the reconstructed pixels.
     for dims in [(320, 288), (512, 512)] {
         let bytes = encode_tiled_rgb_codestream(dims.0, dims.1, (256, 256));
         for roi in [
@@ -2151,11 +2134,9 @@ fn scaled_region_decode(bytes: &[u8], fmt: PixelFormat, roi: Rect, scale: Downsc
 
 #[test]
 fn region_decode_flush_with_right_and_bottom_edges_matches_scaled_whole_decode_crop() {
-    // Regions that reach the right or bottom edge of a tile (for an untiled
-    // image, the image edge) use the windowed region IDWT, whose symmetric
-    // extension must match the whole-plane IDWT at the true tile boundary.
-    // Cover odd and even sizes, untiled and partial edge tiles, both
-    // wavelets, shallow and deep decompositions, and every downscale.
+    // Regions at a tile's right or bottom edge use the windowed region IDWT,
+    // whose symmetric extension must match the whole-plane IDWT at the true
+    // tile boundary.
     let fmt = PixelFormat::Rgb8;
     for (width, height) in [(97_u32, 61_u32), (128, 96), (301, 203)] {
         let pixels = edge_fixture_pixels(width, height);
@@ -2251,7 +2232,6 @@ fn region_decode_flush_with_right_and_bottom_edges_matches_scaled_whole_decode_c
     }
 }
 
-/// Where packet headers live, and whether PLT lengths are signalled.
 #[derive(Clone, Copy, Debug)]
 enum PacketHeaders {
     InBand,
@@ -2289,8 +2269,6 @@ fn progression_test_rois(width: u32, height: u32) -> [Rect; 4] {
     ]
 }
 
-/// Region decodes of `bytes` must equal crops of the whole decode, bit for
-/// bit, for every test region at full and reduced scale.
 fn assert_region_decodes_match_whole_decode(bytes: &[u8], dims: (u32, u32), context: &str) {
     let fmt = PixelFormat::Rgb8;
     let (width, height) = dims;
@@ -2318,20 +2296,13 @@ fn assert_region_decodes_match_whole_decode(bytes: &[u8], dims: (u32, u32), cont
 
 #[test]
 fn region_decode_matches_whole_decode_for_every_progression_and_packet_header_layout() {
-    // Region decode skips packets of precincts it does not need (by PLT
-    // length when every tile-part has it), stops after the last packet it
-    // needs, and builds no code-blocks for precincts it never parses. Each
-    // progression order places needed and unneeded packets differently, and
-    // PPM, PPT and tile-part splits move packet headers away from their
-    // bodies. Differing precinct spans make the position-major orders (PCRL,
-    // CPRL) interleave packets from different resolutions by reference-grid
-    // position.
+    // PLT lengths allow skipping unneeded packets. PPM, PPT and tile-part
+    // splits separate headers from bodies. Different precinct spans make PCRL
+    // and CPRL interleave resolutions by reference-grid position.
     let (width, height) = (301_u32, 203_u32);
     let pixels = edge_fixture_pixels(width, height);
-    // This pairwise matrix covers every progression, header layout, scale,
-    // ROI, tile mode, layer count and tile-part split without multiplying all
-    // independent dimensions into a slow Cartesian product. Dedicated tests
-    // below retain the risky mixed-PLT and multi-precinct position-major cases.
+    // Pairwise coverage avoids a slow Cartesian product. Dedicated tests below
+    // cover mixed-PLT and multi-precinct position-major cases.
     for (progression_order, headers, tile_size, num_layers, tile_part_packet_limit) in [
         (
             EncodeProgressionOrder::Lrcp,
@@ -2466,8 +2437,6 @@ fn region_decode_parses_every_packet_when_only_some_tile_parts_have_plt() {
     }
 }
 
-/// Remove the PLT marker segments of every tile-part but the first, fixing
-/// each tile-part's Psot. Returns the codestream and the segments removed.
 fn strip_plt_after_first_tile_part(codestream: &[u8]) -> (Vec<u8>, usize) {
     const SOT: [u8; 2] = [0xFF, 0x90];
     const SOD: [u8; 2] = [0xFF, 0x93];
@@ -2511,10 +2480,8 @@ fn strip_plt_after_first_tile_part(codestream: &[u8]) -> (Vec<u8>, usize) {
 
 #[test]
 fn scaled_region_decode_on_multi_tile_codestream_matches_scaled_whole_decode_crop() {
-    // Reduced-resolution region decode on a multi-tile codestream: the
-    // output region lives in scaled image coordinates while tile rects
-    // stay on the reference grid. Cover a grid with partial edge tiles,
-    // interior, straddling, and far-corner regions at every downscale.
+    // The output region uses scaled image coordinates while tile rects stay on
+    // the reference grid.
     let (width, height) = (320_u32, 288_u32);
     let bytes = encode_tiled_rgb_codestream(width, height, (128, 128));
     let fmt = PixelFormat::Rgb8;

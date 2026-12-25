@@ -351,14 +351,11 @@ pub fn quantize_subband_reference(
     j2c::quantize::quantize_subband(coefficients, &step, range_bits, reversible)
 }
 
-/// Adapter scalar reversible sub-band quantization reference for CUDA stage parity.
-///
-/// Quantizes `coefficients` using the reversible (lossless) integer path of
-/// the native CPU quantizer.  `step_exponent` and `step_mantissa` encode the
-/// JPEG 2000 `ComputedStepSize` for the sub-band; `range_bits` is the nominal
-/// bit depth for the sub-band.  When `reversible` is `true` the step-size
-/// parameters are ignored and each coefficient is rounded to the nearest
-/// integer.
+/// Scalar sub-band quantization reference for CUDA stage parity. With
+/// `reversible` set, round each coefficient to the nearest integer and ignore
+/// the step size. Otherwise `step_exponent` and `step_mantissa` encode the
+/// sub-band's `ComputedStepSize`, and `range_bits` gives its nominal
+/// precision.
 #[doc(hidden)]
 #[must_use]
 pub fn quantize_reversible_reference(

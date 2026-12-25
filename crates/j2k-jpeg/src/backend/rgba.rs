@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! In-place expansion of an interleaved RGB row to RGBA.
-//!
-//! The RGB kernels write three bytes per pixel into the start of the
-//! caller's RGBA row; expanding from the last pixel backwards then never
-//! overwrites an RGB pixel that is still to be read.
+//! The RGB kernels write three bytes per pixel into the start of the caller's
+//! RGBA row; expanding from the last pixel backwards then never overwrites an
+//! RGB pixel that is still to be read.
 
-/// Expand the `width` RGB pixels at the start of `row` to `width` RGBA
-/// pixels with a constant `alpha`. `row` holds at least `4 * width` bytes;
-/// bytes past them are left alone.
+/// `row` holds at least `4 * width` bytes; bytes past them are left alone.
 pub(super) fn expand_rgb_row_in_place(row: &mut [u8], width: usize, alpha: u8) {
     expand_leading_pixels(&mut row[..width * 4], width, alpha);
 }
@@ -44,7 +40,6 @@ pub(super) mod avx2 {
     const SPREAD: [u8; 16] = [0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80];
 
     exact_avx2_kernel! {
-        /// [`super::expand_rgb_row_in_place`], eight pixels at a time.
         pub(in crate::backend) fn expand_rgb_row_in_place(
             avx2: ExactAvx2,
             row: &mut [u8],
@@ -88,11 +83,9 @@ pub(super) mod neon {
     use super::expand_leading_pixels;
     use crate::simd::neon_memory;
 
-    /// Pixels per step.
     const PIXELS: usize = 16;
 
     fearless_simd::kernel! {
-        /// [`super::expand_rgb_row_in_place`], sixteen pixels at a time.
         pub(in crate::backend) fn expand_rgb_row_in_place(
             neon: Neon,
             row: &mut [u8],
@@ -132,7 +125,6 @@ mod tests {
 
     const GUARD: u8 = 0xA5;
 
-    /// Pseudo-random bytes; each call continues the sequence.
     struct Samples(u32);
 
     impl Samples {
@@ -146,8 +138,6 @@ mod tests {
         }
     }
 
-    /// A row of `width` RGB pixels in RGBA-sized storage followed by guard
-    /// bytes, and the RGBA row its expansion must produce.
     fn row_and_expected(samples: &mut Samples, width: usize, alpha: u8) -> (Vec<u8>, Vec<u8>) {
         let mut row = samples.take(width * 3);
         let expected = row

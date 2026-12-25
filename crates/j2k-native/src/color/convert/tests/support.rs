@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What the test files share: random numbers, awkward samples, and all tokens of this machine.
-
 use std::prelude::rust_2021::*;
 
-/// The nearest `f32`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the formulas are defined with this rounding"
@@ -25,17 +22,14 @@ impl Random {
         z ^ (z >> 31)
     }
 
-    /// An index into something with `n` elements.
     pub(crate) fn below(&mut self, n: usize) -> usize {
         usize::try_from(self.next() % n as u64).unwrap()
     }
 
-    /// A number from 1 to 38, but at least `least`.
     pub(crate) fn precision(&mut self, least: u8) -> u8 {
         least + u8::try_from(self.below(39 - usize::from(least))).unwrap()
     }
 
-    /// A sample for an image with values up to about `top`, and all that can go wrong.
     pub(crate) fn sample(&mut self, top: f32) -> f32 {
         const SPECIAL: [f32; 16] = [
             0.5_f32.next_down(),
@@ -76,7 +70,6 @@ impl Random {
     }
 }
 
-/// Runs code with the best token that this build and machine have.
 macro_rules! on_best_level {
     ($simd:ident => $body:expr) => {{
         #[cfg(feature = "simd")]
@@ -91,7 +84,6 @@ macro_rules! on_best_level {
     }};
 }
 
-/// Runs code with every token that this build and machine have, one after the other.
 #[cfg(feature = "simd")]
 macro_rules! on_every_level {
     (|$simd:ident| $body:expr) => {
@@ -119,7 +111,6 @@ pub(crate) fn levels() -> Vec<fearless_simd::Level> {
         .collect()
 }
 
-/// Runs code with the token that builds without vectors have.
 #[cfg(not(feature = "simd"))]
 macro_rules! on_every_level {
     (|$simd:ident| $body:expr) => {{

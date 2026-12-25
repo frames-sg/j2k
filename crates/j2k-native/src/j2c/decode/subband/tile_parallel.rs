@@ -1,19 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tile-wide code-block decode with in-place output.
-//!
-//! The per-sub-band path joins once per sub-band, copies every code-block
-//! payload, decodes into a slab, and scatters the slab serially. Here every
-//! row of code blocks in every sub-band of the tile is one task. A row of code
-//! blocks owns a contiguous range of its sub-band's coefficients, so tasks
-//! write their output in place through disjoint slices and Rayon balances
-//! them with work stealing. HT cleanup-only and single-segment classic
-//! payloads are borrowed from the codestream; a payload that spans several
-//! segments is gathered from the block's segment records into its worker's
-//! scratch just before the block decodes. A classic block of several
-//! codeword segments (selective bypass, per-pass termination) collects their
-//! descriptors from the same records into its worker's scratch as its
-//! payload is borrowed or gathered.
+//! A code-block row owns a contiguous coefficient range. Disjoint rows let
+//! Rayon balance the tile without serial scatter or per-band joins. Borrow
+//! cleanup-only HT and single-segment classic payloads. Gather fragmented data
+//! and classic segment descriptors into worker scratch.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -25,10 +15,10 @@ use rayon::prelude::*;
 
 use super::{
     add_roi_shift_to_bitplanes, charge_actual_workspace, classic_decode_job_parameters,
-    code_block_required_by_index, ht_code_block_has_decodable_passes, stored_placement,
-    sub_band_decode_parameters, BlockPlacement, ClassicJobParameters, CpuDecodeParallelism,
-    DecodeAllocationBudget, HtCodeBlockDecodeJob, HtCodeBlockDecoder, J2kCodeBlockDecodeWorkspace,
-    MainHeader, Result, TileRecords, TileToDecode, TileWorkspace, MAX_BITPLANE_COUNT,
+    ht_code_block_has_decodable_passes, stored_placement, sub_band_decode_parameters,
+    BlockPlacement, ClassicJobParameters, CpuDecodeParallelism, DecodeAllocationBudget,
+    HtCodeBlockDecodeJob, HtCodeBlockDecoder, J2kCodeBlockDecodeWorkspace, MainHeader, Result,
+    TileRecords, TileToDecode, TileWorkspace, MAX_BITPLANE_COUNT,
 };
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::build::{CodeBlockRecord, LayerRecord, SegmentShareRecord};
@@ -44,32 +34,19 @@ use crate::measures::BlockCoder;
 use crate::scalar::internal_j2k_code_block_style;
 use crate::{try_reserve_decode_elements, HtCodeBlockDecodeWorkspace, J2kCodeBlockSegment};
 
-/// Below this many coded bytes per tile (about 45 us of serial entropy decode
-/// on an Apple M4 Pro core) a Rayon fork-join costs more than it saves, so
-/// the tile decodes serially. Classic MQ decoding costs far more per byte, so
-/// classic tiles fork from an eighth of this: on an M4 at 4 threads, routed
-/// classic tiles of 1.6 to 8 KiB decoded 4% to 50% faster than serially, and
-/// tiles under 1 KiB per component broke even. Unit tests use tiny fixtures
-/// and take the parallel route unconditionally; `tile_route` covers the cutoffs.
+/// Classic MQ decoding does more work per byte, so its cutoff is one eighth as
+/// large. Tests bypass the cutoff for tiny fixtures.
 #[cfg(not(test))]
 const MIN_PARALLEL_CODED_BYTES: usize = 8 * 1024;
 #[cfg(test)]
 const MIN_PARALLEL_CODED_BYTES: usize = 0;
 
-/// Below this average work per band, as the route weighs strips (payload
-/// bytes plus an eighth of the samples), scheduling each band on the pool
-/// costs more than overlapping Tier-1 with the IDWT saves, and a component's
-/// bands decode over whole windows on the route instead. A tall region of
-/// 16x4 HT blocks, at 88 per band, decoded 3.6 times slower in bands than
-/// over whole windows at 4 threads; 1024 px regions of the benchmark images
-/// average 2,000 to 15,000.
+/// Estimate work in payload bytes plus one unit per eight samples.
 pub(crate) const MIN_BAND_WORK: usize = 1024;
 
-/// Where a component of `coding` blocks with `strips` rows of code blocks
-/// and `coded_bytes` of payload decodes on the band route with `threads`
-/// workers: on the route (`None`), serially, or per sub-band. A classic
-/// component with fewer rows than workers leaves some idle there, while the
-/// per-sub-band path splits each row's blocks among them.
+/// `None` takes the band route. A classic component with fewer rows than
+/// workers would leave some idle there, while the per-sub-band path splits
+/// each row's blocks among them.
 fn route_fallback(
     coding: BlockCoder,
     strips: usize,
@@ -89,11 +66,9 @@ fn route_fallback(
     }
 }
 
-/// Where a tile of `coding` blocks with `strips` rows of code blocks and
-/// `coded_bytes` of payload decodes: on the tile route (`None`) or serially.
-/// Unlike the band route, a classic tile with fewer rows than workers stays on
-/// the tile route, which splits its long rows into parts of about equal work;
-/// the per-sub-band path would decode its sub-bands one after another.
+/// `None` takes the tile route. A classic tile with fewer rows than workers
+/// stays on it because long rows split into parts, while the per-sub-band path
+/// would decode its sub-bands one after another.
 fn tile_route_fallback(
     coding: BlockCoder,
     strips: usize,
@@ -104,7 +79,6 @@ fn tile_route_fallback(
         .then_some(TileRoute::Serial)
 }
 
-/// Whether `coded_bytes` of `coding` blocks are too few to fork for.
 fn too_few_coded_bytes(coding: BlockCoder, coded_bytes: usize, min_coded_bytes: usize) -> bool {
     match coding {
         BlockCoder::Part1 => coded_bytes < min_coded_bytes / 8,
@@ -123,15 +97,10 @@ struct BandParameters {
 
 #[derive(Clone, Copy)]
 enum Payload<'a> {
-    /// A single segment borrowed from the codestream.
     Borrowed(&'a [u8]),
-    /// Segments gathered from the block's records into the decoding
-    /// worker's scratch.
     Gathered,
 }
 
-/// The records a gathered payload is read from while blocks decode: every
-/// code-block, layer and segment of the tile, borrowed from its storage.
 #[derive(Clone, Copy)]
 pub(in crate::j2c::decode) struct PayloadSource<'s, 'a> {
     code_blocks: &'s [CodeBlockRecord],
@@ -149,23 +118,16 @@ impl<'s, 'a> PayloadSource<'s, 'a> {
     }
 }
 
-/// A block's payload, and the codeword segments of a classic block of
-/// several, which other blocks leave empty.
+/// The segments are empty unless a classic block has several codeword
+/// segments.
 type BlockPayload<'p> = (&'p [u8], &'p [J2kCodeBlockSegment]);
 
-/// A worker's scratch for the blocks it decodes: a block it decodes apart
-/// from its sub-band, a payload gathered from several segments, and the
-/// codeword segments of a classic block of several.
 pub(in crate::j2c::decode) struct BlockScratch {
     clipped: Vec<f32>,
     payload: Vec<u8>,
     segments: Vec<J2kCodeBlockSegment>,
 }
 
-/// What each thread's [`BlockScratch`] holds: the bytes of the largest
-/// payload it gathers, the codeword segments of the classic block of the
-/// most, and the samples of the largest block it decodes apart from its
-/// sub-band.
 #[derive(Clone, Copy)]
 pub(in crate::j2c::decode) struct ScratchSizes {
     payload_len: usize,
@@ -174,8 +136,6 @@ pub(in crate::j2c::decode) struct ScratchSizes {
 }
 
 impl ScratchSizes {
-    /// Bytes of a thread's scratch of these sizes, besides its entry in the
-    /// threads' list.
     fn bytes(self) -> usize {
         [
             self.payload_len,
@@ -187,13 +147,10 @@ impl ScratchSizes {
         .fold(0, usize::saturating_add)
     }
 
-    /// Bytes of a thread's scratch of these sizes with its entry in the
-    /// threads' list, as the workspace peak records it.
     fn thread_bytes(self) -> usize {
         self.bytes().saturating_add(size_of::<BlockScratch>())
     }
 
-    /// The larger of each size of `self` and `other`.
     fn max(self, other: Self) -> Self {
         Self {
             payload_len: self.payload_len.max(other.payload_len),
@@ -202,8 +159,7 @@ impl ScratchSizes {
         }
     }
 
-    /// Charge `budget` for the scratch of `threads` threads, besides their
-    /// list, which [`BlockScratch::for_threads`] charges.
+    /// Excludes the list, which [`BlockScratch::for_threads`] charges.
     fn include(self, budget: &mut DecodeAllocationBudget, threads: usize) -> Result<()> {
         budget.include_bytes(
             threads
@@ -215,7 +171,6 @@ impl ScratchSizes {
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only: the pool threads' scratches this thread holds.
     static LIVE_SCRATCHES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -230,10 +185,8 @@ impl BlockScratch {
         }
     }
 
-    /// Scratch for each of `count` threads, reserved before they start for
-    /// `sizes`, which the route charged per thread: decoding never grows
-    /// it. Charges `budget` for the list, and for capacity the allocator
-    /// gave beyond `sizes`.
+    /// The caller must already have charged `sizes` per thread. Charges only
+    /// the list and allocator overage, and decoding never grows the scratch.
     pub(in crate::j2c::decode) fn for_threads(
         count: usize,
         sizes: ScratchSizes,
@@ -257,9 +210,6 @@ impl BlockScratch {
         Ok(scratches)
     }
 
-    /// Scratch for each of `count` threads, as [`Self::for_threads`]
-    /// reserves it, when nothing charged it yet: charges `budget` for all of
-    /// it. Returns `None` when it does not fit.
     pub(in crate::j2c::decode) fn charged_for_threads(
         count: usize,
         sizes: ScratchSizes,
@@ -275,13 +225,11 @@ impl BlockScratch {
         }
     }
 
-    /// Test-only: how many pool threads' scratches this thread holds.
     #[cfg(test)]
     pub(in crate::j2c::decode) fn live() -> usize {
         LIVE_SCRATCHES.with(core::cell::Cell::get)
     }
 
-    /// Test-only: the most block-scratch samples one of `scratches` holds.
     #[cfg(test)]
     pub(in crate::j2c::decode) fn block_samples(scratches: &[Self]) -> usize {
         scratches
@@ -291,7 +239,6 @@ impl BlockScratch {
             .unwrap_or(0)
     }
 
-    /// Test-only: the bytes `scratches` hold, their list included.
     #[cfg(test)]
     pub(in crate::j2c::decode) fn held_bytes(scratches: &[Self]) -> usize {
         scratches
@@ -333,8 +280,6 @@ pub(in crate::j2c::decode) fn pool_entry_bytes() -> usize {
     }
 }
 
-/// The first `samples` of a thread's block scratch, within the capacity
-/// [`BlockScratch::for_threads`] reserved: it never grows.
 fn block_scratch(scratch: &mut Vec<f32>, samples: usize) -> Result<&mut [f32]> {
     if samples > scratch.capacity() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -350,12 +295,10 @@ fn block_scratch(scratch: &mut Vec<f32>, samples: usize) -> Result<&mut [f32]> {
 struct BlockJob<'a> {
     payload: Payload<'a>,
     code_block: usize,
-    /// Bytes of the cleanup and refinement segments of an HT block, or of the
-    /// arithmetic segment of a classic one.
+    /// Cleanup plus refinement bytes for HT, or the bytes of every segment for
+    /// classic.
     payload_length: u32,
-    /// Bytes at the end of the payload that are an HT refinement segment.
     refinement_length: u32,
-    /// The samples of the block that its sub-band stores.
     placement: BlockPlacement,
     width: u32,
     height: u32,
@@ -365,7 +308,8 @@ struct BlockJob<'a> {
 }
 
 struct Strip {
-    /// First coefficient of the strip in tile coefficient storage.
+    /// Offset into tile coefficient storage, or into the sub-band's stored
+    /// rectangle when banded.
     start: usize,
     len: usize,
     stride: usize,
@@ -380,18 +324,12 @@ struct TilePlan<'a> {
     strict: bool,
     jobs: Vec<BlockJob<'a>>,
     strips: Vec<Strip>,
-    /// Bytes of the largest payload gathered from several segments. Each
-    /// worker gathers such payloads into scratch of this size.
     max_gathered_len: usize,
-    /// Codeword segments of the classic block of several with the most.
-    /// Each worker collects their descriptors into scratch of this size.
     max_segments: usize,
     skipped: usize,
     coded_bytes: usize,
     max_width: u32,
     max_height: u32,
-    /// Samples in the largest block its sub-band stores only part of. Each
-    /// worker decodes such blocks into scratch of this size.
     max_clipped_samples: usize,
     /// The sub-band of each band, in the order of `bands` or `classic_bands`.
     band_sub_bands: Vec<usize>,
@@ -426,8 +364,6 @@ impl TilePlan<'_> {
         }
     }
 
-    /// What each thread's scratch holds for the plan, with block scratch of
-    /// `samples`.
     fn scratch_sizes(&self, samples: usize) -> ScratchSizes {
         ScratchSizes {
             payload_len: self.max_gathered_len,
@@ -437,21 +373,15 @@ impl TilePlan<'_> {
     }
 }
 
-/// How [`plan_tile_route`] wants the tile's code blocks decoded.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(in crate::j2c::decode) enum TileRoute {
-    /// Every code block of the tile was decoded in place.
     Decoded,
-    /// Too little work to fork: decode the tile serially.
     Serial,
-    /// The tile needs the general per-sub-band path.
     PerSubBand,
 }
 
-/// Decode every code block of the tile in parallel when all of its
-/// components use HT block coding only, or classic coding only, and the tile
-/// carries enough coded data to amortize a fork-join. Returns without side
-/// effects for the non-`Decoded` routes.
+/// The parallel route requires either all HT or all classic blocks and
+/// enough data to amortize the fork.
 pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     tile: &TileToDecode<'a>,
     components: Range<usize>,
@@ -519,7 +449,6 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     let workers = rayon::current_num_threads().min(plan.strips.len());
     let counts = TaskCounts::new(&plan, workers, records.stale_coefficients)?;
     let route_budget = (|| -> Result<()> {
-        // Each worker holds scratch of its own, reserved before it starts.
         plan.scratch_sizes(counts.scratch_samples)
             .include(&mut budget, workers)?;
         // `plan_tile` charged one task per strip.
@@ -550,7 +479,6 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     let Some(growths) =
         decode_with_retained_bank(&plan, workers, counts, workspace, records, &mut budget)?
     else {
-        // The per-sub-band path has its own smaller-footprint fallbacks.
         return Ok(TileRoute::PerSubBand);
     };
     #[cfg(test)]
@@ -562,8 +490,6 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     Ok(TileRoute::Decoded)
 }
 
-/// Decode the plan with the retained bank of its block coding. Returns the
-/// bank's growths, or `None` when the bank does not fit the budget.
 fn decode_with_retained_bank<'a>(
     plan: &TilePlan<'a>,
     workers: usize,
@@ -598,7 +524,6 @@ fn decode_with_retained_bank<'a>(
     }
 }
 
-/// Count the decoded plan's blocks and, for HT, its phase statistics.
 fn count_decoded_blocks(
     workspace: &mut TileWorkspace,
     plan: &TilePlan<'_>,
@@ -632,9 +557,6 @@ fn count_decoded_blocks(
     let _ = (workers, growths);
 }
 
-/// Record the decode's workspace peak while the plan, its tasks and each
-/// worker's scratch, as budgeted, are live next to the retained workspace
-/// bank.
 fn record_route_peak(
     workspace: &mut TileWorkspace,
     records: &TileRecords<'_>,
@@ -657,7 +579,6 @@ fn record_route_peak(
     Ok(())
 }
 
-/// Bytes the plan's own tables hold.
 fn plan_bytes(plan: &TilePlan<'_>) -> usize {
     [
         plan.bands.capacity() * size_of::<BandParameters>(),
@@ -670,10 +591,6 @@ fn plan_bytes(plan: &TilePlan<'_>) -> usize {
     .fold(0, usize::saturating_add)
 }
 
-/// Prepare one workspace per worker in the retained `bank`, then decode the
-/// plan's strips into `storage`'s coefficients in place through
-/// `decode_block`, which leaves a stale buffer current. Returns the bank's
-/// growths, or `None` when the bank does not fit the budget.
 fn decode_with_bank<'a, W: TaskScratch>(
     plan: &TilePlan<'a>,
     workers: usize,
@@ -717,14 +634,10 @@ fn decode_with_bank<'a, W: TaskScratch>(
     Ok(Some(growths))
 }
 
-/// Whether the route can decode the code-blocks of every component of
-/// `tile`.
 pub(in crate::j2c::decode) fn routes_tile(tile: &TileToDecode<'_>) -> bool {
     tile_route_coding(tile, 0..tile.components.len()).is_some()
 }
 
-/// The block coding of every component in `components` when the route can
-/// decode it: HT only, or classic only.
 fn tile_route_coding(tile: &TileToDecode<'_>, components: Range<usize>) -> Option<BlockCoder> {
     let mut styles = tile
         .components
@@ -773,7 +686,6 @@ fn plan_tile<'a>(
         max_clipped_samples: 0,
         band_sub_bands: Vec::new(),
     };
-    // A region decode may need only a few of the tile's code blocks.
     budget.reserve_new(&mut plan.jobs, required)?;
     budget.reserve_new(&mut plan.strips, required)?;
     budget.reserve_new(&mut plan.band_sub_bands, records.sub_bands.len())?;
@@ -845,7 +757,7 @@ fn plan_tile<'a>(
                         if code_block.block_coder != Some(coding) {
                             continue;
                         }
-                        if !code_block_required_by_index(records, sub_band_index, code_block) {
+                        if !records.code_block_required(sub_band_index, code_block) {
                             plan.skipped += 1;
                             continue;
                         }
@@ -907,7 +819,6 @@ fn plan_tile<'a>(
     if !banded && !strips_are_disjoint(&mut plan.strips, records.coefficients_f32.len()) {
         return Ok(None);
     }
-    // Strips were reserved one per block; keep room for the rows planned.
     let reserved = plan.strips.capacity();
     plan.strips.shrink_to_fit();
     budget.release_bytes(
@@ -919,10 +830,8 @@ fn plan_tile<'a>(
     Ok(Some(plan))
 }
 
-/// The code blocks of `components` with `coding` that the decode needs,
-/// which bounds the plan's jobs and strips, and the bytes of all their
-/// segments. The stored block grid bounds the number of strips without
-/// allocating or sorting jobs, so skinny classic tiles can decline early.
+/// The stored block grid bounds the number of strips without allocating or
+/// sorting jobs, so skinny classic tiles can decline early.
 fn required_code_blocks(
     tile: &TileToDecode<'_>,
     components: Range<usize>,
@@ -973,7 +882,7 @@ fn required_code_blocks(
                         .map(|idx| &records.code_blocks[idx])
                         .filter(|code_block| {
                             code_block.block_coder == Some(coding)
-                                && code_block_required_by_index(records, sub_band_index, code_block)
+                                && records.code_block_required(sub_band_index, code_block)
                         })
                     {
                         count += 1;
@@ -992,10 +901,6 @@ fn required_code_blocks(
     Ok((count, segment_bytes, rows))
 }
 
-/// A block's job, and the codeword segments whose descriptors it collects
-/// when it decodes: those of a classic block of several, or none. A payload
-/// in one codestream segment is borrowed; others are gathered when the
-/// block decodes.
 fn plan_block<'a>(
     code_block: &CodeBlockRecord,
     code_block_idx: usize,
@@ -1028,8 +933,6 @@ fn plan_block<'a>(
     Ok((job, segments))
 }
 
-/// An HT block's payload and refinement lengths, and its cleanup segment when
-/// that is the only selected segment.
 fn ht_payload<'a>(
     code_block: &CodeBlockRecord,
     records: &TileRecords<'a>,
@@ -1043,10 +946,6 @@ fn ht_payload<'a>(
     Ok((payload_length, refinement_length, single))
 }
 
-/// A classic block's payload length, checked as
-/// `collect_classic_code_block_data` checks it, its segment data when at
-/// most one segment holds any, and its codeword segments when it has
-/// several.
 fn classic_payload<'a>(
     code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
@@ -1073,7 +972,6 @@ fn classic_payload<'a>(
     Ok((counts.data_bytes, 0, single, segments))
 }
 
-/// The block's cleanup segment when it is the only selected segment.
 fn single_cleanup_segment<'a>(
     code_block: &CodeBlockRecord,
     records: &TileRecords<'a>,
@@ -1102,9 +1000,6 @@ fn single_cleanup_segment<'a>(
     Ok(cleanup)
 }
 
-/// Group one sub-band's jobs into rows of code blocks. A strip covers the
-/// stored rows of its blocks. Returns `false` when the stored parts of the
-/// blocks do not tile the sub-band in rows of equal height.
 fn plan_band_strips(
     plan: &mut TilePlan<'_>,
     first_job: usize,
@@ -1172,7 +1067,6 @@ fn plan_band_strips(
     Ok(true)
 }
 
-/// A block's estimated decode cost, as the route weighs strips and parts.
 fn job_work(job: &BlockJob<'_>) -> usize {
     (job.payload_length as usize).saturating_add((job.width as usize * job.height as usize) / 8)
 }
@@ -1189,9 +1083,6 @@ fn strips_are_disjoint(strips: &mut [Strip], coefficient_len: usize) -> bool {
     previous_end <= coefficient_len
 }
 
-/// Gather the payload of `job`, a block whose payload spans several
-/// segments, into `scratch`: for a classic block every segment, for an HT
-/// block the selected set's cleanup and refinement segments.
 fn gather_payload<'s>(
     coding: BlockCoder,
     job: &BlockJob<'_>,
@@ -1200,7 +1091,6 @@ fn gather_payload<'s>(
 ) -> Result<&'s [u8]> {
     let expected = job.payload_length as usize;
     scratch.clear();
-    // The thread's scratch holds the plan's largest gathered payload.
     if expected > scratch.capacity() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
@@ -1249,8 +1139,6 @@ fn gather_payload<'s>(
     Ok(scratch)
 }
 
-/// Make the first `count` retained workspaces fit `width` x `height` blocks,
-/// replacing the bank in one budgeted transaction when any slot is short.
 fn prepare_uniform_task_workspaces<W: TaskScratch>(
     workspaces: &mut Vec<TaskWorkspace<W>>,
     count: usize,
@@ -1308,19 +1196,14 @@ fn prepare_uniform_task_workspaces<W: TaskScratch>(
     Ok(growths)
 }
 
-/// Parts per worker that a classic tile's code-block rows are split into,
-/// so that the queue ends in short tasks: a worker that finds it empty waits
-/// for the others' last tasks only, and a strip of a whole row can take a
-/// couple of milliseconds.
+/// Splitting classic rows ends the queue in short tasks, so idle workers wait
+/// less for the last ones.
 const CLASSIC_PARTS_PER_WORKER: usize = 8;
 
-/// One entry of the route's queue.
 enum StripTask<'coefficients, 'plan, 'shared> {
     /// A range no strip decodes, which a stale buffer must zero.
     Zero(&'coefficients mut [f32]),
-    /// A whole strip, decoded in place into its output.
     Strip(&'coefficients mut [f32], &'plan Strip),
-    /// Jobs of a strip whose output its parts share, with their work.
     Part(
         &'shared Mutex<&'coefficients mut [f32]>,
         &'plan Strip,
@@ -1339,16 +1222,12 @@ impl StripTask<'_, '_, '_> {
     }
 }
 
-/// The sizes of the route's queue, as budgeted before the decode.
 #[derive(Clone, Copy)]
 struct TaskCounts {
     /// Queue entries, at most.
     tasks: usize,
-    /// Strips split into parts, which share their output.
     shared: usize,
-    /// Samples of each worker's block scratch.
     scratch_samples: usize,
-    /// The work a part of a split strip aims at; `None` keeps whole strips.
     part_work: Option<usize>,
 }
 
@@ -1386,7 +1265,6 @@ impl TaskCounts {
         Ok(counts)
     }
 
-    /// How many parts `strip` is split into.
     fn parts(&self, strip: &Strip) -> usize {
         self.part_work.map_or(1, |part| {
             strip.work.div_ceil(part).clamp(1, strip.jobs.len().max(1))
@@ -1394,8 +1272,6 @@ impl TaskCounts {
     }
 }
 
-/// Split `strip` into `parts` runs of consecutive jobs of about equal work,
-/// each passed to `emit` with its work.
 fn split_strip(
     plan: &TilePlan<'_>,
     strip: &Strip,
@@ -1411,10 +1287,8 @@ fn split_strip(
     split_runs(strip.jobs.start, works, strip.work, parts, emit)
 }
 
-/// Split consecutive jobs, numbered from `first` and with `works` summing to
-/// `total`, into at most `parts` runs of about equal work: a run ends at the
-/// first job that takes the work done to its share of `total`. Each run is
-/// passed to `emit` with its work.
+/// Emits at most `parts` runs. `works` must sum to `total`, and a run ends at
+/// the first job that brings the work done to its cumulative share.
 fn split_runs(
     first: usize,
     works: impl Iterator<Item = Result<usize>>,
@@ -1444,8 +1318,8 @@ fn split_runs(
     Ok(())
 }
 
-/// Queue `task`. The budget covers [`TaskCounts`], so the queue never grows
-/// past the capacity reserved from it.
+/// The budget covers [`TaskCounts`], so the queue never grows past the
+/// capacity reserved from it.
 fn push_task<T>(tasks: &mut Vec<T>, task: T) -> Result<()> {
     if tasks.len() == tasks.capacity() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -1454,8 +1328,6 @@ fn push_task<T>(tasks: &mut Vec<T>, task: T) -> Result<()> {
     Ok(())
 }
 
-/// Decode the strips on one worker per workspace, with its own scratch,
-/// each block through `decode_block`.
 fn decode_strips<'plan, 'coefficients, W: Send>(
     plan: &'plan TilePlan<'_>,
     coefficients: &'coefficients mut [f32],
@@ -1577,9 +1449,6 @@ fn decode_strips<'plan, 'coefficients, W: Send>(
         })
 }
 
-/// Decode jobs `jobs` of `strip`, whose output its parts share: each block
-/// into scratch, then into the output under its lock. In a stale buffer the
-/// part first zeroes its columns, from its first block to the next part's.
 #[expect(
     clippy::too_many_arguments,
     reason = "a part carries its strip's shared output and the worker's scratch explicitly"
@@ -1750,9 +1619,6 @@ fn decode_classic_strip_block(
     band.decode(decode_job, output, workspace)
 }
 
-/// The job's payload, borrowed from the codestream or gathered into
-/// `payload`, and for a classic block of several codeword segments, their
-/// descriptors, collected into `segments`.
 fn job_payload<'p>(
     plan: &TilePlan<'_>,
     job: &BlockJob<'p>,
@@ -1772,10 +1638,6 @@ fn job_payload<'p>(
     Ok((data, &[]))
 }
 
-/// The payload and codeword segments of `job`, a classic block of several:
-/// one walk over its segment records collects the segments into
-/// `segments` and, when its payload spans several fragments, gathers them
-/// into `payload`. The thread's scratch holds both for the plan's largest.
 fn collect_segments<'p>(
     style: CodeBlockStyle,
     job: &BlockJob<'p>,
@@ -1811,15 +1673,12 @@ fn collect_segments<'p>(
     Ok((data, segments))
 }
 
-/// The code-block style of band `band`'s blocks in a classic plan.
 fn band_style(plan: &TilePlan<'_>, band: usize) -> CodeBlockStyle {
     internal_j2k_code_block_style(plan.classic_bands[band].style)
 }
 
-/// Where a band decodes: into its slot, or as run `part` of its blocks split
-/// for `parts` parts (see [`BandRoute::strip_parts`]), into the slot its
-/// parts share. A part zeroes its own columns of the slot, from its first
-/// block to the next part's, and copies each block in under the lock.
+/// A part zeroes its own columns of the slot, from its first block to the
+/// next part's, and copies each block in under the lock.
 pub(in crate::j2c::decode) enum BandOutput<'o, 'c> {
     Whole(&'o mut [f32]),
     Part {
@@ -1829,56 +1688,34 @@ pub(in crate::j2c::decode) enum BandOutput<'o, 'c> {
     },
 }
 
-/// One code-block row of a sub-band, as [`plan_band_route`] plans it: the
-/// band's rows, counted from the top of the sub-band's stored rectangle.
+/// The band's rows, counted from the top of the sub-band's stored
+/// rectangle.
 #[derive(Clone, Copy)]
 pub(in crate::j2c::decode) struct BandStrip {
     pub(in crate::j2c::decode) sub_band: usize,
     pub(in crate::j2c::decode) first_row: usize,
     pub(in crate::j2c::decode) rows: usize,
-    /// The strip's estimated decode cost, as the route weighs it.
     pub(in crate::j2c::decode) work: usize,
 }
 
-/// A component's code-block rows planned for decoding band by band on the
-/// worker pool, each into a slot of its own, with a workspace per worker in
-/// the retained bank of the plan's block coding.
 pub(in crate::j2c::decode) struct BandRoute<'a> {
     plan: TilePlan<'a>,
     workers: usize,
     growths: usize,
-    /// The budget after planning this route. Independent routes include
-    /// worker scratch and bank growth here. Lockstep routes charge those
-    /// to the shared budget after planning all components.
+    /// Independent routes include worker scratch and bank growth here. Lockstep
+    /// routes charge those to the shared budget after planning all components.
     budget: DecodeAllocationBudget,
 }
 
-/// How [`plan_band_route`] wants a component's bands decoded.
 pub(in crate::j2c::decode) enum BandRouting<'a> {
-    /// On the worker pool, band by band.
     Route(Box<BandRoute<'a>>),
-    /// Too little work to fork: decode the bands serially.
     Serial,
-    /// Bands the route can't decode, or too few rows for the workers:
-    /// decode the whole windows the old way.
     WholeWindows,
 }
 
-/// Plan component `component_index` of a tile whose sub-bands hold rings of
-/// bands, with the route's checks and cutoffs: its block coding, its coded
-/// bytes and its rows of code-blocks. Independent routes reserve the workers'
-/// workspaces here. Lockstep routes reserve them together after checking
-/// the work of all components.
-///
-/// A `lockstep` decode, whose rows stream to a sink, has no per-sub-band
-/// path: a classic component with fewer rows of code-blocks than threads
-/// stays on the route, whose bands split into parts for the idle threads,
-/// rather than decode its bands serially. A 512 x 512 RGB image at 6.6 bits
-/// per pixel decoded 4.5 times as long on 18 threads as on 12 that way. Its
-/// executor runs every component's routes on the same threads, and charges
-/// their scratch once for all of them (see
-/// [`BandRoute::shared_scratch`]); a route charges its threads' scratch
-/// otherwise.
+/// Lockstep routes share worker scratch, so reserve it once after checking every
+/// component. They have no per-sub-band fallback. Split short bands across idle
+/// threads to avoid serializing a component.
 pub(in crate::j2c::decode) fn plan_band_route<'a>(
     tile: &TileToDecode<'a>,
     component_index: usize,
@@ -1966,7 +1803,6 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
     }
     let workers = threads.min(plan.strips.len());
     let prepared = (|| -> Result<usize> {
-        // The route itself, boxed beside the others of its tile.
         budget.include_bytes(size_of::<BandRoute<'_>>())?;
         // Streamed routes share a bank. Grow it only once we know the
         // whole tile has enough work to run on the pool.
@@ -1990,11 +1826,8 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
     }
 }
 
-/// What each thread of a band route holds for `plan`: block scratch for
-/// the largest block its sub-band stores only part of and, in a classic
-/// plan, whose bands may decode in parts that copy every block of their run
-/// in through it, for the largest block. HTJ2K bands decode whole, their
-/// whole blocks straight into their slots.
+/// Classic bands may decode in parts that copy every block through scratch. HT
+/// bands decode whole and need scratch only for clipped blocks.
 fn band_scratch_sizes(plan: &TilePlan<'_>) -> Result<ScratchSizes> {
     let samples = match plan.coding {
         BlockCoder::Part1 => (plan.max_width as usize)
@@ -2051,8 +1884,6 @@ impl BandRoute<'_> {
         self.plan.coding
     }
 
-    /// The decode's budget with the route's own allocations charged; the
-    /// executor charges what it adds to a copy.
     pub(in crate::j2c::decode) fn budget(&self) -> DecodeAllocationBudget {
         self.budget
     }
@@ -2062,14 +1893,10 @@ impl BandRoute<'_> {
         self.workers
     }
 
-    /// What each thread's scratch holds for this route, as its planning
-    /// charged it.
     pub(in crate::j2c::decode) fn scratch_sizes(&self) -> Result<ScratchSizes> {
         band_scratch_sizes(&self.plan)
     }
 
-    /// What each thread's scratch holds to serve all of `routes` at once:
-    /// the largest of each size over them.
     pub(in crate::j2c::decode) fn shared_scratch<'r>(
         mut routes: impl Iterator<Item = &'r Self>,
     ) -> Result<ScratchSizes>
@@ -2098,9 +1925,6 @@ impl BandRoute<'_> {
         })
     }
 
-    /// The runs of blocks strip `index` splits into when it aims at
-    /// `parts` parts of about equal work: `parts` at most, fewer when a few
-    /// blocks hold most of its work.
     pub(in crate::j2c::decode) fn strip_parts(&self, index: usize, parts: usize) -> Result<usize> {
         let strip = self
             .plan
@@ -2115,8 +1939,6 @@ impl BandRoute<'_> {
         Ok(runs.max(1))
     }
 
-    /// Decode strip `index` of a classic plan into `output`, whose slot
-    /// holds the band's rows from its first.
     pub(in crate::j2c::decode) fn decode_classic(
         &self,
         index: usize,
@@ -2136,8 +1958,6 @@ impl BandRoute<'_> {
         )
     }
 
-    /// Decode strip `index` of an HT plan into `output`, whose slot holds
-    /// the band's rows from its first.
     pub(in crate::j2c::decode) fn decode_ht(
         &self,
         index: usize,
@@ -2199,8 +2019,6 @@ impl BandRoute<'_> {
         }
     }
 
-    /// Count the plan's blocks and record the decode's peak with the plan
-    /// and every thread's scratch live.
     pub(in crate::j2c::decode) fn record(
         &self,
         workspace: &mut TileWorkspace,
@@ -2209,9 +2027,6 @@ impl BandRoute<'_> {
         Self::record_live(core::iter::once(self), self.workers + 1, workspace, records)
     }
 
-    /// Count every route's blocks and record the decode's peak with all
-    /// their plans live, beside the scratch of the `threads` threads that
-    /// serve them all.
     pub(in crate::j2c::decode) fn record_live<'r>(
         routes: impl Iterator<Item = &'r Self> + Clone,
         threads: usize,
@@ -2253,9 +2068,6 @@ mod tests {
     use crate::tiles::Rect;
     use crate::J2kCodeBlockSegment;
 
-    /// A thread gathers payloads into scratch reserved for the plan's
-    /// largest before it starts, as charged, and gathering a payload larger
-    /// than the last never grows it: 1000 bytes in two fragments, then 1500.
     #[test]
     fn gathered_payloads_stay_in_the_scratch_charged_for_them() {
         let data = [7_u8; 1000];
@@ -2318,7 +2130,6 @@ mod tests {
             assert_eq!(gathered, len as usize);
             assert_eq!(scratch.capacity(), 1500);
         }
-        // A payload past the reserved scratch is a planning error, not growth.
         let mut short = BlockScratch::for_threads(1, sizes(1000, 0, 0), &mut budget).unwrap();
         assert!(gather_payload(
             BlockCoder::Part1,
@@ -2337,9 +2148,6 @@ mod tests {
         }
     }
 
-    /// Scratch for three threads, each with a 1500-byte payload, seven
-    /// segment descriptors and a 64 x 64 block, fits a budget of exactly its
-    /// bytes and their list, which it then holds, and not one byte less.
     #[test]
     fn thread_scratch_fits_exactly_the_bytes_it_holds() {
         let held = 3
@@ -2360,10 +2168,7 @@ mod tests {
         assert!(at(100 + held - 1).0.is_none(), "one byte short");
     }
 
-    /// A classic block of several codeword segments whose bytes are one
-    /// piece of the codestream, the rest of its segments empty, borrows its
-    /// payload and collects every segment's descriptor: ten arithmetic
-    /// passes, then a raw segment of two passes and no bytes.
+    /// An empty raw segment still needs a descriptor.
     #[test]
     fn a_segmented_block_in_one_piece_borrows_its_payload() {
         let data = [7_u8; 100];
@@ -2488,7 +2293,6 @@ mod tests {
             assert_eq!(next, 10 + works.len(), "{works:?} into {parts}: {runs:?}");
         }
 
-        // Equal jobs split into equal runs.
         let mut runs = Vec::new();
         split_runs(
             0,
@@ -2533,8 +2337,6 @@ mod tests {
     #[test]
     fn tile_route() {
         let (ht, classic) = (BlockCoder::HighThroughput, BlockCoder::Part1);
-        // (coding, strips, coded bytes, expected fallback) with an 8 KiB cutoff:
-        // a classic tile with fewer rows than workers stays on the route.
         for (coding, strips, coded_bytes, expected) in [
             (ht, 1, usize::MAX, Some(TileRoute::Serial)),
             (ht, 16, 8191, Some(TileRoute::Serial)),
@@ -2555,7 +2357,6 @@ mod tests {
     #[test]
     fn band_route() {
         let (ht, classic) = (BlockCoder::HighThroughput, BlockCoder::Part1);
-        // (coding, strips, coded bytes, threads, expected fallback) with an 8 KiB cutoff.
         for (coding, strips, coded_bytes, threads, expected) in [
             (ht, 1, usize::MAX, 4, Some(TileRoute::Serial)),
             (ht, 16, 8191, 4, Some(TileRoute::Serial)),

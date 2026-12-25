@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained classic and HTJ2K RGB/RGBA plan preparation.
-
 use super::{
     append_referenced_classic_component_steps, append_referenced_htj2k_component_steps,
     finish_referenced_component_plan, validate_payload_record_span,

@@ -12,20 +12,14 @@ use crate::headers::view::{Items, View};
 /// Palette box (Table I.12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Palette<'a> {
-    /// `B` of each column. There is at least one.
+    /// There is at least one.
     pub(crate) columns: BitDepths<'a>,
-    /// The entries, `NE` of them. There is at least one, and there can be more
-    /// than the 1024 of the standard.
+    /// Never empty. May exceed the standard's limit of 1024 entries.
     pub(crate) entries: PaletteEntries<'a>,
 }
 
 impl<'a> Palette<'a> {
-    /// Reads the contents of the box. Bytes after the last entry are ignored.
-    ///
-    /// # Errors
-    ///
-    /// [`BoxError::Palette`] if there are no entries or no columns, a depth is
-    /// above 38 bits, or the data end early.
+    /// Bytes after the last entry are ignored.
     pub(crate) fn parse(contents: &'a [u8]) -> Result<Self, BoxError> {
         Self::read(&mut Reader::new(contents)).ok_or(BoxError::Palette)
     }
@@ -51,11 +45,9 @@ impl<'a> Palette<'a> {
     }
 }
 
-/// The entries of a [`Palette`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaletteEntries<'a> {
     columns: BitDepths<'a>,
-    /// `count` entries of `entry_size` bytes.
     bytes: &'a [u8],
     entry_size: usize,
     count: usize,
@@ -77,7 +69,6 @@ impl<'a> View for PaletteEntries<'a> {
     }
 }
 
-/// One entry of a palette: a value for each column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaletteEntry<'a> {
     columns: BitDepths<'a>,
@@ -85,7 +76,6 @@ pub(crate) struct PaletteEntry<'a> {
 }
 
 impl<'a> PaletteEntry<'a> {
-    /// `C` for each column in order.
     #[must_use]
     pub(crate) fn values(&self) -> PaletteValues<'a> {
         PaletteValues {
@@ -95,9 +85,8 @@ impl<'a> PaletteEntry<'a> {
     }
 }
 
-/// The iterator of [`PaletteEntry::values`]: the stored bytes of each value as
-/// a number. The bits above the depth are not cleared, and the sign of a
-/// signed value is not extended.
+/// The bits above the depth are not cleared, and the sign of a signed value
+/// is not extended.
 #[derive(Clone, Debug)]
 pub(crate) struct PaletteValues<'a> {
     columns: Items<BitDepths<'a>>,

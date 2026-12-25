@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Eight-bit direct-layout and component-plane conversion.
-
 use super::IntegerGrayRows;
 use crate::backend::{ColorSpace, DecodedComponents as NativeDecodedComponents};
 use crate::decode::srgb8::is_srgb_equivalent_icc_profile;
@@ -59,7 +57,6 @@ pub(in crate::decode) fn write_components_u8_output(
     )
 }
 
-/// Write `planes`, each `dims` in size, to `out` from its first byte.
 pub(super) fn write_planes_u8(
     color_space: &ColorSpace,
     has_alpha: bool,
@@ -73,8 +70,6 @@ pub(super) fn write_planes_u8(
     write_plane_rows_u8(color_space, has_alpha, planes, dims, rows, out, stride, fmt)
 }
 
-/// Write rows `rows` of `planes`, each `dims` in size, to `out` from its
-/// first byte, as [`write_planes_u8`] writes those rows of whole planes.
 #[expect(
     clippy::too_many_arguments,
     reason = "the row-range writer keeps the planes' layout, the rows and the output layout explicit"
@@ -151,10 +146,8 @@ pub(super) fn validate_component_planes(
     Ok(())
 }
 
-/// The first `row_bytes` of each of the first `height` rows of `out` at
-/// `stride`. A validated buffer may end right after the last row's pixels
-/// (see `j2k_core::strided_output_len`), so the last row may be shorter
-/// than `stride`.
+/// A validated buffer may end at the last row's pixels, so that row can be
+/// shorter than `stride` (see `j2k_core::strided_output_len`).
 pub(super) fn output_rows(
     out: &mut [u8],
     stride: usize,
@@ -166,9 +159,8 @@ pub(super) fn output_rows(
         .map(move |row| &mut row[..row_bytes])
 }
 
-/// Rows `rows` of `plane`, `width` samples each, written from the first row
-/// of `out` on, at the CPU's SIMD level, as the conversion rounds every
-/// sample (see [`j2k_native::at_simd_level`]).
+/// At the CPU's SIMD level, as the conversion rounds every sample (see
+/// [`j2k_native::at_simd_level`]).
 fn write_component_rows_u8(
     plane: &j2k_native::ComponentPlane<'_>,
     out: &mut [u8],
@@ -271,11 +263,8 @@ fn write_samples_as_u8(src: &[f32], bit_depth: u8, dst: &mut [u8]) {
     }
 }
 
-/// Write one gray component's integer `rows` to `out` from its first byte
-/// as Gray8, as [`write_planes_u8`] writes the same samples in `f32`: each
-/// sample plus the level shift, clamped to the component's unsigned range,
-/// is the integer the `f32` sample rounds and clamps to, and converts as it
-/// does.
+/// Level shift and clamp in the component's range before converting to Gray8, as
+/// in [`write_planes_u8`].
 pub(super) fn write_integer_gray_rows_u8(
     rows: IntegerGrayRows<'_>,
     out: &mut [u8],
@@ -325,7 +314,6 @@ pub(super) fn write_integer_gray_rows_u8(
     )
 }
 
-/// A sample clamped to `[0, 255]`, as a byte.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -337,9 +325,8 @@ fn clamped_byte(sample: i32) -> u8 {
     sample as u8
 }
 
-/// `sample` plus `addend` as the `f32` value the decoder makes of them for
-/// a row of values: the sample rounded to `f32`, then the level shift
-/// added, so that past 2^24 the two outputs round alike.
+/// Rounds the sample to `f32` before adding the level shift, matching the
+/// decoder past 2^24.
 #[expect(
     clippy::cast_precision_loss,
     clippy::inline_always,
@@ -350,8 +337,6 @@ fn integer_as_f32(sample: i32, addend: i32) -> f32 {
     sample as f32 + addend as f32
 }
 
-/// [`sample_as_u8`] for an 8-bit sample: rounded and clamped to a byte as
-/// native packing does (see [`j2k_native::round_clamped_native`]).
 #[expect(
     clippy::inline_always,
     reason = "inlined into the callers' SIMD dispatch"
@@ -361,8 +346,6 @@ pub(super) fn sample_as_u8_depth8(sample: f32) -> u8 {
     j2k_native::sample_as_u8_native(sample, 8)
 }
 
-/// One decoded sample as an 8-bit output sample, as native packing and the
-/// direct CPU plans convert it (see [`j2k_native::sample_as_u8_native`]).
 #[expect(
     clippy::inline_always,
     reason = "inlined into the callers' SIMD dispatch"

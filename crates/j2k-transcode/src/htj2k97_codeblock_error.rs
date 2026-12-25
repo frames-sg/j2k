@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Typed validation failures for shared HTJ2K 9/7 code-block options.
-
 use core::fmt;
 
 /// Code-block dimension whose exponent failed validation.

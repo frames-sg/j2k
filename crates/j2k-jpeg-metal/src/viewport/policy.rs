@@ -41,11 +41,8 @@ pub(super) struct ResolvedViewportSurfacePlan {
 
 #[cfg(all(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Resident Metal output strategy selected for a reusable viewport decode.
 pub(crate) enum ViewportResidentOutputStrategy {
-    /// Decode the contiguous source bounds through the direct resident batch path.
     DirectContiguous,
-    /// Decode component rows into resident planes and pack the composed viewport.
     Composite,
 }
 

@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One classic Tier-1 dispatch shared by several stacked color groups.
-//!
-//! Groups submitted one after another run their Tier-1 dispatches
-//! concurrently, and each dispatch lasts as long as its slowest SIMD group.
-//! Decoding every group's code blocks in one earlier dispatch lets the dense
-//! kernel pack jobs against the whole GPU. Each group then reads its
-//! coefficients from the shared output and runs its inverse transforms and
-//! store unchanged.
-//!
-//! The group command buffers are committed after the shared one on the same
-//! queue. Pooled buffers use Metal's default tracked hazard mode, which keeps
-//! later commands from reading the output until the dispatch has written it.
+//! Each Tier-1 dispatch waits for its slowest SIMD group. Combining stacked
+//! groups into one dispatch lets the kernel pack jobs across the GPU. Commit
+//! consumers later on the same queue. Metal's tracked hazards prevent reads
+//! before the shared coefficients are ready.
 
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
@@ -32,7 +24,6 @@ use super::{
     Error, MetalRuntime, PreparedDirectGrayscalePlan, PreparedDirectGrayscaleStep,
 };
 
-/// A committed shared Tier-1 command buffer and the resources it uses.
 pub(super) struct SharedClassicTier1Pass {
     runtime: Arc<MetalRuntime>,
     command_buffer: CommandBuffer,
@@ -41,14 +32,11 @@ pub(super) struct SharedClassicTier1Pass {
 }
 
 impl SharedClassicTier1Pass {
-    /// Waits for the shared dispatch. Code-block statuses are validated by
-    /// each consuming group.
+    /// Code-block statuses are validated by each consuming group.
     pub(super) fn wait(&self) -> Result<(), Error> {
         wait_for_completion_metal(&self.command_buffer)
     }
 
-    /// Drops one consumer's reference. The last one returns the scratch
-    /// buffers to the pool once the dispatch has completed.
     pub(super) fn release(pass: Rc<Self>) -> Result<(), Error> {
         Rc::into_inner(pass).map_or(Ok(()), |mut pass| pass.retire())
     }
@@ -76,14 +64,11 @@ struct SharedClassicTier1Step {
     per_instance_len: usize,
     instance_count: usize,
     offset_bytes: usize,
-    /// Positions of this step's jobs in the shared status buffer, and the
-    /// stack instance each job belongs to.
     status_indices: Vec<usize>,
     instances: Vec<usize>,
     consumed: bool,
 }
 
-/// One group's coefficients inside a shared Tier-1 output.
 pub(super) struct SharedClassicTier1Group {
     pass: Rc<SharedClassicTier1Pass>,
     output: Buffer,
@@ -93,10 +78,8 @@ pub(super) struct SharedClassicTier1Group {
 }
 
 impl SharedClassicTier1Group {
-    /// Returns the buffer and byte offset holding the coefficients of the
-    /// Tier-1 step at `step_idx`, laid out as the group's own dispatch would
-    /// have written them, and moves the step's status check into
-    /// `status_checks`.
+    /// Coefficients are laid out as the group's own dispatch would have written
+    /// them.
     pub(super) fn take_step(
         &mut self,
         step_idx: usize,
@@ -138,8 +121,7 @@ impl SharedClassicTier1Group {
         Ok((self.output.clone(), step.offset_bytes))
     }
 
-    /// Confirms every decoded step was consumed and returns the pass the
-    /// group's submission must wait for.
+    /// The group's submission must wait for the returned pass.
     pub(super) fn finish(self) -> Result<Rc<SharedClassicTier1Pass>, Error> {
         if self.steps.iter().any(|step| !step.consumed) {
             return Err(Error::MetalStateInvariant {
@@ -164,8 +146,6 @@ struct SharedTier1Inputs<'p> {
     total_len: usize,
 }
 
-/// Whether the stacked component plans decode Tier-1 only with classic
-/// code blocks, so a shared classic dispatch covers all of it.
 pub(super) fn stacked_plans_use_classic_tier1_only(plans: &[&PreparedDirectGrayscalePlan]) -> bool {
     plans.first().is_some_and(|first| {
         first.ht_groups.is_empty()
@@ -176,10 +156,7 @@ pub(super) fn stacked_plans_use_classic_tier1_only(plans: &[&PreparedDirectGrays
     })
 }
 
-/// Decodes the classic Tier-1 steps of every group in one committed command
-/// buffer. Each entry of `groups` lists one group's component plans in the
-/// order its stacked batch uses. Returns `None` when the combined output does
-/// not fit the kernel's 32-bit coefficient offsets.
+/// Each entry of `groups` lists component plans in stacked-batch order.
 pub(super) fn encode_shared_classic_tier1(
     runtime: &Arc<MetalRuntime>,
     groups: &[Vec<&PreparedDirectGrayscalePlan>],
@@ -340,8 +317,6 @@ fn collect_shared_tier1_inputs<'p>(
 }
 
 impl<'p> SharedTier1Inputs<'p> {
-    /// Reserves `instance_count` consecutive coefficient planes for one step
-    /// and returns the element offset of the first.
     fn begin_step(
         &mut self,
         group: usize,
@@ -417,9 +392,8 @@ impl<'p> SharedTier1Inputs<'p> {
     }
 }
 
-/// Records each job's status position on its group step. Jobs keep their
-/// instance index within the group's stack, as the group's own dispatch
-/// would report it, so the group's source remapping still applies.
+/// Jobs keep their instance index within the group's stack, as the group's own
+/// dispatch would report it, so the group's source remapping still applies.
 fn attach_group_statuses(
     batch_indices: &[usize],
     owners: &[BatchOwner],

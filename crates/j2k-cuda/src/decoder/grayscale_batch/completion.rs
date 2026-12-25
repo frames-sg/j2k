@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grayscale status identity mapping and pending output ownership.
-
 use super::{
     Arc, CudaDecodedComponent, CudaDeviceBufferRange, CudaHtj2kProfileReport, CudaQueuedIdwtBatch,
     CudaQueuedJ2kStoreBatch, Error, HostPhaseBudget, PendingCleanup, PendingDecodeCompletion,
@@ -145,8 +143,6 @@ impl Drop for GrayscaleHtj2kCleanup {
     }
 }
 
-/// Pending external grayscale batch whose internal codec resources remain live
-/// until the asynchronous final store completes.
 pub(crate) struct SubmittedGrayscaleExternalBatch {
     pub(super) ranges: Vec<CudaDeviceBufferRange>,
     pub(super) report: CudaHtj2kProfileReport,

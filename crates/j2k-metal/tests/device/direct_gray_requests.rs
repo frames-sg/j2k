@@ -242,11 +242,8 @@ fn explicit_metal_region_scaled_htj2k_falls_back_when_direct_width_is_unsupporte
     );
 }
 
-/// A 17x13 image of `components` components that all share `sampling`.
-/// A single-tile image is coded losslessly on its component grid. The
-/// encoder doesn't sample tiled images, so a tiled one is coded unsampled and
-/// its SIZ marker then declares the sampling: the CPU and Metal decode its
-/// packets on the smaller component grid alike.
+/// The encoder doesn't sample tiled images, so a tiled one is coded unsampled
+/// and its SIZ marker then declares the sampling.
 fn shared_subsampling_image(
     components: u8,
     sampling: (u8, u8),
@@ -311,8 +308,6 @@ fn shared_subsampling_image(
     bytes
 }
 
-/// The CPU decode of `bytes` in `fmt` at `scale` as tightly packed rows,
-/// and their dimensions.
 fn cpu_rows(
     bytes: &[u8],
     fmt: PixelFormat,
@@ -338,9 +333,6 @@ fn cpu_rows(
     Ok((rows, (written.w, written.h)))
 }
 
-/// The full (`Downscale::None`) or scaled decode of `bytes` in `fmt` on
-/// every surface route: Metal and CPU requests, host and CPU-staged
-/// surfaces, and tile batches of each backend.
 fn shared_subsampling_surfaces(
     bytes: &[u8],
     fmt: PixelFormat,
@@ -388,12 +380,6 @@ fn shared_subsampling_surfaces(
     surfaces
 }
 
-/// Components that all share one sampling other than `(1, 1)` decode to
-/// their smaller component grid. Metal must return the CPU's grid and
-/// samples for full, scaled and region requests, on the device and on host
-/// surfaces, and reject what the CPU rejects. A scaled Metal request once
-/// failed with an invalid-dimensions error, host surfaces had the image
-/// area's size around the grid, and region requests were unsupported.
 #[test]
 fn explicit_metal_decodes_shared_subsampling_on_the_cpu_component_grid() {
     if !should_run_metal_runtime() {
@@ -446,8 +432,6 @@ fn explicit_metal_decodes_shared_subsampling_on_the_cpu_component_grid() {
     }
 }
 
-/// The CPU decode of `roi` of `bytes` in `fmt` at `scale` as tightly
-/// packed rows, and their dimensions.
 fn cpu_region_rows(
     bytes: &[u8],
     fmt: PixelFormat,
@@ -476,10 +460,7 @@ fn cpu_region_rows(
     Ok((out, (decoded.w, decoded.h)))
 }
 
-/// Region requests of a shared-sampling image decode the component samples
-/// each region holds: every Metal and CPU route returns the CPU's
-/// rectangle and samples, or fails where the CPU fails, as for a column
-/// between two sampled columns.
+/// A column between sampled columns can contain no component samples.
 fn assert_shared_subsampling_regions_match_the_cpu(
     bytes: &[u8],
     fmt: PixelFormat,

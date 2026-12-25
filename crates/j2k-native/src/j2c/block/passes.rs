@@ -1,17 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The three coding passes of D.3, shared by the decoder and the encoder.
-//!
-//! A pass visits the block word by word. Within a word, the coefficients that
-//! the pass codes form a bit set, so all others cost nothing. Only the word
-//! itself changes while it is coded, and its state stays in local variables. The
-//! state of the coder is moved into a local variable, too: a parameter of that size
-//! is passed by address and would be written to memory after each symbol.
-//!
-//! On x86-64, everything on the hot path is inlined into the caller. A caller that
-//! is compiled for more instruction set extensions than the rest of the program
-//! then gets passes compiled for them too. On other targets each pass is a
-//! function of its own, which was measured to be faster.
+//! T.800 D.3. Keep coder state local to avoid a write through a pointer after
+//! every symbol. Inlining on x86-64 lets the passes inherit the caller's target
+//! features; other targets use separate functions.
 
 use core::marker::PhantomData;
 
@@ -23,19 +14,16 @@ use crate::j2c::block::grid::{Grid, Scan};
 use crate::j2c::block::style::PassKind;
 use crate::j2c::block::Orientation;
 
-/// Where symbols come from or go to. `at` is the bit of a coefficient within the
-/// current word.
+/// `at` is the bit of a coefficient within the current word.
 pub(crate) trait Symbols {
-    /// Whether context labels have to be determined.
     const USES_CONTEXTS: bool;
 
-    /// Called before the symbols of word number `index`.
     fn begin_word(&mut self, index: usize);
 
-    /// Whether the coefficient becomes significant (C1 in Table D.11).
+    /// C1 in Table D.11.
     fn significance(&mut self, context: usize, at: u32) -> bool;
 
-    /// The sign bit (C2). `rule` returns the context and the `XORbit`.
+    /// C2. `rule` returns the context and the `XORbit`.
     fn sign(&mut self, rule: impl FnOnce() -> (usize, u32), at: u32) -> u64;
 
     /// The magnitude bits (C3) of all coefficients in `todo`, which is not
@@ -44,7 +32,6 @@ pub(crate) trait Symbols {
     fn refinement(&mut self, todo: u64, near: u64, later: u64) -> u64;
 }
 
-/// The symbols that only cleanup passes have.
 pub(crate) trait RunSymbols: Symbols {
     /// Run-length symbols (C4) for `columns` columns at most, the first of which
     /// starts at `at`. Returns how many columns were found to be zero. If the
@@ -53,13 +40,11 @@ pub(crate) trait RunSymbols: Symbols {
     fn zero_columns(&mut self, columns: u32, at: u32) -> (u32, Option<u32>);
 }
 
-/// The coefficients after `at` in scan order.
 #[inline(always)]
 fn after(at: u32) -> u64 {
     (u64::MAX - 1) << at
 }
 
-/// A word whose coefficients become significant one by one.
 struct Word<B> {
     signs: Signs,
     outside: Neighbours,
@@ -81,7 +66,6 @@ impl<B: Band> Word<B> {
         }
     }
 
-    /// Codes the sign of the coefficient at `at` and makes it significant.
     #[inline(always)]
     fn add(&mut self, symbols: &mut impl Symbols, at: u32) {
         let negative = symbols.sign(|| self.outside_signs.rule(self.signs, at), at);
@@ -91,7 +75,7 @@ impl<B: Band> Word<B> {
     }
 }
 
-/// D.3.1. Stores the bits found to be 1 in `plane`.
+/// D.3.1.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn significance_pass<B: Band, S: Symbols>(
@@ -133,7 +117,7 @@ pub(crate) fn significance_pass<B: Band, S: Symbols>(
     symbols
 }
 
-/// D.3.3. Adds the bits found to be 1 to `plane`.
+/// D.3.3.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn refinement_pass<S: Symbols>(
@@ -165,7 +149,7 @@ pub(crate) fn refinement_pass<S: Symbols>(
     symbols
 }
 
-/// D.3.4 and Table D.5. Adds the bits found to be 1 to `plane`.
+/// D.3.4 and Table D.5.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 pub(crate) fn cleanup_pass<B: Band, S: RunSymbols>(
@@ -189,7 +173,6 @@ pub(crate) fn cleanup_pass<B: Band, S: RunSymbols>(
         while todo != 0 {
             let mut at = todo.trailing_zeros();
             if runs >> at & 1 != 0 {
-                // Fill the columns up to count how many follow each other.
                 let columns = (!((runs >> at) * 0xF)).trailing_zeros() / 4;
                 let (zero, first) = symbols.zero_columns(columns, at);
                 at += 4 * zero;
@@ -232,8 +215,6 @@ fn run_columns<B: Band>(word: &Word<B>, valid: u64) -> u64 {
     pairs & pairs >> 2 & TOP_ROW
 }
 
-/// A pass that uses the arithmetic coder. Each combination of pass and sub-band
-/// is compiled separately.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn arithmetic_pass<S: RunSymbols>(
     kind: PassKind,
@@ -268,7 +249,6 @@ pub(crate) fn arithmetic_pass<S: RunSymbols>(
     }
 }
 
-/// A pass that bypasses the arithmetic coder.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn raw_pass<S: Symbols>(
     kind: PassKind,

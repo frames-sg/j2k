@@ -578,7 +578,6 @@ pre code { padding: 0; border: 0; background: none; }
 
 .footer-inner p { margin: 0; }
 
-/* Home page: industrial signal-lab composition. */
 .home-hero {
   display: grid;
   min-height: calc(100svh - 72px);

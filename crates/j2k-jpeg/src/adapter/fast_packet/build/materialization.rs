@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual-capacity accounting for optional terminated-scan copies.
-
 use super::super::allocation::checked_actual_vec_live_bytes;
 use super::super::error::FastPacketError;
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;

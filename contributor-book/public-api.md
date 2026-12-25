@@ -1,9 +1,8 @@
 # Public API changes
 
-Every published crate has an API tier in `release-crates.json`: `stable`,
-`experimental`, `implementation`, or `binary`. What each tier promises users is
-in [API stability](../book/stability.md). This chapter covers the checks that
-keep us to it.
+`release-crates.json` assigns each published crate an API tier: `stable`,
+`experimental`, `implementation`, or `binary`. See
+[API stability](../book/stability.md) for each tier's promise.
 
 The tier is a support promise; it doesn't change the checks. Every published
 library is built with `missing_docs` denied (`cargo xtask doc`), appears in

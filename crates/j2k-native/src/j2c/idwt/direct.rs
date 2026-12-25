@@ -87,9 +87,7 @@ pub(super) fn apply_level(
     }
 }
 
-/// One 5/3 level in `i32` lanes (see [`super::integer`]) into `target`,
-/// from its LL band `input`, which holds bits when `ll_bits` and decoded
-/// coefficients otherwise. The level is written as bits.
+/// The level is written as bits.
 pub(super) fn apply_level_lanes(
     input: SubBandSamples<'_>,
     ll_bits: bool,
@@ -193,7 +191,6 @@ impl CodestreamPyramidLevel<'static> {
     };
 }
 
-/// Scratch needed when the last two reversible levels can share one pool dispatch.
 pub(crate) fn gray_pyramid_pair_scratch_elements(
     inner: J2kRect,
     outer: J2kRect,
@@ -209,9 +206,8 @@ pub(crate) fn gray_pyramid_pair_scratch_elements(
     )
 }
 
-/// Reconstruct the levels below a grayscale image's fused output stage.
-/// Both native tiles and retained plans supply packed detail bands. The last
-/// write goes to `output`; previous levels alternate between the two vectors.
+/// The last write goes to `output`; previous levels alternate between the two
+/// vectors.
 pub(crate) fn apply_codestream_pyramid(
     initial_ll: J2kIdwtBand<'_>,
     levels: &[CodestreamPyramidLevel<'_>],
@@ -536,8 +532,6 @@ fn single_decomposition_job<'a>(
     }
 }
 
-/// Reconstruct one level of the stored bands into the first samples of
-/// `coefficients`, which grows if it is too short.
 pub(super) fn filter_2d(
     input: SubBandSamples<'_>,
     coefficients: &mut Vec<f32>,
@@ -558,7 +552,6 @@ pub(super) fn filter_2d(
     Ok(ReconstructedLevel { area: rect })
 }
 
-/// Reconstruct one level from `input`, its LL band, and the stored others.
 fn synthesize_stored(
     input: SubBandSamples<'_>,
     decomposition: &DecompositionLevelRecord,

@@ -1,10 +1,7 @@
 # Transcoding JPEG to HTJ2K
 
-`j2k-transcode` converts JPEG to HTJ2K without decoding to pixels. It reads
-the JPEG's DCT coefficients, computes the wavelet coefficients directly from
-them, and codes those as HTJ2K. This is how you move a large archive of JPEG
-tiles, such as slide scans, to HTJ2K without the cost and the extra loss of
-a full decode and re-encode.
+`j2k-transcode` converts JPEG tiles to HTJ2K from their DCT coefficients.
+It computes wavelet coefficients without first writing a pixel image.
 
 ```bash
 cargo add j2k-transcode
@@ -27,42 +24,29 @@ let report = &encoded.report;
 println!("{}x{}, {} components", report.width, report.height, report.component_count);
 ```
 
-There are two presets:
+| Preset | Result |
+| --- | --- |
+| `JpegToHtj2kOptions::lossless_53()` (default) | Reproduces each JPEG component's samples from the `j2k-jpeg` integer IDCT. |
+| `JpegToHtj2kOptions::lossy_97()` | Uses the irreversible 9/7 wavelet. Lower `encode_options.irreversible_quantization_scale` for higher quality and larger files. |
 
-- `JpegToHtj2kOptions::lossless_53()`, the default, uses the reversible 5/3
-  wavelet. The HTJ2K decodes to exactly the samples `j2k-jpeg`'s integer IDCT
-  produces for each JPEG component, so the conversion adds no loss.
-- `JpegToHtj2kOptions::lossy_97()` uses the irreversible 9/7 wavelet for
-  smaller files. `encode_options.irreversible_quantization_scale` sets the
-  size: lower values give larger files with higher quality.
+Both presets use one decomposition level. Raise
+`encode_options.num_decomposition_levels` for deeper reductions.
 
-Both presets write one wavelet decomposition level. If you want to decode the
-result at reduced resolution, raise `encode_options.num_decomposition_levels`.
-
-The command-line tool does the lossless conversion too: `j2k transcode
-in.jpg out.j2k --htj2k --lossless-53` (see [the command
-line](bindings.md#command-line)).
+The [CLI](bindings.md#command-line) also supports the lossless preset with
+`j2k transcode in.jpg out.j2k --htj2k --lossless-53`.
 
 ## What goes in and what comes out
 
-The input can be 8-bit baseline JPEG (SOF0), including files whose
-components are split across several scans, or 8-bit progressive JPEG (SOF2),
-in grayscale, YCbCr, or RGB. Other JPEG types, including 8-bit extended
-sequential (SOF1), return an error. The JPEG is parsed with
-`j2k-jpeg`'s strict policy (see [JPEG](jpeg.md#strict-and-lenient-decoding)),
-so damaged files are rejected rather than concealed.
+Input must be 8-bit grayscale, YCbCr, or RGB JPEG with baseline (SOF0)
+or progressive (SOF2) coding. Baseline components may span multiple scans.
+[Strict JPEG parsing](jpeg.md#strict-and-lenient-decoding) rejects damaged
+files and unsupported types, including extended sequential (SOF1).
 
-The output is a raw HTJ2K codestream. It keeps the JPEG's components as they
-are: color stays in the JPEG's own color space (usually YCbCr), without a
-JPEG 2000 color transform, and subsampled chroma stays subsampled, signalled
-through the component sampling factors instead of being upsampled. A raw
-codestream doesn't record the color space, so whatever reads it has to know,
-typically from the surrounding DICOM or TIFF metadata.
-
-To make a `.jph` file, wrap the codestream with
-[`wrap_j2k_codestream`](encoding.md#containers) and give the color space
-explicitly. The default, `J2kFileColorSpec::Infer`, labels three components
-as RGB, which is wrong for YCbCr data:
+The raw HTJ2K codestream preserves component sampling and applies no JPEG
+2000 color transform. Supply the color space in the surrounding DICOM or
+TIFF metadata. For JPH, set it explicitly with
+[`wrap_j2k_codestream`](encoding.md#containers). The default,
+`J2kFileColorSpec::Infer`, labels three components as RGB even for YCbCr.
 
 ```rust
 use j2k::{wrap_j2k_codestream, J2kFileColorSpec, J2kFileWrapOptions};
@@ -74,8 +58,8 @@ let jph = wrap_j2k_codestream(&encoded.codestream, J2kFileWrapOptions::jph().wit
 
 ## Many tiles
 
-Keep one `JpegToHtj2kTranscoder` per thread and reuse it; it keeps its
-buffers between calls. `transcode_batch` converts many tiles at once:
+Reuse a `JpegToHtj2kTranscoder` per thread to keep its buffers between
+calls. For independent tiles, use `transcode_batch`.
 
 ```rust
 use j2k_transcode::{JpegTileBatchInput, JpegToHtj2kOptions, JpegToHtj2kTranscoder};
@@ -92,25 +76,20 @@ for (index, tile) in batch.tiles.iter().enumerate() {
 }
 ```
 
-The CPU batch runs tiles in parallel on the current Rayon pool, in waves
-bounded by the host-memory limit. Results and per-tile errors keep input
-order. The stage times in `batch.report` add up per-tile time, so with
-parallel tiles they can exceed the elapsed time.
+CPU batches run on the current Rayon pool in groups that fit the host
+memory limit. Results and errors follow input order. `batch.report` sums
+per-tile times, which can exceed wall time when tiles run in parallel.
 
 ## 9/7 precision
 
-The 9/7 path computes in IEEE binary32 by default
-(`TranscodePrecision::F32`). The IDCT, the wavelet lifting, and the quantizer
-follow one fixed sequence of operations that the CPU, CUDA, and Metal
-backends all evaluate, so the same JPEG and options give byte-identical
-codestreams on every backend. The quantizer multiplies by the binary32
-reciprocal of each step size.
+`TranscodePrecision::F32` (default) produces byte-identical codestreams on
+CPU, CUDA, and Metal. All three use the same binary32 operations for the
+IDCT, wavelet lifting, and quantization. Each quantization step uses its
+binary32 reciprocal.
 
-`TranscodePrecision::F64` computes in binary64 on the CPU only, and its output
-differs from `F32` and from every GPU backend. Use it only to reproduce
-codestreams from older J2K releases, which computed in binary64. An explicit
-GPU accelerator rejects it with `TranscodeStageError::Unsupported`; an `Auto`
-accelerator leaves it on the CPU.
+Use `TranscodePrecision::F64` to reproduce binary64 output. This mode runs
+only on the CPU and can produce different bytes. `Auto` chooses the CPU.
+Explicit GPU requests return `TranscodeStageError::Unsupported`.
 
 ```rust
 use j2k_transcode::{JpegToHtj2kOptions, TranscodePrecision};
@@ -123,10 +102,8 @@ The 5/3 path is integer arithmetic and is unaffected.
 
 ## GPU acceleration
 
-`j2k-transcode-cuda` and `j2k-transcode-metal` run the transform stages (and,
-on CUDA, code-block preparation) on the GPU. The HTJ2K codestream is always
-assembled on the CPU by `j2k-transcode`. Pass an accelerator to the
-transcoder:
+Use `j2k-transcode-cuda` or `j2k-transcode-metal` for GPU transforms.
+The CPU assembles the HTJ2K codestream.
 
 ```rust
 use j2k_transcode::{JpegToHtj2kOptions, JpegToHtj2kTranscoder};
@@ -141,26 +118,20 @@ let encoded = transcoder.transcode_with_accelerator(
 )?;
 ```
 
-`MetalDctToWaveletStageAccelerator` works the same way, and
-`transcode_batch_with_accelerator` takes either one for batches. An `Auto`
-accelerator (`for_auto()`) runs a stage on the CPU when the GPU is
-unavailable or the job is too small or unsupported. An explicit one
-(`new_explicit()`) returns an error instead. The output bytes are the same
-either way.
+For Metal, substitute `MetalDctToWaveletStageAccelerator`. For batches,
+pass either accelerator to `transcode_batch_with_accelerator`.
+`new_explicit()` requires the GPU. `for_auto()` leaves unsupported or
+small jobs on the CPU and also uses it when the GPU is unavailable.
 
-Under `Auto`:
+| Automatic routing | CUDA | Metal |
+| --- | --- | --- |
+| Single transform | From 224 × 224 component samples | CPU by default |
+| Same-shape 5/3 or 9/7 batch | At least 32 jobs and 224 × 224 × 32 samples | Same, except 9/7 tiles wider or taller than 1024 samples stay on CPU |
 
-- CUDA takes a single transform job from 224 x 224 component samples, and
-  same-shape 5/3 and 9/7 batches from 32 jobs and 224 x 224 x 32 samples.
-- Metal keeps single tiles on the CPU unless you lower
-  `with_auto_reversible_min_samples` or `with_auto_dwt97_min_samples`.
-  Same-shape batches go to Metal from 32 jobs and 224 x 224 x 32 samples,
-  except that 9/7 batches with a tile side over 1024 samples stay on the
-  CPU.
-- `with_auto_reversible_batch_thresholds` and
-  `with_auto_dwt97_batch_thresholds` change the batch thresholds on both.
-  Lower them only if your own measurements justify it: meeting a threshold
-  doesn't guarantee a speedup.
+Adjust Metal single-job thresholds with `with_auto_reversible_min_samples`
+and `with_auto_dwt97_min_samples`. Both backends accept
+`with_auto_reversible_batch_thresholds` and `with_auto_dwt97_batch_thresholds`.
+Measure your workload before lowering thresholds.
 
 The CUDA accelerator needs the `cuda-runtime` feature and a Linux build with
 the CUDA kernels; see [GPU decoding and encoding](gpu.md#cuda). Without it,

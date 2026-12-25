@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Profile-only attribution for the unchanged CUDA JPEG decode launch graph.
-
 use std::time::Instant;
 
 use crate::{error::CudaError, JpegCudaEngine};

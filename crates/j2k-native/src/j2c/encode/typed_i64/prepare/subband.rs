@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible packed-subband preparation for exact i64 Tier-1 input.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{
@@ -91,8 +89,6 @@ pub(super) fn prepare_packed_subband_i64(
     Ok(prepared_subband(request, plan, code_blocks))
 }
 
-/// Where the code-block in `column` and `row` lies in the coefficients of the
-/// component.
 fn code_block_area(
     column: u32,
     row: u32,

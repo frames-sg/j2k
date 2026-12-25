@@ -181,8 +181,6 @@ fn bench_encode_baseline(c: &mut Criterion) {
     bench_batch_encode(c, dim, batch_size, tile_bytes, &rgb);
 }
 
-/// A 16-bit CT/CR-like phantom: smooth rings and gradients plus low-bit
-/// noise, at `precision` bits.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parse-free CPU execution for referenced HTJ2K plans.
-
 mod component;
 #[cfg(feature = "parallel")]
 pub(super) mod rows;

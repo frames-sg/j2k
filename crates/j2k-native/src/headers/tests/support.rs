@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Building input, and a small random number generator.
-
 use crate::headers::segments::{Parsed, SegmentError};
 use std::prelude::rust_2021::*;
 
-/// The bytes of a text in hexadecimal digits. Blanks are for the reader.
 pub(crate) fn hex(text: &str) -> Vec<u8> {
     let digits: Vec<u32> = text.chars().filter_map(|c| c.to_digit(16)).collect();
     let blanks = text.chars().filter(|c| c.is_whitespace()).count();
@@ -17,15 +14,11 @@ pub(crate) fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A box with a 32-bit length.
 pub(crate) fn boxed(kind: [u8; 4], contents: &[u8]) -> Vec<u8> {
     let length = u32::try_from(contents.len() + 8).unwrap();
     [length.to_be_bytes().as_slice(), &kind, contents].concat()
 }
 
-/// Checks that `bytes` are one segment, that every shorter piece has the fault
-/// `error`, and that bytes after the segment change nothing. Those stay in
-/// `bytes`. Gives the segment.
 pub(crate) fn whole<'a, T: Copy + PartialEq + std::fmt::Debug>(
     bytes: &'a mut Vec<u8>,
     error: SegmentError,
@@ -55,7 +48,6 @@ impl Random {
         z ^ (z >> 31)
     }
 
-    /// A number below `end`.
     pub(crate) fn below(&mut self, end: usize) -> usize {
         usize::try_from(self.next() % u64::try_from(end).unwrap()).unwrap()
     }
@@ -69,7 +61,7 @@ impl Random {
     }
 }
 
-/// Fewer rounds under Miri, which is some hundred times slower.
+/// Miri makes full-length runs impractical.
 pub(crate) fn rounds(count: usize) -> usize {
     if cfg!(miri) {
         count / 500

@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A reserved Adobe APP14 transform byte under `ColorTransform::Auto`.
-//!
-//! Strict decode refuses it. Lenient decode reads the samples as
-//! libjpeg-turbo's `default_decompress_parms` does, YCbCr for three
-//! components and YCCK for four, keeps the warning and reports recovery.
-//!
-//! The references are the committed libjpeg-turbo matrix outputs.
-//! libjpeg-turbo reads a reserved three-component frame as it reads a JFIF
-//! one, and a reserved four-component frame as it reads transform 2, so a
-//! matrix case keeps its reference when its marker is rewritten, except for
-//! CMYK sources, whose samples libjpeg-turbo then reads as YCCK.
-//! `libjpeg_turbo_compare` checks the same rewritten files against a live
-//! libjpeg-turbo.
+//! With a reserved APP14 transform, lenient `Auto` follows libjpeg-turbo's
+//! `default_decompress_parms` (YCbCr for three components, YCCK for four). The
+//! rewritten fixtures keep their JFIF or transform-2 references except CMYK,
+//! which becomes YCCK. Strict mode rejects the marker.
 
 use j2k_jpeg::transcode::{extract_dct_blocks, DctExtractOptions};
 use j2k_jpeg::{
@@ -72,7 +63,6 @@ fn format(case: &ScaledMatrixCase) -> PixelFormat {
     }
 }
 
-/// Decoder output as sample values (16-bit output is little-endian).
 fn samples(case: &ScaledMatrixCase, bytes: &[u8]) -> Vec<u16> {
     if case.precision > 8 {
         bytes
@@ -86,8 +76,6 @@ fn samples(case: &ScaledMatrixCase, bytes: &[u8]) -> Vec<u16> {
     }
 }
 
-/// The samples libjpeg-turbo produces for `case` rewritten with a reserved
-/// transform, at `1/denominator`.
 fn turbo_reading(case: &ScaledMatrixCase, denominator: u32) -> Vec<u16> {
     if case.layout.starts_with("cmyk") {
         // CMYK samples read as YCCK: j2k's transform-2 decode of the same
@@ -260,7 +248,6 @@ fn three_component_hints_resolve_and_four_component_frames_ignore_them() {
                 let decoded = full_decode(&jpeg, options, fmt);
                 let label = format!("{} {hint:?} strict {strict}", case.name);
                 if four_components(&case) {
-                    // The hint is ignored: Auto's policy applies.
                     if strict {
                         assert!(
                             matches!(decoded, Err(JpegError::AmbiguousColorTransform { .. })),
@@ -281,8 +268,6 @@ fn three_component_hints_resolve_and_four_component_frames_ignore_them() {
                         .contains(&Warning::AdobeApp14Ambiguous { raw_transform: 7 }),
                     "{label}"
                 );
-                // ForceYCbCr reads the samples as lenient decode does; ForceRgb
-                // as Adobe transform 0 declares them.
                 let expected = if hint == ColorTransform::ForceYCbCr {
                     automatic.clone()
                 } else {
@@ -407,13 +392,7 @@ fn tile_and_tensor_batches_apply_the_same_policy() {
     }
 }
 
-/// GPU routing reads the decoder's color space, which is the lenient
-/// reading, so a reserved frame routes exactly as the defined transform with
-/// the same reading: transform 1 (YCbCr) for three components and transform
-/// 2 (YCCK) for four. The owned CUDA path and the Metal fast path take only
-/// YCbCr, RGB or grayscale, so a four-component frame goes to the CPU or the
-/// Metal hybrid decoder: never a third reading. `inspect` parses strictly,
-/// so it refuses the reserved byte, as it did before lenient reading.
+/// YCCK requires CPU or hybrid Metal decoding.
 #[test]
 fn gpu_routing_sees_the_lenient_reading() {
     let request = JpegCapabilityRequest {

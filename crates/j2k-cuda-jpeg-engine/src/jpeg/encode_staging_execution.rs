@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device scratch ownership and ordered staged CUDA baseline JPEG submission.
-
 use super::{
     encode_allocation::{checked_batch_private_host_bytes, checked_single_private_host_bytes},
     encode_batch::LaunchedBatch,

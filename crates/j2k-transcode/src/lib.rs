@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG-to-HTJ2K coefficient-domain transcode workflow.
+//! Transcode JPEG to HTJ2K directly from DCT coefficients.
 
 mod accelerator_contracts;
 mod allocation;

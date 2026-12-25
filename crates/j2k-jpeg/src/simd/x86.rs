@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact-AVX2 capability token and safe kernel bridge.
-
 use j2k_core::CpuFeatures;
 
 /// Proof that AVX2 and the operating-system AVX register state are available.
@@ -33,8 +31,6 @@ pub(crate) const fn madd_pair(first: i32, second: i32) -> i32 {
     lane_bits(first) | (lane_bits(second) << 16)
 }
 
-/// Define a safe AVX2 entry point whose first argument is an unforgeable
-/// [`ExactAvx2`] capability token.
 macro_rules! exact_avx2_kernel {
     (
         $(#[$meta:meta])*

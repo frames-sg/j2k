@@ -30,9 +30,7 @@ struct TileInput {
     bytes: Arc<[u8]>,
     dimensions: (u32, u32),
     format: PixelFormat,
-    /// Source region to decode; `None` decodes the whole image.
     roi: Option<Rect>,
-    /// Power-of-two resolution reduction applied to the region.
     reduce: u8,
 }
 
@@ -45,8 +43,6 @@ struct Measurement {
     mean_ms: f64,
     tiles_per_second_median: f64,
     decoded_bytes_per_repeat: usize,
-    /// Process CPU time and page faults over every timed sample, or `None`
-    /// where the host cannot report them.
     usage: Option<ProcessUsage>,
 }
 
@@ -56,37 +52,22 @@ struct RunOptions {
     repeats: usize,
     workers: Option<NonZeroUsize>,
     measured_decoder: Option<String>,
-    /// Viewer-style region requests over the run's single input.
     viewport: Option<ViewportSpec>,
     /// Free j2k's retained batch workspaces before every timed j2k sample, so
     /// j2k allocates its scratch inside each sample as the other decoders do.
     j2k_cold: bool,
-    /// External decoders left out entirely, for example `OpenJPH` on Part 1
-    /// codestreams it cannot decode.
     excluded: Vec<ExternalDecoder>,
-    /// A failure is a result: j2k failing ends the cell with its status, and
-    /// an external decoder that errors or returns different pixels is
-    /// reported as failed and left out of the timing.
     keep_going: bool,
-    /// The largest byte difference from j2k's output an external decoder may
-    /// show.
     max_abs_diff: u8,
-    /// How batches are spread over workers for the decoders this tool
-    /// schedules itself (the external decoders and j2k viewport requests).
     schedule: Schedule,
-    /// Where each timed sample's output buffers come from.
     outputs: OutputBuffers,
 }
 
-/// Where the timed samples' output buffers come from, the same for every
-/// decoder: one zeroed buffer per image, allocated on the calling thread.
+/// Allocate on the calling thread in input order so all decoders get the same
+/// memory placement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OutputBuffers {
-    /// Allocated and freed inside every timed sample, as a caller that
-    /// allocates a batch's outputs for each call does.
     Fresh,
-    /// Allocated once per decoder before its warm-up and decoded into by
-    /// every sample, as a caller that keeps its output buffers does.
     Reused,
 }
 
@@ -109,16 +90,11 @@ impl OutputBuffers {
     }
 }
 
-/// How this tool spreads a batch over its workers for the decoders it
-/// schedules itself. j2k's batch API claims jobs dynamically on threads it
-/// keeps, so `Dynamic` gives the others the same scheduling.
+/// j2k's batch API claims jobs dynamically on threads it keeps, so `Dynamic`
+/// gives the others the same scheduling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Schedule {
-    /// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread
-    /// spawned for the batch.
     Static,
-    /// Workers on the global Rayon pool (sized to the thread budget) claim
-    /// the next run of jobs as they finish earlier ones, as j2k's do.
     Dynamic,
 }
 
@@ -141,12 +117,10 @@ impl Schedule {
     }
 }
 
-/// What the startup parity check found for one external decoder.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Parity {
     Excluded,
     Unavailable,
-    /// The maximum absolute byte difference from j2k's output.
     Matched(u8),
     Failed(String),
 }
@@ -200,7 +174,6 @@ impl ExternalDecoder {
         }
     }
 
-    /// Whether the library can spread one image over several threads.
     /// `OpenJPH` decodes each image on the calling thread only.
     const fn supports_intra_image_threads(self) -> bool {
         !matches!(self, Self::OpenJph)
@@ -213,10 +186,7 @@ impl ExternalDecoder {
     }
 }
 
-/// Threads each decoder may use inside one image, given the batch length and
-/// the run's thread budget. This mirrors j2k's own batch policy for an
-/// explicit worker count: a lone image gets the whole budget, and images of a
-/// longer batch decode serially, one per worker.
+/// Mirrors j2k's batch policy for an explicit worker count.
 fn intra_image_threads(batch_len: usize, thread_budget: usize) -> u32 {
     if batch_len <= 1 {
         u32::try_from(thread_budget.max(1)).unwrap_or(u32::MAX)
@@ -225,13 +195,8 @@ fn intra_image_threads(batch_len: usize, thread_budget: usize) -> u32 {
     }
 }
 
-/// The comparators the harness schedules use the global Rayon pool, and
-/// j2k's batch threads follow `RAYON_NUM_THREADS` (a one-image j2k batch
-/// decodes in parallel on them); both would otherwise size themselves to
-/// every core whatever the requested budget. Size both to the budget before
-/// any decode, while the harness is still single-threaded, so every decoder
-/// gets the same number of threads. A `RAYON_NUM_THREADS` that disagrees is
-/// rejected rather than overridden.
+/// Set the global Rayon pool and `RAYON_NUM_THREADS` before the first decode
+/// so J2K and external decoders share a thread budget.
 fn size_rayon_pool(thread_budget: usize) -> Result<(), String> {
     let rayon_env = std::env::var("RAYON_NUM_THREADS").ok();
     check_rayon_env(thread_budget, rayon_env.as_deref())?;
@@ -244,7 +209,6 @@ fn size_rayon_pool(thread_budget: usize) -> Result<(), String> {
         .map_err(|err| format!("cannot size the Rayon pool to {thread_budget} threads: {err}"))
 }
 
-/// An unset `RAYON_NUM_THREADS`, or one equal to the thread budget.
 fn check_rayon_env(thread_budget: usize, rayon_env: Option<&str>) -> Result<(), String> {
     let Some(rayon) = rayon_env else {
         return Ok(());
@@ -449,8 +413,6 @@ fn parse_run_options() -> Result<RunOptions, String> {
     })
 }
 
-/// Each external decoder's maximum byte difference from j2k's `native`
-/// outputs of `tiles`, or why it was left out.
 fn reference_parity(
     tiles: &[TileInput],
     native: &[Vec<u8>],
@@ -689,7 +651,6 @@ fn emit_measurement(row: Measurement) {
     );
 }
 
-/// Lossy but bounded conversion for per-image fault counts.
 fn u64_to_f64(value: u64) -> f64 {
     f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
@@ -744,16 +705,12 @@ fn pixel_format(components: u16, bit_depth: u8) -> Option<PixelFormat> {
     match (components, bit_depth) {
         (1, 8) => Some(PixelFormat::Gray8),
         (3, 8) => Some(PixelFormat::Rgb8),
-        // 9- to 16-bit grayscale (CT, MR, mammography, radiography): every
-        // decoder returns each sample's unscaled value as a u16.
+        // Every decoder returns unscaled sample values as u16.
         (1, 9..=16) => Some(PixelFormat::Gray16),
         _ => None,
     }
 }
 
-/// Each image's output buffer, zeroed, allocated on the calling thread in
-/// input order. Every decoder's outputs come from here, so they all get
-/// their memory the same way.
 fn allocate_outputs(tiles: &[TileInput]) -> Vec<Vec<u8>> {
     tiles
         .iter()
@@ -761,9 +718,8 @@ fn allocate_outputs(tiles: &[TileInput]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Decode `tiles` with `decoder` (J2K when `None`) into `outputs`, or into
-/// buffers allocated and freed inside the call when `outputs` is `None`.
-/// Returns the bytes decoded.
+/// A missing decoder selects J2K. Without reusable outputs, the timed call
+/// includes allocation and release.
 fn decode_once(
     tiles: &[TileInput],
     options: &RunOptions,
@@ -828,10 +784,8 @@ fn decode_j2k_into(
         .map_err(|err| format!("j2k batch decode failed: {err}"))
 }
 
-/// Region requests through j2k's large-image API, scheduled exactly like the
-/// external decoders (see [`run_chunks`]), a fresh decoder (header parse) and
-/// scratch pool per request, each request on one thread unless the batch is
-/// a single request, which gets the whole budget.
+/// Scheduled exactly like the external decoders (see [`run_chunks`]), with a
+/// fresh decoder and scratch pool per request.
 fn decode_j2k_viewport(
     tiles: &[TileInput],
     outputs: &mut [Vec<u8>],
@@ -865,9 +819,6 @@ fn decode_j2k_viewport(
     })
 }
 
-/// Decode every tile into its output with `decode_one` on `worker_count`
-/// workers as `schedule` says. One worker, or one chunk, runs on the calling
-/// thread. Returns the first failure in input order.
 fn run_chunks(
     tiles: &[TileInput],
     outputs: &mut [Vec<u8>],
@@ -888,9 +839,7 @@ fn run_chunks(
     }
 }
 
-/// Workers on the global Rayon pool claim the next run of tiles as they
-/// finish earlier ones, a quarter of an even share of what remains, as
-/// j2k's batch workers do.
+/// The claim size matches j2k's batch workers.
 fn run_dynamic_chunks(
     tiles: &[TileInput],
     outputs: &mut [Vec<u8>],
@@ -937,8 +886,6 @@ fn run_dynamic_chunks(
         .try_for_each(|slot| slot.unwrap_or_else(|| Err("a tile was never decoded".to_string())))
 }
 
-/// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread, in
-/// input order.
 fn run_static_chunks(
     tiles: &[TileInput],
     outputs: &mut [Vec<u8>],
@@ -1048,9 +995,6 @@ fn decode_external_into(
     })
 }
 
-/// Decode one input into `out` with `threads` decoder-internal threads;
-/// `OpenJPH` always decodes on the calling thread. Every decoder writes its
-/// final pixels once into `out`, with no intermediate copy.
 fn decode_external_tile(
     tile: &TileInput,
     decoder: ExternalDecoder,
@@ -1103,8 +1047,7 @@ fn measurement(
     })
 }
 
-/// Output size: the requested region (or the whole image) scaled down,
-/// covering partial pixels, as every decoder here produces it.
+/// Rounds outward to cover partial pixels, as every decoder here does.
 fn out_dims(tile: &TileInput) -> (u32, u32) {
     let rect = tile.roi.unwrap_or_else(|| Rect::full(tile.dimensions));
     let denom = 1_u32 << tile.reduce;
@@ -1175,7 +1118,6 @@ mod tests {
         assert!(OutputBuffers::parse("pooled").is_err());
     }
 
-    /// `count` 2 x 1 Gray8 tiles, the `n`th named `n`.
     fn numbered_tiles(count: usize) -> Vec<TileInput> {
         (0..count)
             .map(|index| TileInput {

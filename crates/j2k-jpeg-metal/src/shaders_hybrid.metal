@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Hybrid JPEG decode for every JPEG class the fast-packet kernels do not
-// cover. The CPU entropy-decodes dequantized DCT blocks; these kernels run the
-// IDCT, chroma upsampling, color conversion, and output packing. Each formula
-// mirrors the CPU decoder; `j2k_jpeg::adapter::device_dct` and its host
-// reference tests define the contract.
+// Each formula mirrors the CPU decoder; `j2k_jpeg::adapter::device_dct` and
+// its host reference tests define the contract.
 
 struct JpegHybridIdctParams {
     uint block_base;
@@ -55,10 +52,6 @@ constant uint HYBRID_COLOR_YCBCR = 1;
 constant uint HYBRID_COLOR_RGB = 2;
 constant uint HYBRID_COLOR_CMYK = 3;
 constant uint HYBRID_COLOR_YCCK = 4;
-
-// ---------------------------------------------------------------------------
-// IDCT
-// ---------------------------------------------------------------------------
 
 inline void hybrid_load_block(
     device const short *coeffs,
@@ -227,10 +220,6 @@ kernel void jpeg_hybrid_idct12(
     }
     hybrid_store_block(plane, params, gid, pixels);
 }
-
-// ---------------------------------------------------------------------------
-// Upsampling, color conversion, and packing
-// ---------------------------------------------------------------------------
 
 template <typename T>
 inline uint hybrid_plane_at(
@@ -448,10 +437,6 @@ kernel void jpeg_hybrid_pack12(
     hybrid_pack_pixel(plane0, plane1, plane2, plane3, out, params, gid, true);
 }
 
-// ---------------------------------------------------------------------------
-// Lossless (SOF3): predictor reconstruction and packing
-// ---------------------------------------------------------------------------
-
 // A split frame codes its components in several scans, so the predictor,
 // its seed, the sample limit, and the point transform are per component.
 struct JpegLosslessComponentParams {
@@ -618,9 +603,8 @@ kernel void jpeg_lossless_reconstruct_rows(
     }
 }
 
-// The sample covering full-size pixel (x, y): libjpeg-turbo's lossless
-// upsampler replicates each component by its sampling ratio. Output samples
-// are shifted left by the component's point transform.
+// Replicates each component by its sampling ratio like libjpeg-turbo's
+// lossless upsampler. (x, y) is a full-size pixel position.
 inline uint lossless_sample(
     device const ushort *samples,
     constant JpegLosslessComponentParams &c,
@@ -665,7 +649,6 @@ inline void lossless_pack_pixel(
     if (gid.x >= params.out_width || gid.y >= params.out_height) {
         return;
     }
-    // Reduced-scale lossless output point-samples the full-size image.
     const uint sx = min((params.src_x + gid.x) * params.denominator, params.width - 1u);
     const uint sy = min((params.src_y + gid.y) * params.denominator, params.height - 1u);
     const uint pixel = (params.dest_y + gid.y) * params.dest_stride + params.dest_x + gid.x;

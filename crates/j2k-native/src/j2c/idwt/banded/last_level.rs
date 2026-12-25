@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The last level of an RGB8 decode, streamed straight into the pack.
-//!
-//! [`super::filter_2d_banded`] writes each component's last level as a whole
-//! plane, which the inverse MCT and the RGB8 pack then read back. Here the
-//! three components' last levels are reconstructed together with the schedule
-//! of [`super::stream_strip`], each in a ring of a few rows, and a row is
-//! handed to the pack as soon as no lifting step reads it any more, so the
-//! level is never written to memory. Every sample goes through the same
-//! expressions as the banded path, so the output is bit-identical.
+//! Packing RGB8 directly from three row rings avoids materializing the last
+//! level. Release a row to the packer only after its last lifting read. Keep
+//! the arithmetic identical to [`super::filter_2d_banded`].
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -35,15 +29,12 @@ mod narrow;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LastLevel {
     rect: Rect,
-    /// Where the HL, LH, and HH bands start in each plane.
     offsets: [usize; 3],
     transform: Transformation,
 }
 
 impl LastLevel {
-    /// The level `rect` whose HL, LH, and HH bands have these rectangles and
-    /// coefficient ranges. `None` unless each band is packed, the LL band fits
-    /// in front of them, and the banded path would reconstruct the level.
+    /// `bands` is ordered HL, LH, HH.
     pub(crate) fn new(
         rect: Rect,
         bands: [(Rect, Range<usize>); 3],
@@ -70,8 +61,6 @@ impl LastLevel {
         })
     }
 
-    /// The LL band reconstructed into the previous plane's dead prefix,
-    /// except for the first component, which keeps the IDWT output.
     pub(crate) fn ll_rect(&self) -> Rect {
         packed_band_rects(self.rect)[0]
     }
@@ -114,14 +103,11 @@ fn band_len(rect: Rect) -> Option<usize> {
     (rect.width() as usize).checked_mul(rect.height() as usize)
 }
 
-/// Rows each component's ring holds for `batch` arrivals: the batch and
-/// every row a lifting step of it may read or that waits to be emitted.
+/// The batch plus rows still needed for lifting or waiting to be emitted.
 const fn ring_rows(batch: usize) -> usize {
     batch + RING_ROWS - 1
 }
 
-/// Scratch one worker needs: three rings for each column strip a level of
-/// this width can have when `split`, and the horizontal bands.
 fn worker_scratch_elements(width: usize, batch: usize, split: bool) -> Result<usize> {
     let strips = if split {
         (width / STRIP_COLUMNS).max(1)
@@ -136,9 +122,7 @@ fn worker_scratch_elements(width: usize, batch: usize, split: bool) -> Result<us
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// The three components' rings of column strip `index` in `rings`, each of
-/// `ring_rows` rows `stride` apart: every strip before it is `strips.0`
-/// columns wide.
+/// Every strip before `index` is `strips.0` columns wide.
 fn strip_rings(
     rings: &mut [f32],
     index: usize,
@@ -153,15 +137,9 @@ fn strip_rings(
     [r, g, &mut rest[..ring_len]]
 }
 
-/// Reconstruct `level` of the three components from their `planes` and the
-/// first component's `first_ll` band, and pass every row to `emit` with the
-/// three components' samples, which it may overwrite, and that row of
-/// `output`, three bytes per sample.
-///
-/// With `rct_shifts`, the bands hold integers and `emit` is the inverse RCT
-/// with those level shifts and the RGB8 pack: on ARM64, one thread then
-/// reconstructs, transforms and packs the level in 16-bit integers when its
-/// coefficients allow, with the same bytes.
+/// `emit` may overwrite all three sample rows and writes three bytes per
+/// pixel. With `rct_shifts`, ARM64 can use 16-bit integer lifting and packing
+/// on one thread when coefficients fit.
 #[expect(
     clippy::too_many_arguments,
     reason = "the last level keeps its bands, scratch, output and both row finishes explicit"
@@ -186,7 +164,6 @@ pub(crate) fn pack_last_level(
     if output.len() != crate::checked_decode_usize_product2(pixels, 3)? {
         return Err(DecodingError::OutputBufferTooSmall.into());
     }
-    // On x86-64 the `f32` path measured faster (AMD Zen 3).
     if let Some(shifts) = rct_shifts.filter(|_| cfg!(target_arch = "aarch64")) {
         if parallel_strip_layout(r.width, r.height, parallel)?.is_none()
             && narrow::pack_narrow(&levels, shifts, output)?
@@ -235,7 +212,6 @@ impl LastLevel {
     }
 }
 
-/// Number of floats reserved for the final-level RGB row rings and their horizontal scratch.
 pub(crate) fn retained_rgb_pack_scratch(
     steps: &[J2kDirectIdwtStep; 3],
     parallel: bool,
@@ -263,7 +239,6 @@ fn rgb_pack_scratch(width: usize, height: usize, parallel: bool) -> Result<usize
     }
 }
 
-/// Three packed component levels and the already-admitted scratch for their row rings.
 pub(crate) struct RgbOutputLevel<'a> {
     levels: [Level2d<'a>; 3],
     scratch: &'a mut [f32],
@@ -362,8 +337,6 @@ fn pack_rgb_levels<P: Send, I: Iterator<Item = P> + Send>(
     Ok(())
 }
 
-/// Stream disjoint output strips on `workers` workers, each
-/// with its own scratch. Returns `false` when a worker could not allocate it.
 #[cfg(feature = "parallel")]
 #[inline(always)]
 #[expect(
@@ -384,8 +357,6 @@ fn run_strips<S: Simd, P: Send>(
     use rayon::prelude::*;
     use std::sync::Mutex;
 
-    // As in `super::run_strips`, each worker takes the next strip when it
-    // finishes the last.
     let strips = Mutex::new(output.enumerate());
     let next = || strips.lock().ok().and_then(|mut strips| strips.next());
     // Coarse reconstruction has finished. Its initialized scratch can
@@ -446,19 +417,10 @@ fn run_strips<S: Simd, P: Send>(
     !failed.load(Ordering::Relaxed)
 }
 
-/// Reconstruct the level rows from `first_row` that `output` holds, of all
-/// three components, with the schedule and halo rows of
-/// [`super::stream_strip`], and emit each row.
-///
-/// Each component takes `batch` arrivals in turn, one column strip
-/// ([`column_strips`]) at a time, so the few rows its lifting steps share
-/// stay in cache: lifting is per column, so the strips are independent but
-/// for their horizontal synthesis, which reads past their edges. At an
-/// arrival, lifting step `k`
-/// (1-based) updates the row `k` above it, reading that row's two
-/// neighbors, so after a batch no row more than `count + 1` above its last
-/// arrival is read again: those rows are emitted, and the ring refills
-/// their slots from the next batch on. Rows left at the end are final.
+/// Vertical lifts are independent per column, but horizontal synthesis reads
+/// across strip boundaries. Use the halo of [`super::stream_strip`]. No step
+/// reads rows more than `count + 1` above the last arrival, so emit them after
+/// each batch and reuse their ring slots.
 #[expect(
     clippy::inline_always,
     reason = "the strip kernel is specialized at the architecture dispatch boundary"
@@ -557,7 +519,6 @@ fn stream_rows<S: Simd, P>(
     }
 }
 
-/// Scratch one worker needs for a single-component fused last level.
 fn worker_scratch_elements_gray(width: usize, batch: usize, split: bool) -> Result<usize> {
     let strips = if split {
         (width / STRIP_COLUMNS).max(1)
@@ -579,9 +540,6 @@ pub(crate) trait GrayRowEmitter: Sync {
     fn emit<S: Simd>(&self, simd: S, row: &mut [f32], out_row: &mut [u8]);
 }
 
-/// Reconstruct `level` of one grayscale component from its high-band `plane`
-/// and `ll` band directly into `output` (`bytes_per_sample` bytes per sample),
-/// handing each finished row to `emitter` while it stays in the L1/L2 ring.
 #[expect(
     clippy::too_many_arguments,
     reason = "single-component fused last-level reconstruction keeps geometry, buffers, and packer explicit"
@@ -626,8 +584,6 @@ fn gray_pack_strip_layout(
     parallel_strip_layout(width, height, native_pack_uses_pool(samples, parallel))
 }
 
-/// Whether a retained direct-plan level can use the production grayscale
-/// row packer with its retained strip scratch.
 pub(crate) fn can_pack_direct_gray_step(step: &J2kDirectIdwtStep) -> bool {
     direct_gray_pack_scratch_elements(step, false).is_ok()
 }
@@ -656,9 +612,8 @@ pub(crate) fn direct_gray_pack_scratch_elements(
     Ok(required)
 }
 
-/// Reconstruct a retained direct-plan level through the same last-level row
-/// scheduler and emitter as ordinary native grayscale decode. `scratch[0]`
-/// must be the pre-reserved full-plane owner; no allocation fallback is used.
+/// `scratch[0]` must be the pre-reserved full-plane owner. No allocation
+/// fallback is used.
 pub(crate) fn pack_single_decomposition_gray<E: GrayRowEmitter>(
     job: J2kSingleDecompositionIdwtJob<'_>,
     scratch: [&mut [f32]; 2],

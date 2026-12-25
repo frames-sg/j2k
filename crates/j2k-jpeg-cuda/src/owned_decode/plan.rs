@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Neutral fast-packet projection into the CUDA JPEG decode ABI.
-
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 use j2k_cuda_jpeg_engine::{
     CudaJpegEntropyCheckpoint, CudaJpegHuffmanTable, CudaJpegRgb8DecodePlan, CudaJpegRgb8Sampling,

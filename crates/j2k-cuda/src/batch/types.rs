@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA batch result and resident-output contracts.
-
 #[cfg(feature = "cuda-runtime")]
 use super::Arc;
 use super::{

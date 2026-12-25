@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integer RGB output for JP2 files tagged with an IEC 61966-2-1 sRGB ICC
-//! profile (issue #321).
-
 use j2k::{
     wrap_j2k_codestream, J2kDecoder, J2kError, J2kFileColorSpec, J2kFileWrapOptions,
     J2kRowDecodeOptions, J2kScratchPool, PixelFormat, Rect, RowSink,

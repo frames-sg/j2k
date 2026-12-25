@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Header-planned decode routes, queryable before decoding.
-
 use super::{validate_region, J2kDecoder};
 use crate::{
     backend::{ColorSpace, Image},
@@ -82,8 +80,8 @@ pub struct J2kDecodePlan {
     /// How the decode is planned to run.
     pub route: J2kDecodeRoute,
     /// Why the rows cannot stream, when they cannot. `None` when they can,
-    /// including a [`J2kDecodeRoute::Planes`] decode chosen because the
-    /// planes fit the decode budget and run faster for this image.
+    /// including a [`J2kDecodeRoute::Planes`] decode chosen by routing policy
+    /// when the planes fit the decode budget.
     pub blocker: Option<J2kStreamingBlocker>,
 }
 
@@ -439,9 +437,6 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Why a full-image decode of `image` in `fmt` that the route planner kept
-/// on the planes could not stream, or `None` when it could and the planes
-/// were chosen on their merits.
 fn full_decode_blocker(
     image: &Image<'_>,
     fmt: PixelFormat,
@@ -466,8 +461,6 @@ fn full_decode_blocker(
     None
 }
 
-/// The packed layout determines whether source association survives or an
-/// opaque/normalized straight alpha channel is produced.
 fn packed_output_alpha(
     image: &Image<'_>,
     format: PixelFormat,
@@ -615,9 +608,8 @@ fn native_blocker(blocker: RegionRowsBlocker) -> J2kStreamingBlocker {
     }
 }
 
-/// The packed pixel format a native region plans: signed samples plan the
-/// word layout of their unsigned 16-bit format, keeping their signedness in
-/// the sample contract.
+/// Signed samples plan the word layout of their unsigned 16-bit format,
+/// keeping their signedness in the sample contract.
 fn native_planning_format(samples: &BatchGroupInfo) -> Option<PixelFormat> {
     Some(match samples.native_pixel_format()? {
         PixelFormat::GrayI16 => PixelFormat::Gray16,
@@ -627,7 +619,6 @@ fn native_planning_format(samples: &BatchGroupInfo) -> Option<PixelFormat> {
     })
 }
 
-/// The facade error of a native output classification failure.
 fn native_output_error(error: &BatchItemError) -> J2kError {
     match error {
         BatchItemError::Codec { source, .. } => J2kError::clone(source),

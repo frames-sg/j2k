@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Encode kernel launches. Each helper only queues its kernel on the default
-//! stream; the engine method that calls it establishes completion once, with
-//! `complete_launches` or a blocking readback, before it returns.
+//! Each helper only queues its kernel on the default stream; the engine
+//! method that calls it establishes completion once, with `complete_launches`
+//! or a blocking readback, before it returns.
 
 mod input;
 
@@ -153,8 +153,8 @@ impl crate::J2kCudaEngine<'_> {
         self.launch_kernel_async(function, geometry, &mut params)
     }
 
-    /// Quantize `job` into `coefficients` starting at coefficient `offset`;
-    /// the caller sized `coefficients` for every region it writes.
+    /// `offset` counts coefficients. The caller sizes `coefficients` for every
+    /// region it writes.
     pub(super) fn launch_j2k_quantize_subband_region(
         &self,
         samples: &CudaDeviceBuffer,

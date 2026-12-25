@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `Rgb8Writer` — 3-byte-per-pixel RGB output.
-
 use crate::backend::Backend;
 use crate::error::JpegError;
 use crate::output::{InterleavedRgbWriter, OutputWriter};

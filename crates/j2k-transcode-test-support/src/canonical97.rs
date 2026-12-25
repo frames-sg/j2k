@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Independent reference for the canonical binary32 9/7 transcode.
-//!
-//! Accelerator outputs are compared bit for bit with these helpers. They are
-//! a deliberately plain second implementation of
-//! [`j2k_codec_math::transcode97`]: per-block [`idct8x8`] into a sample plane,
-//! interleaved [`forward_lift97`] over every row and then every column, and
-//! [`quantize97`] with the host-rounded reciprocal step.
+//! The binary32 9/7 reference shares [`j2k_codec_math::transcode97`]
+//! primitives with the accelerator paths. Compare output bit for bit using the
+//! host-rounded reciprocal quantization step.
 
 use j2k_codec_math::transcode97::{
     forward_lift97, idct8x8, quantize97, quantize97_inv_delta, Transcode97Arithmetic,
@@ -34,12 +30,11 @@ impl Transcode97Arithmetic for ReferenceArithmetic {
     }
 }
 
-/// Canonical one-level 9/7 bands of a DCT block grid.
-///
 /// Each `f64` coefficient is first rounded to `f32`, which is exact for the
-/// integer-valued dequantized coefficients a JPEG carries. Band values are
-/// returned widened to `f64`, so they compare bit for bit with accelerator
-/// outputs that read back binary32 bands.
+/// integer-valued dequantized coefficients a JPEG carries.
+///
+/// Band values are returned widened to `f64`, so they compare bit for bit with
+/// accelerator outputs that read back binary32 bands.
 ///
 /// # Panics
 ///
@@ -113,10 +108,6 @@ pub fn canonical_dwt97_from_blocks(
     }
 }
 
-/// Canonically quantize one level of binary32 9/7 bands into the
-/// prequantized code-block layout of
-/// [`prequantized_component_from_dwt97`](crate::prequantized_component_from_dwt97).
-///
 /// # Panics
 ///
 /// Panics if a band value is not exactly representable in `f32`, which would

@@ -49,11 +49,9 @@ macro_rules! define_encoded_j2k {
 /// Backend preference for JPEG 2000 lossless encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EncodeBackendPreference {
-    /// Pick the fastest safe backend exposed by the caller.
-    ///
-    /// An accelerator may decline an unavailable or unsupported stage and let
-    /// the CPU complete the request. Accelerator execution errors are returned
-    /// instead of silently retrying the entire encode on the CPU.
+    /// Let the codec choose among the backends the caller supplies. The CPU can
+    /// finish a stage the accelerator declines. An accelerator execution error
+    /// is returned without retrying the encode.
     #[default]
     Auto,
     /// Require the pure Rust CPU encoder.

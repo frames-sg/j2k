@@ -30,7 +30,6 @@ use super::{
     decode::{try_collect, try_vec, AllocationError, DecodedImage},
 };
 
-/// The bytes of `image` in `format`.
 pub(crate) fn encode(image: &DecodedImage, format: OutputFormat) -> Result<Vec<u8>, String> {
     match format {
         OutputFormat::Bmp => bmp(image),
@@ -40,8 +39,6 @@ pub(crate) fn encode(image: &DecodedImage, format: OutputFormat) -> Result<Vec<u
     }
 }
 
-/// `force-rgb`: replicate gray into red, green and blue, as
-/// `opj_decompress` converts a gray image; colour images are unchanged.
 pub(crate) fn force_rgb(image: DecodedImage) -> Result<DecodedImage, String> {
     if image.channels != 1 {
         return Ok(image);
@@ -130,8 +127,6 @@ fn native_bytes(samples: &[i32], offset: i32, sixteen: bool) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-/// `imagetobmp`: 24-bit BGR from the first three channels, or 8-bit gray
-/// with a gray palette from the first; deeper samples are rounded to 8 bits.
 fn bmp(image: &DecodedImage) -> Result<Vec<u8>, String> {
     let precision = image.precision;
     if precision < 8 {
@@ -227,9 +222,9 @@ fn tiff(image: &DecodedImage) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
-/// `imagetopnm`: `P5` gray (the first component for a `.pgm` name), `P6`
-/// RGB and `P7` with alpha, with maximum value `2^precision - 1` and the
-/// samples unscaled.
+/// Keep samples unscaled with maximum `2^precision - 1`. Use `P5` for gray,
+/// `P6` for RGB up to 8 bits and `P7` for deeper RGB or alpha. A `.pgm` name
+/// selects the first component.
 fn pnm(image: &DecodedImage, want_gray: bool) -> Result<Vec<u8>, String> {
     let precision = image.precision;
     if precision > 16 {
@@ -316,7 +311,6 @@ mod tests {
         (decoded.color(), decoded.as_bytes().to_vec())
     }
 
-    /// The palette indices of an 8-bit gray BMP, through its gray palette.
     fn bmp_gray(bytes: &[u8]) -> Vec<u8> {
         image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp)
             .expect("read BMP")

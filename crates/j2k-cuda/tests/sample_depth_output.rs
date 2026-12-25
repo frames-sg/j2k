@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA device decodes return the CPU decoder's samples for every source
-//! depth, signedness and output format (issue #135).
-
 #![cfg(feature = "cuda-runtime")]
 
 use j2k::DeviceDecodeRequest;
@@ -18,8 +15,6 @@ use j2k_test_support::cuda_runtime_and_strict_oxide_gate;
 
 const SIZE: u32 = 64;
 
-/// Sample ramp: sample `i` of component `c` is `17 i + 1000 c + offset` modulo
-/// `2^bits`, read as two's complement for signed sources.
 fn codestream(
     bits: u8,
     signed: bool,
@@ -57,8 +52,6 @@ fn bytes_per_pixel(format: PixelFormat) -> usize {
     }
 }
 
-/// Bytes of `surface` that differ from the CPU decode of `source`, and whether
-/// the surface was decoded on the device.
 fn compare_with_cpu(surface: &Surface, source: &[u8], format: PixelFormat) -> (usize, bool) {
     let stride = SIZE as usize * bytes_per_pixel(format);
     let cpu = cpu_pixels(source, format);
@@ -166,12 +159,8 @@ fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-/// The 5/3 filter with scalar quantization has fractional samples: its
-/// lifting floors fractional sums and its integer output rounds them ties
-/// to even before the level shift, after the colour transform too. CUDA
-/// must decode such streams to the CPU's samples. The CPU once truncated the
-/// lifting neighbors where its SIMD lanes left off and rounded half away
-/// after the shift, so the two differed.
+/// Scalar quantization makes 5/3 coefficients fractional. Floor lifting sums, then
+/// round centered output to nearest, ties to even, before shifting.
 #[test]
 fn cuda_device_decode_of_scalar_quantized_53_matches_cpu() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -210,8 +199,6 @@ fn cuda_device_decode_of_scalar_quantized_53_matches_cpu() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// A 64x64 reversible codestream of full-range noise whose components are
-/// `bits` (17 to 24) wide, three little-endian bytes per sample.
 fn wide_codestream(bits: u8, components: u16, ht: bool) -> Vec<u8> {
     let mask = (1_u32 << bits) - 1;
     let mut state = 0x2545_f491_u32;
@@ -245,11 +232,8 @@ fn assert_rejects_wide_precision<T>(result: Result<T, j2k_cuda::Error>, label: &
     }
 }
 
-/// Components wider than 16 bits leave the integers the f32 CUDA 5/3, RCT
-/// and stores reproduce exactly, and the output scales assume 16 bits.
-/// Explicit CUDA once decoded them anyway: a 17-bit RGB image to Rgb16
-/// differed from the CPU in 15268 of 24576 bytes. Every CUDA route now
-/// refuses them, and Auto decodes them on the CPU.
+/// CUDA's output scaling assumes at most 16 bits. Wider components can also exceed
+/// exact integer precision in the floating-point transforms.
 #[test]
 fn cuda_device_decode_refuses_components_wider_than_sixteen_bits() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
@@ -385,7 +369,6 @@ fn cuda_batch_of_signed_and_unsigned_sources_matches_cpu() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// Three lossless components of 12, 10 and 12 bits.
 fn mixed_precision_codestream(ht: bool, offset: u32) -> Vec<u8> {
     let depths = [12_u8, 10, 12];
     let data: Vec<Vec<u8>> = depths
@@ -422,11 +405,8 @@ fn mixed_precision_codestream(ht: bool, offset: u32) -> Vec<u8> {
         .expect("encode mixed-precision source")
 }
 
-/// The CPU decoder writes RGB16 from native interleaved samples, which need
-/// one precision for every component, and refuses components of different
-/// precisions. Explicit CUDA once returned RGB16 for them; every CUDA route
-/// now fails with the CPU's error before device work, while RGB8, which
-/// scales each component by its own precision, still matches the CPU.
+/// RGB16 needs a common component precision. RGB8 scales each channel
+/// independently.
 #[test]
 fn cuda_sixteen_bit_output_of_mixed_precision_fails_like_the_cpu() {
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {

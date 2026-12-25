@@ -41,9 +41,8 @@ criterion = { workspace = true }
 j2k-alloc-probe = { path = "../j2k-alloc-probe" }
 # Lets SIMD kernel tests also run on the portable fallback level.
 fearless_simd = { workspace = true, features = ["force_support_fallback"] }
-# Reversible streams past the f32 range, shared with the GPU crates' tests.
-# Without `j2k-native-fixtures`, which would build this crate's tests with its
-# default features whatever features they were asked for.
+# Without `j2k-native-fixtures`, which would build this crate's tests with
+# its default features whatever features they were asked for.
 j2k-test-support = { path = "../j2k-test-support" }
 
 [[bench]]

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Packetization accelerator ownership and retained-capacity regressions.
-
 use super::*;
 use crate::{J2kPacketizationCodeBlock, J2kPacketizationResolution, J2kPacketizationSubband};
 

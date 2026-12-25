@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Final borrowed tile-part views and codestream output high-water accounting.
-
 use alloc::vec::Vec;
 
 use crate::j2c::codestream_write;

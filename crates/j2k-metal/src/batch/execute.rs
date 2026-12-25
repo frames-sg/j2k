@@ -169,11 +169,9 @@ fn process_batch_inner(
         return;
     }
 
-    // The grouped Metal routes below do not check precision or whether the
-    // CPU writes the image in the requested format; each request's own route
-    // keeps components wider than Metal decodes exactly on the CPU for Auto
-    // and rejects them for explicit Metal, and returns the CPU's error for an
-    // output the CPU refuses.
+    // The grouped Metal routes below check neither precision nor whether the
+    // CPU writes the requested format. Each request's own route applies the
+    // Auto CPU fallback, the explicit Metal rejection or the CPU's error.
     if requests.iter().any(|request| {
         crate::routing::exceeds_metal_decode_precision(&request.input)
             || output_layout_is_rejected(request)

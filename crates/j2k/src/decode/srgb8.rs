@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit 8-bit sRGB output normalization.
-
 use super::{decode_warnings_for_image, J2kDecodeWarning};
 use crate::{backend::ColorSpace, backend::Image, BatchAlpha, J2kDecodeControl, J2kError};
 use alloc::vec::Vec;
@@ -142,10 +140,8 @@ impl J2kSrgb8Image {
     }
 }
 
-/// The output of an image whose sRGB8 samples are the samples
-/// `decode_into` writes in one of its own pixel formats: a Gray, RGB or
-/// RGBA image without a primary ICC profile. Such an image decodes on
-/// `decode_into`'s full-image route, straight into the result.
+/// Images whose sRGB8 samples match `decode_into` output decode on its
+/// full-image route, straight into the result.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RoutedSrgb8 {
     dimensions: (u32, u32),
@@ -155,9 +151,6 @@ pub(crate) struct RoutedSrgb8 {
 }
 
 impl RoutedSrgb8 {
-    /// The routed output of `image`, or `None` when its samples need an ICC
-    /// conversion, a grey-alpha expansion or source-precision unassociation
-    /// first.
     pub(crate) fn plan(image: &Image<'_>) -> Result<Option<Self>, J2kError> {
         if image.primary_icc_profile().is_some()
             || image
@@ -194,9 +187,6 @@ impl RoutedSrgb8 {
         self.dimensions.0 as usize * self.layout.channels()
     }
 
-    /// The zeroed result buffer, within the host allocation cap and the
-    /// control's output and working limits beside the image's retained
-    /// metadata and already-live reusable context storage.
     pub(crate) fn allocate(
         self,
         retained_context_bytes: usize,
@@ -224,8 +214,6 @@ impl RoutedSrgb8 {
     }
 }
 
-/// Decode the whole of `image` into component planes, then normalize them
-/// to 8-bit sRGB: the route of images [`RoutedSrgb8::plan`] does not route.
 pub(crate) fn decode_image_srgb8_with_control<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -296,7 +284,6 @@ fn icc_conversion_working_bytes(profile_len: usize) -> usize {
         .saturating_add(TRANSFORM_BYTES)
 }
 
-/// Whether a parsed profile takes the bounded matrix/TRC or gray-TRC path.
 fn has_bounded_icc_transform(profile: &ColorProfile) -> bool {
     profile.pcs == DataColorSpace::Xyz
         && match profile.color_space {
@@ -354,8 +341,6 @@ pub(crate) fn srgb8_output_layout(image: &Image<'_>) -> Result<J2kSrgb8Layout, J
     })
 }
 
-/// Reconstruct only the native region and its required support window, then
-/// apply the same normalization used by whole-image explicit sRGB output.
 pub(crate) fn decode_image_region_srgb8<'a>(
     image: &Image<'a>,
     native_context: &mut j2k_native::DecoderContext<'a>,
@@ -641,15 +626,10 @@ const ICC_LUT_TAGS: [[u8; 4]; 15] = [
 /// A real profile has a few dozen tags; more is not a restricted profile.
 const MAX_ICC_TAGS: usize = 256;
 
-/// Copy `profile` keeping only tags a restricted transform can read.
-///
-/// The colour-management parser decodes every text tag, and one multi-
-/// localized Unicode tag whose records all name the same string costs memory
-/// in proportion to the square of its size (and the six text signatures may
-/// all name one tag). Text never affects colour, so its tag-table entries are
-/// dropped before parsing. Lookup-table tags are refused before their tables
-/// are allocated, and duplicate signatures, which ICC forbids, are invalid.
-/// Tag offsets are absolute, so the kept entries keep their data in place.
+/// ICC text records can share one string, making expansion quadratic. Text
+/// cannot affect color, so drop those entries before parsing. Reject duplicate
+/// signatures and unsupported lookup tables before allocating. Preserve
+/// absolute offsets for retained tags.
 fn restricted_profile_tags(profile: &[u8]) -> Result<Vec<u8>, J2kError> {
     const HEADER_BYTES: usize = 128;
     const TAG_ENTRY_BYTES: usize = 12;

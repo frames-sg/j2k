@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CPU encoding: general JPEG 2000 / HTJ2K samples, and a small RGB codec
-//! boundary for reproducible research sweeps. Keyword arguments translate into
-//! `j2k` encode options; the codec validates and applies every coding rule.
+//! Keyword arguments translate into `j2k` encode options; the codec
+//! validates and applies every coding rule.
 
 use pyo3::{
     prelude::*,
@@ -11,7 +10,6 @@ use pyo3::{
 
 use crate::{owned_items, value_error};
 
-/// One target, or cumulative quality-layer targets.
 #[derive(FromPyObject)]
 pub(crate) enum Targets<T> {
     One(T),
@@ -30,7 +28,6 @@ impl<T> Targets<T> {
     }
 }
 
-/// The coding parameters `encode` accepts, as the codec names them.
 struct Coding {
     block_mode: j2k::J2kBlockCodingMode,
     progression: j2k::J2kProgressionOrder,
@@ -76,7 +73,6 @@ impl Coding {
     }
 }
 
-/// What the codec measured on an encoded codestream.
 struct Report {
     codestream_bytes: u64,
     bits_per_pixel: f64,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Aggregate-budgeted exact comparison of two decoded images.
-
 use alloc::vec::Vec;
 
 use super::{allocation::combine_retained_bytes, DecoderContext, Image};

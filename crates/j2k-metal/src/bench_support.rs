@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Benchmark-only Metal upload and direct-plan preparation support.
-
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 use crate::Error;

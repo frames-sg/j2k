@@ -1,39 +1,31 @@
 # Performance
 
-This page collects measured results: how J2K's CPU decoder compares with
-other JPEG 2000 and JPEG libraries, what the CUDA and Metal backends gain over
-the CPU, and where J2K is behind. Each section says when and on which machine
-it was measured. To run the benchmarks yourself, see [Reproducing these
-results](#reproducing-these-results).
+Compare CPU decoders, GPU batches, and region reads on the hosts listed below.
+See [Reproducing these results](#reproducing-these-results) for commands.
 
 Ratios are **competitor time ÷ J2K time**: above 1 means J2K is faster, below
 1 means the competitor is.
 
 ## Summary
 
-- **Apple Silicon:** J2K is the fastest decoder we measured in every
-  full-image workload except JPEG at high thread counts. On batches of HTJ2K
-  images, OpenJPH and Grok take 1.7 to 2.6 times as long, OpenHTJ2K 1.2 to
-  1.4 times, and OpenJPEG 3.7 to 5.5 times. On classic JPEG 2000, the others
-  take 1.2 to 1.8 times as long. JPEG decodes 14 to 21% faster than
-  libjpeg-turbo on one thread and ties it on many.
-- On **x86**, J2K leads on classic JPEG 2000. OpenJPH and Grok are faster
-  on 8-bit HTJ2K with all 16 threads. On 16-bit HTJ2K, OpenJPH, Grok and
-  OpenHTJ2K are faster at every thread count. Across the JPEG batch groups,
-  J2K's RGB throughput was 28 to 44% higher than libjpeg-turbo's on one
-  thread and 16 to 33% higher on 16 threads.
-- **Regions of a large image:** J2K is 1.7 to 3.2 times as fast as Grok on
-  HTJ2K and 1.05 to 1.4 times on classic JPEG 2000. OpenJPEG returns wrong
-  pixels for partial HTJ2K regions, OpenHTJ2K for windows of tiled images, and
+- On **Apple Silicon**, J2K led the classic JPEG 2000 and HTJ2K batch
+  averages. OpenHTJ2K was slightly faster on CT slices with 18 threads.
+  Single-threaded JPEG batch throughput beat libjpeg-turbo by 14 to 21%.
+- On **x86**, J2K led on classic JPEG 2000. At 16 threads, OpenJPH and
+  Grok beat J2K on 8-bit HTJ2K batches but trailed on the single mosaic.
+  OpenJPH, Grok and OpenHTJ2K beat J2K on 16-bit HTJ2K batches.
+  J2K's JPEG batch throughput beat libjpeg-turbo by 30 to 44% on one
+  thread and 16 to 33% on 16 threads.
+- For **regions**, J2K was 1.7 to 3.2 times as fast as Grok on HTJ2K and
+  1.05 to 1.4 times as fast on classic JPEG 2000. OpenJPEG returned wrong
+  pixels for partial HTJ2K regions and OpenHTJ2K for tiled windows.
   OpenJPH has no region API.
-- **Kakadu:** the `j2k` command line is faster than Kakadu's in all 16 cases
-  we ran.
-- **GPUs:** on Metal, a batch of slide tiles decodes about ten times faster
-  than one call per tile, and regions of a large image up to three times
-  faster than on the CPU. On CUDA, J2K has 1.3 to 1.8 times nvJPEG2000's
-  throughput on lossless HTJ2K tiles, in a comparison with caveats.
-  `BackendRequest::Auto` uses a GPU only where it measured faster; see [How
-  `Auto` routing thresholds are chosen](#how-auto-routing-thresholds-are-chosen).
+- J2K's CLI beat Kakadu's in all 16 cases.
+- **Metal** decoded slide tiles about ten times faster in batches than
+  one call per tile. **CUDA** results depend on output layout and readback.
+  At 256 lossless HTJ2K tiles without readback, the surface API took
+  41 ms, `CudaBatchDecoder` 53 ms and nvJPEG2000 64 ms.
+  See [how `Auto` selects a backend](#how-auto-routing-thresholds-are-chosen).
 
 ## Machines
 
@@ -59,18 +51,17 @@ Measured 2026-11-02 on mini, studio, and cuda, except for the updated
 | libjpeg-turbo | 3.2.1 | Upstream `Release` with SIMD. Accurate integer IDCT, fancy upsampling, RGB output. |
 | Kakadu | 8.4.1 | Vendor binary (native arm64), command line only, studio only |
 
-The following timing procedure applies to the November runs.
-Every library except Kakadu is linked into the benchmark process. Each
-decoder gets the same codestream bytes, loaded before timing, and writes its
-output once into a buffer allocated the same way inside the timed region.
-Before timing, its output is compared with J2K's: exact for lossless, within
-3 for 9/7. All decoders get the same thread budget: a one-image batch gives
-all of it to each decoder's own threading, and a larger batch splits the
-images across that many workers, each decoding one image at a time. Each
-cell is three fresh processes of 5 to 11 timed repeats, with the order of
-sets and decoders rotated, and reports the median of the process medians.
-The three ratios of a cell typically agreed within 1% on the Macs and 2.5% on
-cuda.
+For the November runs, we linked every decoder except Kakadu into the
+benchmark process. We loaded identical codestreams before timing and allocated
+output buffers during timing. Each decoder wrote the output once. We checked
+samples against J2K before timing, requiring equality for lossless and a
+maximum difference of 3 for 9/7.
+
+One image used the decoder's own threads. Larger batches split the same thread
+budget across workers decoding one image each. We rotated the sets and
+decoders across three fresh processes with 5–11 timed repeats each. Tables
+report the median of process medians. The three ratios typically agreed within
+1% on Macs and 2.5% on cuda.
 
 No input was encoded by J2K. All use 5 decomposition levels (6 for the region
 image), 64 x 64 code blocks, RPCL order, and one quality layer.
@@ -135,24 +126,20 @@ and on the 4096 x 2048 mosaic alone (neither library threads a single image):
 On the scanner JPEG tiles alone, the 1-thread ratios range from 1.00 to 1.30
 on the Macs and from 1.28 to 1.57 on cuda.
 
-On 2026-12-12 we repeated the JPEG comparison on cuda's Ryzen 7 5800X3D
-with the `compare` benchmark and libjpeg-turbo 3.2.1. Each image had its
-own input buffer. Both decoders reused output buffers and worker pools.
-We checked the RGB bytes for equality before timing each batch with one
-or 16 workers. The single mosaic used one worker.
+On 2026-12-12 we reran `compare` on cuda's Ryzen 7 5800X3D with libjpeg-turbo
+3.2.1. Each input had its own buffer. Both decoders reused output buffers and
+workers. We checked RGB byte equality before timing batches with 1 or 16
+workers and the mosaic with 1.
 
-We ran each set in three fresh processes. For each worker count and
-decoder, Criterion warmed up for 250 ms and collected 15 samples. We took
-the median of the three sample medians for each decoder, then divided
-libjpeg-turbo's time by J2K's. The table gives the geometric mean across
-the sets in each column.
+Criterion warmed up for 250 ms and took 15 samples per set, decoder, and
+worker count in three fresh processes. Ratios divide libjpeg-turbo's median of
+medians by J2K's. Columns show geometric means across sets.
 
 ### Reduced-size and grayscale JPEG output
 
-On the same CPU we timed one 768 × 512 Kodak image (`kodim05`) on a single
-thread. We used two quality-90 JPEGs with different chroma sampling.
-Each scale applies to both dimensions. At 1/8 size, for example, the output
-is 96 × 64 pixels. A ratio above 1 means J2K was faster.
+We also timed two quality-90 JPEGs of the same 768 × 512 Kodak image
+(`kodim05`) on one thread. Sampling differs. Scale applies to both axes, so
+1/8 produces 96 × 64. Ratios above 1 favor J2K.
 
 | Sampling | Output | Full | 1/2 | 1/4 | 1/8 |
 |---|---|---:|---:|---:|---:|
@@ -161,11 +148,10 @@ is 96 × 64 pixels. A ratio above 1 means J2K was faster.
 | 4:4:4 | RGB | 1.30× | 1.20× | 1.24× | 1.38× |
 | 4:4:4 | Gray | 1.25× | 1.25× | 1.27× | 1.34× |
 
-These single-image timings include output allocation. J2K creates a
-decoder for each call and libjpeg-turbo reuses a handle. The ratios use
-the same three-process method as the batches. All RGB and gray samples
-matched for these YCbCr inputs. For [JPEGs stored as RGB](jpeg.md#decode),
-grayscale output can differ by one level.
+These timings include output allocation. J2K constructs a decoder per call and
+libjpeg-turbo reuses a handle. Ratios use the three-process method above. All
+YCbCr inputs matched in RGB and gray. For [RGB sources](jpeg.md#decode), gray
+output can differ by one level.
 
 ### One large image
 
@@ -236,11 +222,10 @@ Times in ms.
 
 ### Metal: regions of large images
 
-Measured 2026-10-28 on pro. Each sample decodes four 1024 px output tiles at
-one reduction of an 18000 x 12000 RGB image, the requests a viewer makes for
-one screen. "Metal batch" is `MetalBatchDecoder`, with output left in GPU
-memory; "CPU tiles" is one `decode_region_scaled_pow2_into` call per tile,
-the four in parallel. Median of seven samples, in ms. Output is identical.
+On 2026-10-28, pro decoded four 1024 px tiles at a time from an 18000 × 12000
+RGB image. Metal used `MetalBatchDecoder` with GPU-resident output. CPU used
+four parallel `decode_region_scaled_pow2_into` calls. Pixels matched. Times
+are medians of seven samples in ms.
 
 | Input | Level 0 Metal | Level 0 CPU | Level 1 Metal | Level 1 CPU | Level 2 Metal | Level 2 CPU |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -253,22 +238,22 @@ to 9% longer than the CPU tiles.
 
 ### Metal: subsampled slide tiles
 
-Measured 2026-10-28 on pro, under heavy load from other work. Each sample
-decodes 32 tiles (256 x 256 classic, YCbCr with half-width chroma) from the
-openslide test slides `JP2K-33003-1.svs` and `JP2K-33003-2.svs` to RGB8 in GPU
-memory. "Batch" is `MetalBatchDecoder`, one command buffer per batch; "per
-image" is one `decode_request_to_device_with_session` call per tile. Median
-of eight samples, in ms.
+On 2026-10-28, pro ran under heavy background load. Each sample decoded 32
+classic 256 × 256 YCbCr tiles with half-width chroma from `JP2K-33003-1.svs`
+and `JP2K-33003-2.svs` to GPU-resident RGB8. We compared one
+`MetalBatchDecoder` command buffer per batch with one
+`decode_request_to_device_with_session` call per tile. Times are medians of
+eight samples in ms.
 
 | Slide | Level 0 batch | Level 0 per image | Level 1 batch | Level 1 per image | Level 2 batch | Level 2 per image |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | JP2K-33003-1 | 12.9 | 173.7 | 19.2 | 288.3 | 29.5 | 391.6 |
 | JP2K-33003-2 | 12.1 | 142.6 | 14.5 | 132.7 | 22.9 | 187.3 |
 
-Since then, `MetalBatchDecoder` runs the block decoding on the CPU and the
-rest on Metal for batches of at least eight distinct, full-image, subsampled
-classic RGB8 images, because that measured faster. The CPU batch decoder is
-faster still (2026-10-29, eight groups of 32 level-0 tiles, median ms):
+For at least eight distinct full-image classic RGB8 inputs with subsampling,
+`MetalBatchDecoder` uses CPU block decoding and Metal reconstruction. A
+CPU-only batch was faster on these inputs. The table shows median ms for eight
+groups of 32 level-0 tiles on 2026-10-29.
 
 | Slide | All on Metal | CPU block decoding + Metal | CPU batch |
 | --- | ---: | ---: | ---: |
@@ -297,17 +282,17 @@ Both J2K APIs cost 0.16 to 0.22 ms per image from 32 to 1024 images.
 `CudaBatchDecoder` is slower than the surface API because it also groups
 images and writes dense NHWC output.
 
-Treat the nvJPEG2000 column (version 0.10.0.49, ten decode states on ten
-streams, interleaved RGB8 output) as a first look, not a fair comparison: the
-inputs are all lossless, nvJPEG2000 may be faster with its native planar
-output, and it was fed from one host thread while J2K planned on 16.
+The nvJPEG2000 comparison has three limits. All inputs were lossless,
+interleaved RGB8 may be slower than native planar output, and J2K planned on
+16 host threads while one thread fed nvJPEG2000. Version 0.10.0.49 used ten
+decode states on ten streams.
 
 ### CUDA to Burn
 
-Same host and inputs, through `j2k-ml` with NCHW output, measured with a
-local variant of the `j2k-ml` CUDA benchmark. The two Burn columns also
-convert the `U8` tensor to `f32`, divide by 255, and synchronize the Burn
-device in each iteration. Median of three process medians, in ms.
+A local `j2k-ml` benchmark used the same host and inputs with NCHW output.
+Both Burn columns include conversion from `U8` to `f32`, division by 255, and
+device synchronization per iteration. Times are medians of three process
+medians in ms.
 
 | Tiles | `CudaBatchDecoder` alone | `CudaUploadBurnDecoder` | `CudaDirectBurnDecoder` | Upload ÷ direct |
 | ---: | ---: | ---: | ---: | ---: |
@@ -320,13 +305,11 @@ speed result for `j2k-mpsgraph` has been published yet.
 
 ## How `Auto` routing thresholds are chosen
 
-`BackendRequest::Auto` sends work to a GPU using routing tables built into
-J2K; it doesn't measure your machine. A workload goes to the GPU only if the
-CPU and GPU routes produced identical bytes on the same input, the GPU route
-was at least 10% faster, and the 95% confidence intervals of the two times
-didn't overlap. Everything else stays on the CPU. The exact cells and size
-thresholds are in
-[`xtask/routing-promotion-evidence.json`](https://github.com/frames-sg/j2k/blob/main/xtask/routing-promotion-evidence.json).
+`BackendRequest::Auto` uses [built-in routing
+tables](https://github.com/frames-sg/j2k/blob/main/xtask/routing-promotion-evidence.json).
+A GPU workload qualifies only if output bytes match the CPU, the GPU is at
+least 10% faster, and the 95% confidence intervals do not overlap. Other
+workloads run on the CPU.
 
 - Metal decode (2026-11-21 on mini, at commit `57779fc2`; RGB and gray crops
   of two photographs from OpenJPEG's test data, 256 x 256 to 2048 x 2048,
@@ -369,10 +352,8 @@ thresholds are in
 - CUDA encode took 5 to 16 times as long as the CPU in all 14 cases measured
   in the same runs, so `Auto` encodes on the CPU.
 
-Each backend's tables come from one machine, mini for Metal and cuda for
-CUDA, and the break-even sizes differ on other hardware. If GPU speed
-matters to you, measure your workload with `BackendRequest::Cpu` and with an
-explicit GPU backend.
+Thresholds come from one host per backend (mini for Metal, cuda for CUDA).
+Compare `BackendRequest::Cpu` with an explicit GPU request on your hardware.
 
 ## Where J2K is behind
 
@@ -399,16 +380,15 @@ explicit GPU backend.
   on the Macs. On cuda J2K led in all 18 batch comparisons. Its smallest
   lead was 7% on the 4:2:0 H&E tiles with 16 workers.
 
-The CPU comparison has limits of its own. x86 is one Zen 3 CPU under WSL2; no
-Intel, native Linux, or AVX-512 host was tested. Only one coding setup was
-tested (RPCL, one layer, 64 x 64 code blocks), and the only natural images
-are Kodak. Kakadu was compared only as a command line.
+The x86 results cover one Zen 3 CPU under WSL2. We tested no Intel, native
+Linux, or AVX-512 hosts. JPEG 2000 used RPCL, one layer, and 64 × 64 blocks.
+Kodak was the only natural-image set. Kakadu ran only through its CLI.
 
 ## Reproducing these results
 
-To repeat the x86 JPEG comparison, put one set of JPEGs in a directory and
-set the batch size to its image count. This example uses the 24 Kodak
-images. Run it three times with libjpeg-turbo 3.2.1 available to `pkg-config`.
+For the x86 JPEG comparison, put each set in a directory and match the batch
+size to the image count. Run this 24-image Kodak example three times with
+libjpeg-turbo 3.2.1 available to `pkg-config`.
 
 ```bash
 J2K_BENCH_INPUTS=/path/to/kodak-jpegs J2K_BENCH_SKIP_REPO_INPUTS=1 \
@@ -420,8 +400,8 @@ cargo bench -p j2k-jpeg --features bench-libjpeg-turbo,bench-internals \
   --warm-up-time 0.25 --measurement-time 0.8 --noplot
 ```
 
-For the single-image comparison, run the following three times for each
-sampling ratio, pointing `J2K_BENCH_INPUTS` at the corresponding JPEG file.
+For single images, set `J2K_BENCH_INPUTS` to each JPEG and run three times per
+sampling ratio.
 
 ```bash
 J2K_BENCH_INPUTS=/path/to/kodim05.jpg J2K_BENCH_SKIP_REPO_INPUTS=1 \
@@ -431,9 +411,8 @@ J2K_BENCH_VERIFY_OUTPUTS=1 cargo bench -p j2k-jpeg \
   --sample-size 15 --warm-up-time 0.25 --measurement-time 0.8 --noplot
 ```
 
-For JPEG 2000, build the comparison harness against the pinned OpenJPH
-and OpenHTJ2K builds and your own release build of Grok. Give every
-decoder the same thread budget.
+For JPEG 2000, use the pinned OpenJPH and OpenHTJ2K builds and a release build
+of Grok. Give all decoders the same thread budget.
 
 ```bash
 scripts/prepare-openjph-reference.sh
@@ -449,11 +428,10 @@ J2K_BATCH_COMPARE_THREADS=8 RAYON_NUM_THREADS=8 J2K_BATCH_COMPARE_REPEATS=11 \
   target/release-bench/jp2k_batch_compare <image-dir> <batch-size>
 ```
 
-Add `J2K_BATCH_COMPARE_MAX_ABS_DIFF=0` for lossless sets, and
-`J2K_BATCH_COMPARE_VIEWPORT=<reduce>:<count>:<size>:<seed>` for region
-requests on one image. Two things differ from the runs above: the repository
-links OpenJPEG 2.5.3 through `openjpeg-sys` (we linked upstream 2.5.4), and
-the prepare script pins OpenHTJ2K 0.23.4 (speed was measured with 0.23.3).
+Set `J2K_BATCH_COMPARE_MAX_ABS_DIFF=0` for lossless sets. For regions of one
+image, use `J2K_BATCH_COMPARE_VIEWPORT=<reduce>:<count>:<size>:<seed>`. The
+repository links OpenJPEG 2.5.3 through `openjpeg-sys` and pins OpenHTJ2K
+0.23.4. These measurements used upstream OpenJPEG 2.5.4 and OpenHTJ2K 0.23.3.
 
 A full benchmark bundle, with external corpora and every comparator, becomes
 a report with:
@@ -462,6 +440,5 @@ a report with:
 cargo run -p xtask --features adoption -- adoption-report --run-dir target/j2k-adoption-benchmark/full
 ```
 
-The other benchmarks, corpora, and their environment variables are described
-in the contributor book's [Benchmarks](../contributor-book/benchmarks.md)
-chapter.
+See [Benchmarks](../contributor-book/benchmarks.md) for other workloads,
+corpora, and environment variables.

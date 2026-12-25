@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The functions that take a `fearless_simd` token, on every level this machine has.
 use super::support::blocks::{random_coded, samples, KINDS};
 use super::support::Rng;
 use crate::j2c::ht::{Block, Decoder, Encoder, Parameters};

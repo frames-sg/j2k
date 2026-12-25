@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Correctness eligibility for portable CPU decode.
-
 use super::{JpegBackendEligibility, JpegCapabilityRequest};
 use crate::{ColorSpace, Info, SofKind};
 use j2k_core::PixelFormat;
@@ -33,8 +31,6 @@ pub(super) fn cpu_eligibility(
                     | PixelFormat::Rgba16
             ) =>
         {
-            // Samples up to 8 bits decode to 8-bit output and 9- to 16-bit
-            // samples to 16-bit output, at their native range.
             let wide = info.bit_depth > 8;
             return match (info.color_space, wide, request.fmt) {
                 (ColorSpace::Grayscale, false, PixelFormat::Gray8)
@@ -158,13 +154,10 @@ fn twelve_bit_eligibility(
     }
 }
 
-/// 4:4:4, 4:2:2 and 4:2:0 use the direct writers; every other whole-ratio
-/// layout (YCCK with Y and K at 2x2, ...) renders through component planes.
 fn is_supported_extended12_four_component_sampling(info: &Info) -> bool {
     info.sampling.len() == 4 && info.sampling.has_integral_ratios()
 }
 
-/// Three-component direct and plane-based routes support every whole-ratio layout.
 fn is_supported_three_component_sampling(info: &Info) -> bool {
     info.sampling.len() == 3 && info.sampling.has_integral_ratios()
 }

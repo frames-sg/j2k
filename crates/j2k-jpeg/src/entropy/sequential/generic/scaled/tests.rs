@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The reduced-size row kernels against the generic row kernel, which shares
-//! no per-block code with them: whole images and regions of every shape at
-//! every scale, with and without restart intervals, and damaged scans.
-
 use super::super::driver::with_generic_rows_only;
 use super::ScaledRowKernel;
 use crate::color::scaled_sampling::ScaledSampling;
@@ -23,7 +19,6 @@ pub(in super::super) const SCALES: [(Downscale, DownscaleFactor); 3] = [
     (Downscale::Eighth, DownscaleFactor::Eighth),
 ];
 
-/// A decode's pixels and warnings, or its error.
 type Decoded = Result<(Vec<u8>, Vec<Warning>), String>;
 
 fn decode(bytes: &[u8], request: DecodeRequest) -> Decoded {
@@ -33,16 +28,12 @@ fn decode(bytes: &[u8], request: DecodeRequest) -> Decoded {
     decoded.map_err(|error: JpegError| format!("{error:?}"))
 }
 
-/// Whether a reduced-size decode of `bytes` at `scale` has a dedicated
-/// kernel.
 fn has_kernel(bytes: &[u8], scale: DownscaleFactor) -> bool {
     let decoder = Decoder::new(bytes).expect("fixture parses");
     let scaled = ScaledSampling::new(decoder.plan.sampling, scale, decoder.plan.dimensions);
     ScaledRowKernel::for_scan(&decoder.plan, scale, &scaled).is_some()
 }
 
-/// Decode `request` through the dedicated kernel and through the generic
-/// one, and require the same pixels, warnings and errors.
 pub(in super::super) fn assert_routes_agree(
     bytes: &[u8],
     request: DecodeRequest,
@@ -54,8 +45,6 @@ pub(in super::super) fn assert_routes_agree(
     dedicated
 }
 
-/// Regions of a `width` x `height` image that start and end inside MCUs, on
-/// MCU edges and at the image edges.
 pub(in super::super) fn regions(width: u32, height: u32) -> Vec<Rect> {
     let mut rects = Vec::new();
     for (x, y, w, h) in [
@@ -162,14 +151,9 @@ fn scaled_kernels_decode_the_reference_matrix_layouts_they_cover() {
             }
         }
     }
-    // Each of the five layouts appears at every scale.
     assert!(covered >= 15, "only {covered} covered decodes");
 }
 
-/// Call `check` with a label and the bytes of 240 noisy fixtures (three
-/// subsamplings, with and without restart intervals) whose scans are damaged
-/// in one place each: cut short, a flipped bit, an overwritten byte or a
-/// dropped byte.
 pub(in super::super) fn for_each_damaged_scan(mut check: impl FnMut(&str, &[u8])) {
     let mut state = 0x2545_f491_4f6c_dd1du64;
     let mut next = move || {
@@ -196,13 +180,9 @@ pub(in super::super) fn for_each_damaged_scan(mut check: impl FnMut(&str, &[u8])
                 let position =
                     scan_start + usize::try_from(next() % span).expect("offset fits usize");
                 match round % 4 {
-                    // Cut the scan short.
                     0 => damaged.truncate(position),
-                    // Flip one bit.
                     1 => damaged[position] ^= 1 << (next() % 8),
-                    // Overwrite a byte, sometimes creating a marker.
                     2 => damaged[position] = if next() % 2 == 0 { 0xff } else { 0xd9 },
-                    // Drop a byte, shifting every later symbol.
                     _ => {
                         damaged.remove(position);
                     }
@@ -230,6 +210,5 @@ fn scaled_kernels_report_damaged_scans_like_the_generic_kernel() {
             assert_routes_agree(damaged, request, label).ok();
         }
     });
-    // The damage reached the entropy decoder's error paths.
     assert!(failures > 0);
 }

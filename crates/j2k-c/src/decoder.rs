@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Safe owned codec state. Parsing, planning, and pixel reconstruction stay in J2K.
-
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -29,7 +27,6 @@ use j2k_metal::MetalBackendSession;
 use std::{num::NonZeroUsize, sync::Arc};
 
 const DEFAULT_LIMIT: u64 = 512 * 1024 * 1024;
-/// Most decode threads a decoder's own pool may have.
 const MAX_WORKERS: u32 = 64;
 
 pub(crate) struct Decoder {
@@ -39,16 +36,11 @@ pub(crate) struct Decoder {
     support: J2kSupportInfo,
     grid: J2kReferenceGrid,
     pub(crate) session: CpuBatchDecoder,
-    /// The decoder's own threads when `workers` asked for them; otherwise the
-    /// codec's shared pool runs its work.
     pub(crate) pool: Option<rayon::ThreadPool>,
     prepared: Option<(DecodeRequest, PreparedBatch, J2kCOutputInfo)>,
     pub(crate) operation_source: Option<crate::operations::OperationSource>,
     max_output: u64,
-    /// The input limit this decoder enforces on every feed; set at open.
     max_input: u64,
-    /// The persistent Metal session created by `j2k_decoder_metal_init` and
-    /// reused by every Metal decode on this decoder.
     #[cfg(feature = "metal")]
     metal: Option<MetalBackendSession>,
 }
@@ -127,10 +119,8 @@ impl Decoder {
         })
     }
 
-    /// Replace the codestream this decoder holds, keeping its
-    /// threads, session, settings, limits, and Metal session. The new input is
-    /// fully inspected before any state is replaced, so a failed feed keeps
-    /// the previous codestream inspectable and decodable.
+    /// The new input is fully inspected before any state is replaced, so a failed
+    /// feed keeps the previous codestream inspectable and decodable.
     pub(crate) fn feed(&mut self, input: &[u8]) -> Result<()> {
         if input.is_empty() {
             return Err(Error::new(J2K_INVALID_INPUT, "encoded input is empty"));
@@ -154,7 +144,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// The compressed transfer syntax class of the held codestream.
     pub(crate) fn transfer_syntax(&self) -> u32 {
         match self.support.transfer_syntax {
             CompressedTransferSyntax::Jpeg2000Lossless => J2K_SYNTAX_JPEG2000_LOSSLESS,
@@ -165,14 +154,7 @@ impl Decoder {
         }
     }
 
-    /// The native output layout of a full-image, full-resolution
-    /// request, derived from header facts alone, without batch-engine planning. The
-    /// layout is that of the core whole-image decoder: raw codestreams with one
-    /// or three unsigned components of equal 8- to 16-bit precision, without
-    /// uniform component subsampling. Any other request returns
-    /// `J2K_UNSUPPORTED` so callers keep `prepare`/`prepare_layout` (the batch
-    /// route) as their general path. Sub-8-bit samples stay on the batch route
-    /// because the core decoder widens them to the full 8-bit container range.
+    /// The core decoder expands sub-8-bit samples to the full byte range.
     pub(crate) fn output_info_native(&self, options: J2kCDecodeOptions) -> Result<J2kCOutputInfo> {
         if options.reserved != 0 {
             return Err(Error::argument("reserved decode options must be zero"));
@@ -223,8 +205,6 @@ impl Decoder {
         })
     }
 
-    /// Return the uniform bit depth when the codestream qualifies for the core
-    /// whole-image route.
     fn native_precision(&self) -> Result<u32> {
         if self.support.file_metadata.is_some() {
             return Err(Error::new(
@@ -249,8 +229,7 @@ impl Decoder {
         Ok(precision)
     }
 
-    /// The common bit depth of unsigned components; the core whole-image
-    /// decoder's interleaved output requires this.
+    /// The core whole-image decoder's interleaved output requires this.
     fn uniform_precision(&self) -> Result<u32> {
         if self.support.has_signed_components() {
             return Err(Error::new(
@@ -284,10 +263,8 @@ impl Decoder {
         Ok(precision)
     }
 
-    /// Decode a full-image, full-resolution request through the core whole-image
-    /// decoder instead of the prepared batch session. The caller may already have
-    /// prepared a plan; this method ignores it. For layouts this route represents,
-    /// the output bytes match `j2k_decoder_decode_into` on the same codestream.
+    /// For layouts this route represents, the output bytes match
+    /// `j2k_decoder_decode_into` on the same codestream.
     pub(crate) fn decode_full_core(
         &mut self,
         options: J2kCDecodeOptions,
@@ -340,8 +317,6 @@ impl Decoder {
         }
     }
 
-    /// Which reductions of the input decode exactly; see
-    /// [`J2kDecoder::codestream_completeness`].
     pub(crate) fn completeness(&self) -> Result<J2kCCompleteness> {
         let mut decoder = J2kDecoder::new_with_settings(&self.bytes, self.settings)?;
         let report = match self.pool.as_ref() {
@@ -356,7 +331,6 @@ impl Decoder {
         })
     }
 
-    /// The colour specification decoding applies: the file's first COLR box.
     pub(crate) fn color_info(&self) -> J2kCColorInfo {
         let Some(metadata) = self.support.file_metadata.as_ref() else {
             return J2kCColorInfo::default();
@@ -376,12 +350,10 @@ impl Decoder {
         }
     }
 
-    /// The ICC profile decoding applies, when the first COLR box carries one.
     pub(crate) fn icc_profile(&self) -> Option<&[u8]> {
         self.support.file_metadata.as_ref()?.icc_profile()
     }
 
-    /// The source image's width and height.
     pub(crate) fn image_size(&self) -> (u32, u32) {
         self.support.info.dimensions
     }
@@ -416,14 +388,12 @@ impl Decoder {
         Ok(info)
     }
 
-    /// Explicit input preparation, outside later operation controls.
     pub(crate) fn prepare_operations(&mut self) -> Result<()> {
         self.prepare_operations_with(None)
     }
 
-    /// Prepare immutable source facts once, under `control`'s working limit
-    /// and cancellation when it is given. Only a successful preparation is
-    /// kept, so a cancelled one can be retried with a fresh token.
+    /// Only a successful preparation is kept, so a cancelled one can be
+    /// retried with a fresh token.
     pub(crate) fn prepare_operations_with(
         &mut self,
         control: Option<&J2kDecodeControl>,
@@ -543,9 +513,8 @@ impl Decoder {
         Ok(required)
     }
 
-    /// One byte per sample position of the requested area, clipped to the source, at the
-    /// requested resolution, on the grid the decode writes. Never exceeds the prepared
-    /// `buffer_bytes` of a valid request.
+    /// A lower bound of one byte per output sample position. Never exceeds the
+    /// prepared `buffer_bytes` of a valid request.
     fn minimum_output_bytes(&self, options: J2kCDecodeOptions) -> u64 {
         let (width, height) = self.support.info.dimensions;
         let span = |start: u32, length: u32, end: u32| {
@@ -566,7 +535,6 @@ impl Decoder {
             * ((rows / u64::from(step_y.max(1))) >> options.reduction)
     }
 
-    /// The output limit `max_output_bytes` set at open (512 MiB for zero).
     pub(crate) fn output_limit(&self) -> u64 {
         self.max_output
     }
@@ -619,9 +587,6 @@ impl Decoder {
 
 #[cfg(feature = "metal")]
 impl Decoder {
-    /// Create the decoder's persistent Metal session. Idempotent;
-    /// `J2K_UNSUPPORTED` when Metal is unavailable on this host. Every
-    /// successful `metal_decode_full` call reuses this session.
     pub(crate) fn metal_init(&mut self) -> Result<()> {
         if self.metal.is_none() {
             let session =
@@ -631,11 +596,8 @@ impl Decoder {
         Ok(())
     }
 
-    /// Decode the full image at full resolution on the Metal GPU backend,
-    /// strictly without CPU fallback, into a caller-owned strided buffer. The
-    /// request must use the full image at reduction 0 and a layout the core
-    /// whole-image route represents. Decoding reuses the session created by
-    /// [`Self::metal_init`] and every failure leaves the output untouched.
+    /// Metal requires a full-image request at reduction zero. Errors must leave
+    /// the caller's buffer untouched.
     pub(crate) fn metal_decode_full(
         &mut self,
         options: J2kCDecodeOptions,
@@ -693,15 +655,11 @@ impl Decoder {
 }
 
 impl Decoder {
-    /// Whether this decoder's settings permit a decode to report `warning`:
-    /// a lenient decoder its metadata recoveries, a strict one nothing.
     pub(crate) fn allows(&self, warning: J2kDecodeWarning) -> bool {
         self.lenient && matches!(warning, J2kDecodeWarning::LenientMetadataRecovery)
     }
 }
 
-/// Run `operation` on `pool` when the decoder has its own threads, and on the
-/// caller's thread (with the codec's shared pool) otherwise.
 pub(crate) fn in_pool<T: Send>(
     pool: Option<&rayon::ThreadPool>,
     operation: impl FnOnce() -> T + Send,
@@ -712,7 +670,6 @@ pub(crate) fn in_pool<T: Send>(
     }
 }
 
-/// `J2K_WARNING_*` bits of decode warnings.
 pub(crate) fn warning_bits(warnings: &[J2kDecodeWarning]) -> u32 {
     warnings.iter().fold(0, |bits, warning| match warning {
         J2kDecodeWarning::LenientMetadataRecovery => bits | J2K_WARNING_LENIENT_RECOVERY,
@@ -729,7 +686,6 @@ fn inspect_grid(input: &[u8], settings: DecodeSettings) -> Result<J2kReferenceGr
     }
 }
 
-/// JP2/JPH signature box, or the SOC and SIZ markers that open a raw codestream.
 fn is_jpeg2000(input: &[u8]) -> bool {
     j2k::ImageSignature::detect(input) == j2k::ImageSignature::Jpeg2000
 }
@@ -768,8 +724,6 @@ fn decode_request(options: J2kCDecodeOptions) -> Result<DecodeRequest> {
     })
 }
 
-/// The core decoder's whole-image pixel format matching a native C output
-/// layout, or `None` when the core whole-image path cannot represent it.
 fn core_pixel_format(info: &J2kCOutputInfo) -> Option<PixelFormat> {
     match (info.channels, info.sample_type, info.alpha) {
         (1, J2K_U8, J2K_ALPHA_NONE) => Some(PixelFormat::Gray8),
@@ -840,8 +794,6 @@ pub(crate) fn native_output_info(
     Ok(output)
 }
 
-/// Bytes in one row of `width` pixels of `channels` samples of
-/// `sample_bytes` each, refusing a size `u64` cannot hold.
 pub(crate) fn row_bytes(width: u32, channels: u32, sample_bytes: u64) -> Result<u64> {
     u64::from(width)
         .checked_mul(u64::from(channels))

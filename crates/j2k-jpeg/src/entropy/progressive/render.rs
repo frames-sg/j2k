@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Progressive coefficient rendering, upsampling, and row output.
-
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -28,28 +26,19 @@ use super::model::{
     MAX_PROGRESSIVE_COMPONENTS,
 };
 
-/// How a decode samples its components, and which of them it writes.
 #[derive(Clone, Copy)]
 pub(super) struct RenderLayout<'a> {
     pub(super) scaled: &'a ScaledSampling,
-    /// The output is the first output component alone, as gray rows. The
-    /// other components get their rings and rows, so the decode meets the
-    /// same memory limits, but none of their block rows is rendered.
+    /// Renders only the first output component, as gray rows. The others still
+    /// get rings and row buffers so memory limits do not change.
     pub(super) luma_only: bool,
 }
 
-/// The output rows to write and the full output width.
 pub(super) struct RenderRows {
     pub(super) rows: Range<u32>,
     pub(super) width: u32,
 }
 
-/// Renders the completed coefficients and writes output rows `rows.rows`.
-///
-/// Each component IDCTs its blocks at its reduced size (8, 4, 2 or 1 samples
-/// per block side, as libjpeg-turbo chooses) one block row at a time, when
-/// the output rows first read it, into a ring of its latest block rows. The
-/// live bytes are those outside the decoder and those with the coefficients.
 pub(super) fn render_progressive<W: OutputWriter>(
     plan: &PreparedProgressivePlan,
     backend: Backend,
@@ -66,9 +55,8 @@ pub(super) fn render_progressive<W: OutputWriter>(
     }
     let (mut rings, planned_image_bytes) =
         allocate_component_rings(plan, scaled, coefficient_live_bytes)?;
-    // Whole-image rendering wrote rows with the component images live and
-    // the coefficients released. The row phase keeps charging that, so its
-    // limits and errors are unchanged.
+    // Charge whole component images without the coefficients to keep the row
+    // phase's memory limits and errors stable.
     let image_live_bytes =
         checked_phase_capacity(external_live_bytes, planned_image_bytes, plan.scratch_bytes)?;
     let mut renderers: [Option<ComponentRenderer<'_>>; MAX_PROGRESSIVE_COMPONENTS] =
@@ -108,8 +96,7 @@ pub(super) fn render_progressive<W: OutputWriter>(
     )
 }
 
-/// Quantization table (stored in zigzag order, T.81 B.2.4.1) permuted to the
-/// natural order the coefficients are kept in.
+/// `quant` is in zigzag order (T.81 B.2.4.1).
 pub(crate) fn natural_order_quant(quant: &[u16; 64]) -> [u16; 64] {
     let mut natural = [0u16; 64];
     for (&q, &natural_idx) in quant.iter().zip(&ZIGZAG) {
@@ -118,15 +105,13 @@ pub(crate) fn natural_order_quant(quant: &[u16; 64]) -> [u16; 64] {
     natural
 }
 
-/// Dequantize a natural-order block with a natural-order quant table; a
-/// straight lane-wise loop the compiler vectorizes.
+/// Both inputs are in natural order. The plain lane-wise loop autovectorizes.
 pub(crate) fn dequantize_block(coeffs: &[i32; 64], natural_quant: &[u16; 64], out: &mut [i16; 64]) {
     for ((out, &coeff), &q) in out.iter_mut().zip(coeffs).zip(natural_quant) {
         *out = clamp_i16(coeff.wrapping_mul(i32::from(q)));
     }
 }
 
-/// Copies a `size` by `size` block to column `x` of a band of `size` rows.
 fn deposit_block(band: &mut [u8], stride: usize, x: usize, size: usize, block: &[u8]) {
     for row in 0..size {
         let dst = row * stride + x;
@@ -135,33 +120,23 @@ fn deposit_block(band: &mut [u8], stride: usize, x: usize, size: usize, block: &
     }
 }
 
-/// One component's coefficient blocks and the ring its block rows are
-/// rendered into.
 struct ComponentRenderer<'a> {
     blocks: &'a [[i32; 64]],
     natural_quant: [u16; 64],
     geometry: ScaledComponent,
     block_cols: usize,
-    /// Block rows the ring holds.
     ring_block_rows: usize,
     ring: &'a mut ComponentRing,
-    /// The first block row the output rows read; none before it is rendered.
     first_block_row: usize,
-    /// The block row to render next.
     next_block_row: usize,
 }
 
 impl ComponentRenderer<'_> {
-    /// Upsamples output row `y` of this component into `out`, first
-    /// rendering the block rows it reads.
     fn emit_row(&mut self, backend: Backend, y: u32, out: &mut [u8]) {
         self.render_through(backend, last_sample_row_read(self.geometry, y as usize));
         upsample_component_row(backend, self, y, out);
     }
 
-    /// Output row `y` of this component, as wide as `scratch`: the sample
-    /// row itself when the component needs no upsampling, otherwise
-    /// upsampled into `scratch`.
     fn output_row<'s>(&'s mut self, backend: Backend, y: u32, scratch: &'s mut [u8]) -> &'s [u8] {
         if self.geometry.upsample != Upsample::None {
             self.emit_row(backend, y, scratch);
@@ -171,7 +146,6 @@ impl ComponentRenderer<'_> {
         &self.row(y as usize)[..scratch.len()]
     }
 
-    /// Renders block rows up to the one holding sample row `sample_y`.
     fn render_through(&mut self, backend: Backend, sample_y: usize) {
         let block_row = sample_y.min(self.last_row()) >> self.idct_shift();
         while self.next_block_row <= block_row {
@@ -224,7 +198,6 @@ impl ComponentRenderer<'_> {
         self.geometry.idct_size.trailing_zeros()
     }
 
-    /// Sample row `sample_y`, or the last row for rows past it.
     fn row(&self, sample_y: usize) -> &[u8] {
         let shift = self.idct_shift();
         let sample_y = sample_y.min(self.last_row());
@@ -241,14 +214,12 @@ impl ComponentRenderer<'_> {
     }
 }
 
-/// The ring slot of block row `block_row`. A ring smaller than
-/// [`RING_BLOCK_ROWS`] holds every block row, each in its own slot.
+/// A ring smaller than [`RING_BLOCK_ROWS`] holds every block row, each in its
+/// own slot.
 fn ring_slot(block_row: usize) -> usize {
     block_row & (RING_BLOCK_ROWS - 1)
 }
 
-/// The block row holding the first sample row [`upsample_component_row`]
-/// reads for output row `y`.
 fn first_block_row_read(component: ScaledComponent, y: usize) -> usize {
     let sample_y = match component.upsample {
         Upsample::None | Upsample::FancyH2V1 => y,
@@ -259,7 +230,6 @@ fn first_block_row_read(component: ScaledComponent, y: usize) -> usize {
         >> component.idct_size.trailing_zeros()
 }
 
-/// The last sample row [`upsample_component_row`] reads for output row `y`.
 fn last_sample_row_read(component: ScaledComponent, y: usize) -> usize {
     match component.upsample {
         Upsample::None | Upsample::FancyH2V1 => y,
@@ -268,8 +238,6 @@ fn last_sample_row_read(component: ScaledComponent, y: usize) -> usize {
     }
 }
 
-/// Upsamples the components to the (scaled) output grid row by row; with
-/// `luma_only`, the first output component alone.
 fn emit_rows<W: OutputWriter>(
     plan: &PreparedProgressivePlan,
     backend: Backend,
@@ -343,7 +311,6 @@ fn emit_rows<W: OutputWriter>(
     let mut fourth = fourth.map(take).transpose()?;
     for y in rows {
         if let Some(fourth) = fourth.as_mut() {
-            // The CMYK and YCCK conversion rewrites the rows in place.
             first.emit_row(backend, y, &mut a);
             second.emit_row(backend, y, &mut b);
             third.emit_row(backend, y, &mut c);
@@ -376,7 +343,6 @@ fn emit_rows<W: OutputWriter>(
     Ok(())
 }
 
-/// Writes the rows of a single-component image.
 fn emit_gray_rows<W: OutputWriter>(
     plan: &PreparedProgressivePlan,
     backend: Backend,
@@ -408,8 +374,8 @@ fn component_slot(plan: &PreparedProgressivePlan, output_index: usize) -> Result
         })
 }
 
-/// Emits output row `y` of one component with libjpeg-turbo's upsampler for
-/// it; rows past the component's last sample row replicate that row.
+/// Matches libjpeg-turbo's upsampler. Rows past the component's last sample
+/// row replicate that row.
 fn upsample_component_row(
     backend: Backend,
     renderer: &ComponentRenderer<'_>,

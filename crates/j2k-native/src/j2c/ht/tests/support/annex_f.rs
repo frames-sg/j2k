@@ -11,7 +11,6 @@ use std::vec;
 
 const MEL_E: [u32; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
 
-/// One sample: magnitude and sign.
 pub(crate) type Sample = (u64, bool);
 
 #[derive(Default)]
@@ -142,7 +141,6 @@ fn exponent(mu: u64) -> u32 {
     }
 }
 
-/// The cleanup segment for the magnitudes `mu`.
 pub(crate) fn cleanup(
     w: usize,
     h: usize,
@@ -300,8 +298,6 @@ pub(crate) fn cleanup(
     dcup
 }
 
-/// The refinement segment for bit-plane `p - 1`, after a cleanup pass at bit-plane `p`, and how
-/// many of its bytes are from `SigProp`.
 pub(crate) fn refinement(
     w: usize,
     h: usize,
@@ -345,7 +341,6 @@ pub(crate) fn refinement(
                             continue;
                         }
                         mbr |= sigma(nx, ny);
-                        // Not coded yet: still false.
                         mbr |= r[ny * w + nx];
                     }
                     if mbr {

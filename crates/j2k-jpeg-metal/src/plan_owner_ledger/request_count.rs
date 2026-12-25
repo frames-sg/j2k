@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Explicit work bound for identity scans during queued-owner admission.
-
 use crate::Error;
 
 /// At this ceiling, the identity ledger performs fewer than 16.8 million

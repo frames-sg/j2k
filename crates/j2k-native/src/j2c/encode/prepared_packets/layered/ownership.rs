@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact retained-byte accounting for layered packet owners.
-
 use super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::tier1_allocation::segmented_block_ownership;
 use super::super::super::{LayeredPreparedBlock, LayeredPreparedPacket, LayeredPreparedSubband};

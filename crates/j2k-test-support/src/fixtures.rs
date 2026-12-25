@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared byte fixtures and container builders for integration tests.
-
 /// `OpenJPEG` 2.5.3 PCRL and CPRL codestreams with several precincts per resolution.
 ///
 /// `fixtures/openjpeg_progression/README.md` documents how `generate.sh` makes
@@ -14,14 +12,13 @@ pub const OPENJPEG_PCRL_97X61_TILES_PLT: &[u8] =
     include_bytes!("../fixtures/openjpeg_progression/pcrl_97x61_tiles_plt.j2k");
 pub const OPENJPEG_CPRL_97X61_TILES_PLT: &[u8] =
     include_bytes!("../fixtures/openjpeg_progression/cprl_97x61_tiles_plt.j2k");
-/// Interleaved RGB8 source samples for the `OpenJPEG` progression fixtures.
 pub const OPENJPEG_PROGRESSION_SOURCE_97X61_RGB: &[u8] =
     include_bytes!("../fixtures/openjpeg_progression/source_97x61.rgb");
-/// `OpenJPEG` 2.5.4 RGB8 codestream of a 23 x 17 image at reference-grid origin (3, 5).
+/// `OpenJPEG` 2.5.4 RGB8 codestream of a 23 × 17 image at origin (3, 5).
 ///
-/// The origin is odd at every resolution, with three decomposition levels.
-/// `fixtures/openjpeg_origin/README.md` documents how `generate.sh` makes it.
-/// It decodes losslessly to [`ORIGIN_SOURCE_23X17_RGB`].
+/// The three reduced origins are (2, 3), (1, 2) and (1, 1). See
+/// `fixtures/openjpeg_origin/README.md` for generation details. Full
+/// resolution decodes losslessly to [`ORIGIN_SOURCE_23X17_RGB`].
 pub const OPENJPEG_ORIGIN_23X17_AT_3_5: &[u8] =
     include_bytes!("../fixtures/openjpeg_origin/rgb_23x17_origin_3_5.j2k");
 /// `OpenJPH` HTJ2K codestream of the image of
@@ -49,7 +46,6 @@ pub const NONZERO_ORIGIN_GRAY8_53X2_TILE0: [[u8; 16]; 2] = [
         121, 177, 253, 129, 119, 117, 127, 151, 122, 103, 138, 128, 112, 151, 84, 192,
     ],
 ];
-/// Interleaved RGB8 source samples of the odd-origin fixtures.
 pub const ORIGIN_SOURCE_23X17_RGB: &[u8] =
     include_bytes!("../fixtures/openjpeg_origin/source_23x17.rgb");
 /// `OpenJPEG`'s decodes of the odd-origin fixtures with one, two and three
@@ -134,8 +130,6 @@ pub const OPENJPEG_IRREVERSIBLE_RGB8_8X8: &[u8] = &[
 pub const REVERSIBLE_EARLY_STOP_LOSSLESS: &[u8] = include_bytes!(
     "../../j2k-native/fixtures/reversible_early_stop/emri_small_jpeg_2k_lossless_frame1.j2c"
 );
-/// The uncompressed original of [`REVERSIBLE_EARLY_STOP_LOSSLESS`] as
-/// row-major little-endian `u16` samples.
 pub const REVERSIBLE_EARLY_STOP_LOSSLESS_U16LE: &[u8] =
     include_bytes!("../../j2k-native/fixtures/reversible_early_stop/emri_small_frame1.u16le");
 /// `OpenJPEG` 2.5.4 rate-limited reversible 64 x 64 12-bit codestream in which

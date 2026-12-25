@@ -182,7 +182,6 @@ const ENCODE_RESIDUALS: [HtUvlcTableEntry; 75] = {
     table
 };
 
-/// The same rows as bytes.
 pub(crate) static HT_UVLC_ENCODE_TABLE_BYTES: [u8; 75 * 6] = {
     let mut bytes = [0; 75 * 6];
     let mut u = 0;

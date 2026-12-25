@@ -16,7 +16,6 @@ pub struct CudaEvent {
 }
 
 impl CudaEvent {
-    /// Record this event on a CUDA stream.
     #[cfg(test)]
     pub(crate) fn record(&self, stream: &CudaStream) -> Result<(), CudaError> {
         if !self.context.is_same_context(&stream.context) {

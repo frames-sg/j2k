@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only adaptation from Tier-1 results into packet-owned code blocks.
-
 use super::super::{
     bitplane_encode, EncodedJ2kCodeBlock, NativeEncodePipelineError, NativeEncodePipelineResult,
     PacketCodeBlock, PacketSubBand, PreparedEncodeSubband, Vec,

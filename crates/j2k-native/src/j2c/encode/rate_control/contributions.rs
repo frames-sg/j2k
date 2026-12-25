@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared layer arithmetic with separate classic and HT contribution owners.
-
 use super::super::{bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult};
 
 mod classic;
@@ -9,8 +7,6 @@ pub(in crate::j2c::encode) use classic::{
     classic_layer_contributions_accounted, classic_unbudgeted_segment_layers_accounted,
 };
 mod ht;
-#[cfg(test)]
-pub(in crate::j2c::encode) use ht::ht_layer_contributions;
 pub(in crate::j2c::encode) use ht::{
     ht_layer_contributions_accounted, ht_unbudgeted_segment_layers_accounted,
 };

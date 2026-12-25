@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! In-place reversible integer 5/3 lifting primitives.
-
 pub(crate) fn reversible_lift_53_i32(values: &mut [i32]) {
     let n = values.len();
     if n < 2 {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Experimental JPEG DCT to HTJ2K codestream transcode entry point.
-
 use core::fmt;
 use std::time::Instant;
 
@@ -232,12 +230,11 @@ impl JpegToHtj2kTranscoder {
     }
 }
 
-/// Transcode a constrained baseline grayscale JPEG tile into an HTJ2K
-/// codestream using direct DCT-domain wavelet coefficients.
+/// Transcode a baseline JPEG tile with one or more components into HTJ2K using
+/// direct DCT-domain wavelet coefficients.
 ///
-/// Current implementation scope is baseline JPEG with one or more components
-/// at native JPEG component resolution. Component subsampling is preserved
-/// through SIZ `XRsiz`/`YRsiz` instead of chroma upsampling.
+/// Each component keeps its native resolution. SIZ `XRsiz` and `YRsiz`
+/// preserve chroma subsampling.
 pub fn jpeg_to_htj2k(
     bytes: &[u8],
     options: &JpegToHtj2kOptions,

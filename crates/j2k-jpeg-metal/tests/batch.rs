@@ -483,8 +483,6 @@ fn explicit_metal_tile_without_fast_packet_decodes_on_metal() {
     );
 }
 
-/// Explicit Metal accepts what CPU decode accepts; 16-bit output from an
-/// 8-bit JPEG is rejected by both, before any Metal work.
 #[test]
 fn explicit_metal_tile_unsupported_shape_is_rejected() {
     let mut ctx = JpegDecoderContext::default();

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Staged parse-free CPU execution for cross-image code-block scheduling.
-
 mod entropy;
 mod finish;
 mod prepare;

@@ -293,15 +293,14 @@ fn prepared_classic_rgb_matches_cpu_for_native_types_requests_and_layouts() {
     }
 }
 
-/// Six by six pixels in five by five tiles: the edge tiles are one pixel
-/// wide or high, so several of their resolution levels are empty.
+/// The edge tiles are one pixel wide or high, so several of their resolution
+/// levels are empty.
 const EMPTY_COARSE_LEVELS: &[u8] = include_bytes!(
     "../../j2k-test-support/fixtures/empty_coarse_levels/openjpeg_rgb_6x6_tile5x5_97.j2k"
 );
 
 /// Metal API validation, which Xcode enables for debug runs, aborts on a
-/// dispatch of an empty grid, as the inverse transforms of empty levels
-/// issued.
+/// dispatch of an empty grid.
 #[test]
 fn batch_with_empty_coarse_levels_passes_metal_api_validation() {
     if !should_run_metal_runtime()

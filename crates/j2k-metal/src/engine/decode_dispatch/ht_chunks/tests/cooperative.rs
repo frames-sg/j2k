@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The cooperative (one SIMD group per code block) cleanup decoder must match
-//! the CPU oracle and the legacy one-thread-per-block kernel bit for bit.
-
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
@@ -301,14 +298,10 @@ fn cleanup_workloads() -> Vec<CleanupWorkload> {
 
 #[derive(Clone, Copy)]
 enum CleanupRoute {
-    /// One thread per block (`j2k_decode_ht_cleanup_batched_cleanup_only`).
     Legacy,
-    /// The production cleanup-only dispatcher (cooperative VLC + `MagSgn`).
     Production,
 }
 
-/// Decodes `replicas` copies of `workload` (each into its own output span)
-/// through `route`, returning the output words and the GPU time in seconds.
 fn decode_with(
     runtime: &MetalRuntime,
     route: CleanupRoute,

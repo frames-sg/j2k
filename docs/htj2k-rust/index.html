@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HTJ2K Rust - J2K</title>
-  <meta name="description" content="HTJ2K Rust support in J2K: JPEG 2000 Part 15 decode, encode, JPH wrapping, recode, and JPEG-to-HTJ2K transcode APIs with optional CUDA and Metal backends.">
+  <meta name="description" content="Decode and encode HTJ2K in Rust, wrap codestreams in JPH, or convert JPEG and JPEG 2000 to HTJ2K.">
   <link rel="canonical" href="https://frames-sg.com/j2k/htj2k-rust/">
   <meta property="og:title" content="HTJ2K Rust">
-  <meta property="og:description" content="HTJ2K Rust support in J2K: JPEG 2000 Part 15 decode, encode, JPH wrapping, recode, and JPEG-to-HTJ2K transcode APIs with optional CUDA and Metal backends.">
+  <meta property="og:description" content="Decode and encode HTJ2K in Rust, wrap codestreams in JPH, or convert JPEG and JPEG 2000 to HTJ2K.">
   <meta property="og:url" content="https://frames-sg.com/j2k/htj2k-rust/">
   <meta property="og:type" content="article">
   <meta property="og:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
@@ -15,7 +15,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="HTJ2K Rust">
-  <meta name="twitter:description" content="HTJ2K Rust support in J2K: JPEG 2000 Part 15 decode, encode, JPH wrapping, recode, and JPEG-to-HTJ2K transcode APIs with optional CUDA and Metal backends.">
+  <meta name="twitter:description" content="Decode and encode HTJ2K in Rust, wrap codestreams in JPH, or convert JPEG and JPEG 2000 to HTJ2K.">
   <meta name="twitter:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
@@ -24,7 +24,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "HTJ2K Rust",
-    "description": "HTJ2K Rust support in J2K: JPEG 2000 Part 15 decode, encode, JPH wrapping, recode, and JPEG-to-HTJ2K transcode APIs with optional CUDA and Metal backends.",
+    "description": "Decode and encode HTJ2K in Rust, wrap codestreams in JPH, or convert JPEG and JPEG 2000 to HTJ2K.",
     "url": "https://frames-sg.github.io/j2k/htj2k-rust/",
     "isPartOf": { "@type": "SoftwareSourceCode", "name": "J2K", "codeRepository": "https://github.com/frames-sg/j2k", "programmingLanguage": "Rust" }
   }
@@ -46,22 +46,22 @@
   <aside class="site-move" aria-label="Primary Frames website">
     <div class="wrap site-move-inner">
       <span class="site-move-label">Primary site</span>
-      <p class="site-move-copy">J2K has a new home on <strong>frames-sg.com</strong>.</p>
-      <a class="site-move-link" href="https://frames-sg.com/j2k/htj2k-rust/">Open the current HTJ2K Rust page <span aria-hidden="true">↗</span></a>
+      <p class="site-move-copy">J2K on <strong>frames-sg.com</strong></p>
+      <a class="site-move-link" href="https://frames-sg.com/j2k/htj2k-rust/">Open the HTJ2K Rust page <span aria-hidden="true">↗</span></a>
     </div>
   </aside>
   <main>
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">HTJ2K Rust</p>
-          <h1>HTJ2K Rust</h1>
-          <p class="lead">J2K supports HTJ2K Part 15 Rust APIs for HT codestream decode, encode, recode, JPH still-image wrapping, and JPEG-to-HTJ2K transcode workflows, with optional CUDA and Metal backends for supported routes.</p>
+          <p class="eyebrow">JPEG 2000 Part 15</p>
+          <h1>HTJ2K in Rust</h1>
+          <p class="lead">Read or write HTJ2K, wrap codestreams in JPH, or convert existing JPEG and JPEG 2000 images. CUDA and Metal are optional.</p>
           <div class="actions">
             <a class="button primary" href="https://crates.io/crates/j2k">j2k crate</a>
             <a class="button" href="https://crates.io/crates/j2k-transcode">j2k-transcode</a>
           </div>
-          <p class="note"><strong>Release status:</strong> See <a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> for the current version.</p>
+          <p class="note"><a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> list current releases.</p>
         </div>
         <img class="diagram" src="../assets/j2k-gpu-pipeline.svg?v=4" alt="HTJ2K Rust codec and transcode pipeline">
       </div>
@@ -70,16 +70,16 @@
       <div class="wrap grid three">
         <article class="card">
           <h2>Decode and encode</h2>
-          <p>The <code>j2k</code> facade owns public HTJ2K application APIs for raw HT codestreams and JPH still-image files, including cleanup and refinement packet paths.</p>
+          <p>Use <code>j2k</code> for raw HTJ2K codestreams and JPH still images.</p>
           <pre class="code">cargo add j2k</pre>
         </article>
         <article class="card">
           <h2>Recode</h2>
-          <p>Reversible 5/3 gray and RGB inputs with unsigned 8- or 16-bit samples are recoded in the coefficient domain. Other inputs (signed, other bit depths, lossy, or palette-mapped) are decoded and re-encoded losslessly, with identical pixels.</p>
+          <p>For reversible 5/3 gray or RGB with unsigned 8- or 16-bit samples, J2K can recode coefficients directly. Other supported inputs can be decoded and re-encoded losslessly.</p>
         </article>
         <article class="card">
           <h2>Transcode</h2>
-          <p><code>j2k-transcode</code> provides JPEG-to-HTJ2K coefficient-domain transcode primitives, with CUDA and Metal acceleration crates for supported transform stages.</p>
+          <p><code>j2k-transcode</code> converts JPEG DCT coefficients to wavelet bands. CUDA and Metal can run the transforms.</p>
           <pre class="code">cargo add j2k-transcode</pre>
         </article>
       </div>
@@ -88,28 +88,28 @@
       <div class="wrap grid three">
         <article class="card">
           <h2>Part 15 block coding</h2>
-          <p>HT cleanup, significance-propagation refinement, magnitude-refinement, packet length signaling, quality-layer contributions, and strict decoding are covered by tests in the repository.</p>
+          <p>J2K handles HT cleanup, significance propagation, magnitude refinement, packet lengths, and quality layers.</p>
         </article>
         <article class="card">
           <h2>JPH files</h2>
-          <p>JPH wrapping and inspection reuse the JP2 box parser and validate HT codestream branding so HTJ2K files are distinct from classic JP2 files.</p>
+          <p>JPH and JP2 share a box parser. J2K checks that the file brand matches the codestream.</p>
         </article>
         <article class="card">
           <h2>Limits</h2>
-          <p>HTJ2K requests above the Part 15 coded-bitplane limit return an error. OpenJPH and Kakadu are used only for benchmark comparisons, never as a runtime fallback.</p>
+          <p>HTJ2K accepts up to 31 coded bitplanes. J2K has no runtime dependency on OpenJPH or Kakadu.</p>
         </article>
       </div>
     </section>
     <section class="section alt">
       <div class="wrap copy">
-        <h2>Related search paths</h2>
-        <p>See <a href="../rust-jpeg2000-codec/">Rust JPEG 2000 Codec</a>, <a href="../cuda-jpeg2000-rust/">CUDA JPEG2000 Rust</a>, <a href="../metal-jpeg2000-rust/">Metal JPEG2000 Rust</a>, and <a href="../gpu-jpeg2000-rust/">GPU Backends</a> for related codec and backend pages.</p>
+        <h2>Related guides</h2>
+        <p><a href="../rust-jpeg2000-codec/">JPEG 2000</a>, <a href="../cuda-jpeg2000-rust/">CUDA</a>, <a href="../metal-jpeg2000-rust/">Metal</a>, and <a href="../gpu-jpeg2000-rust/">backend selection</a>.</p>
       </div>
     </section>
   </main>
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>HTJ2K Rust documentation for J2K.</p>
+      <p>J2K Part 15 support.</p>
       <p><a href="../sitemap.xml">Sitemap</a></p>
     </div>
   </footer>

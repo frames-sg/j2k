@@ -181,8 +181,6 @@ pub(super) fn can_fuse_mct_store_for_stores(stores: [&CudaHtj2kStoreStep; 3]) ->
         && stores[0].source_y == stores[2].source_y
 }
 
-/// Whether each component's final vertical IDWT pass can run inside the
-/// batched RGB8 MCT store: a full, origin-zero plane stored without cropping.
 pub(super) fn final_vertical_fuses_with_store(color: &CudaHtj2kColorDecodePlans) -> bool {
     color.components.iter().all(|component| {
         let (Some(step), [store]) = (component.idwt_steps().last(), component.store_steps()) else {
@@ -488,8 +486,6 @@ mod tests {
         assert!(!can_fuse_mct_store_for_stores(mismatched_refs));
     }
 
-    /// The CPU's ICT and integer-output rounding: nested single-rounding
-    /// `mul_add`, ties-to-even on the centered value, then the level shift.
     fn cpu_ict_rounded(samples: [f32; 3], shift: f32) -> [f32; 3] {
         use j2k_codec_math::mct;
         let [luma, cb, cr] = samples;
@@ -501,8 +497,6 @@ mod tests {
         .map(|centered| centered.round_ties_even() + shift)
     }
 
-    /// Stores whose geometry cannot fuse the MCT into the store, over planes
-    /// `width` samples wide and one row high.
     fn separate_route_steps(width: u32) -> [CudaHtj2kStoreStep; 3] {
         core::array::from_fn(|_| CudaHtj2kStoreStep {
             input_band_id: 0,
@@ -557,7 +551,6 @@ mod tests {
             store.copy_width = width - 1;
             store.output_width = width - 1;
         }
-        // A one-sample offset on one component keeps the store unfused.
         stores[1].source_x = 1;
         let store_refs = [&stores[0], &stores[1], &stores[2]];
         assert!(!can_fuse_mct_store_for_stores(store_refs));
@@ -592,7 +585,6 @@ mod tests {
             let mut expected = Vec::new();
             for x in 0..luma.len() - 1 {
                 let [red, _, blue] = cpu_ict_rounded([luma[x], cb[x], cr[x]], shift);
-                // Component 1 reads one sample to the right.
                 let green = cpu_ict_rounded([luma[x + 1], cb[x + 1], cr[x + 1]], shift)[1];
                 for value in [red, green, blue] {
                     let sample = value.clamp(0.0, max) as u16;

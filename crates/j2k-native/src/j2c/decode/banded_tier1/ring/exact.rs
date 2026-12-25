@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The rows a checked tile's batches keep as integers, for the exact
-//! integer inverse RCT (see `reversible_exact`).
-
 use core::ops::Range;
 
 use crate::error::DecodingError;
 use crate::j2c::decode::{reversible_exact, Result};
 use crate::j2c::idwt::{LineReconstruction, SubBandRows};
 
-/// What a batch of a tile whose inverse RCT follows checked reconstructions
-/// holds besides its rows (see `reversible_exact`): for each component, the
-/// bound its reconstruction gave once it reconstructed the batch, and the
-/// rows that hold its integers, as their `i32` bits, because `f32` can't
-/// hold their samples.
+/// Rows whose samples `f32` can't hold are stored as `i32` bits and marked in
+/// `rows`, one bitset per component. `bounds` holds each component's
+/// reconstruction bound (see `reversible_exact`).
 #[cfg(feature = "parallel")]
 #[derive(Clone, Copy, Default)]
 pub(super) struct BatchIntegers {
@@ -21,15 +16,12 @@ pub(super) struct BatchIntegers {
     pub(super) rows: [[u64; 8]; 4],
 }
 
-/// A component's part of a [`BatchIntegers`]: its bound and its rows that
-/// hold integers.
 #[cfg(feature = "parallel")]
 type HeldRows<'a> = (&'a mut Option<u64>, &'a mut [u64; 8]);
 
 #[cfg(feature = "parallel")]
 impl BatchIntegers {
-    /// The rows a batch's bitsets cover; batches hold at most 512 rows (see
-    /// `idwt::streamed_batch_rows`).
+    /// `idwt::streamed_batch_rows` caps batches at 512 rows.
     pub(super) const MAX_ROWS: usize = 512;
 
     pub(super) fn holds_integers(&self, component: usize, row: usize) -> bool {
@@ -40,10 +32,6 @@ impl BatchIntegers {
     }
 }
 
-/// The next rows of `line`, from row `first_y`, through `rows`, into `out`,
-/// `width` samples each. With `held`, a row whose samples `f32` can't hold
-/// goes into `out` as its integers' bits, and is marked there, and the
-/// line's bound after the rows is recorded.
 #[cfg(feature = "parallel")]
 pub(super) fn reconstruct_rows_into(
     line: &mut LineReconstruction<'_>,
@@ -83,9 +71,6 @@ pub(super) fn reconstruct_rows_into(
     Ok(())
 }
 
-/// Whether a checked tile's batch rows `rows` take the `f32` inverse RCT as
-/// they are: none of them holds integers, and the bounds of the first three
-/// components show the transform exact.
 #[cfg(feature = "parallel")]
 pub(super) fn batch_rct_fits(
     integers: &BatchIntegers,

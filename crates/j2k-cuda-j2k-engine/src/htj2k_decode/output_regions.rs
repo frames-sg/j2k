@@ -100,7 +100,6 @@ pub(super) fn validate_disjoint_htj2k_job_outputs_with_live_bytes(
         };
         regions.push(region);
     }
-    // The ordered-row check above already failed, so go straight to the sweep.
     sweep_disjoint_output_regions(&mut regions, host_budget.live_bytes())
 }
 

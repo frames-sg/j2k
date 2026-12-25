@@ -10,8 +10,6 @@ use crate::allocation::HostPhaseBudget;
 use crate::direct_plan::referenced_ht_payload_record_count;
 use crate::{CudaHtj2kDecodePlan, Error};
 
-/// The HT payload records of the component whose records start at `offset`,
-/// and the offset just past them.
 fn component_ht_payloads<'p>(
     component_plan: &J2kDirectGrayscalePlan,
     ht_payloads: &'p [HtCodeBlockPayloadRanges],

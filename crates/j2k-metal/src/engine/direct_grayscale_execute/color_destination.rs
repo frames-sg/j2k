@@ -62,8 +62,6 @@ impl ColorTier1Execution {
     }
 }
 
-/// Submits one color group into `destination`.
-///
 /// `automatic_cpu_workers` is the CPU worker budget a sampled classic RGB8
 /// group may use to decode its Tier-1 code blocks on the host, as the
 /// multi-group and resident submissions do; `None` keeps Tier-1 on Metal.
@@ -97,7 +95,6 @@ pub(crate) fn submit_prepared_direct_color_plan_batch_into_group(
     )
 }
 
-/// One prepared color group of a multi-group submission.
 pub(crate) struct ColorGroupSubmission<'a> {
     pub(crate) plans: &'a [Arc<PreparedDirectColorPlan>],
     pub(crate) fmt: PixelFormat,
@@ -108,8 +105,6 @@ pub(crate) struct ColorGroupSubmission<'a> {
     pub(crate) automatic_cpu_workers: Option<std::num::NonZeroUsize>,
 }
 
-/// Submits several color groups, returning one result per group in order.
-///
 /// When at least two groups decode only classic code blocks through the
 /// stacked RGB route, all their Tier-1 work is committed first as one shared
 /// dispatch. If that dispatch cannot be built, every group falls back to its
@@ -186,9 +181,8 @@ pub(crate) fn submit_prepared_direct_color_plan_batches_into_groups(
     Ok(results)
 }
 
-/// Component plans of a group in the order of its stacked RGB batch (every
-/// red plane, then green, then blue), when the group takes that route and
-/// decodes only classic code blocks.
+/// In the order of its stacked RGB batch (every red plane, then green, then
+/// blue).
 fn shared_tier1_component_plans(
     plans: &[Arc<PreparedDirectColorPlan>],
     fmt: PixelFormat,
@@ -433,7 +427,6 @@ fn sampled_classic_cpu_tier1_workers(
     Some(max_workers)
 }
 
-/// Conservative eligibility and entropy work estimates; no pixel decoding or caching.
 pub(crate) fn cooperative_color_costs(
     plans: &[Arc<PreparedDirectColorPlan>],
 ) -> Result<Option<Vec<u64>>, Error> {

@@ -32,8 +32,6 @@ JPEG's DCT coefficients, without decoding it to pixels. It needs both
 `--htj2k` and `--lossless-53`. It prints the image size, component count,
 output size, and stage timings.
 
-`decode` writes one image file, as described below.
-
 Exit status is 0 on success, 2 for a bad command line, and 1 for any other
 failure. `j2k`, `j2k help`, `j2k -h`, and `j2k decode -h` print usage to
 stderr and return 0.
@@ -41,9 +39,8 @@ stderr and return 0.
 ## The `opj_decompress` interface
 
 `j2k decode` accepts OpenJPEG 2.5 `opj_decompress` options with the same
-meanings. Run under the name `opj_decompress` (through a symlink or a copy),
-the same binary behaves as that tool, so programs that run `opj_decompress`,
-such as Cantaloupe's `OpenJpegProcessor`, can run j2k unchanged:
+meanings. Through an `opj_decompress` symlink or copy, it uses that tool's
+interface for programs such as Cantaloupe's `OpenJpegProcessor`:
 
 ```bash
 ln -s "$(command -v j2k)" /usr/local/j2k/opj_decompress
@@ -66,18 +63,18 @@ When every component shares one sampling factor other than 1, the output is
 the grid those components lie on, as `opj_decompress` writes it without
 `-upsample`, and `-d` keeps the component samples the area holds.
 
-These are rejected with an error that names the option: `-l` above 0, `-t`,
-`-c`, `-p`, `-x`, `-upsample`, `-split-pnm`, `-allow-partial`, `-ImgDir`,
-`-OutFor`, `.jpt` input, and `.pgx`, `.raw`, `.rawl`, `.yuv`, and `.tga`
-output. j2k can't honor them exactly, and ignoring one would change what the
-caller receives.
+The following options are rejected by name: `-l` above 0, `-t`, `-c`, `-p`,
+`-x`, `-upsample`, `-split-pnm`, `-allow-partial`, `-ImgDir` and `-OutFor`.
+JPT (`.jpt`) input and `.pgx`, `.raw`, `.rawl`, `.yuv` and `.tga` output are
+also rejected. Ignoring any of these would change the requested result.
 
-A decode prints nothing to stdout. Notes, warnings, and errors go to stderr,
-so an `-o` path linked to `/dev/stdout` carries only the image, as Cantaloupe
-expects. An input that is not JPEG 2000 fails with
-`Unknown input file format`, the message Cantaloupe maps to a source-format
-error. The help text names no `vX.Y.Z` version, because Cantaloupe reads one
-from `opj_decompress -h` and stops passing `-quiet` below 2.2.
+A decode prints nothing to stdout. Notes, warnings and errors go to stderr,
+so an `-o` path linked to `/dev/stdout` carries only the image. Non-JPEG 2000
+input fails with `Unknown input file format`, which Cantaloupe treats as a
+source-format error.
+
+The help text omits a `vX.Y.Z` version because Cantaloupe parses that value
+and stops passing `-quiet` below version 2.2.
 
 Run as `opj_decompress`, the binary uses that tool's exit status: every
 failure returns 1, and `-h` prints to stdout and returns 1.

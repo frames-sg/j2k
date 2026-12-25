@@ -1,5 +1,3 @@
-//! Error types for JPEG 2000 codec operations.
-
 use core::fmt;
 use j2k_types::J2kEncodeStageError;
 
@@ -306,7 +304,7 @@ pub enum DecodingError {
     InvalidPrecinct,
     /// A packet header or its declared body could not be parsed completely.
     PacketParseFailure(&'static str),
-    /// A progression iterator ver invalid.
+    /// A progression iterator was invalid.
     InvalidProgressionIterator,
     /// Unexpected end of data.
     UnexpectedEof,
@@ -375,7 +373,6 @@ pub enum DirectPlanUnsupportedReason {
     ComponentGridFullImage,
 }
 
-/// `Display` from a text for each variant, which can name the fields.
 macro_rules! texts {
     ($error:ident { $($variant:ident $(($($field:ident),+))? $({ $($name:ident),+ })? => $text:literal,)+ }) => {
         impl fmt::Display for $error {
@@ -546,7 +543,6 @@ impl core::error::Error for EncodeError {
 impl core::error::Error for DecodeError {}
 impl core::error::Error for DirectPlanUnsupportedReason {}
 
-/// The errors that a [`DecodeError`] can hold.
 macro_rules! parts_of_decode_error {
     ($($part:ident => $variant:ident,)+) => {
         $(
@@ -665,8 +661,8 @@ mod classification_tests {
                     cap: None,
                 },
             ),
-            // The allocator failing a cap-valid request is not a limit the
-            // caller can plan around, and malformed geometry is invalid input.
+            // The caller cannot plan around allocator failure on a request
+            // that fits the cap.
             (
                 DecodeError::HostAllocationFailed {
                     what: "decode coefficients",

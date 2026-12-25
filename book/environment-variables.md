@@ -1,18 +1,21 @@
 # Environment variables
 
-These environment variables change how J2K builds or runs. Only one is
-stable: `OPJ_NUM_THREADS`. The others are for profiling, debugging, and trying
-experimental GPU routes, and can change or disappear in any release. Anything
-not listed here is internal.
+Only `OPJ_NUM_THREADS` is stable. The other options can change in any
+release. Unlisted variables are internal.
 
-Where a row says "on/off", the variable is on for `1`, `true`, `yes`, or `on`.
-Where it says "any value", setting it at all turns it on.
+For on/off switches, use `1`, `true`, `yes`, or `on`. “Any value” means
+the variable takes effect whenever set.
 
 ## Command line
 
 | Variable | Effect | Default | Stability |
 | --- | --- | --- | --- |
 | `OPJ_NUM_THREADS` | Decode threads for `j2k decode` and the `opj_decompress` interface when `-threads` isn't given: a count, or `ALL_CPUS`. | One thread | Stable |
+
+## Batch decoding
+
+Set `RAYON_NUM_THREADS` before the first batch to override the default of
+one thread per logical CPU in each [worker pool](decoding.md).
 
 ## Profiling
 
@@ -32,14 +35,11 @@ aggregate rows instead of one row per operation.
 | `J2K_METAL_PROFILE_DECODE_LABEL` | Label added to Metal decode profile rows. Characters other than ASCII letters, digits, `_`, `-`, and `.` become `_`. | `unlabeled` | Debugging |
 | `J2K_JPEG_METAL_FAST420_BATCH_TIMING` | Timings for the Metal JPEG fast 4:2:0 batch path: `1` for rows, `summary` for aggregates. | Off | Debugging |
 
-With Metal stage profiling on, each resident Metal encode batch writes two
-rows when it completes: `metal_encode_stage_durations_us` with every encode
-stage's time and `metal_encode_stage_counters` with the encode counters.
+Each completed resident Metal encode batch emits stage durations in
+`metal_encode_stage_durations_us` and counts in `metal_encode_stage_counters`.
 
-The following add detail to Metal stage profiling, so they do nothing unless
-`J2K_METAL_PROFILE_STAGES` is also set. All are on/off and debugging-only. The
-Classic Tier-1 options fill in counters in the `metal_encode_stage_counters`
-row.
+These debugging switches require `J2K_METAL_PROFILE_STAGES`. Classic
+Tier-1 counts appear in the counters row.
 
 | Variable | Adds |
 | --- | --- |
@@ -55,8 +55,6 @@ row.
 | `J2K_METAL_PROFILE_CLASSIC_TIER1_TOKEN_PACK` | Classic Tier-1 encode token packing, plus token emission |
 
 ## Experimental GPU routes
-
-These switch GPU code paths that are still being tuned.
 
 | Variable | Effect | Default | Stability |
 | --- | --- | --- | --- |

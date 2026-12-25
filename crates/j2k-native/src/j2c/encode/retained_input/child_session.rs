@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Nested session derivation for parent-owned encode phases.
-
 use super::{NativeEncodeRetainedInput, NativeEncodeSession};
 use crate::EncodeResult;
 
 impl NativeEncodeSession<'_> {
-    /// Derive a nested encode session whose baseline includes owners retained
-    /// by the current phase.
-    ///
     /// The returned session borrows this session, preserving the lifetime of
     /// the original caller-owned graph while a child tile or other nested
     /// encode runs. `phase_owners` must contain borrows of every owner counted

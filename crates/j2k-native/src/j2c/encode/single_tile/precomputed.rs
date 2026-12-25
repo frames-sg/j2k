@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Direct single-tile encoding from borrowed precomputed coefficient trees.
-
 use super::super::{
     block_coder_for, profile, EncodeOptions, J2kEncodeStageAccelerator, NativeEncodePipelineError,
     NativeEncodePipelineResult, NativeEncodeSession, PrecomputedHtj2k53Image,

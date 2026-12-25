@@ -3,19 +3,14 @@ use std::{fs, io, path::Path};
 pub(super) const SIMT_PRELUDE: &[u8] = include_bytes!("cuda_oxide_simt_prelude.rs");
 const CODEC_MATH_PATH_PLACEHOLDER: &str = "__J2K_CODEC_MATH_PATH__";
 
-/// Location of the staged `j2k-codec-math` copy, relative to the device crate.
-///
 /// The shared crates are copied inside the device crate's workspace. Cargo
 /// then hashes their location relative to that workspace root instead of by
 /// absolute path, so the crate disambiguators in the PTX symbol names don't
 /// depend on where the checkout or the Cargo registry lives.
 pub(super) const STAGED_CODEC_MATH_PATH: &str = "deps/j2k-codec-math";
 pub(super) const STAGED_J2K_TYPES_PATH: &str = "deps/j2k-types";
-/// Edition of `j2k-codec-math` and `j2k-types`; a test checks it against the
-/// workspace manifest.
 pub(super) const SHARED_CRATE_EDITION: &str = "2021";
-/// Version given to the staged copies. It is fixed so that a release version
-/// bump doesn't change the PTX.
+/// Fixed so a release version bump doesn't change the PTX.
 const SHARED_CRATE_VERSION: &str = "0.0.0";
 /// The device workspace's lockfile, staged from the committed
 /// `simt/Cargo.lock.in` so every build resolves the same dependencies.
@@ -93,8 +88,6 @@ pub(super) fn copy_file_as(
     }
 }
 
-/// Removes everything an earlier build staged in `project_dir` except the
-/// device build's `target` directory, so stale files never reach the build.
 pub(super) fn clear_staged_project(project_dir: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(project_dir) {
         Ok(entries) => entries,
@@ -133,12 +126,9 @@ pub(super) fn clear_staged_project(project_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Copies `j2k-codec-math` and `j2k-types` into the device crate's workspace
-/// and gives each a generated manifest with relative dependency paths.
-///
-/// The source manifests can't be copied as they are: in a checkout they
-/// inherit fields from the J2K workspace, and a packaged `j2k-codec-math`
-/// names `j2k-types` by registry version.
+/// Manifests are generated because checkout manifests inherit J2K workspace
+/// fields and a packaged `j2k-codec-math` names `j2k-types` by registry
+/// version.
 pub(super) fn stage_shared_crates(
     project_dir: &Path,
     codec_math_crate_path: &Path,

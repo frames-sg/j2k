@@ -1,29 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible aggregate allocation for a single-pass JP2/JPH writer.
-
 use alloc::vec::Vec;
 
+use crate::allocation::checked_retained_bytes;
 use crate::J2kError;
-use j2k_core::{try_host_vec_with_capacity, BufferError, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
-
-pub(super) fn checked_retained_bytes(
-    first: usize,
-    second: usize,
-    what: &'static str,
-) -> Result<usize, J2kError> {
-    let retained = first
-        .checked_add(second)
-        .ok_or(J2kError::Buffer(BufferError::SizeOverflow { what }))?;
-    if retained > DEFAULT_MAX_HOST_ALLOCATION_BYTES {
-        return Err(J2kError::Buffer(BufferError::AllocationTooLarge {
-            requested: retained,
-            cap: DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-            what,
-        }));
-    }
-    Ok(retained)
-}
+use j2k_core::{try_host_vec_with_capacity, BufferError};
 
 pub(super) fn allocate_output(
     output_len: usize,
@@ -40,24 +21,18 @@ pub(super) fn allocate_output(
             what: "JP2/JPH output",
         })
     })?;
-    let actual_peak = retained_bytes
-        .checked_add(output.capacity())
-        .ok_or(J2kError::Buffer(BufferError::SizeOverflow {
-            what: "JP2/JPH writer actual aggregate output",
-        }))?;
-    if actual_peak > DEFAULT_MAX_HOST_ALLOCATION_BYTES {
-        return Err(J2kError::Buffer(BufferError::AllocationTooLarge {
-            requested: actual_peak,
-            cap: DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-            what: "JP2/JPH writer actual aggregate output",
-        }));
-    }
+    checked_retained_bytes(
+        retained_bytes,
+        output.capacity(),
+        "JP2/JPH writer actual aggregate output",
+    )?;
     Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 
     #[test]
     fn parsed_metadata_source_and_output_share_one_exact_boundary() {

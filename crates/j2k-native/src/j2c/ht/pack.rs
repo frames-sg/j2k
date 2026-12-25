@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Writing bit-streams, and turning them into byte-streams with stuffed bits (F.4).
-//!
-//! The coder writes plain bit-streams first, and the bits are stuffed in bulk afterwards. That
-//! is the reverse of `unstuff`.
-
 use crate::j2c::ht::lanes::Lanes;
 use crate::j2c::ht::memory::Bits;
 use crate::j2c::ht::unstuff::first_ff_byte;
 
-/// Appends to a bit-stream, first bit lowest.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Writer {
-    /// Bits that do not fill a byte yet.
     word: u64,
     count: u32,
     at: usize,
@@ -26,12 +19,10 @@ impl Writer {
         buffer.store(self.at, self.word);
         let count = self.count + length;
         self.at += (count >> 3) as usize;
-        // By whole bytes.
         self.word >>= count & 0x38;
         self.count = count & 7;
     }
 
-    /// Writes what is left, with zeros after it, and returns the number of bits.
     pub(crate) fn finish<B: Bits + ?Sized>(self, buffer: &mut B) -> usize {
         let at = buffer.place(self.at);
         let buffer = buffer.as_mut();
@@ -41,16 +32,13 @@ impl Writer {
     }
 }
 
-/// The end of a byte-stream: bits that do not fill a byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rest {
     pub(crate) bits: u8,
     pub(crate) count: u32,
-    /// How many bits the byte takes: 7 or 8.
     pub(crate) most: u32,
 }
 
-/// Bits from any place, at least 57.
 #[inline(always)]
 fn bits_at(buffer: &[u8], at: usize) -> u64 {
     let mut word = [0; 8];
@@ -58,8 +46,8 @@ fn bits_at(buffer: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(word) >> (at % 8)
 }
 
-/// Stuffs a bit-stream that is read forward: a byte after 0xFF takes only seven bits
-/// (emitMagSgnBits and emitSPBit). Returns the number of whole bytes, and the rest.
+/// Stuffs a bit-stream that is read forward: a byte after 0xFF takes only
+/// seven bits (emitMagSgnBits and emitSPBit).
 #[inline(always)]
 pub(crate) fn stuff_forward<L: Lanes>(
     l: L,
@@ -106,10 +94,9 @@ pub(crate) fn stuff_forward<L: Lanes>(
     )
 }
 
-/// Stuffs a bit-stream that is read backward (emitVLCBits and emitMRBit): a byte whose
-/// lower seven bits are all 1 takes no more if the one before is greater than 0x8F, which the
-/// byte before the first one is taken to be. The bytes are in the order in which they are
-/// read. Returns the number of whole bytes, and the rest.
+/// Stuffs a bit-stream that is read backward (emitVLCBits and emitMRBit): a
+/// byte whose lower seven bits are all 1 takes no more if the one before is
+/// greater than 0x8F, which the byte before the first one is taken to be.
 #[inline(always)]
 pub(crate) fn stuff_backward(buffer: &[u8], length: usize, out: &mut [u8]) -> (usize, Rest) {
     const LOW_7: u64 = 0x7F_7F7F_7F7F_7F7F;
@@ -155,10 +142,8 @@ pub(crate) fn stuff_backward(buffer: &[u8], length: usize, out: &mut [u8]) -> (u
     )
 }
 
-/// Collects the MEL byte-stream.
 #[derive(Clone, Copy)]
 pub(crate) struct MelWriter {
-    /// Bits that do not fill a byte yet, the last one lowest.
     bits: u32,
     count: u32,
     most: u32,
@@ -168,7 +153,6 @@ pub(crate) struct MelWriter {
     run: u32,
 }
 
-/// Room for the MEL byte-stream.
 pub(crate) const MEL_BYTES: usize = 512;
 
 /// The most MEL symbols of a block: 1230 quads and the 205 pairs in the first row, for 819 by 5
@@ -180,7 +164,6 @@ const MOST_SYMBOLS: usize = 1435;
 #[cfg(test)]
 const _: () = assert!(most_mel_bits(MOST_SYMBOLS).div_ceil(15) * 2 + 1 < MEL_BYTES);
 
-/// The length of the longest code for so many MEL symbols.
 #[cfg(test)]
 const fn most_mel_bits(symbols: usize) -> usize {
     // For the symbols so far and `MEL_k`: 1 more than the most bits, or 0 if that can not be. No
@@ -199,7 +182,6 @@ const fn most_mel_bits(symbols: usize) -> usize {
                 longest = bits;
             }
             if bits > 0 {
-                // Either `run` symbols 0 and a symbol 1, or a whole run of symbols 0.
                 let mut run = 0;
                 while run <= 1 << e {
                     let whole = run == 1 << e;

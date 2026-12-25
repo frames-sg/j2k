@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned decomposed-or-packed coefficient sources.
-
 use alloc::vec::Vec;
 
 use super::super::ownership::dwt_component_sources_retained_bytes;

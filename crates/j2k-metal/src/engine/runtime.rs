@@ -39,8 +39,7 @@ use buffers::BufferKernels;
 #[cfg(test)]
 use j2k_metal_support::system_default_device;
 
-/// Heap size ranges for prepared HT inputs and for decoded outputs; the
-/// output heap's upper bound is the shared buffer pool's retention limit.
+/// The output heap's upper bound is the shared buffer pool's retention limit.
 const HT_INPUT_HEAP_MIN_BYTES: usize = 4 << 20;
 const HT_INPUT_HEAP_MAX_BYTES: usize = 256 << 20;
 const OUTPUT_HEAP_MIN_BYTES: usize = 64 << 20;
@@ -62,8 +61,8 @@ pub(crate) struct MetalRuntime {
     pub(in crate::engine) ht_input_heap: super::ReusableHeap,
     output_heap: super::ReusableHeap,
     /// Per wavelet transform (5/3, 9/7), the share of a split classic decode's
-    /// coded bytes given to the CPU pool, as `f32` bits, balanced from the
-    /// measured CPU and GPU rates.
+    /// coded bytes given to the CPU pool, as `f32` bits, balanced from observed
+    /// CPU and GPU rates.
     classic_cpu_shares: [AtomicU32; 2],
 }
 
@@ -207,8 +206,6 @@ impl MetalRuntime {
         &self.device
     }
 
-    /// A shared buffer for a decoded output handed to the caller, from the
-    /// runtime's output heap when it has room.
     pub(crate) fn new_output_buffer(&self, bytes: usize) -> Result<Buffer, Error> {
         self.output_heap.allocate(&self.device, bytes)
     }
@@ -265,12 +262,8 @@ pub(super) fn with_runtime<R>(
     with_default_session(|session| with_runtime_for_session(session, f))
 }
 
-/// Run one Metal operation inside its own autorelease pool.
-///
-/// Metal autoreleases objects while an operation is encoded and committed. A
-/// thread without a run loop never drains its pool, so without this they
-/// would stay alive, with whatever they retain, until the thread exits. The
-/// result is owned by Rust and outlives the pool.
+/// Worker threads without a run loop can retain autoreleased Metal objects until
+/// thread exit. The Rust-owned result must outlive the pool.
 fn run_in_operation_pool<R>(
     runtime: &MetalRuntime,
     f: impl FnOnce(&MetalRuntime) -> Result<R, Error>,
@@ -278,8 +271,6 @@ fn run_in_operation_pool<R>(
     objc2::rc::autoreleasepool(|_| f(runtime))
 }
 
-/// Run `f` on the thread's default session, which this initializes on first
-/// use.
 fn with_default_session<R>(
     f: impl FnOnce(&crate::MetalBackendSession) -> Result<R, Error>,
 ) -> Result<R, Error> {
@@ -295,14 +286,11 @@ fn with_default_session<R>(
     })
 }
 
-/// The thread's default session, which this initializes on first use; a
-/// clone shares its runtime, queue, buffer pools and heaps.
+/// Clones share the session's runtime, queue, buffer pools and heaps.
 pub(crate) fn default_session() -> Result<crate::MetalBackendSession, Error> {
     with_default_session(|session| Ok(session.clone()))
 }
 
-/// The runtime [`with_runtime`] would run on: the test override, or the
-/// thread's default session, which this initializes on first use.
 pub(crate) fn current_runtime() -> Result<Arc<MetalRuntime>, Error> {
     let override_runtime = METAL_RUNTIME_OVERRIDE.with(|slot| slot.borrow().clone());
     if let Some(runtime) = override_runtime {
@@ -330,10 +318,8 @@ pub(super) fn wait_for_completion_metal(command_buffer: &CommandBufferRef) -> Re
         .map_err(|error| metal_kernel_support_error(error.to_string(), error))
 }
 
-/// Surface a failed or unfinished command buffer that a completed one read from.
-///
-/// This reads the status without waiting: the caller has already synchronized a
-/// command buffer committed later on the same queue.
+/// This reads the status without waiting: the caller has already synchronized
+/// a command buffer committed later on the same queue.
 pub(super) fn ensure_completed_metal(command_buffer: &CommandBufferRef) -> Result<(), Error> {
     ensure_completed(command_buffer)
         .map_err(|error| metal_kernel_support_error(error.to_string(), error))
@@ -360,10 +346,8 @@ pub(crate) fn with_runtime_for_session<R>(
     with_runtime_arc(&runtime, f)
 }
 
-/// Run `f` with `runtime` as this thread's runtime, as
-/// [`with_runtime_for_session`] does for a session's runtime. Pool workers
-/// use it to run on the runtime of the thread that handed them the work
-/// instead of initializing a default session of their own.
+/// Pool workers use it to run on the runtime of the thread that handed them
+/// the work instead of initializing a default session of their own.
 pub(crate) fn with_runtime_arc<R>(
     runtime: &Arc<MetalRuntime>,
     f: impl FnOnce(&MetalRuntime) -> Result<R, Error>,
@@ -388,7 +372,6 @@ pub(super) fn with_runtime_for_device<R>(
     with_runtime_for_session(&session, f)
 }
 
-/// Whether this thread has initialized its default session.
 #[cfg(test)]
 pub(crate) fn default_session_initialized_for_test() -> bool {
     DEFAULT_METAL_SESSION.with(|session| session.borrow().is_some())
@@ -575,7 +558,6 @@ mod resource_profile_tests {
                 })
             ));
         }
-        // Failures remain cached; a later decode does not retry optional initialization.
         runtime.decode().expect("decode remains usable");
         assert!(runtime
             .kernels_for_test()

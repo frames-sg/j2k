@@ -65,7 +65,6 @@ mod tests {
     #[test]
     fn actual_cleanup_magnitude_selects_the_required_transform_bound() {
         let cases = [
-            // (maximum cleanup magnitude, reversible, decomposition level, B)
             (0, true, 0, 8),
             (255, true, 0, 8),
             (256, true, 0, 9),

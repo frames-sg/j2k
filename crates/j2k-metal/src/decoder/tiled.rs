@@ -1,41 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal decodes of multi-tile codestreams, a rectangle of tiles at a time:
-//! full, region and reduced-resolution requests, RGBA8 output of RGB images,
-//! and `decode_into_metal`.
+//! Merge consecutive tiles to avoid per-sub-band waits. Cache the plan when the
+//! image fits. Otherwise reuse scratch across groups and split oversized output
+//! into row bands.
 //!
-//! The single-tile builders in `direct_paths` reject multi-tile images, which
-//! otherwise decode tile by tile through the native decoder's hooks: each
-//! sub-band is its own Metal command buffer, committed and waited on before
-//! the next, so a 2048x2048 image of 256x256 tiles takes thousands of round
-//! trips. This route plans many tiles at once with the referenced classic or
-//! HTJ2K planner, merges their code blocks into one Tier-1 dispatch per
-//! component, and decodes them in one command buffer.
-//!
-//! A command buffer holds every buffer it uses until it completes, so the
-//! tiles are split into groups whose working set fits one Metal allocation's
-//! cap (512 MiB) and what a runtime's buffer pool keeps for reuse (an eighth
-//! of the device's recommended working set, from 256 MiB to 1 GiB). An
-//! image that fits decodes as one group straight into its surface, and its
-//! plan is kept for later calls. A larger one is planned, decoded and copied
-//! into the output a group at a time, each group waiting for the last so
-//! that its scratch buffers come back from the pool; a single tile that
-//! doesn't fit is an error, as an oversized allocation is for a single-tile
-//! image. An output larger than one allocation is kept in bands of rows,
-//! each in its own buffer.
-//!
-//! A region request plans only the tiles it covers, each group pruned to
-//! what its stores read, and a reduced one plans the tiles of the reduced
-//! image. RGBA8 output decodes RGB8 groups and makes them opaque as they are
-//! copied, and a destination receives every group's copy in place of a new
-//! output.
-//!
-//! A group whose code blocks the Metal kernels reject decodes alone through
-//! the native decoder's hooks, and the other groups keep this route: the
-//! hooks hold the components of what they decode on the host, so a whole
-//! large image would pass the native decoder's working-memory limit. A
-//! destination takes only the direct route, so its decode returns
-//! `MetalDirectFallback` instead.
+//! Each allocation must fit 512 MiB. The pool allows one eighth of the
+//! recommended working set, clamped to 256 MiB–1 GiB. A tile that cannot fit
+//! fails. Only incompatible groups use native hooks. Caller-owned destinations
+//! reject that fallback with `MetalDirectFallback`.
 
 mod batch;
 mod groups;
@@ -64,27 +36,22 @@ use super::J2kDecoder;
 use crate::engine::{PreparedDirectColorPlan, PreparedDirectGrayscalePlan};
 use crate::{Error, MetalBackendSession, Surface};
 
-/// Device bytes per sample and component that a group's Tier-1 coefficients
-/// (4) and inverse-transform levels (at most 6, as each level is a quarter
-/// of the next) take, besides its coded input.
+/// Allow four bytes for Tier-1 coefficients and six for inverse levels, each a
+/// quarter the size of the next. Coded input is separate.
 const COMPUTE_BYTES_PER_SAMPLE: usize = 10;
-/// The full-size float plane each colour component's tile stores assemble
-/// before the colour transform and pack.
 const COLOR_PLANE_BYTES_PER_SAMPLE: usize = 4;
 /// The padded 66 x 66 coefficient and state block each classic code block
 /// decodes in: about 5.3 bytes per sample of a 64 x 64 block, and more for
 /// the smaller blocks of coarse sub-bands.
 const CLASSIC_SCRATCH_BYTES_PER_SAMPLE: usize = 8;
 
-/// A prepared multi-tile plan and the device it was prepared on.
 struct TiledPlan<P> {
     device_registry_id: u64,
     plan: Arc<P>,
 }
 
-/// The whole-image multi-tile plans a decoder keeps between calls. They are
-/// kept apart from the single-tile plans because only the full-image surface
-/// executors used here assemble one output from several tile stores.
+/// Only whole-image surface executors can combine several tile stores into one
+/// output. Keep these plans separate from single-tile plans.
 #[derive(Default)]
 pub(crate) struct TiledPlans {
     gray: Option<TiledPlan<PreparedDirectGrayscalePlan>>,
@@ -118,22 +85,16 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Makes the `index`th tile group a decode of several groups runs on this
-/// thread, counted from 0 since the last reset, fail as one whose code
-/// blocks the Metal kernels reject does.
 #[cfg(test)]
 pub(crate) fn set_rejected_tile_group_for_test(index: Option<usize>) {
     REJECTED_GROUP_FOR_TEST.with(|cell| cell.set(index));
 }
 
-/// Tile groups decoded through the native decoder's hooks on this thread
-/// since the last reset.
 #[cfg(test)]
 pub(crate) fn hook_tile_groups_for_test() -> usize {
     HOOK_GROUPS_FOR_TEST.with(std::cell::Cell::get)
 }
 
-/// Whether a test made the group about to run fail as a rejected one.
 #[cfg(test)]
 fn rejected_for_test() -> bool {
     let attempt = GROUP_ATTEMPTS_FOR_TEST.with(|count| {
@@ -149,7 +110,6 @@ const fn rejected_for_test() -> bool {
     false
 }
 
-/// Overrides the device-byte budget of a tile group on this thread.
 #[cfg(test)]
 pub(crate) fn set_tile_group_budget_for_test(budget: Option<usize>) {
     GROUP_BUDGET_FOR_TEST.with(|cell| cell.set(budget));
@@ -163,15 +123,11 @@ pub(crate) fn reset_tile_groups_for_test() {
     GROUP_ATTEMPTS_FOR_TEST.with(|count| count.set(0));
 }
 
-/// The most device bytes a decoded group's plan was charged on this thread
-/// since the last reset: what groups are split by, and an upper bound of
-/// what their command buffers hold.
 #[cfg(test)]
 pub(crate) fn planned_group_bytes_for_test() -> usize {
     PLANNED_GROUP_BYTES_FOR_TEST.with(std::cell::Cell::get)
 }
 
-/// Tile groups decoded on this thread since the last reset.
 #[cfg(test)]
 pub(crate) fn tile_groups_for_test() -> usize {
     TILE_GROUPS_FOR_TEST.with(std::cell::Cell::get)
@@ -187,7 +143,6 @@ fn record_hook_group() {
     HOOK_GROUPS_FOR_TEST.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Records the device bytes of a group's plan that fits its budget.
 fn record_planned_group_bytes(bytes: usize) {
     #[cfg(test)]
     PLANNED_GROUP_BYTES_FOR_TEST.with(|planned| planned.set(planned.get().max(bytes)));
@@ -210,8 +165,6 @@ pub(crate) fn tile_group_budget(device: &crate::metal_types::Device) -> usize {
         .min(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES)
 }
 
-/// The error for a tile that needs more device memory than a group may hold,
-/// of the kind an oversized allocation returns for a single-tile image.
 fn tile_over_budget(requested: usize, cap: usize) -> Error {
     crate::error::metal_kernel_support_error(
         "J2K Metal tiled decode: one tile needs more device memory than a tile group may hold",
@@ -226,7 +179,6 @@ fn accounting_error(reason: &'static str) -> Error {
     }
 }
 
-/// Bytes of a `rect`-sized surface in `fmt`.
 fn surface_bytes((_, _, width, height): TileRect, fmt: PixelFormat) -> Result<usize, Error> {
     (width as usize)
         .checked_mul(height as usize)
@@ -234,14 +186,12 @@ fn surface_bytes((_, _, width, height): TileRect, fmt: PixelFormat) -> Result<us
         .ok_or_else(|| accounting_error("surface size overflows usize"))
 }
 
-/// A prepared plan of some tiles.
 enum TiledGroupPlan {
     Gray(Arc<PreparedDirectGrayscalePlan>),
     Color(Arc<PreparedDirectColorPlan>),
 }
 
 impl TiledGroupPlan {
-    /// Device bytes its execution holds, with a surface of `rect` in `fmt`.
     fn device_bytes(&self, rect: TileRect, fmt: PixelFormat) -> Result<usize, Error> {
         let plan = match self {
             Self::Gray(plan) => plan.execution_device_bytes(),
@@ -252,8 +202,6 @@ impl TiledGroupPlan {
             .ok_or_else(|| accounting_error("group bytes overflow usize"))
     }
 
-    /// Decodes the plan into a new surface, or `None` when the Metal kernels
-    /// reject its code blocks before any command is committed.
     fn execute(
         &self,
         fmt: PixelFormat,
@@ -292,12 +240,11 @@ impl TiledGroupPlan {
     }
 }
 
-/// The region of the scaled image to write in the requested format.
 #[derive(Clone, Copy)]
 pub(super) struct TiledRequest {
     pub(super) fmt: PixelFormat,
     pub(super) scale: Downscale,
-    /// The output rectangle on the reduced image, or `None` for all of it.
+    /// The output rectangle on the reduced image.
     pub(super) region: Option<j2k_core::Rect>,
 }
 
@@ -311,7 +258,6 @@ impl TiledRequest {
     }
 }
 
-/// The part of `tile` inside `region`, if any.
 fn clip(tile: TileRect, region: TileRect) -> Option<TileRect> {
     let x0 = tile.0.max(region.0);
     let y0 = tile.1.max(region.1);
@@ -326,9 +272,6 @@ fn clip(tile: TileRect, region: TileRect) -> Option<TileRect> {
     (x0 < x1 && y0 < y1).then(|| (x0, y0, x1 - x0, y1 - y0))
 }
 
-/// An estimate of the device bytes per output pixel of a plan of tiles
-/// with `components` (one, or three for colour) decoded into `fmt`, besides
-/// their coded input.
 pub(crate) fn working_bytes_per_pixel(components: usize, ht: bool, fmt: PixelFormat) -> usize {
     let classic_scratch = if ht {
         0
@@ -343,8 +286,6 @@ pub(crate) fn working_bytes_per_pixel(components: usize, ht: bool, fmt: PixelFor
     components * (COMPUTE_BYTES_PER_SAMPLE + color_plane + classic_scratch) + fmt.bytes_per_pixel()
 }
 
-/// An estimate of the device bytes per output pixel of a group of `image`'s
-/// tiles decoded into `fmt`, from `coded_bytes` of codestream.
 fn group_bytes_per_pixel(
     image: &PlanSource<'_, '_>,
     coded_bytes: usize,
@@ -363,28 +304,20 @@ fn group_bytes_per_pixel(
         + components * coded_bytes.div_ceil(samples)
 }
 
-/// Plans the groups of one tiled decode.
 struct GroupPlanner<'s, 'a> {
     image: PlanSource<'s, 'a>,
     bytes: &'a [u8],
     session: Option<&'s MetalBackendSession>,
     color: bool,
-    /// Whether the plans store a region that doesn't cover whole tiles, and
-    /// so drop the coefficients and transform rows outside it.
     prune: bool,
-    /// The codestream copy every HTJ2K group's payload ranges point into.
     shared_input: Option<Arc<[u8]>>,
-    /// Whether a group whose code blocks the Metal kernels reject decodes
-    /// through the native decoder's hooks; not into a caller's destination,
-    /// which takes only the direct route.
+    /// Not into a caller's destination, which takes only the direct route.
     hooks_fallback: bool,
 }
 
 impl GroupPlanner<'_, '_> {
-    /// Decodes `rect` of the image in `fmt` through the native decoder's
-    /// hooks, as the image would decode without this route, for a group
-    /// whose code blocks the Metal kernels reject. Only the group's tiles
-    /// decode, so the host holds its components and not the whole image's.
+    /// Only the group's tiles decode, so the host holds its components and not
+    /// the whole image's.
     fn decode_through_hooks(&mut self, rect: TileRect, fmt: PixelFormat) -> Result<Surface, Error> {
         let roi = j2k_core::Rect {
             x: rect.0,
@@ -403,8 +336,6 @@ impl GroupPlanner<'_, '_> {
         Ok(surface)
     }
 
-    /// The prepared plan of `rect`, or `None` when the image can't take
-    /// this route.
     fn plan(&mut self, rect: TileRect) -> Result<Option<TiledGroupPlan>, Error> {
         if self.shared_input.is_none() && self.image.uses_ht_blocks() {
             if !referenced_payload_copy_is_bounded(self.bytes.len()) {
@@ -434,7 +365,6 @@ impl GroupPlanner<'_, '_> {
 }
 
 impl J2kDecoder<'_> {
-    /// Whether the codestream has more than one tile.
     pub(super) fn is_multi_tile(&self) -> bool {
         self.inner
             .info()
@@ -442,12 +372,6 @@ impl J2kDecoder<'_> {
             .is_some_and(|layout| layout.tiles_x > 1 || layout.tiles_y > 1)
     }
 
-    /// Decodes `request` of a multi-tile image into a new surface, whole
-    /// groups of tiles at a time.
-    ///
-    /// Returns `None` for a single-tile image, for a format the direct
-    /// executors don't write, and for an image the referenced planners or the
-    /// Metal kernels don't support, which then take the per-tile route.
     pub(super) fn decode_tiled_direct_to_surface(
         &mut self,
         request: TiledRequest,
@@ -459,9 +383,7 @@ impl J2kDecoder<'_> {
         })
     }
 
-    /// Decodes a multi-tile image into the caller's `destination`, already
-    /// validated for the image in its format. Returns whether it did; see
-    /// [`Self::decode_tiled_direct_to_surface`] for when it doesn't.
+    /// `destination`, already validated for the image in its format.
     pub(super) fn decode_tiled_direct_into(
         &mut self,
         destination: &MetalImageDestination,
@@ -474,7 +396,6 @@ impl J2kDecoder<'_> {
         ))
     }
 
-    /// Decodes `request` into `destination`, or into a new surface.
     fn decode_tiled(
         &mut self,
         request: TiledRequest,
@@ -529,7 +450,6 @@ impl J2kDecoder<'_> {
         };
         let mut prepared = None;
         if let [whole] = groups.as_slice() {
-            // The decoder keeps the plan of a whole full-resolution image.
             let cache = (region == full && request.scale == Downscale::None)
                 .then_some((&mut self.tiled_plans, device.registryID()));
             let direct = destination.is_none() && plan_fmt == request.fmt;
@@ -569,18 +489,12 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// The outcome of a tiled decode.
 enum TiledDecode {
-    /// The image doesn't take this route.
     Declined,
-    /// The new surface it decoded.
     Surface(Surface),
-    /// It wrote the caller's destination.
     Written,
 }
 
-/// The tiles of `image` (whose rectangle is `full`) inside `region`, each
-/// clipped to it, or none when `region` isn't inside the image.
 fn region_tiles(
     image: &PlanSource<'_, '_>,
     full: TileRect,
@@ -601,7 +515,6 @@ fn region_tiles(
     Ok(tiles)
 }
 
-/// The device a tiled decode runs on, which a destination must belong to.
 fn target_device(
     session: Option<&MetalBackendSession>,
     destination: Option<&MetalImageDestination>,
@@ -621,21 +534,13 @@ fn target_device(
     Ok(device)
 }
 
-/// What becomes of an image whose tiles form one group.
 enum SoleGroup {
-    /// The image doesn't take this route.
     Declined,
-    /// The group decoded straight into its surface.
     Decoded(Surface),
-    /// The group's plan fits the budget, for a decode into another output.
     Prepared(TiledGroupPlan),
-    /// The group's coded data took it over the budget; decode its halves.
     Split([TileGroup; 2]),
 }
 
-/// Plans the one group `whole`, from the decoder's `cache` of the whole
-/// image's plan when there is one, and when `direct` decodes it straight
-/// into its surface in `fmt` if it fits the budget.
 fn decode_sole_group(
     planner: &mut GroupPlanner<'_, '_>,
     cache: Option<(&mut TiledPlans, u64)>,
@@ -657,8 +562,7 @@ fn decode_sole_group(
     };
     let bytes = plan.device_bytes(rect, fmt)?;
     if bytes > budget {
-        // The codestream carries more coded data than the estimate: decode
-        // it in two groups instead, without keeping the plan.
+        // The codestream carries more coded data than the estimate.
         let halves = whole
             .split()
             .ok_or_else(|| tile_over_budget(bytes, budget))?;
@@ -674,7 +578,6 @@ fn decode_sole_group(
     })
 }
 
-/// The decoder's whole-image plan, built and kept on first use.
 fn cached_whole_image_plan(
     plans: &mut TiledPlans,
     planner: &mut GroupPlanner<'_, '_>,
@@ -719,13 +622,8 @@ fn cached_whole_image_plan(
     Ok(plan)
 }
 
-/// Decodes `groups` one after another into `output`, which starts at
-/// `origin` of the image. Each group is planned (the first may come
-/// `prepared`), checked against `budget` (and split when its coded data
-/// makes it larger), decoded in `fmt` into its own surface, through the
-/// native decoder's hooks when the Metal kernels reject its code blocks and
-/// the planner allows it, and copied into place before the next is planned.
-/// Returns `false` when a group can't take this route.
+/// Finish copying each group before planning the next to bound live memory.
+/// Coded data may force a further split.
 #[expect(
     clippy::too_many_arguments,
     reason = "the groups, their planner and their output are one decode's state"
@@ -740,9 +638,8 @@ fn decode_tile_groups(
     origin: (u32, u32),
     output: &TiledOutput<'_>,
 ) -> Result<bool, Error> {
-    // A stack of the groups left, first on top. A split replaces one group
-    // by two of its tiles, so there are never more groups than tiles, the
-    // vector's capacity.
+    // A split replaces one group by two of its tiles, so there are never more
+    // groups than tiles, the vector's capacity.
     groups.reverse();
     while let Some(group) = groups.pop() {
         let rect = grid.rect(&group);

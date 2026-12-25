@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grouped tile copies validate every destination slot before any blit.
-
 use super::*;
 use crate::buffers::{checked_fill_buffer_u8, new_shared_buffer};
 
@@ -48,7 +46,6 @@ fn grouped_copy_rejects_a_slot_past_the_output_before_encoding_any_blit() {
     let session = crate::MetalBackendSession::system_default().expect("Metal backend session");
     let runtime = session.runtime_result().as_ref().expect("Metal runtime");
 
-    // Slot 0 fits a one-slot output; slots 1 and 3 lie past its end.
     for indices in [&[0_usize, 1][..], &[3], &[usize::MAX]] {
         let output = output_with_canary(&session, 1);
         let tiles = indices
@@ -73,7 +70,6 @@ fn grouped_copy_rejects_a_slot_past_the_output_before_encoding_any_blit() {
             Err(error) => panic!("{indices:?}: unexpected error: {error}"),
             Ok(_) => panic!("{indices:?}: a slot past the output must be rejected"),
         }
-        // The in-range tile of a rejected group is not copied either.
         assert!(
             output_bytes(&output).iter().all(|&byte| byte == CANARY),
             "{indices:?}: a rejected group must not write the output"

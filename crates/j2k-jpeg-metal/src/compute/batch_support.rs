@@ -449,8 +449,6 @@ pub(super) fn texture_batch_error_results(
     Ok(Some(results))
 }
 
-/// Unwraps per-tile results merged from grouped sub-batches, in request order.
-/// A slot no group filled is an internal error naming the tile.
 #[cfg(target_os = "macos")]
 pub(super) fn ordered_grouped_results<T>(
     budget: &mut crate::batch_allocation::BatchMetadataBudget,

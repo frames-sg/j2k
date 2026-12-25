@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact Metal operations against the CPU operation oracle.
-
 use j2k::{
     BatchDecodeOptions, BatchLayout, EncodedImage, J2kCancellationToken, J2kDecodeControl,
     PreparedBatch, PreparedImageOperation, Rect,
@@ -21,7 +19,6 @@ fn prepare(bytes: std::sync::Arc<[u8]>) -> PreparedBatch {
     prepare_single(bytes, BatchLayout::Nhwc)
 }
 
-/// Per-operation samples and decoded rectangles from the CPU operation path.
 fn cpu_operations(operations: &[PreparedImageOperation<'_>]) -> Vec<(Rect, Vec<u8>)> {
     reference_cpu_operations(operations, BatchLayout::Nhwc)
 }
@@ -123,7 +120,6 @@ fn operation_plans_never_reuse_the_sources_own_prepared_plan() {
     let mut decoder =
         MetalBatchDecoder::system_default_with_options(options()).expect("Metal decoder");
     let prepared = prepare(deep_textured(1, true, true));
-    // Cache the source's full-resolution plan under the same input identity.
     let (groups, errors, group_errors) = decoder
         .decode_prepared(&prepared)
         .expect("decode source")
@@ -135,7 +131,6 @@ fn operation_plans_never_reuse_the_sources_own_prepared_plan() {
         metal_operations(&mut decoder, &operations),
         cpu_operations(&operations)
     );
-    // A repeated call hits the operation plans it just cached.
     assert_eq!(
         metal_operations(&mut decoder, &operations),
         cpu_operations(&operations)
@@ -182,7 +177,6 @@ fn operation_controls_bound_output_and_cancel_without_submitting() {
         errors.iter().map(|error| error.index).collect::<Vec<_>>(),
         [1, 2, 3, 4]
     );
-    // Errors are in operation order: positions 0, 1 and 2 hold operations 1, 2 and 3.
     let message = |position: usize| errors[position].source.to_string().to_lowercase();
     assert!(message(0).contains("output"), "{}", message(0));
     assert!(message(1).contains("working-memory"), "{}", message(1));
@@ -305,8 +299,6 @@ fn multi_group_submission_isolates_cancellation_after_preparation() {
     drop(owners);
 }
 
-/// Submits `operations` as one external operation group and checks that every
-/// operation decoded its Tier-1 code blocks on the CPU and matches `expected`.
 fn assert_external_operation_group_uses_cpu_tier1(
     decoder: &mut MetalBatchDecoder,
     operations: &[PreparedImageOperation<'_>],
@@ -443,9 +435,7 @@ fn operation_group_requests<'a>(
 }
 
 /// Eight distinct sampled classic RGB8 sources cross the automatic CPU Tier-1
-/// threshold. Whole-image operations at full resolution take that route and
-/// still match the CPU; sampled regions keep failing per group with a
-/// capability error rather than decoding the wrong samples.
+/// threshold.
 #[test]
 fn sampled_classic_operations_use_automatic_cpu_tier1_and_match_the_cpu() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {
@@ -498,7 +488,6 @@ fn sampled_classic_operations_use_automatic_cpu_tier1_and_match_the_cpu() {
     assert_eq!(cpu_tier1_images, whole.len());
     assert_eq!(actual, expected);
 
-    // The external operation-group entry point takes the same route.
     assert_external_operation_group_uses_cpu_tier1(&mut decoder, &whole, &expected);
 
     let region = Rect {

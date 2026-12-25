@@ -9,15 +9,12 @@
 use crate::adapter::JpegBaselineHuffmanTable;
 use crate::encoder::JpegEncodeError;
 
-/// Symbols a JPEG Huffman table can code.
 const SYMBOLS: usize = 256;
-/// Longest code the unconstrained construction can produce: every merge
-/// lengthens at least one code by one, and there are `SYMBOLS` merges.
+/// The reserved symbol allows up to `SYMBOLS` merges. Each adds at most one
+/// bit per code.
 const MAX_UNLIMITED_LEN: usize = SYMBOLS + 1;
-/// Longest code JPEG allows.
 const MAX_CODE_LEN: usize = 16;
 
-/// Occurrence counts of each Huffman symbol for one table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HuffmanFrequencies([u64; SYMBOLS]);
 
@@ -47,8 +44,6 @@ impl Default for HuffmanFrequencies {
     }
 }
 
-/// A Huffman table as a DHT segment carries it: code counts per length and
-/// the symbols in code order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HuffmanSpec {
     pub(crate) bits: [u8; MAX_CODE_LEN],
@@ -57,12 +52,11 @@ pub(crate) struct HuffmanSpec {
 }
 
 impl HuffmanSpec {
-    /// Symbols in code order, as the DHT segment lists them.
     pub(crate) fn values(&self) -> &[u8] {
         &self.values[..self.len]
     }
 
-    /// Canonical codes (T.81 Annex C) for every symbol in the table.
+    /// Canonical codes (T.81 Annex C).
     pub(crate) fn table(&self) -> JpegBaselineHuffmanTable {
         let mut table = JpegBaselineHuffmanTable {
             codes: [0; SYMBOLS],
@@ -85,11 +79,6 @@ impl HuffmanSpec {
     }
 }
 
-/// Build the optimal length-limited table for `frequencies`.
-///
-/// # Errors
-/// Returns an invariant error when no symbol occurs: a JPEG table must code
-/// at least one symbol.
 pub(crate) fn optimal_huffman_spec(
     frequencies: &HuffmanFrequencies,
 ) -> Result<HuffmanSpec, JpegEncodeError> {
@@ -166,8 +155,7 @@ fn unlimited_code_sizes(frequencies: &HuffmanFrequencies) -> [usize; SYMBOLS + 1
     code_size
 }
 
-/// The least frequent nonzero entry other than `except`, preferring the
-/// highest index on ties, as libjpeg does.
+/// Ties prefer the highest index, as libjpeg does.
 fn least_frequent(freq: &[u64; SYMBOLS + 1], except: Option<usize>) -> Option<usize> {
     let mut best: Option<(usize, u64)> = None;
     for (index, &count) in freq.iter().enumerate() {

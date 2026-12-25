@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Non-allocating validation shared by routes that defer ROI plan materialization.
-
 use super::{max_roi_coded_bitplanes, validate_roi_shift_for_max};
 use crate::j2c::encode::{
     EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError, NativeEncodePipelineResult,
@@ -9,8 +7,6 @@ use crate::j2c::encode::{
 };
 use crate::measures::BlockCoder;
 
-/// Validate whole-component ROI maxshifts against the component count and the
-/// block coder's coded-bitplane limit.
 pub(in crate::j2c::encode) fn validate_roi_component_shifts(
     options: &EncodeOptions,
     num_components: u16,

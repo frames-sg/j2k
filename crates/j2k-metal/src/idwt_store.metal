@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The last inverse wavelet level of a grayscale plane fused with its final
-// store: each synthesized sample inside the store window is shifted, rounded,
-// and packed exactly as the `j2k_store_component_gray_*` kernels do, and
-// written straight to the output instead of to a float plane the store reads
-// back.
+// Must shift, round and pack samples exactly as the
+// `j2k_store_component_gray_*` kernels do.
 
 struct J2kStoreGrayU8 {
     static uchar pack(float value, float max_value, float u8_scale, float) {
@@ -24,8 +21,6 @@ struct J2kStoreGrayI16 {
     }
 };
 
-// Signed sources of at most eight bits written to Gray16, as
-// `j2k_store_component_gray_i8_widened_u16` does.
 struct J2kStoreGrayI8WidenedU16 {
     static ushort pack(float value, float max_value, float, float) {
         return j2k_pack_signed_narrow_u16(value, max_value);
@@ -265,8 +260,6 @@ inline void idwt_pack_tile_mct_rgb8(
     device const uchar *cells [[buffer(23)]],                                                  \
     constant J2kBandCells *band_cells [[buffer(24)]]
 
-// The kernels for dense high-pass sub-bands and, with the `_sparse` suffix,
-// for sub-bands read through their cell maps.
 #define J2K_IDWT_DENSE_BANDS(first) J2kDenseBands()
 #define J2K_IDWT_SPARSE_BANDS(first) J2kSparseBands{cells, band_cells + (first)}
 #define J2K_IDWT_MCT_RGB8_KERNELS(SUFFIX, BANDS)                                             \

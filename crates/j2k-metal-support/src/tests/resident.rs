@@ -70,7 +70,6 @@ fn metal_image_layout_reports_the_sample_span_kernels_index() {
     assert_eq!(dense.sample_span(), Some(dense.byte_len()));
 }
 
-/// Layout values alone decide these: no allocation backs them.
 #[test]
 fn metal_image_layout_rejects_layouts_that_wrap_32_bit_sample_indices() {
     const GIB4: usize = 1 << 32;
@@ -92,14 +91,15 @@ fn metal_image_layout_rejects_layouts_that_wrap_32_bit_sample_indices() {
 
     // The row pitch fits `u32`, but the third row starts past 2^32 samples.
     assert!(wraps(gray8((16, 3), (1 << 31) + 64)));
-    // Two rows whose pitched extent is one sample short of 2^32, then 2^32.
+    // Two pitches straddle the 32-bit extent limit.
     assert!(fits(gray8((16, 2), (1 << 31) - 1)));
     assert!(wraps(gray8((16, 2), 1 << 31)));
     // A single row never multiplies the pitch, but kernels still take it as
     // a 32-bit parameter.
     assert!(fits(gray8((16, 1), GIB4 - 1)));
     assert!(wraps(gray8((16, 1), GIB4)));
-    // Indices count samples, so 16-bit rows may sit 4 GiB apart in bytes.
+    // Limits count samples, so a one-row 16-bit image may have a 4 GiB pitch
+    // in bytes.
     assert!(fits(MetalImageLayout::new(
         0,
         (16, 1),
@@ -123,7 +123,6 @@ fn metal_image_layout_rejects_layouts_that_wrap_32_bit_sample_indices() {
     assert_eq!(two_rgb8(GIB4 - 48).unwrap().sample_span(), Some(GIB4));
     assert!(fits(two_rgb8(GIB4 - 48)));
     assert!(wraps(two_rgb8(GIB4 - 47)));
-    // Image strides accumulate across a group.
     let megapixel_gray8 = |count| {
         MetalImageLayout::new_batch(0, (1024, 1024), 1024, PixelFormat::Gray8, count, 1 << 20)
     };

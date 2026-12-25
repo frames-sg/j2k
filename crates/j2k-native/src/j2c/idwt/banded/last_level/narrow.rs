@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The last level of a lossless 8-bit RGB decode, its inverse RCT and the
-//! RGB8 pack, in 16-bit integers.
-//!
 //! Reversible 5/3 coefficients coded without quantization are integers, and
 //! the `f32` lifting and RCT of [`super::pack_last_level`] compute them
 //! exactly, so integer arithmetic gives the same samples wherever it doesn't
@@ -12,11 +9,6 @@
 //! 128-bit vector holds eight samples instead of four. The bands are checked
 //! as they are read; a level with a larger coefficient is left to the `f32`
 //! path, which writes every output byte again.
-//!
-//! Each component's rows are synthesized horizontally one at a time into a
-//! ring of [`RING_ROWS`], lifted vertically as soon as their neighbors have
-//! arrived (T.800 F.3.8 with the symmetric extension of F.3.7), and packed
-//! once all three components have them, so the rows stay in the L1 cache.
 
 use alloc::vec::Vec;
 
@@ -29,19 +21,15 @@ use crate::{try_resize_decode_elements, Result};
 /// `i16`.
 pub(super) const INPUT_LIMIT: i16 = 2047;
 
-/// The largest level shift magnitude the narrow pack adds.
 pub(super) const ADDEND_LIMIT: u16 = 4096;
 
 /// Rows each component's ring holds: a row pair's vertical steps read the
 /// row above it, and the pair is packed before the next one arrives.
 const RING_ROWS: usize = 4;
 
-/// Reconstruct `levels`, the three components' last level, apply the
-/// inverse RCT and the level shifts `addends`, and pack the rows as RGB8
-/// into `output`, exactly as the `f32` path does. Returns `false`, with
-/// `output` left to be written again, when a coefficient exceeds
-/// [`INPUT_LIMIT`] or the level is not one this path takes: an odd origin,
-/// a single row or column, or a level shift past [`ADDEND_LIMIT`].
+/// Returns `false` when a coefficient exceeds [`INPUT_LIMIT`], the origin is
+/// odd, either dimension is one or a shift exceeds [`ADDEND_LIMIT`]. The
+/// caller must then rewrite all of `output`.
 pub(super) fn pack_narrow(
     levels: &[Level2d<'_>; 3],
     addends: [i16; 3],
@@ -50,7 +38,6 @@ pub(super) fn pack_narrow(
     pack_narrow_at_level(levels, addends, output, Level::new())
 }
 
-/// [`pack_narrow`] at SIMD level `simd_level`.
 fn pack_narrow_at_level(
     levels: &[Level2d<'_>; 3],
     addends: [i16; 3],
@@ -83,14 +70,11 @@ fn pack_narrow_at_level(
     )))
 }
 
-/// The smallest and largest coefficient read.
 struct Extremes {
     min: i16,
     max: i16,
 }
 
-/// [`pack_narrow`] at the dispatched SIMD level (see `math`): its loops are
-/// plain integer loops, which LLVM vectorizes for the level's target.
 #[expect(
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
@@ -137,7 +121,6 @@ fn pack_narrow_at<S: Simd>(
         }
     }
     if height % 2 == 1 {
-        // The last row is even: its lower neighbor mirrors the row above.
         let even = height - 1;
         for ring in &mut rings {
             lift::<true>(ring, width, height, even);
@@ -153,10 +136,7 @@ fn pack_narrow_at<S: Simd>(
     -INPUT_LIMIT <= extremes.min && extremes.max <= INPUT_LIMIT
 }
 
-/// Synthesize level row `row` horizontally into `out` (T.800 F.3.8, even
-/// origin), through `low` and `high`, which take the row's low- and
-/// high-pass halves with a ghost sample on either side. Returns `false` when
-/// the level's band rows are shorter than its width says.
+/// T.800 F.3.8 for an even origin.
 #[expect(
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
@@ -202,7 +182,6 @@ fn synthesize_row(
     {
         *sample = update(*sample, left, right);
     }
-    // The low-pass sample after the last high-pass one of an even row.
     low[low_len + 1] = low[low_len];
     for ((sample, &left), &right) in high[1..=high_len]
         .iter_mut()
@@ -221,7 +200,6 @@ fn synthesize_row(
     true
 }
 
-/// Convert band samples to `i16`, saturating, and widen `extremes` to them.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::inline_always,
@@ -255,9 +233,6 @@ fn predict(sample: i16, left: i16, right: i16) -> i16 {
     sample.wrapping_add(left.wrapping_add(right) >> 1)
 }
 
-/// Run a vertical lifting step, [`update`] when `UPDATE` and else
-/// [`predict`], on level row `row` of `ring` from the rows above and below
-/// it, mirrored at the level's edges (F.3.7).
 #[expect(
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"
@@ -282,8 +257,7 @@ fn lift<const UPDATE: bool>(ring: &mut [i16], width: usize, height: usize, row: 
     }
 }
 
-/// The inverse RCT of level row `row` of the three `rings` (T.800 G.2),
-/// with the level shifts `addends`, packed as RGB8 into its row of `output`.
+/// Inverse RCT (T.800 G.2), level shift and RGB8 pack.
 #[expect(
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"
@@ -311,7 +285,6 @@ fn pack_row(
     }
 }
 
-/// The RGB8 pack's saturating cast of a whole-number sample.
 #[expect(
     clippy::cast_sign_loss,
     clippy::inline_always,

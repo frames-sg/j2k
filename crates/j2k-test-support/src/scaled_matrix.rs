@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! libjpeg-turbo DCT-scaling reference matrix.
-//!
 //! `corpus/conformance/scaled_matrix.py` encodes each case with libjpeg-turbo
 //! 3.1.4.1 `cjpeg` and records `djpeg -dct int -scale 1/N` output for N = 1,
 //! 2, 4, 8 (default fancy upsampling, as `OpenSlide` uses it). The cases cover
@@ -14,13 +12,10 @@
 const CASES_TSV: &str = include_str!("../fixtures/scaled_matrix/cases.tsv");
 const DATA: &[u8] = include_bytes!("../fixtures/scaled_matrix/data.bin");
 
-/// Scale denominators in reference order.
 pub const SCALED_MATRIX_DENOMINATORS: [u32; 4] = [1, 2, 4, 8];
 
-/// One encoded image and its libjpeg-turbo references at every scale.
 #[derive(Clone, Copy, Debug)]
 pub struct ScaledMatrixCase {
-    /// Unique case name, `{layout}_{w}x{h}_{coding}_{precision}bit`.
     pub name: &'static str,
     /// `gray`, `444`, `422`, `440`, `420`, `411`, `410` or `1x4` (luma
     /// sampling; chroma is 1x1), or a four-component layout: `cmyk444`,
@@ -30,24 +25,18 @@ pub struct ScaledMatrixCase {
     /// (12-bit sequential), or `multiscan` (sequential with the components
     /// split across scans).
     pub coding: &'static str,
-    /// Sample precision, 8 or 12.
     pub precision: u8,
-    /// Full-size width.
     pub width: u32,
-    /// Full-size height.
     pub height: u32,
-    /// The JPEG codestream.
     pub jpeg: &'static [u8],
     references: [&'static [u8]; 4],
 }
 
 impl ScaledMatrixCase {
-    /// Whether the case is single-component grayscale.
     pub fn is_gray(&self) -> bool {
         self.layout == "gray"
     }
 
-    /// Interleaved samples per pixel in the references.
     pub fn channels(&self) -> usize {
         if self.is_gray() {
             1
@@ -56,7 +45,7 @@ impl ScaledMatrixCase {
         }
     }
 
-    /// Output dimensions at `1/denominator`, rounded up as libjpeg does.
+    /// Rounded up as libjpeg does.
     pub fn scaled_dimensions(&self, denominator: u32) -> (u32, u32) {
         (
             self.width.div_ceil(denominator),
@@ -78,8 +67,6 @@ impl ScaledMatrixCase {
         self.references[index]
     }
 
-    /// 12-bit references as sample values.
-    ///
     /// # Panics
     ///
     /// Panics if `denominator` is unsupported or the case is 8-bit.
@@ -103,8 +90,6 @@ fn slice(field: &str) -> &'static [u8] {
     &DATA[offset..offset + len]
 }
 
-/// Every case in the committed matrix, in generation order.
-///
 /// # Panics
 ///
 /// Panics if the committed manifest is malformed.

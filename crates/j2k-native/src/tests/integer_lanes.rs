@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reversible components whose headers bound their transforms within `i32`
-//! lift in `i32` lanes (see `idwt::integer`) on the whole-window and the
-//! streamed routes. Their `f32` transforms are exact as well, so every
-//! route decodes the samples it decodes with the lanes off: whole images,
-//! regions, component planes, 8-bit output and rows handed to a sink, as
-//! `f32` and as integers, at reduced resolutions, in tiles at odd origins
-//! and with levels of one sample, serially and on the pool. Tiles with the
-//! inverse RCT keep the `f32` transforms.
-//! `reversible_data_check` and `reversible_streamed_check` compare streams
-//! past the `f32` range with the integer path.
+//! Headers that prove every intermediate fits in i32 allow integer lanes. The
+//! floating-point path is exact for these inputs and serves as the reference.
+//! Tiles with inverse RCT retain floating-point transforms.
 
 use alloc::vec::Vec;
 
@@ -19,8 +12,8 @@ use crate::{
     DecoderContext, EncodeOptions, Image, IntegerComponentRows,
 };
 
-/// Collects a region's rows as `f32` bits, or as integers plus their
-/// level shift where it takes integers.
+/// Floating-point rows are compared by bit pattern. Integer rows retain the level
+/// shift.
 struct Rows {
     width: usize,
     integers: bool,
@@ -86,8 +79,6 @@ impl ComponentRowSink for Rows {
     }
 }
 
-/// Everything the routes decode from `bytes` at `reduction`, and the
-/// components and levels that lifted in lanes.
 #[derive(Debug, PartialEq)]
 struct Decodes {
     native: Vec<Vec<u8>>,
@@ -187,7 +178,6 @@ fn decodes(bytes: &[u8], reduction: u8) -> (Decodes, usize, usize) {
     (decodes, lane_components + lane_levels, integer_rows)
 }
 
-/// Deterministic noise of `bit_depth` bits.
 fn pixels(count: usize, bit_depth: u8, seed: u32) -> Vec<u8> {
     let bytes = usize::from(bit_depth.div_ceil(8));
     let mut state = seed | 1;
@@ -259,12 +249,9 @@ const fn case(label: &'static str, size: (u32, u32), components: u16, bit_depth:
     }
 }
 
-/// Every route decodes the same samples with the lanes on and off, and the
-/// lanes run where the headers allow them.
 #[test]
 fn lanes_decode_like_the_f32_transforms_on_every_route() {
     let cases = [
-        // The medical case: 12-bit and 16-bit gray, HT and classic.
         case("12-bit gray HT", (203, 157), 1, 12),
         Case {
             high_throughput: false,
@@ -275,7 +262,6 @@ fn lanes_decode_like_the_f32_transforms_on_every_route() {
             ..case("signed 16-bit gray", (77, 64), 1, 16)
         },
         case("8-bit gray", (130, 70), 1, 8),
-        // Tiles from odd origins.
         Case {
             tile_size: Some((17, 13)),
             levels: 3,
@@ -296,7 +282,6 @@ fn lanes_decode_like_the_f32_transforms_on_every_route() {
             reductions: &[0, 1],
             ..case("wide and eight rows", (600, 8), 1, 12)
         },
-        // Tiles with the inverse RCT keep the `f32` transforms.
         Case {
             mct: true,
             ..case("8-bit RGB with the RCT", (64, 48), 3, 8)
@@ -331,8 +316,7 @@ fn lanes_decode_like_the_f32_transforms_on_every_route() {
     }
 }
 
-/// An image at an odd reference-grid origin lifts in lanes to the same
-/// samples on every route; with the RCT, it keeps the `f32` transforms.
+/// An odd origin with RCT still needs the floating-point transforms.
 #[test]
 fn lanes_decode_like_the_f32_transforms_at_an_odd_origin() {
     let fixtures: [(&str, &[u8], bool); 2] = [
@@ -358,10 +342,6 @@ fn lanes_decode_like_the_f32_transforms_at_an_odd_origin() {
     }
 }
 
-/// On the pool, the workers that lift the two finest levels also turn their
-/// strips into shifted values, so the plane takes that buffer as it is. A
-/// second pass over the image to convert and copy it made small images up to
-/// a fifth slower on 18 threads.
 #[cfg(feature = "parallel")]
 #[test]
 fn pooled_lanes_hand_their_output_over_without_a_copy() {
@@ -373,7 +353,6 @@ fn pooled_lanes_hand_their_output_over_without_a_copy() {
     for (bit_depth, signed) in [(8, false), (12, false), (16, false), (12, true), (16, true)] {
         let mut samples = pixels((side * side) as usize, bit_depth, 7);
         if signed {
-            // Sign-extend, so that the stored words are valid signed samples.
             for word in samples.as_chunks_mut::<2>().0 {
                 let shift = 16 - u32::from(bit_depth);
                 *word = ((i16::from_le_bytes(*word) << shift) >> shift).to_le_bytes();

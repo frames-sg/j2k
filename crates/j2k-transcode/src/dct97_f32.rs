@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Canonical binary32 DCT-grid to irreversible 9/7 transform.
-//!
-//! This is the default-precision 9/7 transcode transform. It evaluates the
-//! operation sequence defined by [`j2k_codec_math::transcode97`], so its
-//! coefficients are bit-identical to the Metal and CUDA transcode kernels.
-//! Lifting runs on deinterleaved low/high halves: each lifting step reads only
-//! the other half, which makes every step an element-wise update that can be
-//! split across threads without changing a single operation.
+//! It evaluates the operation sequence defined by
+//! [`j2k_codec_math::transcode97`], so its coefficients are bit-identical to
+//! the Metal and CUDA transcode kernels. Lifting runs on deinterleaved low/high
+//! halves: each lifting step reads only the other half, which makes every step
+//! an element-wise update that can be split across threads without changing a
+//! single operation.
 
 use j2k_codec_math::transcode97::{
     idct8x8, lift97_update, Transcode97Arithmetic, DWT97_HIGH_SCALE_F32, DWT97_LIFT_STEPS_F32,
@@ -22,18 +20,12 @@ use crate::allocation::{
 use crate::dct_grid::{high_len, low_len, validate_dct_block_grid};
 use crate::{DctTransformError, Dwt97TwoDimensional};
 
-/// Planes at least this large split block rows across Rayon workers for the
-/// IDCT, which is one dispatch of compute-bound work.
+/// The IDCT is one dispatch of compute-bound work.
 const PARALLEL_IDCT_MIN_SAMPLES: usize = 256 * 256;
 
-/// Planes at least this large split lifting rows across Rayon workers. Column
-/// lifting synchronises once per lifting step, so smaller planes run faster
-/// on one thread (laptop M4 Pro, 224x224 4:2:0 tile: 1.9 ms parallel at a
-/// 64x64 threshold, 0.40 ms serial).
+/// Column lifting synchronises once per lifting step.
 const PARALLEL_LIFT_MIN_SAMPLES: usize = 1024 * 1024;
 
-/// Host binary32 primitives for the canonical sequence.
-///
 /// Rust never contracts `*` and `+`, and `f32::mul_add` is a single-rounding
 /// fused multiply-add on every target. Baseline x86-64 has no FMA
 /// instruction, so every loop that uses these runs inside
@@ -74,7 +66,6 @@ impl Transcode97Arithmetic for HostTranscode97Arithmetic {
 
 type Host = HostTranscode97Arithmetic;
 
-/// Reusable scratch for repeated canonical 9/7 transforms.
 #[derive(Debug, Default)]
 pub(crate) struct Dct97F32Scratch {
     spatial: Vec<f32>,
@@ -92,7 +83,6 @@ impl Dct97F32Scratch {
     }
 }
 
-/// Canonical DCT-grid to one-level 9/7 transform from dequantized JPEG blocks.
 pub(crate) fn dct_blocks_then_dwt97_f32(
     blocks: &[[i16; 64]],
     block_cols: usize,
@@ -112,8 +102,6 @@ pub(crate) fn dct_blocks_then_dwt97_f32(
     transformed
 }
 
-/// Canonical one-level 9/7 transform of a sample plane, used for every
-/// decomposition level after the first.
 pub(crate) fn lift97_plane_f32(
     samples: &[f32],
     width: usize,
@@ -146,7 +134,6 @@ fn validate_workspace(sample_count: usize, with_spatial: bool) -> Result<(), Dct
     Ok(())
 }
 
-/// Reconstruct the `width`-wide sample plane covered by the block grid.
 fn idct_blocks_to_plane(blocks: &[[i16; 64]], block_cols: usize, width: usize, plane: &mut [f32]) {
     let block_row_samples = width * 8;
     let block_row = |block_y: usize| &blocks[block_y * block_cols..(block_y + 1) * block_cols];
@@ -173,8 +160,6 @@ fn idct_blocks_to_plane(blocks: &[[i16; 64]], block_cols: usize, width: usize, p
     }
 }
 
-/// Reconstruct one row of blocks into `rows`, the up to eight plane rows it
-/// covers.
 #[inline(always)]
 #[expect(
     clippy::inline_always,
@@ -259,7 +244,6 @@ fn lift97_plane_in_mode(
     })
 }
 
-/// Deinterleave and lift every row into the row-low and row-high planes.
 fn lift_rows(
     samples: &[f32],
     width: usize,
@@ -270,7 +254,6 @@ fn lift_rows(
     let low_width = low_len(width);
     let high_width = high_len(width);
     if high_width == 0 {
-        // One-sample rows have no lifting partner and are copied unchanged.
         row_low.copy_from_slice(samples);
         return;
     }
@@ -301,7 +284,6 @@ fn lift_rows(
     }
 }
 
-/// Deinterleave one row into its even and odd samples and lift them.
 #[inline(always)]
 #[expect(
     clippy::inline_always,
@@ -317,12 +299,8 @@ fn lift_row(row: &[f32], low: &mut [f32], high: &mut [f32]) {
     lift_split(low, high);
 }
 
-/// Canonical lifting of one deinterleaved signal: `low` holds the even
-/// samples and `high` the odd samples of the original signal, so
-/// `low.len()` is `high.len()` or `high.len() + 1`.
-///
-/// Interior updates run as straight element-wise loops; the boundary samples,
-/// whose symmetric extension repeats the left neighbour, are updated apart.
+/// `low` holds even samples and can be one element longer than `high`. Update
+/// edges separately because symmetric extension repeats the lone neighbor.
 #[inline(always)]
 #[expect(
     clippy::inline_always,
@@ -333,8 +311,6 @@ fn lift_split(low: &mut [f32], high: &mut [f32]) {
     if high_count == 0 {
         return;
     }
-    // Odd steps read low[k] and low[k + 1]; the last odd sample of an
-    // even-length signal has no right neighbour.
     let paired_high = high_count.min(low.len() - 1);
     for (step_index, &step) in DWT97_LIFT_STEPS_F32.iter().enumerate() {
         if step_index % 2 == 0 {
@@ -350,8 +326,6 @@ fn lift_split(low: &mut [f32], high: &mut [f32]) {
                 high[paired_high] = lift97_update::<Host>(high[paired_high], left, left, step);
             }
         } else {
-            // Even steps read high[k - 1] and high[k]; low[0] mirrors high[0]
-            // and a trailing even sample mirrors the last odd sample.
             low[0] = lift97_update::<Host>(low[0], high[0], high[0], step);
             for ((value, &left), &right) in low[1..high_count]
                 .iter_mut()
@@ -370,7 +344,6 @@ fn lift_split(low: &mut [f32], high: &mut [f32]) {
     scale_row(high, DWT97_HIGH_SCALE_F32);
 }
 
-/// Copy even rows of `plane` into `low` and odd rows into `high`.
 fn split_rows(plane: &[f32], band_width: usize, low: &mut [f32], high: &mut [f32]) {
     if band_width == 0 {
         return;
@@ -386,8 +359,8 @@ fn split_rows(plane: &[f32], band_width: usize, low: &mut [f32], high: &mut [f32
     }
 }
 
-/// Canonical column lifting on row-deinterleaved planes: `low` holds the
-/// even rows and `high` the odd rows, each `band_width` samples wide.
+/// `low` holds the even rows and `high` the odd rows, each `band_width`
+/// samples wide.
 fn lift_columns(low: &mut [f32], high: &mut [f32], band_width: usize, parallel: bool) {
     if band_width == 0 || high.is_empty() {
         return;
@@ -402,7 +375,6 @@ fn lift_columns(low: &mut [f32], high: &mut [f32], band_width: usize, parallel: 
     }
 }
 
-/// Rows each parallel column-lifting task updates.
 const PARALLEL_LIFT_ROWS_PER_TASK: usize = 16;
 
 #[inline(always)]
@@ -469,8 +441,6 @@ fn lift_columns_parallel(low: &mut [f32], high: &mut [f32], band_width: usize) {
     }
 }
 
-/// Rows `k` and `k + 1` of the row-low plane, the neighbours of odd row `k`;
-/// a missing right neighbour repeats the left one.
 #[inline(always)]
 #[expect(
     clippy::inline_always,
@@ -484,8 +454,6 @@ fn odd_step_neighbours(low: &[f32], band_width: usize, k: usize) -> (&[f32], &[f
     (left, right)
 }
 
-/// Rows `k - 1` and `k` of the row-high plane, the neighbours of even row
-/// `k`; row 0 mirrors high row 0 and a trailing row mirrors the last one.
 #[inline(always)]
 #[expect(
     clippy::inline_always,
@@ -536,7 +504,6 @@ mod tests {
         f32::from_bits(0x3f80_0000 | bits) - 1.5
     }
 
-    /// Reference: canonical interleaved lifting of each row, then each column.
     fn reference_plane(samples: &[f32], width: usize, height: usize) -> Dwt97TwoDimensional<f32> {
         let mut plane = samples.to_vec();
         for row in plane.chunks_mut(width) {

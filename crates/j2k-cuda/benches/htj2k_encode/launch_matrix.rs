@@ -100,8 +100,6 @@ fn encode_batch(
         .collect()
 }
 
-/// Lossless codestreams must decode to the input; lossy ones must decode to
-/// an image of the input's size.
 fn verify(workload: Workload, codestreams: &[Vec<u8>], pixels: &[Vec<u8>]) {
     assert_eq!(codestreams.len(), pixels.len());
     for (codestream, expected) in codestreams.iter().zip(pixels) {
@@ -178,7 +176,6 @@ fn bench_workload(criterion: &mut Criterion, workload: Workload, options: &Encod
         batch,
         lossless,
     } = workload;
-    // Lossless rows keep their original ids.
     let mode = if lossless { "" } else { "lossy/" };
     let id =
         format!("j2k_cuda_ht_encode_launch_product/{mode}{width}x{height}/c{components}/b{batch}");

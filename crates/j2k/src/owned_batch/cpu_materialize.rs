@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CPU output allocation, exact sample conversion, and fallback materialization.
-
 use core::ops::Range;
 
 use super::{
@@ -36,9 +34,9 @@ pub(super) fn ensure_batch_output_within_cap(
     Ok(())
 }
 
-/// A group's output samples, zeroed by the allocator: fresh memory comes
-/// zeroed from the system, so the workers that write each image take its
-/// page faults instead of the calling thread zeroing the whole group first.
+/// Fresh memory comes zeroed from the system, so the workers that write
+/// each image take its page faults instead of the calling thread zeroing
+/// the whole group first.
 pub(super) fn try_zeroed_vec<T: bytemuck::Zeroable>(
     len: usize,
 ) -> Result<Vec<T>, BatchInfrastructureError> {
@@ -201,11 +199,8 @@ pub(super) fn decode_image_16<'image, T: BatchSample16>(
     write_decoded_samples(&components, info, out, T::from_sample)
 }
 
-/// Decode `image` through the bounded region decode, which hands over its
-/// rows as they are finished, writing each sample exactly as
-/// [`write_batch_samples`] writes whole planes, a row at a time through
-/// `convert_row` (see [`convert_u8_row`]). Working memory stays bounded by
-/// the streamed decode instead of growing with the image.
+/// Working memory stays bounded by the streamed decode instead of growing
+/// with the image.
 fn decode_streamed_samples<'image, T: Copy>(
     image: &'image CpuPreparedImage,
     _options: BatchDecodeOptions,
@@ -250,12 +245,9 @@ fn decode_streamed_samples<'image, T: Copy>(
 
 #[cfg(test)]
 std::thread_local! {
-    /// Lower the streamed decode's remaining budget on small test images.
     pub(super) static STREAMED_RETAINED_BASELINE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// Converts a row of decoded samples of the given precision into
-/// `destination`, one sample every `stride` elements from its start.
 type ConvertRow<T> = fn(&mut [T], usize, &[f32], u8);
 
 /// [`ConvertRow`] for a row of integer samples still without their level
@@ -264,10 +256,8 @@ type ConvertRow<T> = fn(&mut [T], usize, &[f32], u8);
 /// is the same.
 type ConvertIntegerRow<T> = fn(&mut [T], usize, &[i32], i32, u8);
 
-/// Writes streamed region rectangles into one image's dense batch samples.
-/// The decode hands each batch of rows over on its reading thread, between
-/// the batches it reconstructs, while the pool's band workers decode only as
-/// far ahead as their rings hold, so the rows convert a row at a time.
+/// Rows arrive on the decode's reading thread between reconstructed batches,
+/// while band workers decode only as far ahead as their rings hold.
 struct SampleRowSink<'out, 'info, T> {
     info: &'info BatchGroupInfo,
     out: &'out mut [T],
@@ -333,8 +323,6 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
         );
     }
 
-    /// [`Self::write_rectangle`] for rows of integers (see
-    /// [`ConvertIntegerRow`]).
     fn write_integer_rectangle(
         &mut self,
         x: u32,
@@ -363,10 +351,6 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
         );
     }
 
-    /// Validate `count` planes of one rectangle at `(x, y)`, each described
-    /// by `describe` as its dimensions, bit depth and sample count, then
-    /// `convert` each plane's rows, given by the range of its samples, to
-    /// their places in the output, `stride` elements apart.
     fn write_planes(
         &mut self,
         (x, y): (u32, u32),
@@ -485,7 +469,6 @@ fn write_decoded_samples<T: Copy>(
     )
 }
 
-/// Validate and write every decoded plane through the batch's native layout.
 pub(super) fn write_batch_samples<'a, T: Copy>(
     dimensions: (u32, u32),
     component_count: usize,
@@ -541,7 +524,6 @@ pub(super) fn write_batch_samples<'a, T: Copy>(
     Ok(())
 }
 
-/// Validate one decoded sample plane against its prepared batch contract.
 pub(super) fn validate_sample_plane(
     component: usize,
     dimensions: (u32, u32),
@@ -564,7 +546,6 @@ pub(super) fn validate_sample_plane(
     Ok(())
 }
 
-/// The destination span and sample stride for one channel of consecutive pixels.
 pub(super) fn channel_destination<T>(
     out: &mut [T],
     layout: BatchLayout,
@@ -609,20 +590,14 @@ fn round_unsigned(sample: f32, precision: u8) -> u32 {
     }
 }
 
+#[cfg(test)]
 pub(super) fn convert_u8(sample: f32, precision: u8) -> u8 {
     u8::try_from(round_unsigned(sample, precision)).unwrap_or(u8::MAX)
 }
 
-/// [`convert_u8`] for a row of `samples`, written `stride` apart from the
-/// start of `destination`. It rounds and saturates in `f32` as native
-/// packing does (see [`j2k_native::round_clamped_native`]), clamped to the
-/// precision's maximum and a byte, which gives the same bytes: `f32::round`
-/// is exact and, above zero, equals the `f64` floor of the sample plus one
-/// half, and any value past the precision's maximum saturates. Per sample,
-/// `convert_u8` costs a call and `f64` math; over a row, the compiler can
-/// vectorize the contiguous rows of planar output, and interleaved rows
-/// convert in a tight loop, both at the CPU's SIMD level (see
-/// [`j2k_native::at_simd_level`]).
+/// For positive samples, `f32::round` agrees with flooring the `f64` value
+/// plus one half. This allows contiguous planar rows to vectorize without
+/// changing the rounding rule.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the sample is rounded and clamped to a byte before the cast"
@@ -652,10 +627,8 @@ fn convert_u8_row(destination: &mut [u8], stride: usize, samples: &[f32], precis
 pub(super) trait BatchSample16: bytemuck::Pod {
     fn from_sample(sample: f32, precision: u8) -> Self;
 
-    /// The samples `precision` bits hold, within this type's range.
     fn integer_bounds(precision: u8) -> (i64, i64);
 
-    /// `sample`, clamped to [`Self::integer_bounds`].
     fn from_clamped_integer(sample: i64) -> Self;
 }
 
@@ -737,7 +710,6 @@ fn clamped_integers(
         .map(move |&sample| (i64::from(sample) + i64::from(addend)).clamp(low, high))
 }
 
-/// [`convert_u8_row`] for integer samples (see [`ConvertIntegerRow`]).
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -761,7 +733,6 @@ fn convert_integer_u8_row(
     }
 }
 
-/// Use the same conversion for streamed rows and reconstructed planes.
 fn convert_16_row<T: BatchSample16>(
     destination: &mut [T],
     stride: usize,
@@ -773,7 +744,6 @@ fn convert_16_row<T: BatchSample16>(
     }
 }
 
-/// [`convert_16_row`] for integer samples (see [`ConvertIntegerRow`]).
 fn convert_integer_16_row<T: BatchSample16>(
     destination: &mut [T],
     stride: usize,
@@ -796,9 +766,6 @@ mod tests {
     use crate::J2kError;
     use alloc::vec::Vec;
 
-    /// Integer rows convert to what their `f32` values, each sample rounded
-    /// to `f32` and its level shift added as the decoder does, convert to,
-    /// at every stride, precision and level shift, past the `f32` range too.
     #[test]
     #[expect(
         clippy::cast_precision_loss,
@@ -844,8 +811,6 @@ mod tests {
         }
     }
 
-    /// Samples around every rounding and saturation boundary of 8-bit and
-    /// narrower outputs, and the values no decode should produce.
     fn edge_samples() -> Vec<f32> {
         let mut samples = vec![
             0.0,
@@ -890,7 +855,6 @@ mod tests {
             let mut planar = vec![0x5a; samples.len()];
             convert_u8_row(&mut planar, 1, &samples, precision);
             assert_eq!(planar, expected, "planar, precision {precision}");
-            // Interleaved: every third byte, from the second, and none other.
             let mut interleaved = vec![0x5a; samples.len() * 3 - 1];
             convert_u8_row(&mut interleaved[1..], 3, &samples, precision);
             for (index, &byte) in interleaved.iter().enumerate() {

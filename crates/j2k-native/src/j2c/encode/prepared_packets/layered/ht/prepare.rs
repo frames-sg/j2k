@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Move-only HT subband handoff into layered block construction.
-
 use super::super::super::super::allocation::checked_add_bytes;
 use super::super::super::super::tier1_allocation::{
     prepared_subbands_ownership, subband_precincts_ownership, Tier1PhaseTracker,
@@ -156,9 +154,8 @@ pub(super) fn try_accelerated_candidate_outputs(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Option<alloc::vec::IntoIter<crate::EncodedHtJ2kCodeBlockSet>>> {
-    // A zero-bitplane subband has no entropy work. The scalar candidate path
-    // validates that every coefficient is zero and materializes empty blocks;
-    // do not send an unsupported no-op job to a device backend.
+    // Device backends do not support zero-bitplane jobs. The scalar path
+    // checks that every coefficient is zero and emits empty blocks.
     if subband.total_bitplanes == 0 {
         return Ok(None);
     }

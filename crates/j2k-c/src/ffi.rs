@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Raw pointer validation, ownership transfer, and unwind containment.
-
 use crate::{
     abi::{
         J2kCColorInfo, J2kCCompleteness, J2kCComponentInfo, J2kCDecodeOptions, J2kCEncodeOptions,
@@ -36,17 +34,13 @@ pub struct J2kCDecoder {
     _private: [u8; 0],
 }
 
-/// No call is using the decoder.
 const IDLE: u8 = 0;
-/// A call is using the decoder; it may be blocked in a row callback.
+/// A row callback can reenter while the outer call holds the decoder.
 const BUSY: u8 = 1;
-/// A contained panic or invariant failure left the decoder unusable.
 const POISONED: u8 = 2;
 
-/// What a `J2kCDecoder` handle points at: the decoder and the state that
-/// admits one call to it at a time. A row callback that calls back into its
-/// own decoder therefore finds it busy, and is refused instead of aliasing
-/// the decoder its caller is using or freeing it under that caller.
+/// Check the state before borrowing the decoder. A reentrant callback could
+/// otherwise alias it or free it mid-call.
 struct DecoderCell {
     state: AtomicU8,
     decoder: UnsafeCell<Decoder>,
@@ -61,9 +55,7 @@ impl DecoderCell {
     }
 }
 
-/// Leaves the decoder poisoned unless the call it admitted completes: a
-/// panic unwinding out of the call poisons the decoder rather than leaving
-/// it busy forever.
+/// Unwinding must poison the decoder so later calls cannot reuse partial state.
 struct Admission<'a> {
     state: &'a AtomicU8,
     exit: u8,
@@ -899,7 +891,6 @@ pub unsafe extern "C" fn j2k_decoder_decode_rows(
     }
 }
 
-/// The caller's row callback and its data.
 #[derive(Clone, Copy)]
 struct RowTarget {
     function: unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> i32,
@@ -912,7 +903,6 @@ struct RowTarget {
 unsafe impl Send for RowTarget {}
 
 impl RowTarget {
-    /// Hand one row to the callback: whether to continue.
     fn call(self, y: u32, row: &[u8]) -> bool {
         // SAFETY: The caller provides a valid callback; `row` stays valid for the call.
         unsafe { (self.function)(self.user_data, y, row.as_ptr(), row.len()) == 0 }
@@ -1011,9 +1001,6 @@ pub unsafe extern "C" fn j2k_encode(
     }
 }
 
-/// The parameters `params` points at, with its arrays as slices, or lossless
-/// defaults for a null pointer.
-///
 /// # Safety
 /// `params` is null or a readable ABI structure whose `targets` and
 /// `icc_profile` arrays are readable for their declared lengths while the
@@ -1277,7 +1264,6 @@ fn check_bytes(pointer: *const u8, length: usize) -> Result<()> {
     check_slice(pointer, length)
 }
 
-/// A non-null, aligned pointer to `length` values within the address space.
 fn check_slice<T>(pointer: *const T, length: usize) -> Result<()> {
     check_pointer(pointer)?;
     let bytes = length.saturating_mul(size_of::<T>());
@@ -1314,9 +1300,6 @@ unsafe fn read_options<T: Copy + Default>(pointer: *const T) -> Result<T> {
     }
 }
 
-/// Run `operation` on the decoder behind a handle, admitting one call at a
-/// time. A decoder busy with another call (one blocked in a row callback that
-/// called back in) or poisoned refuses the call before the decoder is touched.
 unsafe fn with_decoder<T>(
     pointer: *mut J2kCDecoder,
     operation: impl FnOnce(&mut Decoder) -> Result<T>,
@@ -1422,7 +1405,6 @@ mod tests {
         // SAFETY: Same live exclusive stack decoder, now poisoned.
         let status = unsafe { boundary(&raw mut error, || with_decoder(handle, |_| Ok(()))) };
         assert_eq!(status, J2K_PANIC);
-        // Diagnostics truncate at a UTF-8 boundary and stay NUL-terminated.
         let message = Error::new(J2K_INTERNAL_ERROR, "\u{e9}".repeat(200))
             .diagnostic()
             .message

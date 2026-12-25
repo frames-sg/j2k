@@ -20,7 +20,6 @@ use super::{
     },
 };
 
-/// Device arguments shared by both multi-block HTJ2K decode routes.
 #[derive(Clone, Copy)]
 struct MultiDecodeArgs {
     payload: u64,
@@ -33,8 +32,8 @@ struct MultiDecodeArgs {
     job_count: c_uint,
 }
 
-/// Symbol scratch for the cleanup route: `HT_MAX_SCRATCH` `u16` entries per
-/// code block, the worst case for any supported block size.
+/// `HT_MAX_SCRATCH` `u16` entries per code block, the worst case for any
+/// supported block size.
 pub(super) fn cleanup_scratch(
     route: Htj2kMultiDecodeRoute,
     jobs: usize,

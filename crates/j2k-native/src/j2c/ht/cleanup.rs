@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The HT cleanup pass (7.3): from the two parts of a cleanup segment to samples.
-//!
-//! One pass over pairs of quads does everything for a pair: it parses the MEL and VLC
-//! bit-streams, works out exponent bounds, takes the fields out of the `MagSgn` bit-stream and
-//! writes the samples. The parsing is one long chain of dependent steps, while the rest of
-//! the work for a pair depends on nothing that comes later. In one loop the processor can
-//! do the second while it waits for the first.
-//!
-//! What happens with samples outside of the block and with bits after the ends of the segments
-//! is up to the decoder: the standard says nothing about it.
+//! HT cleanup (7.3) parses MEL and VLC serially. Fusing `MagSgn` reads and
+//! sample writes into the same loop lets the processor overlap them with the
+//! next pair's parsing. The standard leaves out-of-block samples and reads
+//! past segment ends unspecified.
 
 use core::hint::black_box;
 
@@ -36,11 +30,9 @@ use crate::j2c::ht::Error;
 /// 1 instead of its `y`: it counts for contexts, but not for the predictor.
 pub(crate) type Adjacent = [u32; 1024 + 16];
 
-/// In how many parts the four `MagSgn` fields of a quad are loaded.
-///
-/// A word loaded from the byte with a certain bit has at least 57 bits from that bit on. With
-/// up to `ONE_LOAD` bit-planes all four fields fit into them, with up to `TWO_LOADS` two of
-/// them do.
+/// A word loaded from the byte with a certain bit has at least 57 bits from
+/// that bit on. With up to `ONE_LOAD` bit-planes all four fields fit into
+/// them, with up to `TWO_LOADS` two of them do.
 pub(crate) mod loads {
     pub(crate) const ONE: u8 = 1;
     pub(crate) const TWO: u8 = 2;
@@ -70,11 +62,9 @@ pub(crate) struct Workspace<'a, B: ?Sized> {
 /// The length of `Workspace::right`: one entry for each row of quads in the highest block.
 pub(crate) const RIGHT: usize = 512;
 
-/// Room for the fields of the widest block. A distance that is the same for all widths makes the
-/// decoder without vectors 1 to 2% faster than a shorter one.
+/// Room for the fields of the widest block, at a fixed distance for all widths.
 pub(crate) const ROW_Y: usize = 1024;
 
-/// What stays the same for a whole block.
 struct Input<'a, B: ?Sized> {
     patterns: &'a [Pattern; PATTERN_COUNT],
     joint: &'a [u32; 1 << JOINT_BITS],
@@ -100,12 +90,9 @@ pub(crate) struct Area {
     pub(crate) height: usize,
     /// Magnitude bit-planes that the cleanup pass codes: `S_blk` + 1.
     pub(crate) planes: u32,
-    /// Whether to be prepared for any number of bits after the ends of the bit-streams. See
-    /// `decode`.
     pub(crate) fill: bool,
 }
 
-/// How samples are written.
 pub(crate) trait Output<L: Lanes>: Copy {
     type Item: Copy;
     /// Whether magnitudes of `2^planes`, one bit-plane too large, are not written as they should
@@ -116,7 +103,6 @@ pub(crate) trait Output<L: Lanes>: Copy {
     /// result has bit `planes + 1` set if a magnitude is `2^planes`.
     fn finish(self, l: L, field: L::V, y: L::V, significant: L::V) -> (L::V, L::V);
     fn store(l: L, v: L::V, to: &mut [Self::Item; 4]);
-    /// The same for a single sample.
     fn sample(self, field: u32, y: u32) -> (Self::Item, u32);
 }
 
@@ -192,7 +178,7 @@ pub(crate) struct Floats<V, F> {
     /// 1 for the magnitude alone, 2 with a half of the last bit-plane.
     pub(crate) more: V,
     pub(crate) factor: F,
-    /// The same two numbers.
+    /// The scalar path needs the same offset and scale as the vector lanes.
     pub(crate) each: (u32, f32),
 }
 
@@ -226,23 +212,19 @@ struct State<V> {
     /// The next bits of the VLC bit-stream, at least 48, and their position in it.
     bits: u64,
     at: usize,
-    /// The next MEL symbols, see `Mel::fill`.
     symbols: u64,
     /// Bits under the mask `LEFT` tell the next quad what is to its left.
     left: u32,
-    /// Position in the `MagSgn` bit-stream.
     mag_sgn: usize,
     /// Everything that must be less than `2^(planes + 1)`, combined with OR: `2^(U_q - 1)` for
     /// each quad, and twice the magnitude of each sample if the output is `LIMITED`.
     range: V,
-    /// Something was found to be too large in another way.
     too_large: bool,
-    /// `y` for the last four columns.
     before: V,
 }
 
 impl<V: Copy> State<V> {
-    /// At the start of the block. A MEL symbol 1 on top means that there are no others.
+    /// A MEL symbol 1 on top means that there are no others.
     #[inline(always)]
     fn new(vlc: &BackwardBuffer, zero: V) -> Self {
         Self {
@@ -285,7 +267,6 @@ fn table_part<const N: usize>(table: &[u32], at: u32) -> &[u32; N] {
     }
 }
 
-/// 8 bytes of the VLC bit-stream, starting 4 bytes after the one with bit `at`.
 #[inline(always)]
 fn vlc_ahead(buffer: &BackwardBuffer, at: usize) -> u64 {
     let from = at / 8 % BACKWARD_BYTES;
@@ -332,7 +313,6 @@ fn long_residuals(bits: u32, entry: u32, near_1: u32, near_2: u32, most: u32) ->
     (fits(near_1, residuals[0]) && fits(near_2, residuals[1])).then_some(residuals)
 }
 
-/// All ones if the bit is set.
 #[inline(always)]
 fn spread(word: u32, bit: u32) -> u32 {
     ((word << (31 - bit)).cast_signed() >> 31).cast_unsigned()
@@ -493,7 +473,6 @@ fn pair<L: Lanes, B: Bits + ?Sized, const FIRST: bool, const DENSE: bool, const 
     }
 }
 
-/// Makes samples from two quads.
 #[inline(always)]
 fn finish<L: Lanes, O: Output<L>>(
     l: L,
@@ -598,12 +577,10 @@ fn columns_of<L: Lanes>(l: L, first: L::V, second: L::V) -> [u64; 4] {
     [first[0], first[1], second[0], second[1]]
 }
 
-/// Makes samples from one line of a row of quads: `BITS` is 0 for the top line and 32 for the
-/// bottom line. Returns what `Output::finish` has as its second result, combined with OR.
-///
-/// Without vectors, a loop that does everything for a pair needs more registers than there are.
-/// This part of it is one that nothing in the same row waits for, and simple enough for the
-/// compiler to make vector instructions of it.
+/// `BITS` is 0 for the top line and 32 for the bottom line. Without vectors, a
+/// loop that does everything for a pair needs more registers than there are.
+/// Nothing in the same row waits for this part, and it is simple enough for
+/// the compiler to vectorize.
 #[inline(always)]
 fn line_to_samples<L: Lanes, O: Output<L>, const BITS: u32>(
     o: O,
@@ -622,8 +599,8 @@ fn line_to_samples<L: Lanes, O: Output<L>, const BITS: u32>(
     any
 }
 
-/// Fills in `adjacent`, except for the last entry, from the bottom line of a row of quads.
-/// Returns whether bit 0 is set in all of these entries.
+/// Fills in `adjacent`, except for the last entry, from the bottom line of
+/// a row of quads.
 #[inline(always)]
 fn line_to_adjacent(y: &[u64], adjacent: &mut [u32]) -> bool {
     let (Some(&y0), Some(first)) = (y.first(), adjacent.first_mut()) else {
@@ -657,7 +634,6 @@ struct Ends {
     mag_sgn: usize,
 }
 
-/// Prepares the VLC and `MagSgn` bit-streams, and all that stays the same for a block.
 #[inline(always)]
 fn unstuff<'a, L: Lanes, B: Bits + ?Sized>(
     l: L,
@@ -699,8 +675,6 @@ fn unstuff<'a, L: Lanes, B: Bits + ?Sized>(
     )
 }
 
-/// `pair` and `finish` for the end of a row that has no whole pair there, `count` columns, as a
-/// function of its own.
 #[inline(always)]
 fn last_pair<L: Lanes, O: Output<L>, B: Bits + ?Sized, const LOADS: u8>(
     l: L,
@@ -729,8 +703,6 @@ fn last_pair<L: Lanes, O: Output<L>, B: Bits + ?Sized, const LOADS: u8>(
     p
 }
 
-/// Without vectors: makes the lines of samples and the entries of `Adjacent` from a row of quads.
-/// Returns whether bit 0 is set in all of these entries.
 #[inline(always)]
 fn finish_row<L: Lanes, O: Output<L>>(
     l: L,
@@ -747,10 +719,9 @@ fn finish_row<L: Lanes, O: Output<L>>(
     line_to_adjacent(y, adjacent)
 }
 
-/// Whether the result is complete, see `decode`.
-///
-/// Everything that can go wrong in the loops leaves a trace that stays until here. In the meantime
-/// samples can be wrong, but nothing goes out of bounds or takes longer.
+/// Everything that can go wrong in the loops leaves a trace that stays
+/// until here. In the meantime samples can be wrong, but nothing goes out
+/// of bounds or takes longer.
 #[inline(always)]
 fn verdict<L: Lanes>(l: L, s: &State<L::V>, ends: &Ends, planes: u32) -> Result<bool, Error> {
     if s.at > ends.vlc || s.mag_sgn > ends.mag_sgn {

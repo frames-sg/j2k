@@ -6,9 +6,9 @@
 [![Documentation](https://docs.rs/j2k-metal-support/badge.svg)](https://docs.rs/j2k-metal-support)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-This crate shares Metal setup code between J2K's Metal crates; use
+Metal setup shared by J2K's Metal crates. Use
 [`j2k-metal`](https://crates.io/crates/j2k-metal) or
-[`j2k-jpeg-metal`](https://crates.io/crates/j2k-jpeg-metal) instead. It looks
+[`j2k-jpeg-metal`](https://crates.io/crates/j2k-jpeg-metal) directly. It looks
 up the system device, creates buffers, textures, and command objects with
 checks for failed allocations, compiles shader libraries, and loads pipelines.
 It uses [`objc2-metal`](https://crates.io/crates/objc2-metal) types, not

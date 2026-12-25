@@ -1,24 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integer "slow" IDCT (ISLOW) — Chen-Wang decomposition, 16-bit fixed point.
-//! Bit-exact with libjpeg-turbo's `jidctint.c` algorithm on the same inputs.
-//! The maths is `j2k_codec_math::jpeg::idct`; these are the CPU entry points.
-//!
-//! Input: 64 dequantized DCT coefficients in natural (row-major) order, each
-//! already multiplied by its quantization entry.
-//!
-//! Output: 64 u8 pixel samples in natural order, level-shifted by +128 and
-//! clamped to `[0, 255]`.
-//!
-//! Arithmetic wraps modulo 2^32, so intermediate overflow on adversarial
-//! (malformed) inputs wraps rather than panicking in debug builds.
-//! libjpeg-turbo exhibits the same modular behavior in release.
+//! Input coefficients are dequantized and in row-major order. Arithmetic
+//! wraps modulo 2^32 even for malformed inputs, matching libjpeg-turbo's
+//! `jidctint.c` in release builds.
 
 use j2k_codec_math::jpeg::idct;
 
-/// Inverse DCT of a single 8×8 block, with level shift and clamping.
-// Out of line: inlined as the scalar arm of the `Backend` IDCT dispatch, it
-// grows the AVX2 4:4:4 decode loops and costs them ~3% (measured).
+// Keep the scalar dispatch arm from enlarging the AVX2 4:4:4 decode loops.
 #[inline(never)]
 pub(crate) fn idct_islow(input: &[i16; 64], output: &mut [u8; 64]) {
     if input[32..].iter().all(|&coeff| coeff == 0) {
@@ -28,26 +16,20 @@ pub(crate) fn idct_islow(input: &[i16; 64], output: &mut [u8; 64]) {
     }
 }
 
-/// Inverse DCT for blocks whose natural-order rows 4..7 are known to be zero.
 // Out of line for the same reason as `idct_islow`.
 #[inline(never)]
 pub(crate) fn idct_islow_bottom_half_zero(input: &[i16; 64], output: &mut [u8; 64]) {
     idct::islow_block_top_half(input, output);
 }
 
-/// Bit-exact DC-only ISLOW path. Equivalent to `idct_islow` when every AC
-/// coefficient is zero.
 pub(crate) fn idct_islow_dc_only(dc_coeff: i16, output: &mut [u8; 64]) {
     output.fill(idct_islow_dc_only_pixel(dc_coeff));
 }
 
-/// Return the uniform output sample produced by the DC-only ISLOW path.
 pub(crate) fn idct_islow_dc_only_pixel(dc_coeff: i16) -> u8 {
     idct::sample_u8(idct::islow_dc(i32::from(dc_coeff)))
 }
 
-/// Inverse DCT of a 12-bit JPEG block, returning native 0..4095 sample values.
-///
 /// Mirrors `jidctint.c` built with `BITS_IN_JSAMPLE == 12`: `PASS1_BITS = 1`
 /// and `JLONG` (64-bit on LP64 targets) intermediates, so nothing wraps. The
 /// zero-AC shortcuts of the C code give the same result as the full
@@ -56,7 +38,6 @@ pub(crate) fn idct_islow_12bit(input: &[i16; 64], output: &mut [u16; 64]) {
     idct::islow_block_12bit(input, output);
 }
 
-/// Return the uniform native 12-bit sample produced by the DC-only ISLOW path.
 pub(crate) fn idct_islow_12bit_dc_only_sample(dc_coeff: i16) -> u16 {
     idct::sample_12bit(i64::from(idct::islow_dc(i32::from(dc_coeff))))
 }
@@ -86,18 +67,8 @@ mod tests {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Ground truth: exact mathematical inverse DCT.
-    //
-    // ISLOW is a fixed-point (Chen-Wang) approximation; nothing previously
-    // pinned it to the *defining* inverse DCT, so a wrong constant or butterfly
-    // could pass the sanity checks (and be faithfully copied by the CUDA port).
-    // Compare every pixel to the exact double-precision IDCT. ISLOW meets the
-    // IEEE-1180 peak-error bound, so a 1-LSB tolerance is the correct gate.
+    // ISLOW meets the IEEE-1180 peak-error bound, so a 1-LSB tolerance is the correct gate.
 
-    /// Exact 8x8 inverse DCT (DCT-III, orthonormal) of natural-order signed
-    /// coefficients, before the +128 level shift. `coeffs[v * 8 + u]` is the
-    /// coefficient at horizontal frequency `u`, vertical frequency `v`.
     fn exact_idct_pixel(coeffs: &[i16; 64], x: usize, y: usize) -> f64 {
         use core::f64::consts::PI;
         let alpha = |k: usize| {
@@ -125,7 +96,6 @@ mod tests {
         acc
     }
 
-    /// The exact IDCT pixels with JPEG's +128 level shift and `[0, 255]` clamp.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -182,7 +152,6 @@ mod tests {
         reason = "the closed-form reference rounds and clamps the expected pixel to the u8 domain"
     )]
     fn islow_dc_only_matches_closed_form() {
-        // DC-only block: every pixel is F(0,0)/8 + 128.
         for dc in [-512i16, -200, -64, 8, 64, 200, 512] {
             let mut coeffs = [0i16; 64];
             coeffs[0] = dc;
@@ -241,13 +210,11 @@ mod tests {
 
     #[test]
     fn does_not_panic_on_extreme_adversarial_coefficients() {
-        // All maxed-out i16 — intermediate multiplies overflow i32. Wrapping
-        // arithmetic makes this produce garbage pixels instead of panicking.
+        // Intermediate multiplies overflow i32 and must wrap instead of
+        // panicking.
         let input = [i16::MAX; 64];
         let mut output = [0u8; 64];
         idct_islow(&input, &mut output);
-        // No panic = success. Output values are not asserted (they are modular
-        // garbage by design on adversarial input).
         let _ = output;
     }
 }

@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inspect, plan, allocate, and decode an exact-reduction region through the
-//! public API, using a generated HTJ2K source so no external fixture is needed.
-//!
-//! Run with:
-//! `cargo run -p j2k --example decode_generated`
-
 use j2k::{J2kDecodeControl, J2kDecoder, PixelFormat, Rect};
 use j2k_native::{encode_htj2k, EncodeOptions};
 

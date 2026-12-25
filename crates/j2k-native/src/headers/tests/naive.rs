@@ -14,7 +14,6 @@ use std::vec;
 /// The bytes used and all fields as numbers, in the order of the standard.
 pub(crate) type Reading = (usize, Vec<u128>);
 
-/// The number in `size` bytes at `at`.
 fn number(bytes: &[u8], at: usize, size: usize) -> Option<u128> {
     let mut result = 0;
     for place in at..at + size {
@@ -27,7 +26,6 @@ fn small(value: u128) -> usize {
     usize::try_from(value).unwrap()
 }
 
-/// The smallest number that is `value` or more after multiplying by `step`.
 fn divide_up(value: u128, step: u128) -> u128 {
     let below = value / step;
     if below * step < value {
@@ -37,7 +35,6 @@ fn divide_up(value: u128, step: u128) -> u128 {
     }
 }
 
-/// Depth and sign of a sample format.
 fn depth(byte: u128) -> Option<[u128; 2]> {
     let bits = byte % 128 + 1;
     (bits <= 38).then_some([bits, byte / 128])
@@ -97,7 +94,6 @@ pub(crate) fn siz(bytes: &[u8]) -> Result<Reading, SegmentError> {
     Ok((38 + 3 * small(count), fields))
 }
 
-/// The rectangle of a tile, from a reading of SIZ.
 pub(crate) fn tile(siz: &[u128], index: u128) -> [u128; 4] {
     let (across, column, row) = (siz[9], index % siz[9], index / siz[9]);
     assert!(column < across && row < siz[10]);
@@ -109,7 +105,6 @@ pub(crate) fn tile(siz: &[u128], index: u128) -> [u128; 4] {
     ]
 }
 
-/// The samples of a component in a rectangle.
 pub(crate) fn samples([x0, y0, x1, y1]: [u128; 4], x: u128, y: u128) -> [u128; 4] {
     [
         divide_up(x0, x),
@@ -119,15 +114,12 @@ pub(crate) fn samples([x0, y0, x1, y1]: [u128; 4], x: u128, y: u128) -> [u128; 4
     ]
 }
 
-/// A component index and its size.
 fn component(bytes: &[u8], at: usize, count: u16) -> Option<(u128, usize)> {
     let size = if count < 257 { 1 } else { 2 };
     let index = number(bytes, at, size)?;
     (index < u128::from(count)).then_some((index, size))
 }
 
-/// `SPcod` or `SPcoc` at `at`: five fields, then both precinct exponents of
-/// each resolution level.
 fn parameters(bytes: &[u8], at: usize, style: u128) -> Option<Reading> {
     let get = |offset| number(bytes, at + offset, 1);
     let (levels, xcb, ycb) = (get(0)?, get(1)? + 2, get(2)? + 2);
@@ -153,7 +145,6 @@ fn parameters(bytes: &[u8], at: usize, style: u128) -> Option<Reading> {
     Some((at + 6 + small(levels), fields))
 }
 
-/// COD: `Scod`, progression, layers, transformation, then the parameters.
 pub(crate) fn cod(bytes: &[u8]) -> Option<Reading> {
     let style = number(bytes, 2, 1)?;
     let progression = number(bytes, 3, 1)?;
@@ -168,7 +159,6 @@ pub(crate) fn cod(bytes: &[u8]) -> Option<Reading> {
     Some((used, fields))
 }
 
-/// COC: component, `Scoc`, then the parameters.
 pub(crate) fn coc(bytes: &[u8], count: u16) -> Option<Reading> {
     let (component, size) = component(bytes, 2, count)?;
     let style = number(bytes, 2 + size, 1)?;
@@ -178,8 +168,7 @@ pub(crate) fn coc(bytes: &[u8], count: u16) -> Option<Reading> {
     Some((used, fields))
 }
 
-/// The style at `at`, then exponent and mantissa of each step. `left` is what
-/// remains of the length after the style.
+/// `left` is what remains of the length after the style.
 fn quantization(bytes: &[u8], at: usize, left: u128) -> Option<Reading> {
     let byte = number(bytes, at, 1)?;
     let (style, guard_bits) = (byte % 32, byte / 32);
@@ -201,7 +190,6 @@ fn quantization(bytes: &[u8], at: usize, left: u128) -> Option<Reading> {
     Some((at + 1 + count * size, fields))
 }
 
-/// QCD: style, guard bits, steps.
 pub(crate) fn qcd(bytes: &[u8]) -> Option<Reading> {
     let length = number(bytes, 0, 2)?;
     if length < 3 {
@@ -210,7 +198,6 @@ pub(crate) fn qcd(bytes: &[u8]) -> Option<Reading> {
     quantization(bytes, 2, length - 3)
 }
 
-/// QCC: component, style, guard bits, steps.
 pub(crate) fn qcc(bytes: &[u8], count: u16) -> Option<Reading> {
     let length = number(bytes, 0, 2)?;
     let (component, size) = component(bytes, 2, count)?;
@@ -222,8 +209,6 @@ pub(crate) fn qcc(bytes: &[u8], count: u16) -> Option<Reading> {
     Some((used, fields))
 }
 
-/// The steps by sub-band from a reading of QCD: for each resolution level 0 to
-/// `levels` the steps of its bands, or the fault.
 pub(crate) fn steps_by_band(qcd: &[u128], levels: u8) -> Vec<Result<[u128; 2], SegmentError>> {
     let mut signalled = qcd[2..].chunks(2).map(|step| [step[0], step[1]]);
     if qcd[0] != 1 {
@@ -258,7 +243,6 @@ pub(crate) fn rgn(bytes: &[u8], count: u16) -> Option<Reading> {
     (number(bytes, 0, 2)? == used as u128).then_some((used, fields))
 }
 
-/// The contents behind a length field, one number for each byte.
 pub(crate) fn uninterpreted(bytes: &[u8]) -> Option<Reading> {
     let length = small(number(bytes, 0, 2)?);
     if length < 2 || length > bytes.len() {
@@ -268,7 +252,6 @@ pub(crate) fn uninterpreted(bytes: &[u8]) -> Option<Reading> {
     Some((length, contents))
 }
 
-/// PPM: index and data.
 pub(crate) fn ppm(bytes: &[u8]) -> Option<Reading> {
     uninterpreted(bytes).filter(|(used, _)| *used > 2)
 }
@@ -284,13 +267,11 @@ pub(crate) fn sot(bytes: &[u8]) -> Option<Reading> {
     Some((used, fields?))
 }
 
-/// CRG: no fields.
 pub(crate) fn crg(bytes: &[u8], count: u16) -> Option<Reading> {
     let (used, _) = uninterpreted(bytes)?;
     (used == 2 + 4 * usize::from(count)).then_some((used, Vec::new()))
 }
 
-/// POC: for each change `RSpoc`, `CSpoc`, `LYEpoc`, `REpoc`, `CEpoc`, `Ppoc`.
 pub(crate) fn poc(bytes: &[u8], count: u16) -> Option<Reading> {
     let length = small(number(bytes, 0, 2)?);
     let size = if count < 257 { 1 } else { 2 };
@@ -342,7 +323,6 @@ pub(crate) fn next_box(data: &[u8], start: usize) -> Result<BoxPlace, BoxError> 
     Ok((kind, contents, small(end)))
 }
 
-/// The codestream box at `start` if it goes beyond the data.
 pub(crate) fn cut_off_codestream(data: &[u8], start: usize) -> Option<BoxPlace> {
     let kind = number(data, start + 4, 4)?;
     let contents = match next_box(data, start) {
@@ -382,7 +362,6 @@ pub(crate) fn image_header(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// bpcc: depth and sign of each component.
 pub(crate) fn bits_per_component(bytes: &[u8]) -> Option<Vec<u128>> {
     let mut fields = Vec::new();
     for &byte in bytes {
@@ -391,8 +370,6 @@ pub(crate) fn bits_per_component(bytes: &[u8]) -> Option<Vec<u128>> {
     (!fields.is_empty()).then_some(fields)
 }
 
-/// colr: `METH`, then `EnumCS` and all parameters that are there, or the bytes
-/// of the profile.
 pub(crate) fn colour_specification(bytes: &[u8]) -> Option<Vec<u128>> {
     number(bytes, 0, 3)?;
     let mut fields = vec![number(bytes, 0, 1)?];
@@ -414,7 +391,6 @@ pub(crate) fn colour_specification(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// pclr: rows, columns, depth and sign by column, all values.
 pub(crate) fn palette(bytes: &[u8]) -> Option<Vec<u128>> {
     let (rows, columns) = (number(bytes, 0, 2)?, number(bytes, 2, 1)?);
     if rows == 0 || columns == 0 {
@@ -438,7 +414,6 @@ pub(crate) fn palette(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// cmap: the three fields of each channel.
 pub(crate) fn component_mapping(bytes: &[u8]) -> Option<Vec<u128>> {
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
@@ -452,7 +427,6 @@ pub(crate) fn component_mapping(bytes: &[u8]) -> Option<Vec<u128>> {
     Some(fields)
 }
 
-/// cdef: the three fields of each definition.
 pub(crate) fn channel_definition(bytes: &[u8]) -> Option<Vec<u128>> {
     let count = small(number(bytes, 0, 2)?);
     let fields: Option<Vec<_>> = (0..3 * count)

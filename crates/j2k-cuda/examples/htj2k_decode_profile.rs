@@ -59,7 +59,6 @@ fn main() {
                 .expect("strict CUDA batch decode"),
         ),
     };
-    // Optional readback includes completed host pixels in each timed sample.
     let max_abs_diff = validate_warmups(&mut decode_batch, &selected, format);
 
     let (mut samples, elapsed) = measure_batches(decode_batch, iterations, batch_size, download);
@@ -162,7 +161,6 @@ fn owned_profile_decoder(
     }
 }
 
-/// One decoded batch: per-image surfaces, or one dense planar group from the owned API.
 enum ProfileOutput {
     Surfaces(Vec<Surface>),
     #[cfg(feature = "cuda-runtime")]
@@ -389,7 +387,6 @@ fn tight_batch_len(surfaces: &[Surface]) -> usize {
     surfaces.iter().map(DeviceSurface::byte_len).sum()
 }
 
-/// Validate pixels and populate the session's caches before measuring.
 fn validate_warmups(
     decode_batch: &mut impl FnMut() -> ProfileOutput,
     fixtures: &[&ProfileFixture],
@@ -402,14 +399,12 @@ fn validate_warmups(
         .unwrap_or(0)
 }
 
-/// Validate against the CPU references and return the largest sample difference.
 fn validate_batch(
     output: &ProfileOutput,
     fixtures: &[&ProfileFixture],
     format: PixelFormat,
     tolerance: usize,
 ) -> usize {
-    // Batches above the library's single-allocation cap still validate in caller order.
     let actual = output.download();
     #[cfg_attr(
         not(feature = "cuda-runtime"),
@@ -474,8 +469,6 @@ fn sample_value(bytes: &[u8]) -> usize {
     }
 }
 
-/// Compare each NCHW image with its interleaved CPU reference, in source order,
-/// and return the largest sample difference.
 #[cfg(feature = "cuda-runtime")]
 fn validate_planar(
     result: &CudaBatchDecodeResult,
@@ -539,7 +532,6 @@ fn write_single_fixture_if_requested(fixtures: &[ProfileFixture]) {
     }
 }
 
-/// Parse a per-sample tolerance, where zero (the default) requires exact output.
 fn env_tolerance(name: &str) -> usize {
     std::env::var_os(name).map_or(0, |value| {
         let value = value.to_string_lossy();

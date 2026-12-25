@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `decode_srgb8` of a Gray, RGB or RGBA image without an ICC profile takes
-//! the full-image route `decode_into` takes: when the image's component
-//! planes would pass the decoder's planes budget, its rows stream into the
-//! returned buffer instead of being held as whole-image planes first.
-//!
-//! Heap peaks come from the process-wide counting allocator of
-//! `j2k_alloc_probe`, so this binary holds one test and decodes serially.
+//! Run alone because `j2k_alloc_probe` counts process-wide allocations. Without
+//! an ICC profile, sRGB decoding can stream into the caller's buffer.
 
 use j2k::{
     wrap_j2k_codestream, CpuDecodeParallelism, J2kCancellationToken, J2kDecodeControl, J2kDecoder,
@@ -60,16 +55,12 @@ fn decoder(bytes: &[u8], planes_budget: usize) -> J2kDecoder<'_> {
     decoder
 }
 
-/// The result of `operation` and the most heap bytes live at once while it
-/// ran, above those live before it.
 fn peak_during<R>(operation: impl FnOnce() -> R) -> (R, usize) {
     let before = j2k_alloc_probe::reset_peak();
     let result = operation();
     (result, j2k_alloc_probe::peak_bytes() - before)
 }
 
-/// `decode_into` of the whole image at `planes_budget`, with its output
-/// allocated before the measurement, and the peak it held.
 fn decode_into_peak(bytes: &[u8], fmt: PixelFormat, planes_budget: usize) -> (Vec<u8>, usize) {
     let stride = WIDTH as usize * fmt.bytes_per_pixel();
     let mut out = vec![0_u8; stride * HEIGHT as usize];
@@ -93,8 +84,6 @@ fn srgb8_streams_rows_where_decode_into_streams_them() {
         let (streamed, streamed_peak) = decode_into_peak(&bytes, fmt, 0);
         assert_eq!(streamed, planes, "{fmt:?}: routes disagree");
         let output_bytes = planes.len();
-        // The fixture separates the routes: the planes hold more than the
-        // streamed decode plus a second copy of the output.
         assert_eq!(
             streamed_peak + output_bytes + SLACK_BYTES < planes_peak,
             streams,
@@ -118,8 +107,6 @@ fn srgb8_streams_rows_where_decode_into_streams_them() {
                  decode_into {route_peak} beside its {output_bytes}-byte output"
             );
 
-            // A control that only carries a cancellation token takes the
-            // same route; it does not fall back to whole-image planes.
             let mut control = J2kDecodeControl::default();
             control.cancellation = Some(J2kCancellationToken::new());
             let mut controlled_decoder = self::decoder(&bytes, budget);

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The order in which the packets of a tile follow each other (T.800 B.12),
-//! with the memory for it charged to the decode.
+//! Packet order within a tile (T.800 B.12).
 
 use alloc::vec::Vec;
 
@@ -17,13 +16,12 @@ use crate::tiles::{
 
 pub(crate) use crate::tiles::Packet;
 
-/// What it takes to list the packets of one tile.
 pub(crate) struct PacketPlan {
     area: Rect,
     layers: u8,
     order: Progression,
     components: Vec<Component>,
-    /// Progression order changes. If there are any, they replace `order`.
+    /// If nonempty, these replace `order`.
     changes: Vec<ProgressionChange>,
     cursors: Vec<Cursor>,
     sent: Vec<u8>,
@@ -31,8 +29,6 @@ pub(crate) struct PacketPlan {
 }
 
 impl PacketPlan {
-    /// Reserve the memory, beside `retained_live_bytes` that are in use, and
-    /// count the steps of the walk as `work`.
     pub(crate) fn new(
         tile: &TileToDecode<'_>,
         retained_live_bytes: usize,
@@ -83,7 +79,6 @@ impl PacketPlan {
         self.owned_bytes
     }
 
-    /// The packets from the first one on.
     pub(crate) fn packets(&mut self) -> Result<Packets<'_>> {
         let tile = tiles::Tile::new(self.area, &self.components, self.layers)?;
         Ok(if self.changes.is_empty() {
@@ -96,15 +91,12 @@ impl PacketPlan {
     }
 }
 
-/// The packets of a tile that are still to come.
 pub(crate) enum Packets<'a> {
     Plain(PacketOrder<'a, 'a>),
     Changed(ChangedOrder<'a, 'a>),
 }
 
 impl Packets<'_> {
-    /// How many of the next packets are further layers of the precinct of the
-    /// last one.
     pub(crate) fn layers_left(&self) -> usize {
         usize::from(match self {
             Self::Plain(order) => order.layers_left(),
@@ -112,7 +104,7 @@ impl Packets<'_> {
         })
     }
 
-    /// Pass over the next `count` packets, at most [`Self::layers_left`].
+    /// `count` packets, at most [`Self::layers_left`].
     pub(crate) fn skip_layers(&mut self, count: usize) {
         let count = u8::try_from(count).unwrap_or(u8::MAX);
         match self {
@@ -379,8 +371,6 @@ mod tests {
         ));
     }
 
-    /// A component with its own number of decomposition levels, as a COC
-    /// marker gives it, and one precinct per resolution level.
     fn component_with_levels(levels: u8) -> ComponentParameters {
         ComponentParameters {
             siz: SizComponent::of(8, false, (1, 1)),
@@ -425,9 +415,7 @@ mod tests {
         component
     }
 
-    /// The packets of a position-major order, found as B.12.1.3 to B.12.1.5
-    /// describe it: every point of the reference grid is checked against every
-    /// precinct.
+    /// Exhaustive position-major order from B.12.1.3 to B.12.1.5.
     fn packets_by_definition(tile: &TileToDecode<'_>) -> Vec<Packet> {
         let mut found = Vec::new();
         for (component, info) in (0_u16..).zip(&tile.components) {
@@ -584,7 +572,6 @@ mod tests {
         }
     }
 
-    /// The (resolution, component) of each packet, for a one-layer tile.
     fn packet_order(
         levels: &[u8],
         order: ProgressionOrder,
@@ -615,14 +602,11 @@ mod tests {
 
     #[test]
     fn lrcp_skips_resolution_levels_a_component_does_not_have() {
-        // B.12.1.1: a component without resolution level r has no packets
-        // there. Component 1 has 2 resolution levels, component 0 has 4.
+        // B.12.1.1 gives a component no packets at resolution levels it lacks.
         assert_eq!(
             packet_order(&[3, 1], ProgressionOrder::Lrcp, vec![]),
             [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (3, 0)]
         );
-        // With the levels swapped, the iterator must not stop after
-        // component 0's last resolution level.
         assert_eq!(
             packet_order(&[1, 3], ProgressionOrder::Lrcp, vec![]),
             [(0, 0), (0, 1), (1, 0), (1, 1), (2, 1), (3, 1)]
@@ -631,8 +615,6 @@ mod tests {
 
     #[test]
     fn layer_major_progression_changes_respect_component_and_resolution_starts() {
-        // Begin at the selected component, or skip it when it lacks the
-        // starting resolution level. An excluded component must not affect this.
         for order in [ProgressionOrder::Lrcp, ProgressionOrder::Rlcp] {
             for (levels, component_start, expected_component) in [
                 (&[1, 3][..], 0, 1),

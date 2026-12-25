@@ -76,8 +76,6 @@ struct HtCleanupGeometry {
     uint quad_rows;
 };
 
-// Validation shared by all kernels. Returns the failing status code (and
-// sets `detail`) or J2K_HT_STATUS_OK.
 inline uint ht_cleanup_validate(
     device const uchar *coded_data,
     J2kHtCleanupParams params,
@@ -92,7 +90,6 @@ inline uint ht_cleanup_validate(
         detail = 3u;
         return J2K_HT_STATUS_FAIL;
     }
-    // Empty blocks decode nothing and report OK; callers then see zero rows.
     if (params.width == 0u || params.height == 0u) {
         return J2K_HT_STATUS_OK;
     }
@@ -137,25 +134,19 @@ inline uint ht_cleanup_validate(
     return J2K_HT_STATUS_OK;
 }
 
-// The HT block decoder (Rec. ITU-T T.814, clause 7). It goes over all quads of a block in up
-// to three steps:
+// HT block decoding follows Rec. ITU-T T.814, clause 7:
 //
-// 1. `ht_decode_symbols` reads the MEL and VLC bit-streams and stores a word for each quad;
-// 2. `ht_decode_refinement` reads the segment of the SigProp and MagRef passes, whose bits
-//    depend on nothing but the significance of samples, and adds them to these words;
-// 3. `ht_decode_samples` reads the MagSgn bit-stream and turns the words into samples.
+// 1. MEL and VLC produce one word per quad.
+// 2. SigProp and MagRef add refinement bits.
+// 3. MagSgn turns the words into samples.
 //
-// The words need no memory of their own: the word of a quad is where one of its samples goes.
+// Quad words reuse sample storage. Four-bit sets use standard sample order:
+// top-left, bottom-left, top-right, bottom-right.
 //
-// Word of a quad, where a set has four bits for its samples in the order of the standard (top
-// left, bottom left, top right, bottom right):
-//
-//     from bit 0     the entry of the VLC table: length of the codeword (3 bits), u_off (1), and
-//                    three sets: significance, EMB^1 and EMB^k
-//     from bit 16    u_q, with kappa_q included in the first row of quads, where it is always 1
-//     from bit 24    a set: the bit of MagRef for samples that are significant after the cleanup
-//                    pass, and for others whether SigProp makes them significant
-//     from bit 28    a set: the signs of samples that SigProp makes significant
+// Bits 0–15: VLC length, u_off, significance, EMB^1, and EMB^k.
+// Bits 16–23: u_q, including first-row kappa_q = 1.
+// Bits 24–27: MagRef, or new SigProp significance.
+// Bits 28–31: signs of samples made significant by SigProp.
 constant uint HT_SIGNIFICANT = 4u;
 constant uint HT_EMB_1 = 8u;
 constant uint HT_EMB_K = 12u;
@@ -168,8 +159,6 @@ constant uint HT_NEW_SIGN = 28u;
 constant uint HT_PREFIX_LENGTHS = 0x12131213u;
 constant uint HT_PREFIX_VALUES = 0x12131215u;
 constant uint HT_RESIDUAL_LENGTHS = 0x12141218u;
-
-// ---- Byte-streams
 
 // Bytes of a segment. Reading four bytes at any place takes four reads, and an aligned word only one.
 // So the words between are aligned in memory, and the bytes before and after them are read when it is
@@ -184,7 +173,6 @@ struct HtBytes {
     uint high_count;
 };
 
-// `count` bytes, 0 to 3, the first one lowest, and zeros above them.
 inline uint ht_some_bytes(device const uchar *bytes, uint count, device const uchar *idle) {
     bytes = count != 0u ? bytes : idle;
     uint word = 0u;
@@ -195,7 +183,6 @@ inline uint ht_some_bytes(device const uchar *bytes, uint count, device const uc
     return word;
 }
 
-// `idle` is a word that can be read when there is nothing to read.
 inline HtBytes ht_open(device const uchar *bytes, uint length, device const uint *idle) {
     HtBytes b;
     b.low_count = min(uint(0ul - ulong(bytes)) & 3u, length);
@@ -211,7 +198,6 @@ inline uint ht_swap_bytes(uint word) {
     return as_type<uint>(as_type<uchar4>(word).wzyx);
 }
 
-// The first `count` bytes of a word, 0 to 3, in reverse order.
 inline uint ht_swap_some(uint word, uint count) {
     return (ht_swap_bytes(word) >> 8u) >> (24u - 8u * count);
 }
@@ -230,7 +216,6 @@ inline uint ht_drop_bits(thread uint &bytes, uint stuffed) {
     return low + high;
 }
 
-// Bytes of 0xFF, as the top bit of each.
 inline uint ht_full_bytes(uint bytes) {
     return bytes & ((bytes & 0x7F7F7F7Fu) + 0x01010101u) & 0x80808080u;
 }
@@ -266,16 +251,12 @@ inline uint ht_unstuff_mel(thread uint &bytes, thread uint &after_full) {
     return ht_drop_bits(bytes, full);
 }
 
-// ---- Bit-streams
-
-// The next bits of a bit-stream, the first one lowest, with zeros after them.
 struct HtWindow {
     uint low;
     uint high;
     uint count;
 };
 
-// Adds bits if there are less than 32 in the window. Returns whether that is so.
 inline bool ht_append(thread HtWindow &w, uint bits, uint count) {
     const bool room = w.count < 32u;
     const ulong moved = ulong(bits) << (w.count & 31u);
@@ -285,7 +266,6 @@ inline bool ht_append(thread HtWindow &w, uint bits, uint count) {
     return room;
 }
 
-// Takes up to 31 bits away.
 inline void ht_skip(thread HtWindow &w, uint count) {
     count &= 31u;
     w.low = uint(((ulong(w.high) << 32u) | w.low) >> count);
@@ -301,8 +281,6 @@ inline HtWindow ht_window(uint bits, uint count) {
     return w;
 }
 
-// The bits of the first bytes of a segment that is read forward. `after_full` is what the next word
-// needs for `ht_unstuff_mel`, or for `ht_unstuff_forward`.
 template<bool MEL>
 inline HtWindow ht_first_window(HtBytes b, thread uint &after_full) {
     // They go to the top of a word, because it matters what the last of them is.
@@ -329,7 +307,6 @@ struct HtSymbols {
     uint vlc_end;
 
     HtWindow mel;
-    // Number of the next word, and the word itself.
     uint mel_at;
     uint mel_next;
     uint mel_after_full;
@@ -346,15 +323,11 @@ struct HtSymbols {
     uint one;
 };
 
-// ---- MEL
-
-// The next four bytes. After the end there are ones.
 inline uint ht_mel_load(thread const HtSymbols &s) {
     const uint word = s.bytes.words[min(s.mel_at, max(s.bytes.count, 1u) - 1u)];
     return s.mel_at < s.bytes.count ? word : s.mel_at == s.bytes.count ? s.mel_end : 0xFFFFFFFFu;
 }
 
-// Appends `mel_next` if there is room.
 inline void ht_mel_append(thread HtSymbols &s) {
     uint bits = s.mel_next;
     uint after_full = s.mel_after_full;
@@ -383,7 +356,6 @@ inline void ht_mel_events(thread HtSymbols &s, uint wanted, thread uint &end, th
     }
 }
 
-// Makes sure that at least `wanted` symbols are there, 32 at most.
 inline void ht_mel_fill(thread HtSymbols &s, uint wanted) {
     ht_mel_append(s);
     uint end = s.symbol_count + s.zeros;
@@ -405,9 +377,6 @@ inline void ht_mel_fill(thread HtSymbols &s, uint wanted) {
     s.one = fits ? 0u : one;
 }
 
-// ---- VLC
-
-// How many words ahead of its use VLC is brought to the cache.
 constant uint HT_WORDS_AHEAD = 8u;
 
 // Nothing waits for a read whose result is not used. Without this, one of 32 threads or another
@@ -416,20 +385,17 @@ inline void ht_vlc_prefetch(thread const HtSymbols &s) {
     (void)*(device const volatile uint *)(s.bytes.words + (max(s.vlc_left, HT_WORDS_AHEAD) - HT_WORDS_AHEAD));
 }
 
-// The next four bytes in reading order.
 inline uint ht_vlc_load(thread const HtSymbols &s) {
     const uint word = ht_swap_bytes(s.bytes.words[max(s.vlc_left, 1u) - 1u]);
     return s.vlc_left != 0u ? word : s.vlc_end;
 }
 
-// Prepares `vlc_next` from what `ht_vlc_load` had.
 inline void ht_vlc_prepare(thread HtSymbols &s, uint bytes) {
     s.vlc_next_last = bytes >> 24u;
     s.vlc_next_count = ht_unstuff_backward(bytes, s.vlc_before);
     s.vlc_next = bytes;
 }
 
-// Appends `vlc_next` if there is room.
 inline void ht_vlc_append(thread HtSymbols &s) {
     const bool taken = ht_append(s.vlc, s.vlc_next, s.vlc_next_count);
     s.vlc_before = taken ? s.vlc_next_last : s.vlc_before;
@@ -437,9 +403,6 @@ inline void ht_vlc_append(thread HtSymbols &s) {
     s.vlc_left -= taken && s.vlc_left != 0u ? 1u : 0u;
 }
 
-// ---- Step 1
-
-// How many quads a word of `HtLine` has.
 constant uint HT_LINE_QUADS = 16u;
 
 // What contexts need from the row of quads above: for each quad, whether the sample above its left
@@ -461,7 +424,6 @@ inline uint ht_context(uint left, uint near) {
     return ((near & 5u) << 7u) | ((left & 0xC0u) != 0u ? 0x100u : 0u);
 }
 
-// Takes a MEL symbol if `wanted` is 1. Returns 1 if that symbol is 0.
 inline uint ht_take_zero(thread HtSymbols &s, uint wanted) {
     const uint zero = wanted & ~s.symbols;
     s.symbols >>= wanted;
@@ -469,12 +431,10 @@ inline uint ht_take_zero(thread HtSymbols &s, uint wanted) {
     return zero;
 }
 
-// Decodes the pair of quads `q` and `q + 1`. `near` has the bits of `HtLine` from quad `q` on. `left` is the
-// entry of the quad to the left, and then of the second one here. If there is no second quad, its
-// entry is 0. Returns the words of both quads.
-//
-// Each read is followed by work that does not depend on it, as far as there is any. The order of the
-// statements matters for the speed.
+// `near` has the bits of `HtLine` from quad `q` on. `left` is the entry of the
+// quad to the left, and then of the second one here. Without a second quad,
+// its entry is 0. Each read is followed by independent work where possible, so
+// the order of the statements matters for speed.
 template<bool FIRST>
 inline uint2 ht_decode_pair(thread HtSymbols &s, constant ushort *table, uint near, bool second, thread uint &left) {
     uint context = ht_context<FIRST>(left, near);
@@ -542,7 +502,6 @@ inline uint2 ht_decode_pair(thread HtSymbols &s, constant ushort *table, uint ne
     return uint2(entry0 | (u0 + more) << HT_U, entry1 | (u1 + more) << HT_U);
 }
 
-// Decodes a row of quads, and stores their words `STEP` apart.
 template<uint WORDS, uint STEP, bool FIRST>
 inline void ht_decode_symbol_row(
     device uint *words,
@@ -602,7 +561,6 @@ inline void ht_decode_symbol_row(
     line.edge = carry;
 }
 
-// Finds MEL and VLC in the last `length` bytes of a cleanup segment, which ends at `end`.
 inline HtSymbols ht_open_symbols(device const uchar *end, uint length, device const uint *idle) {
     HtSymbols s;
     // The last twelve bits are the length, and count as ones.
@@ -661,12 +619,9 @@ inline void ht_decode_symbols(
     }
 }
 
-// ---- Step 2
-
 // The bit-stream of SigProp, or of MagRef if BACKWARD. There are zeros after its end.
 struct HtRefinement {
     HtWindow window;
-    // Number of the next word of the byte-stream.
     uint at;
     // For the next byte: `after_full` of `ht_unstuff_forward`, or the byte before it.
     uint state;
@@ -705,7 +660,6 @@ inline void ht_refill(thread HtRefinement &r, HtBytes b) {
     }
 }
 
-// Takes a bit for each of up to 16 samples in `set`, and puts it in its place.
 inline uint ht_take_bits(thread HtRefinement &r, uint set) {
     uint bits = 0u;
     uint taken = 0u;
@@ -728,7 +682,6 @@ inline uint ht_columns_to_set(uint columns) {
     return (columns & 3u) | ((columns >> 2u) & 12u);
 }
 
-// The words of the quads of a block, from step 1 with a STEP of 2.
 struct HtQuads {
     device uint *words;
     uint row_stride;
@@ -736,7 +689,6 @@ struct HtQuads {
     uint quads;
 };
 
-// The word of a quad, or 0 if there is none.
 inline uint ht_quad(HtQuads g, uint row, uint quad) {
     const bool present = row < g.rows && quad < g.quads;
     const uint word = g.words[present ? row * g.row_stride + 2u * quad : 0u];
@@ -751,7 +703,6 @@ struct HtColumns {
     uint vertical;
 };
 
-// The columns of four quads from `quad` on. The stripe begins with row `row` of quads.
 inline HtColumns ht_load_columns(HtQuads g, uint row, uint quad, bool causal) {
     HtColumns c;
     c.significant = 0u;
@@ -814,7 +765,6 @@ inline void ht_decode_refinement(
         uint added = 0u;
         for (uint quad = 0u; quad < g.quads; quad += 4u) {
             const HtColumns next = ht_load_columns(g, row, quad + 4u, causal);
-            // Samples of the block that are not significant, and those of them with a neighbour that is.
             const uint columns = min(params.width - 2u * quad, 8u);
             const uint inside = (0xFFFFFFFFu >> (32u - 4u * columns)) & (0x11111111u * ((1u << lines) - 1u));
             const uint open = ~here.significant & inside;
@@ -856,10 +806,7 @@ inline void ht_decode_refinement(
     }
 }
 
-// ---- Samples as float
-
-// How words become the samples of a block. It does the same as `coefficient_to_float`, with all that
-// is the same for the whole block worked out before.
+// Equivalent to `coefficient_to_float` with per-block values precomputed.
 struct HtScale {
     // For integer samples: the bits below the lowest bit-plane, and from which magnitude on they are
     // moved down by `roi_shift`.
@@ -871,7 +818,6 @@ struct HtScale {
     float unit;
     float limit;
     float roi_unit;
-    // The sign that a magnitude of 0 can have.
     uint zero_sign;
     float step;
 };
@@ -902,8 +848,6 @@ inline uint ht_sample_bits(uint word, HtScale s) {
     return as_type<uint>(as_type<float>(as_type<uint>(value) | sign) * s.step);
 }
 
-// ---- Step 3
-
 // 7.3.8: sign and magnitude of a sample from its `m_n` bits, 1 to 32: the sign in bit 0, and above it
 // the magnitude less 1.
 inline uint ht_mag_sgn_value(uint bits, uint m_n, uint known) {
@@ -916,11 +860,9 @@ inline uint ht_sample_word(uint value, uint p) {
     return (value << 31u) | ((value >> 1u) + 1u) << p | (1u << p) >> 1u;
 }
 
-// The MagSgn bit-stream. There are ones after its end.
 struct HtMagSgn {
     HtBytes bytes;
     HtWindow window;
-    // Number of the next word of the byte-stream.
     uint at;
     uint after_full;
 };
@@ -934,7 +876,6 @@ inline HtMagSgn ht_open_mag_sgn(device const uchar *data, uint length, device co
     return s;
 }
 
-// Has the word that is needed after some more quads brought to the cache.
 inline void ht_prefetch(thread const HtMagSgn &s) {
     const uint at = min(s.at + HT_WORDS_AHEAD, max(s.bytes.count, 1u) - 1u);
     (void)*(device const volatile uint *)(s.bytes.words + at);
@@ -973,7 +914,6 @@ inline uint ht_take_field(thread HtMagSgn &s, uint m_n) {
     return bits;
 }
 
-// What is the same for all samples of a block.
 struct HtPlanes {
     // The bit-plane of the cleanup pass, and as numbers the one below it and the one below that.
     uint p;
@@ -1088,7 +1028,6 @@ inline uint ht_decode_samples(
     return 0u;
 }
 
-// Decodes a block to samples. If not ALL_PASSES, only its cleanup pass.
 template<bool ALL_PASSES>
 inline void ht_decode_block(
     device const uchar *coded_data,
@@ -1133,8 +1072,8 @@ inline void ht_decode_block(
     }
 }
 
-// The kernels do not read the tables for residuals: `ht_decode_pair` works these out faster. They
-// keep their places among the arguments.
+// Residual tables stay in the binding layout although `ht_decode_pair` does
+// not read them.
 
 kernel void j2k_decode_ht_cleanup(
     device const uchar *coded_data [[buffer(0)]],

@@ -36,7 +36,6 @@ pub(crate) fn rgn_marker(reader: &mut BitCursor<'_>, csiz: u16) -> Result<Rgn> {
     Ok(rgn)
 }
 
-/// Pass over the segment of `marker`, which says nothing a decode needs.
 pub(crate) fn skip_marker_segment(reader: &mut BitCursor<'_>, marker: u8) -> Result<()> {
     match marker_segment_payload(reader) {
         Some(_) => Ok(()),
@@ -44,11 +43,9 @@ pub(crate) fn skip_marker_segment(reader: &mut BitCursor<'_>, marker: u8) -> Res
     }
 }
 
-/// The marker segment at `reader`, from its length field to the end its
-/// length `L` declares (ITU-T T.800 A.1.3), as a reader of its own; `reader`
-/// moves past the segment. A parser that reads the segment's fields from the
-/// returned reader fails when they run past `L`, and does not see the bytes
-/// after the segment. Bytes after the fields, inside `L`, are left unread.
+/// Return a reader bounded by the segment length `L`, starting at the length
+/// field (ITU-T T.800 A.1.3), and advance `reader` past the segment. Trailing
+/// bytes inside `L` may remain unread.
 pub(crate) fn declared_segment<'a>(
     reader: &mut BitCursor<'a>,
     marker: &'static str,
@@ -64,7 +61,6 @@ pub(crate) fn declared_segment<'a>(
     Ok(reader.over_other_bytes(segment))
 }
 
-/// The contents of the segment whose length field `reader` stands on.
 pub(crate) fn marker_segment_payload<'a>(reader: &mut BitCursor<'a>) -> Option<&'a [u8]> {
     read_segment(reader, Uninterpreted::parse)
         .ok()

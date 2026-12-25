@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `Gray8Writer` — 1-byte-per-pixel grayscale output. Multi-component YCbCr
-//! inputs project to luminance via `Y` (ignoring chroma).
-
 use crate::error::JpegError;
 use crate::output::OutputWriter;
 

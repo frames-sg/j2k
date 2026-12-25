@@ -21,17 +21,14 @@ use super::tables::{
     LOSSLESS_YCBCR_8BIT_422_4X2_C0, LOSSLESS_YCBCR_8BIT_422_4X2_C1, LOSSLESS_YCBCR_8BIT_422_4X2_C2,
 };
 
-/// A 16×16 baseline JPEG with 4:2:0 sampling.
 pub fn minimal_baseline_420_jpeg() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_420_16x16.jpg").to_vec()
 }
 
-/// An 8×8 grayscale (single-component) baseline JPEG.
 pub fn grayscale_8x8_jpeg() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/grayscale_8x8.jpg").to_vec()
 }
 
-/// An 8x8 12-bit extended sequential grayscale JPEG with all-zero DCT blocks.
 pub fn extended_12bit_grayscale_8x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -50,7 +47,6 @@ pub fn extended_12bit_grayscale_8x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 16x8 12-bit extended sequential grayscale JPEG with DRI=1 and RST0.
 pub fn extended_12bit_grayscale_restart_16x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -70,7 +66,6 @@ pub fn extended_12bit_grayscale_restart_16x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// An 8x8 12-bit extended sequential APP14 RGB JPEG.
 pub fn extended_12bit_rgb_8x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -97,7 +92,6 @@ pub fn extended_12bit_rgb_8x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 16x8 12-bit extended sequential APP14 RGB JPEG with DRI=1 and RST0.
 pub fn extended_12bit_rgb_restart_16x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -128,7 +122,6 @@ pub fn extended_12bit_rgb_restart_16x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x8 12-bit extended sequential APP14 RGB JPEG with 4:2:2 sampling.
 pub fn extended_12bit_rgb_422_32x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -155,7 +148,6 @@ pub fn extended_12bit_rgb_422_32x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x32 12-bit extended sequential APP14 RGB JPEG with 4:2:0 sampling.
 pub fn extended_12bit_rgb_420_32x32_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -182,22 +174,18 @@ pub fn extended_12bit_rgb_420_32x32_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_rgb_8x8_jpeg`].
 pub fn extended_12bit_rgb_8x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(8, 8, [2064, 2072, 2032])
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_rgb_restart_16x8_jpeg`].
 pub fn extended_12bit_rgb_restart_16x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(16, 8, [2064, 2072, 2032])
 }
 
-/// Reference Rgb16 pixels for 32x8 12-bit APP14 RGB fixtures.
 pub fn extended_12bit_rgb_32x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(32, 8, [2064, 2072, 2032])
 }
 
-/// Reference Rgb16 pixels for 32x32 12-bit APP14 RGB fixtures.
 pub fn extended_12bit_rgb_32x32_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(32, 32, [2064, 2072, 2032])
 }
@@ -212,7 +200,6 @@ fn repeat_rgb16_pixels(width: usize, height: usize, rgb: [u16; 3]) -> Vec<u8> {
     out
 }
 
-/// An 8x8 12-bit extended sequential YCbCr 4:4:4 JPEG.
 pub fn extended_12bit_ycbcr_8x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -235,7 +222,6 @@ pub fn extended_12bit_ycbcr_8x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 16x8 12-bit extended sequential YCbCr 4:4:4 JPEG with DRI=1 and RST0.
 pub fn extended_12bit_ycbcr_restart_16x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -262,17 +248,14 @@ pub fn extended_12bit_ycbcr_restart_16x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_ycbcr_8x8_jpeg`].
 pub fn extended_12bit_ycbcr_8x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(8, 8, [2042, 2067, 2107])
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_ycbcr_restart_16x8_jpeg`].
 pub fn extended_12bit_ycbcr_restart_16x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(16, 8, [2042, 2067, 2107])
 }
 
-/// A 32x8 12-bit extended sequential YCbCr 4:2:2 JPEG.
 pub fn extended_12bit_ycbcr_422_32x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -295,7 +278,6 @@ pub fn extended_12bit_ycbcr_422_32x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x8 12-bit extended sequential YCbCr 4:2:2 JPEG with DRI=1.
 pub fn extended_12bit_ycbcr_422_restart_32x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -322,7 +304,6 @@ pub fn extended_12bit_ycbcr_422_restart_32x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_ycbcr_422_32x8_jpeg`].
 pub fn extended_12bit_ycbcr_422_32x8_rgb16() -> Vec<u8> {
     let mut out = Vec::with_capacity(32 * 8 * 6);
     for _ in 0..8 {
@@ -334,12 +315,10 @@ pub fn extended_12bit_ycbcr_422_32x8_rgb16() -> Vec<u8> {
     out
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_ycbcr_422_restart_32x8_jpeg`].
 pub fn extended_12bit_ycbcr_422_restart_32x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(32, 8, [2042, 2067, 2107])
 }
 
-/// A 32x32 12-bit extended sequential YCbCr 4:2:0 JPEG.
 pub fn extended_12bit_ycbcr_420_32x32_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -362,7 +341,6 @@ pub fn extended_12bit_ycbcr_420_32x32_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x32 12-bit extended sequential YCbCr 4:2:0 JPEG with DRI=1.
 pub fn extended_12bit_ycbcr_420_restart_32x32_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -389,7 +367,6 @@ pub fn extended_12bit_ycbcr_420_restart_32x32_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_ycbcr_420_32x32_jpeg`].
 pub fn extended_12bit_ycbcr_420_32x32_rgb16() -> Vec<u8> {
     let mut out = Vec::with_capacity(32 * 32 * 6);
     let blue_difference_plane = ycbcr420_chroma_plane_for_fixture(2072, 2056, 2040, 2064);
@@ -404,12 +381,10 @@ pub fn extended_12bit_ycbcr_420_32x32_rgb16() -> Vec<u8> {
     out
 }
 
-/// Reference Rgb16 pixels for [`extended_12bit_ycbcr_420_restart_32x32_jpeg`].
 pub fn extended_12bit_ycbcr_420_restart_32x32_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(32, 32, [2042, 2067, 2107])
 }
 
-/// An 8x8 12-bit progressive grayscale JPEG with one DC-only scan.
 pub fn progressive_12bit_grayscale_8x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -426,7 +401,6 @@ pub fn progressive_12bit_grayscale_8x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// An 8x8 12-bit progressive APP14 RGB JPEG with one DC-only scan.
 pub fn progressive_12bit_rgb_8x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -450,7 +424,6 @@ pub fn progressive_12bit_rgb_8x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x8 12-bit progressive APP14 RGB JPEG with 4:2:2 sampling and one DC-only scan.
 pub fn progressive_12bit_rgb_422_32x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -474,7 +447,6 @@ pub fn progressive_12bit_rgb_422_32x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x32 12-bit progressive APP14 RGB JPEG with 4:2:0 sampling and one DC-only scan.
 pub fn progressive_12bit_rgb_420_32x32_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -498,7 +470,6 @@ pub fn progressive_12bit_rgb_420_32x32_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// An 8x8 12-bit progressive YCbCr 4:4:4 JPEG with one DC-only scan.
 pub fn progressive_12bit_ycbcr_8x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -518,7 +489,6 @@ pub fn progressive_12bit_ycbcr_8x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x8 12-bit progressive YCbCr 4:2:2 JPEG with one DC-only scan.
 pub fn progressive_12bit_ycbcr_422_32x8_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -538,7 +508,6 @@ pub fn progressive_12bit_ycbcr_422_32x8_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 32x32 12-bit progressive YCbCr 4:2:0 JPEG with one DC-only scan.
 pub fn progressive_12bit_ycbcr_420_32x32_jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&[0xff, 0xd8]);
@@ -736,42 +705,34 @@ fn restart_segmented_entropy(mcus: usize, mcu_bits: &[bool]) -> Vec<u8> {
     entropy
 }
 
-/// A 3x3 SOF3 lossless grayscale JPEG using predictor 1..=7.
 pub fn lossless_predictor_grayscale_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_grayscale_jpeg(3, 3, predictor, &LOSSLESS_GRAYSCALE_3X3_PIXELS)
 }
 
-/// A 3x3 SOF3 lossless APP14 RGB JPEG using predictor 1..=7.
 pub fn lossless_predictor_rgb_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_rgb_jpeg(3, 3, predictor, &LOSSLESS_RGB_3X3_PIXELS)
 }
 
-/// A 3x3 SOF3 lossless APP14 RGB JPEG with row-boundary restart markers.
 pub fn lossless_restart_predictor_rgb_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_rgb_restart_jpeg(3, 3, predictor, 3, &LOSSLESS_RGB_3X3_PIXELS)
 }
 
-/// A 3x3 SOF3 lossless grayscale JPEG with row-boundary restart markers.
 pub fn lossless_restart_predictor_grayscale_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_grayscale_restart_jpeg(3, 3, predictor, 3, &LOSSLESS_GRAYSCALE_3X3_PIXELS)
 }
 
-/// A 3x3 16-bit SOF3 lossless grayscale JPEG using predictor 1..=7.
 pub fn lossless_predictor_grayscale_16bit_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_grayscale_16bit_jpeg(3, 3, predictor, &LOSSLESS_GRAYSCALE_16BIT_3X3_PIXELS)
 }
 
-/// A 3x3 16-bit SOF3 lossless grayscale JPEG with row-boundary restart markers.
 pub fn lossless_restart_predictor_grayscale_16bit_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_grayscale_16bit_restart_jpeg(3, 3, predictor, 3, &LOSSLESS_GRAYSCALE_16BIT_3X3_PIXELS)
 }
 
-/// A 3x3 16-bit SOF3 lossless APP14 RGB JPEG using predictor 1..=7.
 pub fn lossless_predictor_rgb_16bit_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_rgb_16bit_jpeg(3, 3, predictor, &LOSSLESS_RGB_16BIT_3X3_PIXELS)
 }
 
-/// A 4x2 8-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:2 sampling.
 pub fn lossless_rgb_8bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_422_jpeg(
         Some(0),
@@ -786,7 +747,6 @@ pub fn lossless_rgb_8bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x2 8-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:2 sampling and restart markers.
 pub fn lossless_rgb_8bit_422_restart_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_422_restart_jpeg(
         Some(0),
@@ -813,7 +773,6 @@ pub fn lossless_rgb_8bit_422_4x2_rgb8() -> Vec<u8> {
     )
 }
 
-/// A 4x2 16-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:2 sampling.
 pub fn lossless_rgb_16bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_422_jpeg(
         Some(0),
@@ -828,7 +787,6 @@ pub fn lossless_rgb_16bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x2 16-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:2 sampling and restart markers.
 pub fn lossless_rgb_16bit_422_restart_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_422_restart_jpeg(
         Some(0),
@@ -855,7 +813,6 @@ pub fn lossless_rgb_16bit_422_4x2_rgb16() -> Vec<u8> {
     )
 }
 
-/// A 4x4 8-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:0 sampling.
 pub fn lossless_rgb_8bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_420_jpeg(
         Some(0),
@@ -870,7 +827,6 @@ pub fn lossless_rgb_8bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x4 8-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:0 sampling and restart markers.
 pub fn lossless_rgb_8bit_420_restart_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_420_restart_jpeg(
         Some(0),
@@ -897,7 +853,6 @@ pub fn lossless_rgb_8bit_420_4x4_rgb8() -> Vec<u8> {
     )
 }
 
-/// A 4x4 16-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:0 sampling.
 pub fn lossless_rgb_16bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_420_jpeg(
         Some(0),
@@ -912,7 +867,6 @@ pub fn lossless_rgb_16bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x4 16-bit SOF3 lossless APP14 RGB JPEG with valid 4:2:0 sampling and restart markers.
 pub fn lossless_rgb_16bit_420_restart_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_420_restart_jpeg(
         Some(0),
@@ -939,17 +893,14 @@ pub fn lossless_rgb_16bit_420_4x4_rgb16() -> Vec<u8> {
     )
 }
 
-/// A 3x3 16-bit SOF3 lossless APP14 RGB JPEG with row-boundary restart markers.
 pub fn lossless_restart_predictor_rgb_16bit_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_rgb_16bit_restart_jpeg(3, 3, predictor, 3, &LOSSLESS_RGB_16BIT_3X3_PIXELS)
 }
 
-/// A 3x3 8-bit SOF3 lossless YCbCr JPEG using predictor 1..=7.
 pub fn lossless_predictor_ycbcr_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_ycbcr_jpeg(3, 3, predictor, &LOSSLESS_YCBCR_3X3_PIXELS)
 }
 
-/// A 3x3 8-bit SOF3 lossless YCbCr JPEG with row-boundary restart markers.
 pub fn lossless_restart_predictor_ycbcr_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_ycbcr_restart_jpeg(3, 3, predictor, 3, &LOSSLESS_YCBCR_3X3_PIXELS)
 }
@@ -958,12 +909,10 @@ pub fn lossless_ycbcr_3x3_rgb8() -> Vec<u8> {
     ycbcr8_pixels_to_rgb8(&LOSSLESS_YCBCR_3X3_PIXELS)
 }
 
-/// A 3x3 16-bit SOF3 lossless YCbCr JPEG using predictor 1..=7.
 pub fn lossless_predictor_ycbcr_16bit_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_ycbcr_16bit_jpeg(3, 3, predictor, &LOSSLESS_YCBCR_16BIT_3X3_PIXELS)
 }
 
-/// A 4x2 8-bit SOF3 lossless YCbCr JPEG with valid 4:2:2 sampling.
 pub fn lossless_ycbcr_8bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_422_jpeg(
         None,
@@ -978,7 +927,6 @@ pub fn lossless_ycbcr_8bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x2 8-bit SOF3 lossless YCbCr JPEG with valid 4:2:2 sampling and restart markers.
 pub fn lossless_ycbcr_8bit_422_restart_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_422_restart_jpeg(
         None,
@@ -1012,7 +960,6 @@ pub fn lossless_ycbcr_16bit_422_3x3_jpeg() -> Vec<u8> {
     bytes
 }
 
-/// A 4x2 16-bit SOF3 lossless YCbCr JPEG with valid 4:2:2 sampling.
 pub fn lossless_ycbcr_16bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_422_jpeg(
         None,
@@ -1027,7 +974,6 @@ pub fn lossless_ycbcr_16bit_422_4x2_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x2 16-bit SOF3 lossless YCbCr JPEG with valid 4:2:2 sampling and restart markers.
 pub fn lossless_ycbcr_16bit_422_restart_4x2_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_422_restart_jpeg(
         None,
@@ -1054,7 +1000,6 @@ pub fn lossless_ycbcr_16bit_422_4x2_rgb16() -> Vec<u8> {
     )
 }
 
-/// A 4x4 8-bit SOF3 lossless YCbCr JPEG with valid 4:2:0 sampling.
 pub fn lossless_ycbcr_8bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_420_jpeg(
         None,
@@ -1069,7 +1014,6 @@ pub fn lossless_ycbcr_8bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x4 8-bit SOF3 lossless YCbCr JPEG with valid 4:2:0 sampling and restart markers.
 pub fn lossless_ycbcr_8bit_420_restart_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_8bit_420_restart_jpeg(
         None,
@@ -1096,7 +1040,6 @@ pub fn lossless_ycbcr_8bit_420_4x4_rgb8() -> Vec<u8> {
     )
 }
 
-/// A 4x4 16-bit SOF3 lossless YCbCr JPEG with valid 4:2:0 sampling.
 pub fn lossless_ycbcr_16bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_420_jpeg(
         None,
@@ -1111,7 +1054,6 @@ pub fn lossless_ycbcr_16bit_420_4x4_jpeg(predictor: u8) -> Vec<u8> {
     )
 }
 
-/// A 4x4 16-bit SOF3 lossless YCbCr JPEG with valid 4:2:0 sampling and restart markers.
 pub fn lossless_ycbcr_16bit_420_restart_4x4_jpeg(predictor: u8) -> Vec<u8> {
     lossless_color_16bit_420_restart_jpeg(
         None,
@@ -1138,7 +1080,6 @@ pub fn lossless_ycbcr_16bit_420_4x4_rgb16() -> Vec<u8> {
     )
 }
 
-/// A 3x3 16-bit SOF3 lossless YCbCr JPEG with row-boundary restart markers.
 pub fn lossless_restart_predictor_ycbcr_16bit_3x3_jpeg(predictor: u8) -> Vec<u8> {
     lossless_ycbcr_16bit_restart_jpeg(3, 3, predictor, 3, &LOSSLESS_YCBCR_16BIT_3X3_PIXELS)
 }
@@ -1252,8 +1193,7 @@ fn lossless_rgb_restart_jpeg(
     bytes
 }
 
-/// JFIF APP0 marking lossless color fixtures as YCbCr: without a JFIF or
-/// Adobe marker libjpeg-turbo reads lossless color as RGB.
+/// Without a JFIF or Adobe marker, libjpeg-turbo reads lossless color as RGB.
 const LOSSLESS_YCBCR_JFIF_APP0: [u8; 18] = [
     0xff, 0xe0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0x01,
     0x00, 0x00,
@@ -1592,7 +1532,6 @@ fn lossless_color_8bit_422_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 8]);
@@ -1682,7 +1621,6 @@ fn lossless_color_8bit_420_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 8]);
@@ -1763,7 +1701,6 @@ fn lossless_color_16bit_422_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 16]);
@@ -1853,7 +1790,6 @@ fn lossless_color_16bit_420_jpeg_impl(
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, transform,
         ]),
-        // YCbCr: libjpeg-turbo reads unmarked lossless color as RGB.
         None => bytes.extend_from_slice(&LOSSLESS_YCBCR_JFIF_APP0),
     }
     bytes.extend_from_slice(&[0xff, 0xc3, 0x00, 17, 16]);
@@ -2400,7 +2336,6 @@ struct Lossless420Mcu {
     mcu_x: usize,
     mcu_y: usize,
     restart_first_mcu: bool,
-    /// First MCU row of the current restart interval, if restarts are on.
     restart_first_mcu_row: Option<usize>,
 }
 
@@ -2477,9 +2412,8 @@ fn encode_lossless_component_sample_8bit(
     );
 }
 
-/// Where a sample sits in its restart interval. T.81 H.1.2.1 predicts the
-/// interval's first sample from 2^(P-1) and the rest of its first component
-/// row from Ra alone, exactly like the first row of the scan.
+/// T.81 H.1.2.1 predicts a restart interval's first sample from 2^(P-1) and
+/// the rest of its first component row from Ra alone.
 #[derive(Clone, Copy)]
 struct RestartPosition {
     first_sample: bool,
@@ -2896,57 +2830,46 @@ fn pack_entropy_bits(mut bits: Vec<bool>) -> Vec<u8> {
     out
 }
 
-/// An 8x8 Adobe APP14 CMYK JPEG whose four decoded channels are all 128.
 pub fn cmyk_8x8_jpeg() -> Vec<u8> {
     four_component_8x8_jpeg(Some(0))
 }
 
-/// An 8x8 12-bit extended sequential Adobe APP14 CMYK JPEG.
 pub fn extended_12bit_cmyk_8x8_jpeg() -> Vec<u8> {
     four_component_12bit_8x8_jpeg(Some(0))
 }
 
-/// An 8x8 12-bit extended sequential Adobe APP14 CMYK JPEG with non-neutral DC coefficients.
 pub fn extended_12bit_cmyk_nonconstant_8x8_jpeg() -> Vec<u8> {
     four_component_12bit_nonconstant_8x8_jpeg(Some(0), false)
 }
 
-/// A 16x8 12-bit extended sequential Adobe APP14 CMYK JPEG with restart coding.
 pub fn extended_12bit_cmyk_restart_16x8_jpeg() -> Vec<u8> {
     four_component_12bit_constant_restart_jpeg(Some(0), 16, 8, [(1, 1), (1, 1), (1, 1), (1, 1)], 1)
 }
 
-/// A 16x8 12-bit extended sequential Adobe APP14 CMYK JPEG with 4:2:2 sampling.
 pub fn extended_12bit_cmyk_16x8_422_jpeg() -> Vec<u8> {
     four_component_12bit_constant_jpeg(Some(0), 16, 8, [(2, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 32x8 12-bit extended sequential Adobe APP14 CMYK JPEG with 4:2:2 sampling and restart coding.
 pub fn extended_12bit_cmyk_422_restart_32x8_jpeg() -> Vec<u8> {
     four_component_12bit_constant_restart_jpeg(Some(0), 32, 8, [(2, 1), (1, 1), (1, 1), (1, 1)], 1)
 }
 
-/// A 16x16 12-bit extended sequential Adobe APP14 CMYK JPEG with 4:2:0 sampling.
 pub fn extended_12bit_cmyk_16x16_420_jpeg() -> Vec<u8> {
     four_component_12bit_constant_jpeg(Some(0), 16, 16, [(2, 2), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 32x16 12-bit extended sequential Adobe APP14 CMYK JPEG with 4:2:0 sampling and restart coding.
 pub fn extended_12bit_cmyk_420_restart_32x16_jpeg() -> Vec<u8> {
     four_component_12bit_constant_restart_jpeg(Some(0), 32, 16, [(2, 2), (1, 1), (1, 1), (1, 1)], 1)
 }
 
-/// An 8x8 12-bit progressive Adobe APP14 CMYK JPEG with 4:4:4 sampling.
 pub fn progressive_12bit_cmyk_8x8_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_jpeg(Some(0), 8, 8, [(1, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// An 8x8 12-bit progressive Adobe APP14 CMYK JPEG with non-neutral DC coefficients.
 pub fn progressive_12bit_cmyk_nonconstant_8x8_jpeg() -> Vec<u8> {
     four_component_12bit_nonconstant_8x8_jpeg(Some(0), true)
 }
 
-/// A 16x8 12-bit progressive Adobe APP14 CMYK JPEG with restart coding.
 pub fn progressive_12bit_cmyk_restart_16x8_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_restart_jpeg(
         Some(0),
@@ -2957,12 +2880,10 @@ pub fn progressive_12bit_cmyk_restart_16x8_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 16x8 12-bit progressive Adobe APP14 CMYK JPEG with 4:2:2 sampling.
 pub fn progressive_12bit_cmyk_16x8_422_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_jpeg(Some(0), 16, 8, [(2, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 32x8 12-bit progressive Adobe APP14 CMYK JPEG with 4:2:2 sampling and restart coding.
 pub fn progressive_12bit_cmyk_422_restart_32x8_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_restart_jpeg(
         Some(0),
@@ -2973,7 +2894,6 @@ pub fn progressive_12bit_cmyk_422_restart_32x8_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 16x16 12-bit progressive Adobe APP14 CMYK JPEG with 4:2:0 sampling.
 pub fn progressive_12bit_cmyk_16x16_420_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_jpeg(
         Some(0),
@@ -2983,7 +2903,6 @@ pub fn progressive_12bit_cmyk_16x16_420_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 32x16 12-bit progressive Adobe APP14 CMYK JPEG with 4:2:0 sampling and restart coding.
 pub fn progressive_12bit_cmyk_420_restart_32x16_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_restart_jpeg(
         Some(0),
@@ -2994,77 +2913,62 @@ pub fn progressive_12bit_cmyk_420_restart_32x16_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 16x8 Adobe APP14 CMYK JPEG with 4:2:2 sampling and all decoded channels 128.
 pub fn cmyk_16x8_422_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(0), 16, 8, [(2, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 16x16 Adobe APP14 CMYK JPEG with 4:2:0 sampling and all decoded channels 128.
 pub fn cmyk_16x16_420_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(0), 16, 16, [(2, 2), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A legal but unusual 16x8 CMYK JPEG where component 0 is not the maximally sampled plane.
 pub fn cmyk_16x8_nonleading_max_422_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(0), 16, 8, [(1, 1), (2, 1), (1, 1), (1, 1)])
 }
 
-/// A malformed CMYK JPEG whose component sampling factors require a non-integer upsample ratio.
 pub fn malformed_cmyk_nondivisible_sampling_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(0), 24, 8, [(3, 1), (2, 1), (1, 1), (1, 1)])
 }
 
-/// An 8x8 Adobe APP14 YCCK JPEG whose four decoded channels are all 128.
 pub fn ycck_8x8_jpeg() -> Vec<u8> {
     four_component_8x8_jpeg(Some(2))
 }
 
-/// An 8x8 12-bit extended sequential Adobe APP14 YCCK JPEG.
 pub fn extended_12bit_ycck_8x8_jpeg() -> Vec<u8> {
     four_component_12bit_8x8_jpeg(Some(2))
 }
 
-/// An 8x8 12-bit extended sequential Adobe APP14 YCCK JPEG with non-neutral DC coefficients.
 pub fn extended_12bit_ycck_nonconstant_8x8_jpeg() -> Vec<u8> {
     four_component_12bit_nonconstant_8x8_jpeg(Some(2), false)
 }
 
-/// A 16x8 12-bit extended sequential Adobe APP14 YCCK JPEG with restart coding.
 pub fn extended_12bit_ycck_restart_16x8_jpeg() -> Vec<u8> {
     four_component_12bit_constant_restart_jpeg(Some(2), 16, 8, [(1, 1), (1, 1), (1, 1), (1, 1)], 1)
 }
 
-/// A 16x8 12-bit extended sequential Adobe APP14 YCCK JPEG with 4:2:2 sampling.
 pub fn extended_12bit_ycck_16x8_422_jpeg() -> Vec<u8> {
     four_component_12bit_constant_jpeg(Some(2), 16, 8, [(2, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 32x8 12-bit extended sequential Adobe APP14 YCCK JPEG with 4:2:2 sampling and restart coding.
 pub fn extended_12bit_ycck_422_restart_32x8_jpeg() -> Vec<u8> {
     four_component_12bit_constant_restart_jpeg(Some(2), 32, 8, [(2, 1), (1, 1), (1, 1), (1, 1)], 1)
 }
 
-/// A 16x16 12-bit extended sequential Adobe APP14 YCCK JPEG with 4:2:0 sampling.
 pub fn extended_12bit_ycck_16x16_420_jpeg() -> Vec<u8> {
     four_component_12bit_constant_jpeg(Some(2), 16, 16, [(2, 2), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 32x16 12-bit extended sequential Adobe APP14 YCCK JPEG with 4:2:0 sampling and restart coding.
 pub fn extended_12bit_ycck_420_restart_32x16_jpeg() -> Vec<u8> {
     four_component_12bit_constant_restart_jpeg(Some(2), 32, 16, [(2, 2), (1, 1), (1, 1), (1, 1)], 1)
 }
 
-/// An 8x8 12-bit progressive Adobe APP14 YCCK JPEG with 4:4:4 sampling.
 pub fn progressive_12bit_ycck_8x8_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_jpeg(Some(2), 8, 8, [(1, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// An 8x8 12-bit progressive Adobe APP14 YCCK JPEG with non-neutral DC coefficients.
 pub fn progressive_12bit_ycck_nonconstant_8x8_jpeg() -> Vec<u8> {
     four_component_12bit_nonconstant_8x8_jpeg(Some(2), true)
 }
 
-/// A 16x8 12-bit progressive Adobe APP14 YCCK JPEG with restart coding.
 pub fn progressive_12bit_ycck_restart_16x8_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_restart_jpeg(
         Some(2),
@@ -3075,12 +2979,10 @@ pub fn progressive_12bit_ycck_restart_16x8_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 16x8 12-bit progressive Adobe APP14 YCCK JPEG with 4:2:2 sampling.
 pub fn progressive_12bit_ycck_16x8_422_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_jpeg(Some(2), 16, 8, [(2, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A 32x8 12-bit progressive Adobe APP14 YCCK JPEG with 4:2:2 sampling and restart coding.
 pub fn progressive_12bit_ycck_422_restart_32x8_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_restart_jpeg(
         Some(2),
@@ -3091,7 +2993,6 @@ pub fn progressive_12bit_ycck_422_restart_32x8_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 16x16 12-bit progressive Adobe APP14 YCCK JPEG with 4:2:0 sampling.
 pub fn progressive_12bit_ycck_16x16_420_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_jpeg(
         Some(2),
@@ -3101,7 +3002,6 @@ pub fn progressive_12bit_ycck_16x16_420_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 32x16 12-bit progressive Adobe APP14 YCCK JPEG with 4:2:0 sampling and restart coding.
 pub fn progressive_12bit_ycck_420_restart_32x16_jpeg() -> Vec<u8> {
     progressive_12bit_four_component_constant_restart_jpeg(
         Some(2),
@@ -3112,105 +3012,84 @@ pub fn progressive_12bit_ycck_420_restart_32x16_jpeg() -> Vec<u8> {
     )
 }
 
-/// A 16x8 Adobe APP14 YCCK JPEG with 4:2:2 sampling and all decoded channels 128.
 pub fn ycck_16x8_422_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(2), 16, 8, [(2, 1), (1, 1), (1, 1), (1, 1)])
 }
 
-/// A legal but unusual 16x8 YCCK JPEG where component 0 is not the maximally sampled plane.
 pub fn ycck_16x8_nonleading_max_422_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(2), 16, 8, [(1, 1), (2, 1), (1, 1), (1, 1)])
 }
 
-/// A 16x16 Adobe APP14 YCCK JPEG with 4:2:0 sampling and all decoded channels 128.
 pub fn ycck_16x16_420_jpeg() -> Vec<u8> {
     four_component_constant_jpeg(Some(2), 16, 16, [(2, 2), (1, 1), (1, 1), (1, 1)])
 }
 
-/// Reference RGB pixels for [`cmyk_8x8_jpeg`] and [`ycck_8x8_jpeg`].
 pub fn four_component_8x8_rgb() -> Vec<u8> {
     vec![64; 8 * 8 * 3]
 }
 
-/// Reference native-range RGB16 pixels for 12-bit CMYK/YCCK 4:4:4 fixtures.
 pub fn four_component_12bit_8x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(8, 8, [1024, 1024, 1024])
 }
 
-/// Reference native-range RGB16 pixels for non-constant 12-bit CMYK fixtures.
 pub fn four_component_12bit_8x8_cmyk_nonconstant_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(8, 8, [1024, 1028, 1026])
 }
 
-/// Reference native-range RGB16 pixels for non-constant 12-bit YCCK fixtures.
-///
 /// These match what libjpeg-turbo 3.1.4 `djpeg -pnm` writes: YCC decodes to
 /// complemented CMY (`ycck_cmyk_convert`), then each channel is scaled by K.
 pub fn four_component_12bit_8x8_ycck_nonconstant_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(8, 8, [994, 1019, 986])
 }
 
-/// Reference native-range RGB16 pixels for 16x8 12-bit CMYK/YCCK fixtures.
 pub fn four_component_12bit_16x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(16, 8, [1024, 1024, 1024])
 }
 
-/// Reference native-range RGB16 pixels for 32x8 12-bit CMYK/YCCK fixtures.
 pub fn four_component_12bit_32x8_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(32, 8, [1024, 1024, 1024])
 }
 
-/// Reference native-range RGB16 pixels for 16x16 12-bit CMYK/YCCK fixtures.
 pub fn four_component_12bit_16x16_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(16, 16, [1024, 1024, 1024])
 }
 
-/// Reference native-range RGB16 pixels for 32x16 12-bit CMYK/YCCK fixtures.
 pub fn four_component_12bit_32x16_rgb16() -> Vec<u8> {
     repeat_rgb16_pixels(32, 16, [1024, 1024, 1024])
 }
 
-/// Reference RGB pixels for 16x8 constant CMYK/YCCK fixtures.
 pub fn four_component_16x8_rgb() -> Vec<u8> {
     vec![64; 16 * 8 * 3]
 }
 
-/// Reference RGB pixels for 16x16 constant CMYK/YCCK fixtures.
 pub fn four_component_16x16_rgb() -> Vec<u8> {
     vec![64; 16 * 16 * 3]
 }
 
-/// An 8×8 baseline JPEG with 4:4:4 sampling.
 pub fn baseline_444_8x8_jpeg() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_444_8x8.jpg").to_vec()
 }
 
-/// Reference pixels for [`baseline_444_8x8_jpeg`].
 pub fn baseline_444_8x8_rgb() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_444_8x8.rgb").to_vec()
 }
 
-/// A 16×8 baseline JPEG with 4:2:2 sampling.
 pub fn baseline_422_16x8_jpeg() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_422_16x8.jpg").to_vec()
 }
 
-/// Reference pixels for [`baseline_422_16x8_jpeg`].
 pub fn baseline_422_16x8_rgb() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_422_16x8.rgb").to_vec()
 }
 
-/// A 32×16 baseline JPEG with 4:2:0 sampling and restart coding.
 pub fn baseline_420_restart_32x16_jpeg() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_420_restart_32x16.jpg").to_vec()
 }
 
-/// Reference pixels for [`baseline_420_restart_32x16_jpeg`].
 pub fn baseline_420_restart_32x16_rgb() -> Vec<u8> {
     include_bytes!("../../fixtures/conformance/baseline_420_restart_32x16.rgb").to_vec()
 }
 
-/// An 8×8 APP14 RGB JPEG with constant pixel value `(200, 20, 10)`.
 pub fn rgb_app14_8x8_jpeg() -> Vec<u8> {
     vec![
         0xff, 0xd8, 0xff, 0xee, 0x00, 0x0e, 0x41, 0x64, 0x6f, 0x62, 0x65, 0x00, 0x64, 0x00, 0x00,
@@ -3240,7 +3119,6 @@ pub fn rgb_app14_8x8_jpeg() -> Vec<u8> {
     ]
 }
 
-/// Reference pixels for [`rgb_app14_8x8_jpeg`].
 pub fn rgb_app14_8x8_rgb() -> Vec<u8> {
     let mut out = Vec::with_capacity(8 * 8 * 3);
     for _ in 0..64 {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Referenced HTJ2K payload validation and sub-band preparation.
-
 use std::sync::Arc;
 
 use super::super::{

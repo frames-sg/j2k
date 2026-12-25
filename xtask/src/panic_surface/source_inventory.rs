@@ -32,7 +32,7 @@ use crate::source_audit::{
 const PANIC_MACRO_BASELINE: PanicMacroInventory = PanicMacroInventory {
     panic: 3,
     unreachable: 52,
-    assert: 93,
+    assert: 94,
     assert_eq: 30,
     assert_ne: 6,
     debug_assert: 144,

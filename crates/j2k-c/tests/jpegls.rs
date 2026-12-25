@@ -37,7 +37,6 @@ fn decode(input: &[u8], output: &mut [u8], stride: usize) -> J2kCError {
     error
 }
 
-/// Encode through the C ABI, returning an owned copy or the failing status.
 fn encode(samples: &[u8], options: &J2kCJpegLsEncodeOptions) -> Result<Vec<u8>, u32> {
     let (mut data, mut length) = (ptr::dangling_mut::<u8>(), usize::MAX);
     let mut error = J2kCError::default();
@@ -78,7 +77,6 @@ fn options(width: u32, height: u32, components: u32, bit_depth: u32) -> J2kCJpeg
     }
 }
 
-/// Smooth samples with some noise, as interleaved native bytes.
 fn samples(width: u32, height: u32, components: u32, bit_depth: u32) -> Vec<u8> {
     let max = (1_u32 << bit_depth) - 1;
     let count = width * height * components;
@@ -164,7 +162,6 @@ fn encodes_inspects_and_decodes_with_every_parameter() {
             (row_bytes, row_bytes * u64::from(height))
         );
 
-        // A padded stride leaves the gaps alone.
         let row_bytes = usize::try_from(row_bytes).unwrap();
         let stride = row_bytes + 5;
         let span = stride * (usize::try_from(height).unwrap() - 1) + row_bytes;
@@ -245,7 +242,6 @@ fn fixture_matrix_decodes_as_the_rust_crate_does() {
     assert!(decoded >= 50, "only {decoded} fixtures decoded");
 }
 
-/// An 8x6 12-bit gray image: its samples and its codestream.
 fn small_image() -> (Vec<u8>, Vec<u8>) {
     let source = samples(8, 6, 1, 12);
     let encoded = encode(&source, &options(8, 6, 1, 12)).unwrap();

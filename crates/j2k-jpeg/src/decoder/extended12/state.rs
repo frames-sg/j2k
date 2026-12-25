@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Extended-precision entropy block and restart state.
-
 use super::super::{
     decode_block_with_activity, Backend, BitReader, BlockActivity, CoefficientBlock, JpegError,
     ResolvedPreparedComponentPlan,
 };
 
-/// Decode one block and inverse-transform it to 12-bit samples.
 pub(super) fn decode_extended12_block_pixels(
     backend: Backend,
     br: &mut BitReader<'_>,

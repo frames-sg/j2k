@@ -1,5 +1,3 @@
-//! Strict parsing for Rust test summaries emitted by CUDA validation commands.
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TestSummary {
     pub(super) passed: usize,

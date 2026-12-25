@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual-capacity accounting for caller-live color decode owner graphs.
-
 use super::{
     CudaComponentDecodeWork, CudaHtj2kColorDecodePlans, Error, CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
     CUDA_HTJ2K_KERNELS_NOT_READY,

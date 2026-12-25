@@ -25,7 +25,6 @@ impl ContextInner {
         self.resource_lifecycle.ensure_available()
     }
 
-    /// Serialize a context-bound driver operation and recover its context.
     pub(crate) fn with_current_resource_operation<T>(
         &self,
         operation: impl FnOnce() -> Result<T, CudaError>,
@@ -45,7 +44,6 @@ impl ContextInner {
             .run_completion(|| self.set_current_for_resource_release(), operation)
     }
 
-    /// Run a resource state transition, quarantining uncertain failure.
     pub(crate) fn with_current_stateful_operation<T>(
         &self,
         operation: impl FnOnce() -> Result<T, CudaError>,
@@ -57,10 +55,10 @@ impl ContextInner {
         )
     }
 
-    /// Run a driver allocation. Out-of-memory and argument rejections are
-    /// recoverable: they create nothing, so one oversized request must not
-    /// quarantine the context for every later decode. Any other failure
-    /// quarantines like [`Self::with_current_stateful_operation`].
+    /// Out-of-memory and argument rejections are recoverable: they create
+    /// nothing, so one oversized request must not quarantine the context for
+    /// every later decode. Any other failure quarantines like
+    /// [`Self::with_current_stateful_operation`].
     pub(crate) fn with_current_allocation_operation<T>(
         &self,
         operation: impl FnOnce() -> Result<T, CudaError>,

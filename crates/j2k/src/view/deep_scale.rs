@@ -27,8 +27,6 @@ pub(super) fn reduction_denominator(levels: u8) -> Result<u32, J2kError> {
         .ok_or_else(|| unsupported(UNREPRESENTABLE_REDUCTION))
 }
 
-/// Check that `image` is the reduction by `denominator` of the image
-/// `grid` places: the native decoder honoured the reduction exactly.
 pub(super) fn validate_reduced_image_dimensions(
     image: &Image<'_>,
     grid: J2kReferenceGrid,

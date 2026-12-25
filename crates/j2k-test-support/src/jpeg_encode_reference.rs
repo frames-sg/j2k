@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared JPEG encoder reference values for the CUDA and Metal adapter tests.
-
 use j2k_core::PixelFormat;
 use j2k_jpeg::{
     encode_jpeg_baseline, encode_jpeg_lossless, JpegBackend, JpegEncodeError, JpegEncodeOptions,
@@ -83,7 +81,6 @@ pub fn encode_classification_cases() -> [EncodeClassificationCase; 9] {
     ]
 }
 
-/// Number of channels in the lossless encode fixture.
 pub fn lossless_components(format: PixelFormat) -> usize {
     if matches!(format, PixelFormat::Gray8 | PixelFormat::Gray16) {
         1
@@ -92,7 +89,6 @@ pub fn lossless_components(format: PixelFormat) -> usize {
     }
 }
 
-/// Baseline encode options for one shared matrix case and backend.
 pub fn jpeg_baseline_options(
     case: JpegEncodeMatrixCase,
     backend: JpegBackend,
@@ -111,8 +107,6 @@ pub fn jpeg_baseline_options(
     }
 }
 
-/// Encode one baseline matrix case with the CPU reference backend.
-///
 /// # Panics
 ///
 /// Panics if the valid matrix case is rejected.
@@ -136,8 +130,6 @@ pub fn cpu_baseline_frame(case: JpegEncodeMatrixCase, data: &[u8]) -> Vec<u8> {
         .data
 }
 
-/// Assert one backend's exact baseline matrix bytes and shared golden digest.
-///
 /// # Panics
 ///
 /// Panics if a backend frame differs from the CPU or golden digest.
@@ -165,8 +157,6 @@ pub fn assert_baseline_encode_matrix(
     );
 }
 
-/// Assert one backend's exact transcode-fixture bytes and shared golden digest.
-///
 /// # Panics
 ///
 /// Panics if a backend frame differs from the CPU or golden digest.
@@ -195,8 +185,6 @@ pub fn assert_baseline_transcode_fixtures(
     );
 }
 
-/// Encode the fixture with the CPU reference encoder.
-///
 /// # Panics
 ///
 /// Panics if the supplied samples or options are invalid.
@@ -237,11 +225,10 @@ pub fn cpu_encode_lossless(
     encode_jpeg_lossless(samples, cpu).expect("CPU encode").data
 }
 
-/// Generate deterministic samples at the requested precision.
-///
 /// # Panics
 ///
-/// Panics if the sample count exceeds u32 or the precision is outside the JPEG range.
+/// Panics if the sample count exceeds u32 or the precision is outside the JPEG
+/// range.
 pub fn lossless_samples(count: usize, precision: u8, seed: u32) -> Vec<u16> {
     let max = (1_u32 << precision) - 1;
     (0..u32::try_from(count).expect("sample count"))

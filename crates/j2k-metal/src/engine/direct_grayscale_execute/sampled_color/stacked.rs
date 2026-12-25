@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch independent entropy and reconstruction graphs at each component size.
-
 use super::{
     encode_plane_stage_to_surface_in_command_buffer, expand_plane, Arc, Buffer, CommandBufferRef,
     DirectExecutionMetadata, DirectHybridStageTimings, DirectTier1Mode, Error, MetalRuntime,

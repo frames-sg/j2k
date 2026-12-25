@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Bounded colour batch groups shared by the surface and owned CUDA paths.
-
 use crate::decoder::Error;
 
-// The batch scratch pool retains at most 2,048 buffers. The current 512x512
-// RGB8 path uses about 1,250 scratch buffers for 32 images, while larger
-// all-at-once batches exceed the retention ceiling and repeatedly enter CUDA
-// allocation/free paths. Keep a conservative amount of headroom for other
-// color geometries. This bounds the working set; it is not an optimal-size
-// claim for every GPU or codestream.
+// The batch scratch pool retains at most 2,048 buffers, and larger batches
+// repeatedly allocate and free CUDA memory. 32 512x512 RGB8 images use about
+// 1,250 buffers, which leaves headroom for other color geometries.
 pub(in crate::decoder) const COLOR_BATCH_CHUNK_IMAGES: usize = 32;
 
-/// Rebase a group-local colour decode error to whole-batch indices.
 pub(in crate::decoder) fn offset_color_batch_error(
     error: Error,
     source_index_base: usize,

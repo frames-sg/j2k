@@ -43,14 +43,9 @@ pub(super) fn apply_sign_shift_after_mct(
     }
 }
 
-/// Hand an exact-integer decode's samples to the `f32` planes when every
-/// component fits one, as every consumer of such images reads them.
-///
-/// Reversible samples too deep for the `f32` transforms decode with
-/// integers, but at 24 bits and fewer the finished samples are whole numbers
-/// an `f32` holds, so the conversion is exact. A corrupt stream's values
-/// outside the component's range round here and clamp wherever they are
-/// packed. Images with a component past 24 bits keep their integer planes.
+/// At 24 bits and fewer the finished samples are whole numbers an `f32` holds,
+/// so the conversion is exact. A corrupt stream's out-of-range values round
+/// here and clamp wherever they are packed.
 #[expect(
     clippy::cast_precision_loss,
     reason = "finished samples of at most 24 bits are whole numbers f32 holds"
@@ -78,11 +73,8 @@ pub(super) fn publish_exact_planes_as_floats(workspace: &mut TileWorkspace) -> R
     Ok(())
 }
 
-/// The inverse MCT, and the shift of the components after the first three,
-/// of each tile with an MCT, over the plane samples the tile stored, each
-/// with the tile's own components. For images whose tiles differ in the MCT
-/// or in their wavelets, which one transform of the whole planes would get
-/// wrong.
+/// For images whose tiles differ in the MCT or in their wavelets, which one
+/// transform of the whole planes would get wrong.
 pub(super) fn apply_inverse_mct_per_tile(
     workspace: &mut TileWorkspace,
     main_header: &MainHeader<'_>,
@@ -103,7 +95,6 @@ pub(super) fn apply_inverse_mct_per_tile(
     }
     let (plane_rect, stride) = plane_rect_and_stride(main_header, workspace);
     let round_irreversible_output = workspace.round_irreversible_output;
-    // The wide samples are read here once; the decode keeps none of them.
     let exact_rct_tiles = core::mem::take(&mut workspace.exact_rct_tiles);
     let [first, second, third, extra @ ..] = &mut workspace.component_planes[..] else {
         // As `mct::apply_inverse` treats an MCT of fewer than three planes.
@@ -153,8 +144,6 @@ pub(super) fn apply_inverse_mct_per_tile(
     Ok(())
 }
 
-/// The rectangle of the component planes on the reference grid, and their
-/// row stride: the image, or the region a region decode holds.
 pub(super) fn plane_rect_and_stride(
     main_header: &MainHeader<'_>,
     workspace: &TileWorkspace,
@@ -177,8 +166,6 @@ pub(super) fn plane_rect_and_stride(
     )
 }
 
-/// The samples of `tile` within `plane_rect` that its inverse MCT
-/// transforms, those of its first component at the decoded resolution.
 pub(super) fn mct_tile_rect(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -197,11 +184,8 @@ pub(super) fn mct_tile_rect(
     )
 }
 
-/// Transform one row of each component of `tile` as a region decode's
-/// planes are transformed after the streamed IDWT writes them, with the
-/// tile's own components: the level shift and rounding `store` applies, and
-/// with an inverse MCT, the transform of the first three components and the
-/// shift after it, as in [`apply_inverse_mct_per_tile`].
+/// Applies the same shift, rounding and inverse MCT to streamed rows as
+/// `store` and [`apply_inverse_mct_per_tile`].
 #[cfg(feature = "parallel")]
 pub(super) fn transform_streamed_rows(
     tile: &TileToDecode<'_>,
@@ -293,9 +277,7 @@ pub(super) fn transform_streamed_rows_exact(
 
 /// [`transform_streamed_rows`] for one row of each component of a checked
 /// tile's batch, where the rows `held` marks hold their integers as bits
-/// (see `reversible_exact::store_integer_bits`). With `exact`, the inverse
-/// RCT runs in integers from them; otherwise, and for components after the
-/// first three, they are rounded to `f32` first.
+/// (see `reversible_exact::store_integer_bits`).
 #[cfg(feature = "parallel")]
 pub(super) fn transform_streamed_rows_held(
     tile: &TileToDecode<'_>,
@@ -472,8 +454,6 @@ pub(super) fn store<'a>(
             return Ok(());
         }
 
-        // A component with a sample for each pixel is copied in whole rows.
-
         // The transformed rectangle need not start where the tile does, and the
         // image need not start where the reference grid does.
 
@@ -492,18 +472,15 @@ pub(super) fn store<'a>(
         let input_width = idwt_output.area.width() as usize;
         let input_rows = idwt_output.area.height() as usize;
         let output_width = main_header.grid.output_size().width as usize;
-        // The level shift is applied while copying: one pass instead of a
-        // shift over the whole IDWT output followed by a copy. If the final
-        // IDWT level already fused the shift into each strip, `store` only
-        // needs to move or copy the shifted samples.
+        // The final IDWT level may already have applied the shift to its
+        // strips.
         let shift = if idwt_output.shift_applied {
             SampleShift::Copy
         } else {
             SampleShift::for_component(sign_shift, component, round_irreversible_output)
         };
-        // An unshifted whole-plane copy is a buffer swap: the IDWT output
-        // becomes the plane, and the plane's allocation the next IDWT output.
-        // Bits become values in place first.
+        // An unshifted whole-plane copy is a buffer swap. The plane's
+        // allocation becomes the next IDWT output.
         if matches!(shift, SampleShift::Copy)
             && (skip_x, skip_y, output_x, output_y) == (0, 0, 0, 0)
             && input_width == output_width
@@ -623,10 +600,6 @@ pub(super) fn store<'a>(
     Ok(())
 }
 
-/// The last IDWT level a single-component decode can leave to the native
-/// sample pack, or `None` to store samples. The tile must cover the whole
-/// image with one component of at most 16 bits at full resolution, ending in
-/// a banded level of at least two whose sub-bands are packed as built.
 fn fused_gray_last_level(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -669,14 +642,8 @@ fn fused_gray_last_level(
     LastLevel::new(last.combined_area, bands, transform)
 }
 
-/// The last IDWT level a decode can leave to its pack, or `None` to store
-/// samples: the RGB8 pack with its deferred MCT, or the native sample pack of
-/// a single component (see [`fused_gray_last_level`]). For the RGB8 pack the
-/// tile must cover the whole image with three 8-bit components at full
-/// resolution that share one transform, each ending in a banded level of at
-/// least two whose sub-bands are packed as built. Either way each coefficient
-/// buffer must hold enough capacity for SIMD tail padding, so that
-/// [`store_last_level_bands`] can swap one for the other.
+/// Coefficient buffers need SIMD tail capacity because
+/// [`store_last_level_bands`] swaps them.
 pub(super) fn fused_last_level(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
@@ -817,8 +784,6 @@ pub(super) fn store_last_level_bands(
     Ok(())
 }
 
-/// Stores with at least this many samples copy rows in parallel.
-/// On x86, scheduling the rows of a 1 MiB plane costs more than its copy.
 #[cfg(all(feature = "parallel", target_arch = "x86_64"))]
 const PARALLEL_STORE_SAMPLES: usize = 1024 * 1024;
 #[cfg(all(feature = "parallel", not(target_arch = "x86_64")))]
@@ -834,15 +799,11 @@ const PARALLEL_STORE_SAMPLES: usize = 512 * 512;
     )
 )]
 pub(super) struct TileRows<'p> {
-    /// Index of the tile in the parsed tile list.
     pub(super) index: usize,
     pub(super) rect: Rect,
     pub(super) rows: Vec<&'p mut [f32]>,
 }
 
-/// The plane rectangle the 1x1 fast path of [`store`] writes for one
-/// component of `tile`, or `None` when the decode skips more resolution
-/// levels than the component has.
 #[cfg(feature = "parallel")]
 pub(super) fn store_rect(
     tile: &TileToDecode<'_>,
@@ -884,14 +845,11 @@ pub(super) fn store_rows(
         stored_plane_samples,
         ..
     } = workspace;
-    // As in `store`: whether the lanes left bits, which the copy turns into
-    // values with the level shift.
     let bits = core::mem::take(&mut idwt_output.bits);
     let (image_x_offset, image_y_offset) = output_grid_offset(&main_header.grid);
     let skip_x = image_x_offset.saturating_sub(idwt_output.area.x.start()) as usize;
     let skip_y = image_y_offset.saturating_sub(idwt_output.area.y.start()) as usize;
     let input_width = idwt_output.area.width() as usize;
-    // The IDWT rows `store` copies: those below `skip_y`, within the rect.
     let input_rows = (idwt_output.samples_f32.len().checked_div(input_width))
         .unwrap_or(0)
         .saturating_sub(skip_y)
@@ -1284,8 +1242,6 @@ mod tests {
     };
     use crate::measures::{SampleFormat, SizeExponents};
 
-    /// An 8-bit component decoded with `transformation` and
-    /// `quantization_style`.
     fn component(
         transformation: Transformation,
         quantization_style: QuantizationStyle,
@@ -1372,10 +1328,8 @@ mod tests {
         );
     }
 
-    /// The 5/3 filter with scalar quantization dequantizes to fractions,
-    /// which integer output rounds as it rounds 9/7 output: ties to even in
-    /// the centered domain, so `k + 0.5 - ulp` never becomes a tie when the
-    /// shift is added. It once added the shift first and rounded half away.
+    /// Scalar quantization can produce fractions even with 5/3. Adding the level
+    /// shift before rounding can turn a value just below a half into a tie.
     #[test]
     fn quantized_reversible_level_shift_rounds_in_the_centered_domain() {
         let quantized = component(Transformation::Reversible53, QuantizationStyle::Expounded);

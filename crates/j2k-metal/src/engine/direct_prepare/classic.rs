@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic JPEG 2000 direct-prepare ownership.
-
 mod grouped;
 mod payload;
 mod sub_band;

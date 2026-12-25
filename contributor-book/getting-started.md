@@ -2,16 +2,11 @@
 
 ## Toolchain
 
-`rust-toolchain.toml` pins the Rust toolchain, so `rustup` installs and uses
-the right one when you run `cargo` in the repository. The minimum supported
-Rust version is `rust-version` in the workspace `Cargo.toml`, and CI checks
-the whole workspace with it. `j2k-types` and `j2k-codec-math` are also
-compiled into the CUDA kernels by an older compiler, so CI checks those two
-with that compiler as well (the `device-crates-msrv` job in
-`.github/workflows/ci.yml`).
+`rust-toolchain.toml` pins the development toolchain. The workspace
+`rust-version` sets the MSRV. CI checks the workspace at the MSRV and checks
+`j2k-types` and `j2k-codec-math` with the older CUDA device compiler.
 
-A few tasks need a nightly toolchain: fuzzing, Miri, and the public API
-snapshots. Each chapter says which.
+Fuzzing, Miri, and public API snapshots require nightly Rust.
 
 ## Building
 
@@ -20,30 +15,25 @@ cargo build
 cargo test -p j2k
 ```
 
-The CPU crates build on Linux, macOS, and Windows with no system
-dependencies.
+CPU crates need no system dependencies on Linux, macOS or Windows.
 
-- **Metal** crates build only on macOS. Tests that need a GPU skip unless you
-  set `J2K_REQUIRE_METAL_RUNTIME=1` on an Apple Silicon Mac.
-- **CUDA** crates build everywhere. The kernel crates ship prebuilt PTX in
-  their `ptx/` directories, and a build uses it as long as the kernel's
-  sources haven't changed. A changed kernel is compiled from source, which
-  needs a Linux host with CUDA-Oxide's `cargo oxide` subcommand and libclang
-  (for bindgen); each kernel project pins its own toolchain in a
-  `rust-toolchain.toml` next to its source. Without these, the build prints a
-  warning and embeds placeholder PTX; set `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` to
-  make that an error. After changing a kernel, run
-  `cargo xtask cuda-ptx --write` on such a host and commit the updated `ptx/`
-  files. Runtime tests skip unless `J2K_REQUIRE_CUDA_RUNTIME=1`.
-
-The `J2K_REQUIRE_*` variables are listed in
-[Environment variables](environment-variables.md#test-and-ci-gates).
+- Metal builds only on macOS. Run device tests on Apple Silicon with
+  `J2K_REQUIRE_METAL_RUNTIME=1`.
+- CUDA builds use prebuilt PTX on any host with matching kernel sources.
+  Set `J2K_REQUIRE_CUDA_RUNTIME=1` to run device tests. After editing kernels,
+  rebuild with `cargo xtask cuda-ptx --write` on Linux and commit the updated
+  `ptx/` files. Each kernel pins its toolchain in `rust-toolchain.toml` and
+  needs CUDA-Oxide's `cargo oxide` and libclang for bindgen.
+- Missing CUDA build tools can leave placeholder PTX and a warning. Set
+  `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` to fail instead. See
+  [CUDA builds](architecture.md#cuda) and
+  [test gates](environment-variables.md#test-and-ci-gates).
 
 ## Everyday commands
 
-`cargo xtask` is a Cargo alias (in `.cargo/config.toml`) for the `xtask`
-crate, which runs the repository's checks. `cargo xtask help` lists every
-task. The ones you'll use most:
+Use `cargo test -p <crate>` while editing. Before opening a Rust PR, run
+`cargo xtask ci`. The alias in `.cargo/config.toml` runs the `xtask` crate.
+`cargo xtask help` lists all tasks.
 
 | Command | What it does |
 | --- | --- |
@@ -54,13 +44,7 @@ task. The ones you'll use most:
 | `cargo xtask doc` | Rustdoc with warnings denied, and `missing_docs` denied on published libraries. |
 | `cargo xtask ci` | `fmt`, `codec-math-codegen`, `cuda-ptx --sources-only`, `clippy`, `panic-surface`, `test`, `doc`, and `unsafe-audit`. |
 
-Run `cargo xtask ci` before you open a pull request that touches Rust. For a
-quick loop, `cargo test -p <crate>` is fine.
-
-`cargo xtask test` writes every skipped GPU test to a log and prints how many
-were skipped, so a quiet pass on a machine without a GPU is expected.
-
-Other tasks you may run into:
+`cargo xtask test` logs skipped GPU tests and prints the count.
 
 - `cargo xtask codec-math-codegen` checks that the generated Rust and Metal
   fragments match `j2k-codec-math`. Add `--write` to regenerate them.
@@ -119,36 +103,10 @@ Python tests is covered in [Testing](testing.md#python-tests).
 
 ## C and C++ package
 
-`crates/j2k-c` is the C ABI and C++ wrapper. You need Python 3, CMake 3.20 or
-later, and pkg-config (except on Windows, which needs Visual Studio's C++
-tools). `scripts/package.py` builds a relocatable package for the host; it
-refuses to overwrite an existing output directory.
-
-```bash
-cargo test -p j2k-c --locked
-python3 crates/j2k-c/scripts/package.py --output dist/j2k-c
-cargo run -p j2k-c --locked --example make_fixture -- target/fixture.j2c
-cmake -S crates/j2k-c/native/tests -B target/native-tests \
-  -DCMAKE_PREFIX_PATH="$PWD/dist/j2k-c" -DJ2K_FIXTURE="$PWD/target/fixture.j2c"
-cmake --build target/native-tests
-ctest --test-dir target/native-tests --output-on-failure
-```
-
-Release archives come from `package.py --name NAME --archive tar.gz` (or
-`zip`), which also writes `NAME.tar.gz.sha256`. `scripts/test_package.py`
-tests an archive the way the release does: it checks the checksum, unpacks the
-archive into a new directory, and builds and runs the consumer tests and the
-examples against it:
-
-```bash
-python3 crates/j2k-c/scripts/package.py --name j2k-c-test --archive tar.gz
-python3 crates/j2k-c/scripts/test_package.py dist/j2k-c-test.tar.gz \
-  --fixture target/fixture.j2c --work target/consumer
-```
-
-Keep `include/j2k.h`, the Rust ABI definitions in `src/abi.rs`, the examples,
-and `crates/j2k-c/docs/` in sync. An incompatible layout or ownership change
-needs a new `J2K_ABI_VERSION`.
+Follow the [native package checks](../crates/j2k-c/README.md#development)
+to build and test the C ABI and C++ wrapper from the repository root.
+The [build instructions](../crates/j2k-c/README.md#build-from-source) list
+prerequisites and archive options. Use a fresh output directory for each run.
 
 ## Repository layout
 
@@ -168,6 +126,4 @@ release-crates.json  published crates in publish order
 CHANGELOG.md         unreleased changes
 ```
 
-Each crate keeps its integration tests in `tests/` and Criterion benches in
-`benches/`. Crates with fuzz targets keep them in a separate `fuzz/`
-workspace. [Testing](testing.md#where-tests-live) says where fixtures go.
+See [Testing](testing.md#where-tests-live) for tests, fuzz targets and fixtures.

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Deterministic collection of the ordinary and rustdoc-hidden public API.
-
 mod native_boundary;
 
 use std::{

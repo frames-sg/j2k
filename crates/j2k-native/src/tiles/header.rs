@@ -16,18 +16,14 @@ use core::num::NonZeroU8;
 #[cfg(test)]
 pub(crate) const LBLOCK_START: u32 = 3;
 
-/// The longest length field that is read, in bits.
 const MAX_LENGTH_BITS: u32 = 255;
 
-/// The bits of a packet header.
 pub(crate) trait HeaderBits {
     /// The next `count` bits, 0 to 32, as a number with the first bit as its
     /// most significant one. `None` if fewer are left.
     fn bits(&mut self, count: u32) -> Option<u32>;
 }
 
-/// A tag tree (B.10.2) with a leaf for each code-block of a precinct in one
-/// sub-band.
 pub(crate) trait TagTree {
     /// Reads as much as it takes to know whether the leaf in `column` and `row`
     /// is less than `threshold`. `Some(Some(value))` if it is, `Some(None)` if it
@@ -45,27 +41,18 @@ pub(crate) trait TagTree {
     ) -> Option<Option<u32>>;
 }
 
-/// Why a field cannot be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HeaderError {
-    /// The bits end within the field.
     EndOfData,
-    /// More than 255 zero bit-planes.
     ZeroBitPlanes,
-    /// Lblock does not fit in 32 bits.
     Lblock,
-    /// The length field has more than 255 bits.
     LengthBits,
 }
 
-/// What has to be kept about a code-block from one packet to the next.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CodeBlockState {
-    /// The number of zero bit-planes, P in B.10.5. `None` as long as the
-    /// code-block has not been included in any packet.
     pub(crate) zero_bit_planes: Option<u8>,
-    /// Lblock of B.10.7.1.
     pub(crate) lblock: u32,
 }
 
@@ -79,26 +66,16 @@ impl Default for CodeBlockState {
     }
 }
 
-/// Where a code-block stands in the packet that is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CodeBlockPlace {
-    /// The layer of the packet.
     pub(crate) layer: u8,
-    /// The column in the grid of code-blocks, and in the tag trees.
     pub(crate) column: u32,
-    /// The row.
     pub(crate) row: u32,
 }
 
 /// Reads the fields of one code-block up to and including the increase of
-/// Lblock, in the order of B.10.8. Returns the number of coding passes, or
-/// `None` if the packet has nothing for this code-block.
-///
+/// Lblock, in the order of B.10.8.
 /// `state` changes only if all fields could be read.
-///
-/// # Errors
-///
-/// Those of the first field that fails.
 #[cfg(test)]
 pub(crate) fn read_code_block(
     state: &mut CodeBlockState,
@@ -127,22 +104,13 @@ pub(crate) fn read_code_block(
     Ok(Some(passes))
 }
 
-/// Inclusion of a code-block that an earlier packet has included: one bit
-/// (B.10.4).
-///
-/// # Errors
-///
-/// [`HeaderError::EndOfData`].
+/// One bit (B.10.4).
 pub(crate) fn read_included_again(bits: &mut impl HeaderBits) -> Result<bool, HeaderError> {
     Ok(read(bits, 1)? == 1)
 }
 
-/// Inclusion of a code-block that no earlier packet has included (B.10.4): the
-/// tag tree holds the layer of its first inclusion.
-///
-/// # Errors
-///
-/// [`HeaderError::EndOfData`].
+/// Inclusion of a code-block that no earlier packet has included (B.10.4):
+/// the tag tree holds the layer of its first inclusion.
 pub(crate) fn read_first_inclusion(
     inclusion: &mut impl TagTree,
     place: CodeBlockPlace,
@@ -155,13 +123,8 @@ pub(crate) fn read_first_inclusion(
         .ok_or(HeaderError::EndOfData)
 }
 
-/// The number of zero bit-planes (B.10.5), which the first packet with data of
-/// a code-block has.
-///
-/// # Errors
-///
-/// [`HeaderError::ZeroBitPlanes`] if it is over 255. The tree is then read no
-/// further than it takes to know that. [`HeaderError::EndOfData`].
+/// The number of zero bit-planes (B.10.5), which the first packet with data
+/// of a code-block has.
 pub(crate) fn read_zero_bit_planes(
     tree: &mut impl TagTree,
     place: CodeBlockPlace,
@@ -174,11 +137,7 @@ pub(crate) fn read_zero_bit_planes(
         .ok_or(HeaderError::ZeroBitPlanes)
 }
 
-/// The number of coding passes, 1 to 164 (Table B.4).
-///
-/// # Errors
-///
-/// [`HeaderError::EndOfData`].
+/// 1 to 164 (Table B.4).
 pub(crate) fn read_coding_passes(bits: &mut impl HeaderBits) -> Result<NonZeroU8, HeaderError> {
     // Each row of the table that ends with a number: its bits, and the passes
     // for 0. The largest number, all ones, leads to the next row.
@@ -196,13 +155,7 @@ pub(crate) fn read_coding_passes(bits: &mut impl HeaderBits) -> Result<NonZeroU8
     Ok(NonZeroU8::new(passes).unwrap_or(NonZeroU8::MIN))
 }
 
-/// The value of Lblock for this packet: `lblock` increased by the number of
-/// ones before the next zero (B.10.7.1).
-///
-/// # Errors
-///
-/// [`HeaderError::Lblock`] as soon as the value does not fit in 32 bits,
-/// [`HeaderError::EndOfData`].
+/// `lblock` increased by the number of ones before the next zero (B.10.7.1).
 pub(crate) fn read_lblock(mut lblock: u32, bits: &mut impl HeaderBits) -> Result<u32, HeaderError> {
     while read(bits, 1)? == 1 {
         lblock = lblock.checked_add(1).ok_or(HeaderError::Lblock)?;
@@ -210,14 +163,8 @@ pub(crate) fn read_lblock(mut lblock: u32, bits: &mut impl HeaderBits) -> Result
     Ok(lblock)
 }
 
-/// The length of a codeword segment with `passes` coding passes, a number of
-/// Lblock + floor(log2(passes)) bits (Equation (B-19)). If these are more than
-/// 32, the result is their last 32.
-///
-/// # Errors
-///
-/// [`HeaderError::LengthBits`] if there are more than 255; nothing is read
-/// then. [`HeaderError::EndOfData`].
+/// Lblock + floor(log2(passes)) bits (Equation (B-19)). If these are more
+/// than 32, the result is their last 32.
 pub(crate) fn read_length(
     lblock: u32,
     passes: NonZeroU8,

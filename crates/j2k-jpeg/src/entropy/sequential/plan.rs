@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared baseline component metadata and fast-path shape predicates.
-
 use alloc::vec::Vec;
 
 use crate::allocation::{checked_add_allocation_bytes, checked_allocation_bytes};
@@ -16,15 +14,13 @@ use crate::adapter::{fast_packet_family_for_shape, JpegFastPacketFamily};
 mod resolved;
 pub(crate) use self::resolved::ResolvedPreparedComponentPlan;
 
-/// Primary Huffman width selected once while preparing a sequential plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HuffmanPrimaryWidth {
     Narrow8,
     Full12,
 }
 
-/// Per-component decode context. One entry per component declared in the
-/// SOF, in scan order.
+/// One entry per SOF component, in scan order.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedComponentPlan {
     pub(crate) h: u8,
@@ -72,10 +68,9 @@ impl PreparedDecodePlan {
         u128::from(columns) * u128::from(rows) * u128::from(blocks_per_mcu)
     }
 
-    /// Whether header preparation must request full Huffman lookups for this
-    /// coded geometry. Below 512 blocks, a narrow request bounds cold
-    /// construction for custom tables; static standard tables and stronger
-    /// cached tables still retain their full capability.
+    /// Below 512 blocks, a narrow request bounds cold construction for custom
+    /// tables; static standard tables and stronger cached tables still retain
+    /// their full capability.
     pub(crate) fn can_select_wide_huffman(
         dimensions: (u32, u32),
         sampling: SamplingFactors,
@@ -118,19 +113,15 @@ impl PreparedDecodePlan {
         )
     }
 
-    /// The color fast-packet family of this scan's coded shape when its three
-    /// components are stored in output order, which also picks the streaming
-    /// CPU route that decodes it. The fast CPU routes, the device batch
-    /// summary and packet classification share this shape rule (see
-    /// [`fast_packet_family_for_shape`]); the explicit-family packet builders
-    /// check only the layout they are asked for.
-    pub(crate) fn fast_shape_family(&self) -> Option<JpegFastPacketFamily> {
-        let in_output_order = self
-            .components
+    pub(crate) fn components_in_output_order(&self) -> bool {
+        self.components
             .iter()
             .enumerate()
-            .all(|(index, component)| component.output_index == index);
-        if !in_output_order {
+            .all(|(index, component)| component.output_index == index)
+    }
+
+    pub(crate) fn fast_shape_family(&self) -> Option<JpegFastPacketFamily> {
+        if !self.components_in_output_order() {
             return None;
         }
         fast_packet_family_for_shape(
@@ -147,12 +138,10 @@ impl PreparedDecodePlan {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast420)
     }
 
-    /// Coded 4:2:2 YCbCr whose full-size chroma libjpeg-turbo smooths.
     pub(crate) fn matches_fast_422_shape(&self) -> bool {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast422)
     }
 
-    /// Three full-resolution components coded as YCbCr or as identity RGB.
     pub(crate) fn matches_fast_444_shape(&self) -> bool {
         self.fast_shape_family() == Some(JpegFastPacketFamily::Fast444)
     }

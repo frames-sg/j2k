@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared JPEG inputs and 9/7 option variants for transcode equality tests.
-//!
-//! The CPU pins and the Metal and CUDA equality tests iterate the same matrix:
-//! grayscale, 4:4:4, 4:2:2 and 4:2:0 sampling, odd and single-block-row
-//! sizes, restart intervals, one axis above the 1024-sample staged GPU limit,
-//! and decomposition-level, code-block and quality-layer variants.
-//!
-//! [`ROUTE_VARIANTS`] adds the encode options that send the coefficients down
-//! different native encoder routes: explicit component sampling, an explicit
-//! whole-image tile, byte targets and packet markers. They are not byte-pinned;
-//! every backend must match the CPU for them.
+//! CPU, Metal and CUDA use the same JPEG fixtures. [`ROUTE_VARIANTS`] selects
+//! alternate encoder routes with no fixed byte expectations, so compare each
+//! backend with the CPU.
 
 use j2k_jpeg::{
     encode_jpeg_baseline, Decoder, JpegBackend, JpegEncodeOptions, JpegSamples, JpegSubsampling,
@@ -18,45 +10,32 @@ use j2k_jpeg::{
 use j2k_transcode::{htj2k97_subband_total_bitplanes, Htj2k97CodeBlockOptions, JpegToHtj2kOptions};
 use j2k_types::J2kSubBandType;
 
-/// One 8-bit baseline JPEG input.
 pub struct MatrixJpeg {
-    /// Stable fixture name used in pins and failure messages.
     pub name: &'static str,
-    /// Encoded JPEG bytes.
     pub bytes: Vec<u8>,
 }
 
-/// One irreversible 9/7 option variant applied on top of
-/// [`JpegToHtj2kOptions::lossy_97`].
 #[derive(Clone, Copy, Debug)]
 pub struct MatrixVariant {
-    /// Stable variant name used in pins and failure messages.
     pub name: &'static str,
-    /// Requested decomposition levels (clamped to the component geometry).
+    /// Clamped to the component geometry.
     pub levels: u8,
     /// Code-block width and height exponents minus two.
     pub code_block_exp: (u8, u8),
-    /// Global irreversible quantization scale.
     pub scale: f32,
-    /// Quality layers; more than one selects the native precomputed route.
+    /// More than one selects the native precomputed route.
     pub layers: u8,
-    /// Encode options that select a native encoder route.
     pub route: RouteOptions,
 }
 
-/// Encode options that change which native coefficient route encodes a
-/// variant. The default changes nothing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RouteOptions {
-    /// Request the JPEG's own component sampling explicitly.
     pub explicit_sampling: bool,
-    /// Request one tile covering the whole image. The encoder takes this
-    /// only for unit-sampled components, so [`matrix_options_for`] skips
-    /// subsampled JPEGs.
+    /// The encoder takes this only for unit-sampled components, so
+    /// [`matrix_options_for`] skips subsampled JPEGs.
     pub whole_image_tile: bool,
     /// Cumulative byte targets, one per quality layer, or none.
     pub byte_targets: &'static [u64],
-    /// Write PLT, SOP and EPH markers.
     pub packet_markers: bool,
 }
 
@@ -67,7 +46,6 @@ const NO_ROUTE_OPTIONS: RouteOptions = RouteOptions {
     packet_markers: false,
 };
 
-/// The option variants every backend must reproduce.
 pub const MATRIX_VARIANTS: [MatrixVariant; 4] = [
     MatrixVariant {
         name: "default",
@@ -170,9 +148,6 @@ pub const ROUTE_VARIANTS: [MatrixVariant; 5] = [
     },
 ];
 
-/// [`JpegToHtj2kOptions::lossy_97`] with `variant` applied; the precision is
-/// left at its default.
-///
 /// # Panics
 ///
 /// Panics for a variant with an explicit sampling or tile, which depend on
@@ -201,13 +176,6 @@ pub fn matrix_options(variant: MatrixVariant) -> JpegToHtj2kOptions {
     options
 }
 
-/// [`matrix_options`] for one JPEG, with its own sampling and size where the
-/// variant asks for them.
-///
-/// `None` when the encoder takes the
-/// variant for no JPEG of this kind: an explicit tile with subsampled
-/// components.
-///
 /// # Panics
 ///
 /// Panics if the JPEG header cannot be read.
@@ -240,10 +208,6 @@ pub fn matrix_options_for(variant: MatrixVariant, jpeg: &[u8]) -> Option<JpegToH
     Some(options)
 }
 
-/// The largest power-of-two fraction of one at which a one-level
-/// [`JpegToHtj2kOptions::lossy_97`] transcode of 8-bit samples first needs
-/// `bitplanes` coded bitplanes in some subband.
-///
 /// # Panics
 ///
 /// Panics if no such scale exists, for example when `bitplanes` exceeds what
@@ -285,7 +249,6 @@ pub fn lossy_97_scale_needing_bitplanes(bitplanes: u8) -> f32 {
     }
 }
 
-/// The JPEG inputs every backend must reproduce.
 #[must_use]
 pub fn matrix_jpegs() -> Vec<MatrixJpeg> {
     let mut jpegs = vec![
@@ -438,8 +401,7 @@ fn synthetic_jpeg(spec: SyntheticSpec) -> Vec<u8> {
     .data
 }
 
-/// Smooth gradients plus hard wrap-around edges and a checkerboard so every
-/// subband carries energy.
+/// Puts energy in every subband.
 fn pattern_sample(x: usize, y: usize, channel: usize) -> u8 {
     let ramp = match channel {
         0 => x * 5 + y * 3 + 17,
@@ -454,7 +416,6 @@ fn pattern_sample(x: usize, y: usize, channel: usize) -> u8 {
     u8::try_from((ramp + checker) & 0xff).expect("masked sample fits u8")
 }
 
-/// FNV-1a 64-bit digest used to pin codestream bytes in tests.
 #[must_use]
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {

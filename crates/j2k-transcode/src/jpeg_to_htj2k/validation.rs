@@ -14,8 +14,6 @@ use crate::allocation::{
 use crate::htj2k97_codeblock_oracle::validate_htj2k97_levels;
 use crate::{validate_htj2k97_codeblock_options, Htj2k97CodeBlockOptionsError};
 
-/// Reject options before any JPEG is read: the transcoder's own limits, then
-/// the native encoder's rules every coefficient route applies.
 pub(super) fn validate_transcode_options(
     options: &JpegToHtj2kOptions,
 ) -> Result<(), JpegToHtj2kError> {
@@ -28,11 +26,6 @@ pub(super) fn validate_transcode_options(
     Ok(())
 }
 
-/// Reject, before any transform, what the native encoder would refuse for
-/// this image on every coefficient route: a requested sampling other than
-/// the JPEG's, an explicit tile that is not one whole-image tile of
-/// unit-sampled components, and 9/7 steps that need more bitplanes than an
-/// HTJ2K code-block carries at the image's decomposition depth.
 pub(super) fn validate_image_encode_options(
     options: &JpegToHtj2kOptions,
     width: u32,
@@ -188,7 +181,6 @@ pub(super) fn decomposition_levels_for_components(
     Ok(decomposition_levels)
 }
 
-/// How often the shorter side can be halved until it is 1. 0 if a side is 0.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the logarithm is less than 32"

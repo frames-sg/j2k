@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The arithmetic coder example of T.88 H.2.
-
 use super::support::designs::Design;
 use super::support::reference;
 use crate::j2c::mq::{MqContext, MqDecoder, MqEncoder};
@@ -55,7 +53,8 @@ fn decode_t88<'a, D: Design<'a>>(data: &'a [u8]) {
 
 #[test]
 fn t88_h2_decode() {
-    // With the T.88 marker, without it, and with only the bytes T.800 keeps.
+    // Try the full T.88 marker, its leading 0xFF alone, and the T.800 payload
+    // without either byte.
     for len in [30, 29, 28] {
         let data = &T88_CODED[..len];
         decode_t88::<MqDecoder>(data);

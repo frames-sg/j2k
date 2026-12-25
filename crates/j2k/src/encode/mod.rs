@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000 encode facade and focused orchestration owners.
-
 mod accelerator;
 mod allocation;
 mod api;

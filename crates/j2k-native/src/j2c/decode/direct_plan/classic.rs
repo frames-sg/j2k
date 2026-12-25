@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned classic code-block payload assembly for direct and batched decode plans.
-
 use super::{DecodeAllocationBudget, DecodingError, Result, TileRecords};
 use crate::error::ValidationError;
 use crate::j2c::build::{CodeBlockRecord, LayerRecord, SegmentShareRecord};
@@ -12,11 +10,8 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy)]
 pub(crate) struct ClassicAllocationCounts {
     pub(crate) data_bytes: usize,
-    /// Codeword segments.
     pub(crate) segments: usize,
-    /// Segments that hold data.
     pub(crate) fragments: usize,
-    /// Coding passes over all segments.
     #[cfg_attr(
         not(feature = "parallel"),
         expect(dead_code, reason = "only the tile-wide route reads the pass count")
@@ -104,8 +99,6 @@ pub(crate) fn collect_referenced_classic_code_block_data(
     Ok((fragment_count, data_bytes, collected_segments))
 }
 
-/// Payload bytes, segments, data fragments and coding passes of a classic
-/// block, rejecting segment indices that skip one, without allocating.
 pub(crate) fn classic_allocation_counts(
     code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
@@ -132,15 +125,9 @@ pub(crate) fn classic_allocation_counts(
     })
 }
 
-/// Walk the codeword segments of a classic block without allocating, as
-/// [`collect_classic_code_block_data`] collects them: pass each nonempty
-/// data fragment, layer by layer, to `fragment`, and each codeword segment,
-/// its contributions across layers joined, to `segment`, at its offset into
-/// the fragments joined. A segment that holds coding passes and no bytes is
-/// kept; one that holds neither is not. A block of one codeword segment is
-/// one arithmetic segment over all its passes. Returns the payload bytes and
-/// data fragments, and the coding passes, rejecting segment indices that
-/// skip one.
+/// Report fragments in layer order and segments at offsets into their
+/// concatenation. Keep zero-byte segments with coding passes, skip empty
+/// segments without passes and reject gaps in segment indices.
 pub(crate) fn walk_classic_segments(
     code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
@@ -217,7 +204,6 @@ pub(crate) fn walk_classic_segments(
     Ok((data_bytes, fragments, coding_passes))
 }
 
-/// Append `data` to `values` within the capacity reserved for it.
 pub(crate) fn extend_reserved(values: &mut Vec<u8>, data: &[u8]) -> Result<()> {
     if values.capacity() - values.len() < data.len() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -226,7 +212,6 @@ pub(crate) fn extend_reserved(values: &mut Vec<u8>, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Push `value` onto `values` within the capacity reserved for it.
 pub(crate) fn push_reserved<T>(values: &mut Vec<T>, value: T) -> Result<()> {
     if values.len() == values.capacity() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());

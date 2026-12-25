@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Structural GitHub Actions policy with workflow YAML as the source of truth.
-
 mod github_expression;
 mod yaml;
 

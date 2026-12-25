@@ -34,7 +34,7 @@ const REVIEWED_SAFETY_ALLOWS: &[(&str, &str, &str)] = &[
     ("crates/j2k-metal/Cargo.toml", "rust", "unsafe_code"),
     ("crates/j2k-ml/Cargo.toml", "rust", "unsafe_code"),
     ("crates/j2k-mpsgraph/Cargo.toml", "rust", "unsafe_code"),
-    // Owns the callback/retention boundary formerly duplicated in codec adapters.
+    // Owns the callback/retention boundary.
     (
         "crates/j2k-mpsgraph-support/Cargo.toml",
         "rust",

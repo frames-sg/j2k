@@ -256,7 +256,6 @@ fn test_encode_various_magnitudes() {
 
 #[test]
 fn test_zero_bitplanes_count() {
-    // The largest magnitude, 7, takes three of the eight bit-planes.
     let coeffs = vec![7i32, -3, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let result = encode_code_block(&coeffs, 4, 4, SubBandKind::LL, 8);
     assert_eq!(result.zero_bit_planes, 5);
@@ -340,9 +339,6 @@ fn str011a_classic_tier1_byte_baseline() {
 
 #[test]
 fn worst_case_blocks_stay_within_the_worker_payload_plan() {
-    // Rows: width, height and the total bitplanes to try. Small blocks try
-    // every count up to 64, the widest u64 magnitude; large ones the widest,
-    // tallest and largest shapes at 1, 16 and 31 bitplanes.
     let every: Vec<u8> = (1..=64).collect();
     let few = [1_u8, 16, 31];
     let shapes: [(usize, usize, &[u8]); 8] = [
@@ -374,10 +370,6 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
     for &(width, height, bitplane_counts) in &shapes {
         for &total_bitplanes in bitplane_counts {
             let top = (1_u64 << (total_bitplanes - 1)) - 1 + (1_u64 << (total_bitplanes - 1));
-            // Draws: uniform noise over every bitplane, one bit at a random
-            // plane, every coefficient at the top plane, which makes each
-            // full cleanup column a run-length interruption followed by three
-            // significance and sign pairs, and alternating extremes.
             for draw in 0..4 {
                 let coefficients: Vec<i64> = (0..width * height)
                     .map(|index| {
@@ -451,8 +443,7 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
     reason = "one matrix of shapes, styles and contents"
 )]
 fn every_style_encodes_as_in_the_reference() {
-    // Rows: width, height and total bitplanes; partial stripes, single rows
-    // and columns, and 31 bitplanes.
+    // Partial stripes, single rows and columns, and 31 bitplanes.
     let shapes = [
         (1, 1, 8),
         (1, 4, 8),
@@ -494,7 +485,6 @@ fn every_style_encodes_as_in_the_reference() {
     let (mut state, mut workspace) = (0x9e37_79b9_7f4a_7c15_u64, ClassicEncodeWorkspace::default());
     for (case, &(width, height, total_bitplanes)) in shapes.iter().enumerate() {
         let full = (1_u64 << total_bitplanes) - 1;
-        // Draws: zero, sparse, uniform, mostly small, and alternating bits.
         for draw in 0..5 {
             let coefficients: Vec<i32> = (0..width * height)
                 .map(|_| {

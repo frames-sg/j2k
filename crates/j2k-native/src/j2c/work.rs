@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A limit on the packet structure a decode builds over all its tiles.
-//!
-//! One tile's precincts, code-blocks, layers and tag trees are held to the
-//! decode memory cap, but they are released before the next tile. A header of
-//! a hundred bytes can declare tens of thousands of tiles that each fill the
-//! cap, so their sum is limited as well, by what the file and the output are
-//! worth.
+//! Per-tile memory limits cannot bound total work because each tile releases its
+//! storage. Charge packet structures across the entire decode.
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -16,26 +11,18 @@ use super::tile::TileToDecode;
 use crate::error::{DecodeError, Result};
 use crate::measures::Dimensions;
 
-/// Structure any decode may build, in KiB.
 const BASE_KIB: u64 = 1 << 20;
-/// Structure each byte of packet data allows for, in KiB. An ordinary packet
-/// header takes well under this for each of its bytes.
+/// An ordinary packet header needs much less than 1 KiB of metadata per byte.
 const KIB_PER_PACKET_BYTE: u64 = 1;
-/// Output samples that allow for one KiB of structure each time.
 const OUTPUT_SAMPLES_PER_KIB: u64 = 64;
-/// Samples of the image at full resolution that allow for one KiB of
-/// structure each time. Code-blocks of 32 x 32 samples need a quarter of it,
-/// so a thumbnail of a large blank image, which has next to no packet data,
-/// stays within the limit.
+/// A blank thumbnail has almost no packet data. Allow for full-resolution
+/// code-block metadata even when the output is small.
 const IMAGE_SAMPLES_PER_KIB: u64 = 1024;
-/// The most that the size of the image allows for, in KiB: a header can declare
-/// any size.
+/// The header alone controls the declared image size.
 const MAX_IMAGE_KIB: u64 = 8 << 20;
 
-/// What one step of a packet walk counts as, in bytes of structure.
 const BYTES_PER_STEP: usize = 4;
 
-/// The structure built so far in one decode, shared by its workers.
 #[derive(Clone, Debug)]
 pub(crate) struct StructureWork {
     built_kib: Arc<AtomicUsize>,
@@ -43,7 +30,7 @@ pub(crate) struct StructureWork {
 }
 
 impl Default for StructureWork {
-    /// No limit beyond the memory cap, for a decode of a single tile.
+    /// Single-tile decodes need only the memory cap.
     fn default() -> Self {
         Self {
             built_kib: Arc::new(AtomicUsize::new(0)),
@@ -53,7 +40,6 @@ impl Default for StructureWork {
 }
 
 impl StructureWork {
-    /// The limit for one decode of `tiles`.
     pub(crate) fn for_decode(main_header: &MainHeader<'_>, tiles: &[TileToDecode<'_>]) -> Self {
         let packet_bytes = tiles
             .iter()
@@ -80,19 +66,12 @@ impl StructureWork {
         }
     }
 
-    /// Count `steps` of a packet walk that give no packet, before it starts.
-    ///
-    /// # Errors
-    /// Returns `AllocationTooLarge` once the decode has passed its limit.
+    /// Empty progression ranges can consume work without emitting packets.
     pub(crate) fn charge_steps(&self, steps: u64) -> Result<()> {
         let steps = usize::try_from(steps).unwrap_or(usize::MAX);
         self.charge(steps.saturating_mul(BYTES_PER_STEP))
     }
 
-    /// Count `bytes` of structure, before it is built.
-    ///
-    /// # Errors
-    /// Returns `AllocationTooLarge` once the decode has passed its limit.
     pub(crate) fn charge(&self, bytes: usize) -> Result<()> {
         let kib = bytes.div_ceil(1024);
         // Each worker stops at its first refusal, so the sum can't wrap around.

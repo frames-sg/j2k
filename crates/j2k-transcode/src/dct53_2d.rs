@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Constrained 2D DCT to 5/3 wavelet experiments.
-//!
-//! The direct float path projects an 8x8 DCT block into one separable
-//! single-level 5/3 result without first storing the 8x8 spatial samples. The
-//! reference path materializes samples to keep the oracle easy to audit.
-
 use j2k_codec_math::dwt::{
     linearized_dwt53_row, Dwt53Band, DWT53_MAX_HIGH_LINEAR_TAPS, DWT53_MAX_LINEAR_TAPS,
 };
@@ -21,11 +15,6 @@ use crate::{DctTransformError, Dwt53TwoDimensional};
 #[cfg(test)]
 impl_dwt_max_abs_diff!(Dwt53TwoDimensional<f64>);
 
-/// Scratch storage for repeated DCT-grid to 5/3 projection calls.
-///
-/// Reuse one value per worker when transforming many components or tiles with
-/// matching geometry. The scratch caches linearized 5/3 weight rows; it does
-/// not store spatial samples.
 #[derive(Debug, Default)]
 pub(crate) struct Dct53GridScratch {
     geometry: Option<(usize, usize)>,
@@ -69,8 +58,6 @@ pub fn dct8x8_blocks_to_dwt53_float_linear(
     )
 }
 
-/// Map an adjacent 8x8 DCT block grid directly into a linearized one-level 2D
-/// 5/3 result using caller-owned scratch for reusable weight rows.
 pub(crate) fn dct8x8_blocks_to_dwt53_float_linear_with_scratch(
     blocks: &[[[f64; 8]; 8]],
     block_cols: usize,

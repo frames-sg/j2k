@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Quality and source-content controls with retained plans and resident output.
-//! Source labels describe generated pixels, not measured coefficient density.
+//! Source labels describe the generated pixels. Coefficient density is not
+//! measured.
 
 use super::{
     assert_metal_surface_pixels, fast_packet_family_label, fast_packet_plan, native_request_pixels,
@@ -66,8 +66,7 @@ pub(super) fn bench(c: &mut Criterion) {
     bench_shared_plan_batch(c);
 }
 
-// A repeated-plan cache/control workload. Distinct-owner batches are separate:
-// 64 independently retained decoders exceed the existing owner budget.
+// Repeated input isolates plan reuse from distinct-owner workloads.
 fn bench_shared_plan_batch(c: &mut Criterion) {
     let bytes = include_bytes!("../../fixtures/jpeg/baseline_420_16x16.jpg");
     let expected = native_request_pixels(bytes, DecodeRequest::full(PixelFormat::Rgb8));

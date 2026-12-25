@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One set of encode options succeeds or fails the same way on every
-//! transcode path: binary32 and binary64 precision, single image and batch,
-//! CPU and accelerated. The transcoder picks a native coefficient route that
-//! accepts the options, and rejects what no route accepts before any
-//! transform work.
-
 use j2k::J2kEncodeStageAccelerator;
 use j2k_test_support::{JPEG_BASELINE_420_16X16, JPEG_GRAYSCALE_8X8};
 use j2k_transcode::accelerator::{
@@ -23,11 +17,10 @@ use j2k_transcode_test_support::{
     canonical_codeblock_component, compact_component, encode_component, CanonicalStageAccelerator,
 };
 
-/// An edit of the transcode options that a test case applies.
 type OptionsEdit = fn(&mut JpegToHtj2kOptions);
 
-/// An encode accelerator that keeps the trait defaults, so a batch whose
-/// components are all float bands is offered to the native batch API.
+/// Keeps the trait defaults, so a batch whose components are
+/// all float bands is offered to the native batch API.
 struct SharedTier1Encode;
 
 impl J2kEncodeStageAccelerator for SharedTier1Encode {}
@@ -86,8 +79,6 @@ fn with_precision(
     options
 }
 
-/// Every path encodes `options` to the bytes the CPU encodes at its
-/// precision, single and batched, with and without the accelerator.
 fn assert_every_path_encodes(jpeg: &[u8], options: &JpegToHtj2kOptions, context: &str) {
     for precision in [TranscodePrecision::F32, TranscodePrecision::F64] {
         let options = with_precision(options, precision);
@@ -116,8 +107,6 @@ fn assert_every_path_encodes(jpeg: &[u8], options: &JpegToHtj2kOptions, context:
     }
 }
 
-/// Every path rejects `options` with the same native encode error, and the
-/// accelerator takes no work. Returns that error's kind.
 fn assert_every_path_rejects(
     jpeg: &[u8],
     options: &JpegToHtj2kOptions,
@@ -165,8 +154,6 @@ fn assert_every_path_rejects(
     kind
 }
 
-/// Report input (a): `component_sampling` equal to the JPEG's own sampling
-/// used to fail on the binary32 9/7 route and be ignored on binary64 and 5/3.
 #[test]
 fn requested_sampling_equal_to_the_jpeg_is_accepted_on_every_path() {
     for (name, jpeg, sampling) in [
@@ -198,8 +185,6 @@ fn requested_sampling_equal_to_the_jpeg_is_accepted_on_every_path() {
     }
 }
 
-/// A `component_sampling` other than the JPEG's used to be ignored by the
-/// binary64 and 5/3 routes. Every route now rejects it before any transform.
 #[test]
 fn requested_sampling_that_differs_from_the_jpeg_is_rejected_on_every_path() {
     for (name, jpeg, sampling) in [
@@ -227,9 +212,6 @@ fn requested_sampling_that_differs_from_the_jpeg_is_rejected_on_every_path() {
     }
 }
 
-/// Report input (c): an explicit whole-image tile, or one byte target, with
-/// one layer used to fail in an accelerated batch whose encode accelerator
-/// shares Tier-1 across tiles, and succeed for a single image.
 #[test]
 fn whole_image_tile_and_byte_target_encode_alike_in_batch_and_single() {
     let mut tile = lossy(1);
@@ -254,8 +236,6 @@ fn whole_image_tile_and_byte_target_encode_alike_in_batch_and_single() {
     assert_every_path_encodes(JPEG_BASELINE_420_16X16, &layers, "two layers with PLT");
 }
 
-/// Options no native route accepts fail the same way on every path, before
-/// the accelerator is offered any work.
 #[test]
 fn options_no_route_accepts_are_rejected_alike_before_any_transform() {
     let cases: [(&str, &[u8], OptionsEdit, Htj2kEncodeErrorKind); 11] = [
@@ -364,9 +344,7 @@ fn invalid_reversible_codeblock_is_rejected_before_transform() {
     );
 }
 
-/// Finding 2: 31 coded bitplanes, the HTJ2K maximum, used to be refused by
-/// the shared GPU validator and accepted on the CPU. 32 used to fail only in
-/// the native encoder, after the whole transform.
+// HTJ2K permits at most 31 coded bitplanes.
 #[test]
 fn coded_bitplane_limit_is_the_same_on_every_path() {
     let mut at_limit = lossy(1);
@@ -397,16 +375,12 @@ fn assert_same_samples(device: &[u8], cpu: &[u8], context: &str) {
     );
 }
 
-/// A CPU stand-in for an accelerator that HT-encodes code blocks on the
-/// device, with and without the compact payload layout.
 #[derive(Default)]
 struct DeviceHtEncodeAccelerator {
     canonical: CanonicalStageAccelerator,
     compact_jobs: usize,
     last_dispatch_encoded_ht: bool,
     preencoded_jobs: usize,
-    /// The most coded bitplanes the device HT encoder takes, as for the CUDA
-    /// HT kernel; the HT hooks decline options past it.
     max_ht_bitplanes: Option<u8>,
 }
 
@@ -546,11 +520,6 @@ impl DctToWaveletStageAccelerator for DeviceHtEncodeAccelerator {
     }
 }
 
-/// Report input (b): with an accelerator that HT-encodes on the device,
-/// packet markers or a tile-part limit used to select the compact payload
-/// route, which the native encoder refuses for them. The owned preencoded
-/// route takes them instead, still encoding on the device; options the
-/// compact route accepts keep using it.
 #[test]
 fn packet_markers_take_the_owned_preencoded_route_on_device_ht_encode() {
     let marker_cases: [(&str, OptionsEdit); 4] = [
@@ -641,9 +610,7 @@ fn device_ht_encode_past_its_bitplane_limit_still_quantizes_on_the_device() {
     );
 }
 
-/// The route variants of the shared equality matrix encode to the CPU bytes
-/// on every path, including a device HT encoder. The GPU equality tests take
-/// the fixtures above 512x512, which only their staged kernels treat apart.
+/// The GPU equality tests cover fixtures larger than 512 × 512.
 #[test]
 fn route_variants_of_the_equality_matrix_encode_alike_on_every_path() {
     use j2k_transcode_test_support::transcode97_matrix::{

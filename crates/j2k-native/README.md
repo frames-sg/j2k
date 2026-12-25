@@ -6,25 +6,20 @@
 [![Documentation](https://docs.rs/j2k-native/badge.svg)](https://docs.rs/j2k-native)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
-This is the codec engine that [`j2k`](https://crates.io/crates/j2k) is built
-on: codestream and JP2/JPH parsing, block coding, packets, wavelet transforms,
-and the encoders. Most code should use `j2k`, the stable API on top of it. Use
-`j2k-native` directly for its lower-level `Image` API, or to build without
-`std`, SIMD, or threads. It reads the same files as `j2k`: J2K/J2C and HTJ2K
-codestreams and JP2 and JPH files, without JPEG 2000 Part 2 (JPX) extensions.
-Its API is experimental, so a minor release can change it (see
-[API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
+This engine implements parsing, packet and block coding, wavelet transforms,
+and encoding for [`j2k`](https://crates.io/crates/j2k). Use it directly for
+the lower-level `Image` API or to build without `std`, SIMD, or threads.
+It accepts the same raw codestreams and JP2/JPH files as `j2k`.
 
-Repeated region decodes of one `Image` are cheaper: with `std`, the second
-region decode records the image's packet boundaries (at most 16 MiB per
-image), and later region decodes reuse them instead of parsing the packets
-again. This works for single-tile images in RPCL order with one tile-part,
-inline packet headers, and no POC or PLT markers. Other layouts parse packets
-on every request.
+[Experimental API](https://github.com/frames-sg/j2k/blob/main/book/stability.md). Minor releases may change it.
 
-The engine is written from the ITU-T standards
-([`NOTICES.md`](https://github.com/frames-sg/j2k/blob/main/NOTICES.md) lists
-them and the test data) and contains no unsafe code.
+With `std`, the second region decode of an `Image` caches packet boundaries
+(up to 16 MiB). Reuse requires one tile, one tile-part, RPCL order, inline
+packet headers, and no POC or PLT markers. Other layouts reparse packets
+on each request.
+
+The engine contains no unsafe code. [Notices](https://github.com/frames-sg/j2k/blob/main/NOTICES.md)
+lists the ITU-T standards and test data.
 
 ## Usage
 

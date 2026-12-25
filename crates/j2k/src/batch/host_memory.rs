@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Memory available to this process, used to size aggregate batch admission.
-
 use std::sync::OnceLock;
 
-/// Physical memory, lowered by the Linux cgroup memory limit of this process
-/// when one is set. `None` when the host reports neither.
-///
-/// The value is read once per process.
 pub(super) fn process_memory_limit_bytes() -> Option<u64> {
     static LIMIT: OnceLock<Option<u64>> = OnceLock::new();
     *LIMIT.get_or_init(|| {
@@ -43,8 +37,6 @@ const fn cgroup_memory_limit_bytes() -> Option<u64> {
     None
 }
 
-/// Smallest limit set on the cgroup at `path` or any of its ancestors.
-///
 /// Inside a cgroup namespace the process sees its own cgroup as `/`, so the
 /// root file holds the container limit.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -55,7 +47,6 @@ fn smallest_limit_along(root: &str, path: &str, file: &str) -> Option<u64> {
         .min()
 }
 
-/// `path` followed by each ancestor, ending with the root as `""`.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 fn cgroup_ancestors(path: &str) -> impl Iterator<Item = &str> {
     let mut next = Some(path.trim_end_matches('/'));

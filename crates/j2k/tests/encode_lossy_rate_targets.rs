@@ -76,9 +76,8 @@ fn textured_rgb(width: u32, height: u32) -> Vec<u8> {
         .collect()
 }
 
-/// The CPU facade shares one colour transform and DWT across rate-search
-/// candidates; the accelerator facade with CPU-only hooks encodes each one
-/// independently. The `lossy::candidates` unit tests are the full oracle.
+/// The CPU facade shares the color transform and DWT across candidates.
+/// CPU-only accelerator hooks recompute both for each candidate.
 #[test]
 fn cpu_rate_search_matches_accelerator_facade_route() {
     use j2k::{

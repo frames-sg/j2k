@@ -268,9 +268,9 @@ fn explicit_metal_unsupported_rgba16_report_variants_are_rejected() {
     ));
 }
 
-/// Gray Part 1 image of `size` pixels per side. Lossy fixtures are quantized
-/// hard enough that high-frequency code blocks carry no coding passes, which
-/// the Metal repeated classic path must zero-fill instead of decoding.
+/// Lossy fixtures are quantized hard enough that high-frequency code blocks
+/// carry no coding passes, which the Metal repeated classic path must
+/// zero-fill instead of decoding.
 fn classic_gray_fixture(size: u32, reversible: bool, seed: u32) -> Vec<u8> {
     let mut state = seed;
     let pixels: Vec<u8> = (0..size * size)

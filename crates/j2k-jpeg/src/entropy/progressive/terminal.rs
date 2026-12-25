@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact progressive entropy-boundary reconciliation.
-
 use crate::error::{JpegError, ProgressiveScanTerminationError};
 use crate::internal::bit_reader::BitReader;
 

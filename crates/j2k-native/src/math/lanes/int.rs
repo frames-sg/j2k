@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Eight `i32` lanes. A codec keeps whole numbers in buffers of `f32`, as bits.
+//! A codec keeps whole numbers in buffers of `f32`, as bits.
 
 use core::ops::{Add, Sub};
 
@@ -16,22 +16,17 @@ use crate::math::lanes::Simd;
 type Raw<S> = Array<i32, S>;
 
 vector! {
-    /// Eight `i32` lanes, of which lane 0 comes first in memory.
+    /// Lane 0 comes first in memory.
     i32x8, i32
 }
 
-/// The first eight places of a slice.
 #[inline(always)]
 fn first_eight(slice: &[f32]) -> &[f32; 8] {
     slice.first_chunk().expect("the slice has eight places")
 }
 
 impl<S: Simd> i32x8<S> {
-    /// The integers whose bits are in the first eight places of a slice.
-    ///
-    /// # Panics
-    ///
-    /// If the slice has fewer than eight places.
+    /// Requires at least eight elements. Reinterpret their bits as integers.
     #[inline(always)]
     pub(crate) fn from_bits(simd: S, slice: &[f32]) -> Self {
         let bits = first_eight(slice);
@@ -39,11 +34,6 @@ impl<S: Simd> i32x8<S> {
             i => bits[i].to_bits().cast_signed())
     }
 
-    /// Writes the bits of the lanes into the first eight places of a slice.
-    ///
-    /// # Panics
-    ///
-    /// If the slice has fewer than eight places.
     #[inline(always)]
     pub(crate) fn store_bits(self, slice: &mut [f32]) {
         #[cfg(feature = "simd")]
@@ -56,12 +46,8 @@ impl<S: Simd> i32x8<S> {
         bits.store(slice);
     }
 
-    /// Converts the first eight places of a slice, which have to be whole numbers of at most 2^24
-    /// in magnitude.
-    ///
-    /// # Panics
-    ///
-    /// If the slice has fewer than eight places.
+    /// Converts the first eight places of a slice, which have to be whole numbers
+    /// of at most 2^24 in magnitude.
     #[inline(always)]
     pub(crate) fn from_values(simd: S, slice: &[f32]) -> Self {
         let values = first_eight(slice);
@@ -69,7 +55,7 @@ impl<S: Simd> i32x8<S> {
             i => values[i] as i32)
     }
 
-    /// Converts each lane. Numbers that don't fit are rounded to the nearest, ties to even.
+    /// Inexact values round to nearest, ties to even.
     #[inline(always)]
     pub(crate) fn to_f32(self) -> f32x8<S> {
         #[cfg(feature = "simd")]
@@ -79,7 +65,6 @@ impl<S: Simd> i32x8<S> {
         floats
     }
 
-    /// Shifts each lane right by `N` bits and fills up with its sign.
     #[inline(always)]
     pub(crate) fn shr<const N: u32>(self) -> Self {
         either!(self.0.simd, self.0 >> N, i => self.0[i] >> N)

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integration tests for the parsed-view API and row-streaming decode surface.
-
 use j2k_jpeg::{
     ComponentRowWriter, DecodeRequest, Decoder, Downscale, JpegError, JpegView, PixelFormat, Rect,
     RowSink, ScratchPool,

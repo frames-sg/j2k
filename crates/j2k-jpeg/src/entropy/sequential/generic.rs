@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Generic baseline sequential scan entry points and typed output dispatch.
-
 mod by_mcu;
 mod driver;
 mod luma;
@@ -33,7 +31,6 @@ impl<W: OutputWriter> StripeEmitter for ComponentStripeEmitter<'_, '_, '_, W> {
     }
 }
 
-/// Emits plane 0 of each stripe as gray rows; the other planes are not read.
 struct LumaStripeEmitter<'plan, 'writer, W> {
     plan: &'plan PreparedDecodePlan,
     writer: &'writer mut W,
@@ -66,8 +63,6 @@ impl<W: OutputWriter + InterleavedRgbWriter> StripeEmitter for RgbStripeEmitter<
     }
 }
 
-/// The MCU rows [`decode_scan_baseline_rgb`] (`interleaved_rgb`) or
-/// [`decode_scan_baseline`] reads to decode `output_rect` at `downscale`.
 pub(crate) fn baseline_decode_rows(
     plan: &PreparedDecodePlan,
     downscale: DownscaleFactor,
@@ -162,12 +157,9 @@ fn decode_scan_baseline_with_entries<const N: usize, W: OutputWriter>(
     )
 }
 
-/// Decode the scan for a writer that takes only luma: `writer` receives the
-/// rows [`decode_scan_baseline`] would pass as the Y rows of
-/// `write_ycbcr_row`, through `write_gray_row`.
-///
-/// A YCbCr scan with a luma row kernel skips its chroma; every other scan
-/// decodes as [`decode_scan_baseline`] does.
+/// With a luma row kernel, chroma is skipped and `writer` receives the Y rows
+/// through `write_gray_row`. Other scans decode as [`decode_scan_baseline`]
+/// does.
 pub(crate) fn decode_scan_baseline_luma<W: OutputWriter>(
     plan: &PreparedDecodePlan,
     backend: Backend,

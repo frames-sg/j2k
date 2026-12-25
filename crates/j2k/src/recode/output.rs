@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Ownership-aware final codestream/JPH output routing.
-
 use alloc::vec::Vec;
 
-use super::allocation::checked_add_owned_bytes;
+use crate::allocation::checked_retained_bytes;
 use crate::{parse::ParsedImageInfo, wrap::wrap_recode_jph_codestream, J2kError};
 use j2k_core::{CompressedPayloadKind, Unsupported};
 
@@ -18,7 +16,7 @@ pub(super) fn finalize_owned(
         CompressedPayloadKind::Jpeg2000Codestream => Ok(codestream),
         CompressedPayloadKind::JphFile => {
             let parsed_bytes = parsed.allocated_bytes()?;
-            checked_add_owned_bytes(
+            checked_retained_bytes(
                 parsed_bytes,
                 codestream.capacity(),
                 "HTJ2K codestream plus retained recode metadata",

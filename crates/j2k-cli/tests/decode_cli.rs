@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The `opj_decompress`-compatible decoder, run as `j2k decode` and through
-//! an `opj_decompress` symlink. References are in-repo fixtures, including
-//! the reference decoder's own reduced decodes; `opj_decompress` itself is
-//! not needed.
+//! Committed reference images let these tests run without an `OpenJPEG`
+//! installation.
 
 use std::{
     fs,
@@ -22,9 +20,8 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// `opj_decompress` in `dir`: a symlink to the j2k binary, or on Windows,
-/// where symlinks need a privilege, a copy of it named `opj_decompress.exe`.
-/// The binary recognizes either by its file stem.
+/// Windows symlinks need a privilege, so a copy is used there. The binary
+/// recognizes either by its file stem.
 #[cfg(unix)]
 fn opj_link(dir: &Path) -> PathBuf {
     let link = dir.join("opj_decompress");
@@ -65,7 +62,6 @@ fn rgb(path: &Path) -> (u32, u32, Vec<u8>) {
     (image.width(), image.height(), image.into_raw())
 }
 
-/// Rows `y0..y0+h` and columns `x0..x0+w` of a packed RGB image `width` wide.
 fn crop(samples: &[u8], width: u32, (x0, y0, w, h): (u32, u32, u32, u32)) -> Vec<u8> {
     samples
         .chunks_exact(width as usize * 3)
@@ -103,7 +99,6 @@ fn the_opj_decompress_link_decodes_like_openjpeg() {
             "{format}"
         );
     }
-    // OpenJPEG's own reduced decodes, at every reduction.
     for (levels, ((width, height), reference)) in (1..).zip(ORIGIN_REDUCED_RGB) {
         let output = dir.join(format!("r{levels}.bmp"));
         let levels = levels.to_string();
@@ -137,7 +132,6 @@ fn decode_areas_use_reference_grid_coordinates_and_t800_reduction() {
     let dir = temp_dir("area");
     let input = origin_fixture(&dir);
     let input = input.to_str().expect("utf-8 path");
-    // The image occupies x 3..26 and y 5..22 of the reference grid.
     let output = dir.join("area.ppm");
     let result = j2k(&[
         "-quiet",
@@ -184,7 +178,6 @@ fn decode_areas_use_reference_grid_coordinates_and_t800_reduction() {
             "-r {levels}"
         );
     }
-    // Coordinates before the origin or past the extent are clamped with a warning.
     let output = dir.join("clamped.bmp");
     let result = j2k(&[
         "-i",
@@ -319,9 +312,6 @@ fn signed_8_bit_samples_keep_their_values() {
     assert_eq!(gray(&area), (4, 3, window));
 }
 
-/// A lossless image of `components` components of `bits` bits that all
-/// share `sampling`, and its samples on the grid those components lie on,
-/// interleaved.
 fn shared_sampling_image(
     components: usize,
     sampling: (u8, u8),
@@ -370,8 +360,6 @@ fn shared_sampling_image(
     (codestream, interleaved)
 }
 
-/// The width, height, maximum value and samples of a binary PGM or PPM, or
-/// of the PAM the command writes for colour deeper than 8 bits.
 fn pnm(path: &Path) -> (u32, u32, u32, Vec<i32>) {
     let bytes = fs::read(path).expect("read PNM");
     let number = |field: &str| field.parse::<u32>().expect("PNM header number");
@@ -429,7 +417,6 @@ fn pnm(path: &Path) -> (u32, u32, u32, Vec<i32>) {
     (width, height, maximum, samples)
 }
 
-/// Rows `y0..y1` and columns `x0..x1` of interleaved samples `width` wide.
 fn window(
     samples: &[i32],
     width: u32,
@@ -445,12 +432,9 @@ fn window(
         .collect()
 }
 
-/// Images whose components all share one sampling are written as
-/// `opj_decompress` writes them without `-upsample`: on the grid those
-/// components lie on, at their own precision. `-d` keeps the component
-/// samples the area holds, `[ceil(x0 / XRsiz), ceil(x1 / XRsiz))` across and
-/// likewise down, and with `-r` the matching part of the reduced grid. Such
-/// images were refused.
+/// As in `opj_decompress` without `-upsample`, preserve native precision and the
+/// component grid. For `-d`, round both endpoints up after dividing by the
+/// sampling period. With `-r`, use the reduced grid.
 #[test]
 fn images_whose_components_share_one_sampling_are_written_on_their_grid() {
     let dir = temp_dir("shared-sampling");
@@ -500,7 +484,6 @@ fn images_whose_components_share_one_sampling_are_written_on_their_grid() {
         assert_eq!(maximum, (1 << bits) - 1, "{name}: native precision");
         assert_eq!(full, source, "{name}");
 
-        // The area x [3, 94) and y [2, 71) of the image.
         let held = (
             3_u32.div_ceil(steps.0),
             2_u32.div_ceil(steps.1),
@@ -723,7 +706,6 @@ fn failures_exit_nonzero_with_opj_decompress_messages() {
         assert!(result.stdout.is_empty(), "{args:?}");
     }
     assert!(!Path::new(out).exists(), "no output after failures");
-    // j2k decode keeps j2k's contract: 2 for arguments, 1 at run time.
     assert_eq!(
         j2k(&["-i", input, "-o", out, "-t", "0"]).status.code(),
         Some(2)

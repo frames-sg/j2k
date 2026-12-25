@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Codestreams whose headers declare far more work than their bytes hold.
-//!
-//! A hundred header bytes can declare a thousand tiles of a million precincts
-//! each, a thousand progressions over thousands of components, or a sampling
-//! that covers a quarter of a megapixel with every sample. The decode must
-//! do the work of the packets and the output it was asked for, not of what
-//! the headers declare, and stop with a typed error where it cannot. Beside
-//! each such codestream, ordinary ones with the same features (tiles decoded
-//! below full resolution, tiles without data, progression changes, subsampled
-//! components) must decode to the pixels they always did.
+//! Small headers can declare billions of precincts or progression steps without
+//! supplying the corresponding packets.
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +37,6 @@ fn cod(layers: u16, levels: u8, code_block: u8, precincts: &[u8]) -> Vec<u8> {
     cod_with(layers, levels, code_block, precincts, false, false)
 }
 
-/// [`cod`] with a multi-component transform or the irreversible 9/7 wavelet.
 fn cod_with(
     layers: u16,
     levels: u8,
@@ -115,7 +106,6 @@ fn marker(code: u8, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The only tile-part of tile `index`, holding `data`.
 fn tile_part(index: u16, data: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0xff, 0x90, 0, 10];
     bytes.extend_from_slice(&index.to_be_bytes());
@@ -152,17 +142,12 @@ fn noise(samples: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-// Tiles that declare more precincts than the decode has any use for.
-
 const TILE_LEVELS: u8 = 12;
 /// Samples of one tile at the resolution seven levels below the full one.
 const TILE_THUMBNAIL: (u32, u32) = (16, 8);
 
-/// A gray image of `tiles.0` x `tiles.1` tiles of 2048 x 1024 samples with
-/// twelve decomposition levels, one-sample precincts in the lowest
-/// resolution and two-sample ones above: about 700,000 precincts a tile,
-/// with a code-block and two tag trees in each sub-band of each. `tile_data`
-/// gives the bytes of each tile's only tile-part, or none for a tile without.
+/// These precinct sizes force about 700,000 precincts per tile, each with a
+/// code-block and two tag trees per sub-band.
 fn tiles_of_tiny_precincts(
     tiles: (u32, u32),
     tile_data: impl Fn(u16) -> Option<Vec<u8>>,
@@ -185,10 +170,6 @@ fn tiles_of_tiny_precincts(
     codestream(&main_header, &tile_parts)
 }
 
-/// 130 bytes declare 1,024 tiles of 700,000 precincts each and hold no
-/// packet: only the first tile has a tile-part, and it is empty. A decode at
-/// a 512 x 256 thumbnail builds one precinct for each sub-band, whatever the
-/// headers declare, and gives the samples of absent packets.
 #[test]
 fn thumbnail_of_tiles_without_packets_builds_few_precincts() {
     let bytes = tiles_of_tiny_precincts((32, 32), |index| (index == 0).then(Vec::new));
@@ -210,7 +191,6 @@ fn thumbnail_of_tiles_without_packets_builds_few_precincts() {
     let sub_bands = 1024 * (1 + 3 * usize::from(TILE_LEVELS));
     assert!(counters.built_precincts <= sub_bands);
 
-    // The decode on the worker pool, and of the same samples as a region.
     assert_eq!(image.decode_native().expect("pooled").data, decoded.data);
     assert_eq!(
         image
@@ -221,10 +201,8 @@ fn thumbnail_of_tiles_without_packets_builds_few_precincts() {
     );
 }
 
-/// With a byte of packet data in every tile, each tile's packets have to be
-/// located among the precincts its headers declare. All tiles together are held
-/// to a limit that grows with the codestream's bytes, and the decode ends with
-/// a resource-limit error a few tiles in. One such tile alone is decoded.
+/// One byte per tile forces packet lookup. Each tile fits alone, but the combined
+/// lookup cost exceeds the decode budget.
 #[test]
 fn precincts_of_all_tiles_together_are_limited() {
     let decode = |bytes: &[u8]| {
@@ -261,15 +239,11 @@ fn precincts_of_all_tiles_together_are_limited() {
             cap: Some(cap),
         }
     );
-    // The decode stopped at the tile that passed the allowance.
     assert!((1..8).contains(&tiles), "{tiles} tiles were built");
 }
 
-/// A tile-part with the index of its tile.
 type IndexedTilePart<'a> = (u16, &'a [u8]);
 
-/// The tile-parts of a codestream: the bytes before the first, each
-/// tile-part with its tile index, and the bytes after the last.
 fn split_tile_parts(bytes: &[u8]) -> (&[u8], Vec<IndexedTilePart<'_>>, &[u8]) {
     let first = bytes
         .windows(4)
@@ -286,10 +260,6 @@ fn split_tile_parts(bytes: &[u8]) -> (&[u8], Vec<IndexedTilePart<'_>>, &[u8]) {
     (&bytes[..first], parts, &bytes[position..])
 }
 
-/// Ordinary tiled images decode to the same samples whichever way the decode
-/// finds the precincts it needs: at every resolution, a decode of the whole
-/// image, serial or on the pool, gives what a region decode of the whole
-/// image gives, and at full resolution the source.
 #[test]
 fn tiled_images_decode_alike_at_every_resolution() {
     const WIDTH: u32 = 96;
@@ -349,8 +319,6 @@ fn tiled_images_decode_alike_at_every_resolution() {
     }
 }
 
-/// A tile without a tile-part decodes to the samples of absent packets, at
-/// every resolution, and leaves the other tiles' samples as they were.
 #[test]
 fn tiles_without_tile_parts_decode_as_absent_packets_beside_tiles_with_data() {
     const WIDTH: u32 = 96;
@@ -423,11 +391,6 @@ fn tiles_without_tile_parts_decode_as_absent_packets_beside_tiles_with_data() {
     }
 }
 
-/// Tiles without packet data have the samples of all-zero coefficients, in the
-/// whole image and in regions of it: over reversible and irreversible wavelets, a
-/// multi-component transform, components with samplings of their own and
-/// shared, signed and exact-integer samples, an image offset from its tile
-/// grid, and at full and reduced resolution.
 #[test]
 fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
     const LEVELS: u8 = 2;
@@ -440,7 +403,6 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
         ((64, 64), (0, 0), &rgb, true, false, Some(128)),
         ((64, 64), (0, 0), &rgb, true, true, Some(128)),
         ((70, 70), (6, 6), &gray, false, false, Some(128)),
-        // Chroma sampled 2 x 2 beside full-resolution luma.
         (
             (64, 64),
             (0, 0),
@@ -449,7 +411,6 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
             false,
             Some(128),
         ),
-        // Every component sampled 2 x 2: planes on the shrunk grid.
         (
             (64, 64),
             (0, 0),
@@ -458,7 +419,6 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
             false,
             Some(128),
         ),
-        // Signed 12-bit, and unsigned 29-bit exact-integer samples.
         ((64, 64), (0, 0), &[(0x8b, 1, 1)], false, false, Some(0)),
         (
             (64, 64),
@@ -479,7 +439,6 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
                 qcd(LEVELS)
             },
         ];
-        // Only the first tile has a tile-part, and it is empty.
         let bytes = codestream(&main_header, &[tile_part(0, &[])]);
         for reduction in 0..=1_u8 {
             let case = format!(
@@ -488,8 +447,6 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
             let image = Image::new_with_reduction(&bytes, &DecodeSettings::default(), reduction)
                 .expect("parse header");
             let (width, height) = (image.width(), image.height());
-            // The whole image, regions across its tiles, and one inside the
-            // first tile, which alone covers it.
             let regions = [
                 (0, 0, width, height),
                 (width / 4, height / 4, width / 2, height / 2),
@@ -516,7 +473,6 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
             for region in regions {
                 let samples = decode(true, Some(region));
                 assert_eq!(samples, decode(false, Some(region)), "{case}, {region:?}");
-                // Every sample of a component is the same.
                 let pixel = whole.len() / (width * height) as usize;
                 assert_eq!(
                     samples,
@@ -537,16 +493,12 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
     }
 }
 
-// Progressions over positions that hold no packet.
-
 const POC_COMPONENTS: u16 = 2000;
 const POC_LEVELS: u8 = 32;
 const POC_LAYERS: u16 = 32;
 
-/// One sample at an odd position, in the first of 2,000 components: the
-/// others are subsampled 2x1 and have none. 32 layers, 32 decomposition
-/// levels, a packet for each layer and one byte more, under `changes`
-/// progression changes that each cover the whole tile.
+/// Only the first component has a sample at this odd origin. The other 1,999 are
+/// subsampled horizontally.
 fn one_sample_under_progression_changes(changes: usize) -> Vec<u8> {
     let mut components = vec![(7, 2, 1); usize::from(POC_COMPONENTS)];
     components[0] = (7, 1, 1);
@@ -562,10 +514,8 @@ fn one_sample_under_progression_changes(changes: usize) -> Vec<u8> {
     )
 }
 
-/// Progression changes that repeat the codestream's own progression, each over
-/// 32 layers of 33 resolutions of 2,000 components, for a one-sample image of
-/// 32 packets: a few decode as the codestream without them does. A thousand,
-/// in 15 kB, are over the decode's limit.
+/// Each change spans 32 layers, 33 resolutions and 2,000 components for just 32
+/// packets.
 #[test]
 fn repeated_progression_changes_decode_as_the_progression_they_repeat() {
     let many = one_sample_under_progression_changes(1000);
@@ -601,9 +551,8 @@ fn repeated_progression_changes_decode_as_the_progression_they_repeat() {
     assert_eq!(decode(&plain), (samples, packets));
 }
 
-/// `encoded` with its COD progression order replaced by `cod_order` and a
-/// main-header POC marker of `changes`, each `(first resolution, first
-/// component, layers, end resolution, end component, order)`.
+/// Each POC record gives the first resolution and component, layer count, ending
+/// resolution and component, and packet order.
 fn with_progression_changes(
     encoded: &[u8],
     cod_order: u8,
@@ -631,12 +580,8 @@ fn with_progression_changes(
     bytes
 }
 
-/// Progression changes order a tile's packets volume by volume, each packet
-/// once however often the volumes name it. Codestreams whose packets were
-/// written in one progression decode to the same samples when their headers
-/// spell that order out as changes instead, with a COD order the packets do
-/// not follow: resolution by resolution, a first layer ahead of all layers,
-/// component by component, and with the last change repeated forty times.
+/// Overlapping progression volumes must emit each packet only once. COD
+/// deliberately disagrees with the packet order.
 #[test]
 fn progression_changes_order_packets_volume_by_volume() {
     const WIDTH: u32 = 64;
@@ -663,8 +608,6 @@ fn progression_changes_order_packets_volume_by_volume() {
     let by_component: Vec<_> = (0..3)
         .map(|component| (0, component, layers, resolutions, component + 1, RLCP))
         .collect();
-    // (the order the packets are written in, a COD order they do not follow,
-    // the changes that spell the written order out)
     let cases = [
         (EncodeProgressionOrder::Rlcp, CPRL, by_resolution),
         (EncodeProgressionOrder::Lrcp, CPRL, first_layer_first),
@@ -716,8 +659,6 @@ fn progression_changes_order_packets_volume_by_volume() {
     }
 }
 
-/// A decode whose cancellation flag is set stops with the cancellation
-/// error wherever it polls, for the codestreams whose walks used not to.
 #[test]
 fn cancelled_decodes_of_hostile_headers_report_cancellation() {
     let sampled = sampled_255_square(64);
@@ -740,10 +681,6 @@ fn cancelled_decodes_of_hostile_headers_report_cancellation() {
     }
 }
 
-// Components sampled by the factor the output grid is shrunk by.
-
-/// A gray image of `side` x `side` samples, each sampled every 255
-/// reference-grid columns and rows, holding no coefficient.
 fn sampled_255_square(side: u32) -> Vec<u8> {
     let grid = side * 255;
     codestream(
@@ -756,10 +693,8 @@ fn sampled_255_square(side: u32) -> Vec<u8> {
     )
 }
 
-/// 92 bytes declare a megapixel of samples at 255 x 255 sampling. All
-/// components share the sampling, so the planes are on the grid shrunk by it
-/// and each sample covers one output sample: the decode writes a megapixel,
-/// not each of its samples over a 255 x 255 block of it.
+/// Uniform sampling puts the output on the component grid. Expanding each sample
+/// into a 255 × 255 block would repeat the work 65,025 times.
 #[test]
 fn megapixel_at_255_sampling_decodes_each_sample_once() {
     let bytes = sampled_255_square(1024);
@@ -769,12 +704,10 @@ fn megapixel_at_255_sampling_decodes_each_sample_once() {
     let started = std::time::Instant::now();
     let decoded = image.decode_native().expect("decode");
     assert_eq!(decoded.data, vec![128; 1024 * 1024]);
-    // Replicating every sample over its sampling took two minutes optimized.
     assert!(started.elapsed() < core::time::Duration::from_secs(60));
 }
 
-/// Component planes of `width` x `height` reference-grid samples, each
-/// sampled by its own factors, as little-endian samples of `bit_depth`.
+/// Samples are little-endian. Dimensions are in reference-grid units.
 fn sampled_planes(
     (width, height): (u32, u32),
     sampling: &[(u8, u8)],
@@ -826,11 +759,6 @@ fn encode_sampled(
     encode_typed_component_planes_53(&planes, width, height, &options).expect("encode planes")
 }
 
-/// Components that all share a sampling decode to their own samples, one
-/// output sample each, on the grid shrunk by that sampling: at factors from
-/// 2 to 255, through the float planes and the exact-integer ones, in one tile
-/// and, where the encoder writes them, in several, and in a region as in the
-/// whole image.
 #[test]
 fn uniformly_sampled_components_decode_to_their_own_samples() {
     const SAMPLES: (u32, u32) = (37, 23);
@@ -877,10 +805,6 @@ fn uniformly_sampled_components_decode_to_their_own_samples() {
     }
 }
 
-/// Components with samplings of their own are expanded onto the reference
-/// grid, each sample over its `XRsiz` x `YRsiz` footprint there, as before:
-/// 4:2:0 chroma beside full-resolution luma, in the whole image and in a
-/// region of it.
 #[test]
 fn components_with_their_own_sampling_cover_their_reference_grid_footprint() {
     const GRID: (u32, u32) = (37, 23);
@@ -894,7 +818,6 @@ fn components_with_their_own_sampling_cover_their_reference_grid_footprint() {
             let image = Image::new(&bytes, &DecodeSettings::strict()).expect("parse");
             assert_eq!((image.width(), image.height()), GRID, "{case}");
             let sample_bytes = planes[0].len() / (GRID.0 * GRID.1) as usize;
-            // The sample of `component` that covers reference-grid (x, y).
             let source = |component: usize, x: u32, y: u32| {
                 let (x_rsiz, y_rsiz) = sampling[component];
                 let width = GRID.0.div_ceil(u32::from(x_rsiz));

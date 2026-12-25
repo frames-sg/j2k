@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal-backed JPEG decode and encode adapters.
+//! Decode JPEG into Metal surfaces or encode from Metal buffers on macOS.
+//! The decoder supports the same requests as `j2k-jpeg`. Explicit Metal
+//! requests on other platforms return `Error::MetalUnavailable`.
 //!
-//! The crate exposes the same CPU-visible JPEG decode surface as
-//! `j2k-jpeg`, with optional Metal-resident surfaces and batch submission
-//! helpers on macOS. Non-macOS builds return `Error::MetalUnavailable`.
-//!
-//! The expert API uses `objc2-metal` directly. Owned Metal objects are
-//! retained protocol objects, and borrowed buffers or textures are
-//! protocol-object references. `metal-rs` types are not accepted.
+//! Use retained `objc2-metal` protocol objects for owned resources and
+//! references for borrowed buffers and textures.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(unreachable_pub)]

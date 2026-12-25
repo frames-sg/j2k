@@ -1,15 +1,11 @@
 # Architecture
 
-`j2k` is the main crate. Its default backend is `Auto`, which can always fall
-back to the CPU; an explicit CUDA or Metal request returns an error instead of
-falling back. Decoding is strict by default. `DecodeSettings::lenient` applies
-to one decode, never to a shared `J2kContext`, and only allows the JP2/JPH
-metadata recoveries listed in its rustdoc. Codestream, bounds, overflow,
-allocation, and resource-limit checks are the same in both modes.
-
-J2K reads JPEG 2000 Part 1 and HTJ2K Part 15 codestreams and the JP2 and JPH
-file formats. It doesn't support JPX (Part 2) beyond what JP2/JPH decoding
-needs. The detailed list is in [Format support](../book/format-support.md).
+The public API lives in `j2k`. Only `Auto` may fall back to the CPU.
+Decoding defaults to strict. `DecodeSettings::lenient` allows specific JP2/JPH
+metadata recoveries for one decode. It leaves the shared `J2kContext` and
+all codestream, bounds, overflow, allocation and resource checks unchanged.
+See [Format support](../book/format-support.md) for codestreams, containers
+and Part 2 limits.
 
 ## Crates
 
@@ -47,60 +43,42 @@ needs. The detailed list is in [Format support](../book/format-support.md).
 
 ## Dependency rules
 
-Who owns what:
+Codec crates depend on core and support crates. Adapters depend on codecs,
+core and support. Support and runtime crates never depend on adapters.
+Transcode adapters cannot depend on `j2k-cuda` or `j2k-metal`. Published
+crates cannot depend on test helpers or comparators at runtime.
 
-- `j2k` owns the public JPEG 2000 / HTJ2K API.
-- `j2k`, `j2k-native`, `j2k-jpeg`, `j2k-cuda`, and `j2k-metal` do the parsing,
-  preparation, grouping, decoding, scratch reuse, and device work.
-- `j2k-ml` allocates Burn tensors and orders framework and codec work. It
-  doesn't decode, transform, group, or normalize.
-- `j2k-mpsgraph` keeps MPSGraph objects alive and allocates checked Metal
-  destinations. It reuses `j2k-metal`'s grouping, kernels, and queue ordering,
-  and never reads decoded pixels back to the host.
-- `j2k-types` owns the wavelet band selection and result types, `j2k-native`
-  extracts the bands, and `j2k` owns the public method.
-- `j2k-python` owns interpreter conversion, DLPack lifetime transfer, and
-  PyTorch allocation on CUDA and Metal.
-- `j2k-c` owns raw C pointers, handles, ABI versioning, and packaging. It calls
-  `j2k` for all codec work and implements no codec algorithm or sample
-  conversion. Its module layout is in
-  [`crates/j2k-c/docs/architecture.md`](../crates/j2k-c/docs/architecture.md).
+- `j2k`, `j2k-native`, `j2k-jpeg`, `j2k-cuda` and `j2k-metal` handle parsing,
+  grouping, decoding, scratch reuse and device work. CUDA uses J2K kernels.
+- For wavelets, `j2k-types` defines selections and results, `j2k-native`
+  extracts bands and `j2k` exposes the public method.
+- `j2k-ml` allocates Burn tensors and orders work. Keep decoding, transforms,
+  grouping and normalization out of it.
+- `j2k-mpsgraph` manages graph lifetimes and checked destinations. It reuses
+  Metal grouping, kernels and queues without reading pixels back.
+- `j2k-python` handles interpreter conversion, DLPack ownership and PyTorch
+  allocation on CUDA and Metal.
+- [`j2k-c`](../crates/j2k-c/docs/architecture.md) owns pointers, handles, ABI
+  versions and packaging. Leave algorithms and sample conversion in `j2k`.
 
-Which way dependencies point:
-
-- Codec crates may depend on `j2k-core` and support crates.
-- Adapter crates may depend inward on codec, core, and support crates.
-- Support and runtime crates don't depend on adapters, and transcode adapters
-  don't depend on the full `j2k-cuda` or `j2k-metal` adapters.
-- Published crates don't depend on test-support or comparator crates at
-  runtime.
-- CUDA codec stages run on J2K's own kernels.
-
-The repo-lint test
 `forbidden_architecture_edges_match_reviewed_migration_inventory` in
-`xtask/tests/repo_lint_support/architecture_policy.rs` checks the direction
-rules against `cargo metadata`.
+`xtask/tests/repo_lint_support/architecture_policy.rs` checks these rules
+against `cargo metadata`.
 
 ### Third-party types in public APIs
 
-A dependency whose types appear in a published crate's public API is a public
-dependency. An application has to use a compatible version of it, so changing
-its version range can break that application.
+Public dependency types constrain the versions an application can share.
 
-- `objc2`, `objc2-foundation`, `objc2-metal`, the Metal Performance Shaders
-  crates, and `block2` are public dependencies of the Metal and MPSGraph
-  crates, whose expert APIs take and return objc2 protocol objects. Keep each
-  one a caret requirement inside one minor line, never an exact pin, so an
-  application can share one copy with J2K. Moving to a new minor is a breaking
-  change for those crates and needs a **Breaking:** changelog entry. The
-  repo-lint test
-  `metal_crates_use_the_objc2_stack_without_legacy_metal_or_block` checks the
-  ranges.
-- `moxcms` is private to `j2k` and pinned exactly. The sRGB decode charges the
-  memory moxcms holds for an ICC conversion against the caller's limit, and
-  that figure is measured for one moxcms version. Before changing the version,
-  re-run `crates/j2k/tests/icc_memory.rs` and update
-  `icc_conversion_working_bytes` in `crates/j2k/src/decode/srgb8.rs`.
+- **Metal and MPSGraph** expose objc2 types. Keep `objc2`,
+  `objc2-foundation`, `objc2-metal`, Metal Performance Shaders crates and
+  `block2` on caret ranges within one minor line. Never pin them exactly.
+  A new minor requires a **Breaking:** changelog entry.
+  `metal_crates_use_the_objc2_stack_without_legacy_metal_or_block` checks
+  the ranges.
+- **ICC conversion** charges measured memory against the caller's limit.
+  Keep the private `moxcms` dependency pinned exactly. For an update, rerun
+  `crates/j2k/tests/icc_memory.rs` and update `icc_conversion_working_bytes`
+  in `crates/j2k/src/decode/srgb8.rs`.
 
 ## Crate dependency graph
 
@@ -155,156 +133,107 @@ complete 8-bit JPEGs into dense RGB8 groups the same way. Both use the
 
 ### Prepared plans
 
-Supported inputs prepare one of two immutable plans owned by `j2k`:
+`j2k` prepares supported inputs into immutable plans:
 
 - `PreparedHtj2kPlan`: per-tile HT cleanup and refinement geometry and byte
   ranges.
 - `PreparedClassicPlan`: per-tile classic packet and code-block geometry and
   fragment ranges.
 
-Both refer to the original `Arc<[u8]>` by offset, so sessions can reuse them
-without parsing or copying the codestream again. Other inputs keep only
-metadata and use the general CPU decoder.
-
-For reversible grayscale and RGB, the prepared CPU decoder reads the stored
-block ranges and reconstructs compatible components with the native wavelet
-decoder. On a full single-tile image, including a whole reduced image, the
-last wavelet level can write native samples directly into the caller's
-interleaved or planar output. For a region the native row decoder reconstructs
-the requested window and its wavelet halo. A request covering several tiles
-places their rows in the same output and reuses scratch between tiles. Batch
-admission accounts for the selected reconstruction and its live buffers.
+Plans refer to the original `Arc<[u8]>` by offset, avoiding another parse or
+codestream copy. Other inputs retain metadata and use the general decoder.
+For reversible grayscale and RGB, the prepared decoder reads the recorded
+block ranges. A full single-tile image can write the last wavelet level into
+the caller's interleaved or planar output. Regions reconstruct only the window
+and wavelet halo. Tiled requests share output and reuse scratch. Batch
+admission charges the selected route's live buffers.
 
 ### Scheduling
 
-`CpuBatchDecoder` runs a bounded scheduler with retained worker workspaces.
-Workers decode into disjoint regions of one buffer per group. Each decode is
-counted at the native decoder's 512 MiB per-operation limit, and the scheduler
-admits as many as fit in half of the memory available to the process
-(physical memory, or a lower Linux cgroup limit), but never fewer than four.
-When the caller sets no worker count and the host has more threads than
-admitted workers, each worker also decodes its image in parallel on the
-batch's pool (below).
+`CpuBatchDecoder` reuses worker scratch. Workers write disjoint slices of
+each group's buffer. The memory limit allows at least four workers and
+budgets 512 MiB per decode against half of physical memory or the lower
+Linux cgroup limit.
 
-Every CPU batch (the free `decode_tiles_*` functions, `CpuBatchDecoder` and
-`JpegBatchSession`) hands out jobs dynamically: a worker that finishes claims
-the next run of unclaimed jobs, a quarter of an even share of what remains,
-in input order. Results go to per-job slots, so output order and the
-first-error-in-input-order rule don't depend on which worker ran what, and a
-failure stops further claims once every earlier job has run; a worker panic
-outranks any other failure, so callers that keep worker state drop it.
+#### Job order
 
-Workers run on a batch pool: a Rayon pool that the batch has to itself, with
-one thread per core, or `RAYON_NUM_THREADS` threads when that is set (the
-same count sizes automatic worker counts and retained worker sets). Up to four such pools are kept per crate (`j2k` and
-`j2k-jpeg` each have their own); a batch that finds them all in use spawns
-threads for the call. A J2K worker is a broadcast job, so pool thread `t`
-runs workers `t`, `t + n`, and so on, and no thread picks up a second worker
-while it waits inside a decode. JPEG decodes never wait inside Rayon, so a
-JPEG batch runs worker zero on the caller and starts the others as pool
-tasks, each woken worker waking the next before it claims a job. One pool
-thread then signals each wake-up, instead of the caller signalling every
-worker before any decodes, and no worker wakes once every job is claimed.
+`decode_tiles_*`, `CpuBatchDecoder` and `JpegBatchSession` claim jobs in
+input order, a quarter of an even share of the remaining work at a time.
+Result slots preserve output order. A failure stops new claims. Earlier
+claims finish so the first error in input order wins. Panics take priority
+and invalidate retained worker state.
 
-The caller must not be a Rayon worker: a Rayon worker that waits inside Rayon
-(`install`, `scope`, `join`) runs other queued jobs meanwhile, and could run
-one that needs a lock it holds, or wait for a shared pool whose threads all
-wait for it. So a batch called from a Rayon worker spawns its own threads,
-decodes every image serially, and skips `CpuBatchDecoder`'s stream pool.
-Every parallel decode inside a batch runs on one of the library's pools,
-never on the global pool:
+#### Thread pools
 
-- When the caller leaves the worker count to the codec, a batch's last claims
-  decode with `Auto` parallelism on the batch's pool once other workers run
-  out of jobs. The first `worker_count` claims keep the plan's parallelism;
-  with at most one job per worker, no claim turns on extra parallelism.
-  Parallel decodes on a busy pool slow large images down (16 images of
-  2592 x 1944 on 16 Zen 3 threads took nearly twice as long).
-- A batch with one worker runs on the caller's thread. When it may decode in
-  parallel, the caller hands the worker to the shared pool with `install`
-  and blocks. Preparation never decodes in parallel and stays on the
-  caller's thread.
-- Region-scaled batches, whose workers can wait for memory admission, run on
-  spawned threads. A worker takes its admission claim on its own thread and
-  then runs the decode on the shared pool with `install`, so no pool thread
-  ever waits for memory.
+Each of `j2k` and `j2k-jpeg` retains up to four dedicated Rayon pools.
+`RAYON_NUM_THREADS` sizes pools, automatic worker counts and retained worker
+sets. The default is one thread per core.
 
-The shared pool (`j2k-batch-shared-*`, the batch pool's thread count) is one
-per process and not leased: its jobs wait only for their own parallel work,
-never for a lock, memory or another task, so concurrent batches on it slow
-each other down but can't block each other, as on the global pool before.
+- J2K broadcasts jobs. With `n` threads, thread `t` runs workers `t`,
+  `t + n`, etc. It cannot pick up another worker during a decode.
+- JPEG worker zero runs on the caller. Workers wake the next worker before
+  claiming work until all jobs are claimed. They never wait inside Rayon.
+- From Rayon, or when all pools are busy, multi-worker batches spawn threads
+  and decode each image serially. Rayon callers skip the stream pool because
+  a waiting worker may run a job that needs its own lock. Memory admission
+  limits spawned threads. Retained pools run at most one worker per core.
+- A lone worker runs on the caller. For parallel image decoding the caller
+  blocks in `install` on the shared `j2k-batch-shared-*` pool. Preparation
+  stays on the caller. Region-scaled batches wait for memory on spawned
+  threads before entering the pool. Shared jobs wait only on their own work.
 
-From a Rayon worker, or for a several-worker batch that finds all four batch
-pools in use, a batch decodes serially, and spawned threads number the
-planned workers, which memory admission bounds, not the core count. On a
-batch pool, a worker count above the core count runs at most one worker per
-core at a time.
+With automatic scheduling, the first `worker_count` claims keep their planned
+parallelism. Later claims can use spare threads for `Auto` image decoding.
+Starting earlier nearly doubled the time for 16 images of 2592 × 1944 pixels
+on 16 Zen 3 threads.
 
-Retained pools store the process ID that built them. After an idle parent
-forks, the child's first pool access sees the new ID, leaks the inherited
-Rayon pool whose threads no longer exist, and builds a replacement. The J2K
-batch and shared pools, `CpuBatchDecoder`'s stream pool, and the JPEG batch
-pool all use this bookkeeping. It only repairs idle retained state: a fork
-during codec work can inherit a scheduler mutex held by a vanished thread.
-The supported use and process-start guidance are in [Decoding:
-Multiprocessing](../book/decoding.md#multiprocessing).
+#### Forks
 
-Within one image, `CpuDecodeParallelism::Auto` does the following:
+After an idle-parent fork, the child leaks inherited threadless pools and
+rebuilds them on first use. This covers J2K batch and shared pools, the
+`CpuBatchDecoder` stream pool and the JPEG batch pool. Never fork during
+codec work. See [Multiprocessing](../book/decoding.md#multiprocessing).
 
-- A multi-tile full-image decode whose components are all sampled 1x1 decodes
-  its tiles concurrently. If any tile fails, the serial tile loop decodes the
-  image again and reports its error.
-- A region decode that meets several tiles and streams its rows into a
-  tightly packed RGB8 buffer decodes those tiles concurrently, each on one
-  thread, packing its rows straight into its own columns of the buffer. It
-  does so only when the pool's bands would leave threads idle, there is a
-  worker for every tile or thread, and the memory limit leaves each worker
-  room for a whole tile at the decoded resolution. If any tile fails, the
-  other workers stop at their next row, and the serial tile loop decodes the
-  region again and reports its error.
+#### Within one image
+
+`CpuDecodeParallelism::Auto` preserves serial output byte for byte.
+
+- Multi-tile full images with 1x1 sampling decode tiles concurrently. On
+  failure, the serial tile loop reruns to report its error.
+- Multi-tile RGB8 regions may decode one tile per thread directly into
+  disjoint output columns. This requires otherwise-idle band threads, enough
+  workers, and room for a decoded tile per worker. On failure, workers stop at
+  their next row and the serial loop reruns for the error.
 - An HT-only tile decodes its code blocks in one parallel pass, one row of
   code blocks per task.
 - The inverse wavelet transform reconstructs each level in row strips, top to
   bottom, keeping only a few rows live.
-- The HT cleanup pass decodes magnitude and sign bits for two quads at a time
-  in 4-lane vectors when a block's samples fit in 25 bits, which covers 16-bit
-  medical images. Blocks with at most 13 missing bitplanes, typical of 8-bit
-  images, use 16-bit lanes. On x86-64 those blocks decode all their codewords
-  first, then their samples four quads at a time. Other blocks, and builds
-  without the `simd` feature, use the scalar code.
-
-All of these produce output identical to the serial path, bit for bit.
+- HT cleanup uses four-lane vectors for two quads when samples fit in 25 bits,
+  including 16-bit medical images. Blocks with at most 13 missing bitplanes use
+  16-bit lanes. x86-64 decodes codewords first and samples four quads at a
+  time. Other blocks and builds without `simd` are scalar.
 
 ## Reversible 5/3 arithmetic
 
-The CPU decoder reconstructs a reversible 5/3 component in one of three
-number types, all giving the same samples:
+Reversible 5/3 reconstruction uses three interchangeable number types:
 
-- `i32` lanes (`idwt/integer.rs`), when the component's quantization header
-  bounds every lifting sum and sample within `i32`
-  (`reversible_range::header_fits_i32`) and no inverse RCT follows. Rows
-  and level buffers stay the `f32` buffers of the other routes and hold the
-  integers' bits. The level shift is added as the last level's samples turn
-  into values, as the store copies them or a streamed row is handed over,
-  or, for a row sink that takes integers
-  (`ComponentRowSink::write_integer_rows`), in its output conversion. A
-  level or window one sample wide at an odd column or row keeps `f32`,
-  which halves that sample to a fraction where the integer reference floors
-  it.
+- `i32` (`idwt/integer.rs`) when `reversible_range::header_fits_i32` bounds
+  every lifting sum and sample and no inverse RCT follows. Existing `f32`
+  buffers hold integer bits. Apply the level shift on conversion to values,
+  including in `ComponentRowSink::write_integer_rows`. Odd-origin windows one
+  sample wide stay in `f32` because their half-sample must be floored.
 - `f32`, which needs no check when the header proves the sums stay within
   2^24, and otherwise runs with a data check that bounds each level from the
   rows it reads.
 - `i64`, which the data check switches a level or a component to before its
   `f32` sums would pass 2^24.
 
-On AArch64, the last level of a lossless RGB8 image that one thread decodes
-can also run in `i16`, with its inverse RCT and the RGB8 pack
-(`idwt/banded/last_level/narrow.rs`). It checks the coefficients as it reads
-them and leaves the level to `f32` when one is too large.
+On AArch64, a single-threaded lossless RGB8 last level may combine `i16`,
+inverse RCT, and packing (`idwt/banded/last_level/narrow.rs`), falling back to
+`f32` when a coefficient is too large.
 
-The GPU backends, and otherwise the inverse RCT, run in `f32`. Tiles with the
-RCT keep the `f32` transforms on every other route: turning every row into
-values before the RCT made 8-bit RGB decodes slower on an Apple M5 Max.
+GPU backends and other inverse-RCT paths use `f32`. Converting every row before
+RCT slowed 8-bit RGB on an Apple M5 Max.
 
 ## CPU JPEG SIMD
 
@@ -319,11 +248,11 @@ private equivalent that needs only AVX2, because `fearless_simd::Avx2` requires
 all of x86-64-v3 and would turn SIMD off on CPUs that have AVX2 without the
 rest.
 
-Dispatch and arithmetic are safe Rust. Raw vector loads and stores are confined
-to private fixed-size array helpers and one x86 row cursor, in the modules
-listed in `JPEG_SIMD_UNSAFE_BOUNDARIES` in `xtask/src/quality_commands.rs`.
-`cargo xtask unsafe-audit` parses every file under the JPEG backend, IDCT, and
-SIMD directories and fails if:
+Dispatch and arithmetic are safe Rust. Raw loads and stores are limited to
+fixed-array helpers and one x86 row cursor listed in
+`JPEG_SIMD_UNSAFE_BOUNDARIES` in `xtask/src/quality_commands.rs`.
+`cargo xtask unsafe-audit` scans every file under the JPEG backend, IDCT
+and SIMD directories. It fails if:
 
 - any `unsafe fn` exists, or `unsafe` appears outside those modules;
 - an `unsafe` block lacks a `SAFETY:` comment covering feature availability,
@@ -347,23 +276,19 @@ does this for one full image.
 
 ### CUDA
 
-The adapters use `j2k-cuda-runtime` for the Driver API, module loading,
-checked launch geometry, memory, and completion. `j2k-jpeg-cuda` calls
-`j2k-cuda-jpeg-engine` and `j2k-cuda` calls `j2k-cuda-j2k-engine`. The kernels
-are written in Rust as CUDA-Oxide projects, and Rust host code launches them
-through the Driver API.
+The CUDA engines compile Rust kernels with cuda-oxide. Host code launches
+them through the Driver API via `j2k-cuda-runtime`.
 
-Each engine crate's build script calls `j2k-cuda-build-support`, which stages
-every enabled kernel project in `OUT_DIR`. It copies `j2k-codec-math` and
-`j2k-types` into the project's device workspace, so the staged project names
-no absolute path and the PTX is the same for every checkout and for a
-crates.io build. Each project's `simt/Cargo.lock.in` pins the device build's
-dependencies; a build that has to change it fails and asks you to update it.
-The build script records a digest of the staged project, including that
-lockfile, and the target architecture in `OUT_DIR/<module>.sources`. If the crate's `ptx/`
-directory has `<module>.ptx` with a matching `<module>.sources`, the build uses
-that PTX; otherwise it runs `cargo oxide build`, as it does whenever
-`J2K_CUDA_OXIDE_REBUILD` is set.
+Each engine build script uses `j2k-cuda-build-support` to stage the
+enabled kernels in `OUT_DIR`. Local copies of `j2k-codec-math` and
+`j2k-types` keep absolute paths out of the device workspace. Checkouts
+and crates.io builds produce the same PTX. If a device dependency changes,
+update `simt/Cargo.lock.in` or the build will fail.
+
+`OUT_DIR/<module>.sources` records the target architecture and a digest of
+the staged project, including the lockfile. The build uses
+`ptx/<module>.ptx` when the accompanying `.sources` matches. Otherwise, or
+with `J2K_CUDA_OXIDE_REBUILD` set, it runs `cargo oxide build`.
 
 `cargo xtask cuda-ptx --write` rebuilds every module from source on a Linux
 host with cargo-oxide and replaces the `ptx/` files. `cargo xtask cuda-ptx`
@@ -373,22 +298,16 @@ on any host; `cargo xtask ci` runs it.
 
 ### Metal
 
-The adapters use `j2k-metal-support` for the device, queue, shader library,
-pipeline loading, checked buffer access, and route labels. All raw
-Objective-C resource creation goes through it: it checks for nil before
-creating a handle and retains autoreleased command resources in owned Rust
-handles. The codec kernels live in the adapter crates.
+`j2k-metal-support` checks Objective-C resources for nil and retains
+autoreleased command resources in Rust handles. Adapters own codec kernels.
 
-`j2k-metal` has four lazily built kernel groups: decode, encode, profiling,
-and small buffer operations. A `MetalRuntime` owns its device, queue, and
-scratch pools, and shares the kernel groups with other runtimes on the same
-device through a process-wide cache. Each group caches either its full set of
-pipelines or the error it hit, so asking for decode doesn't compile the encode
-or profiling pipelines, and a failure in one group leaves the others usable.
-The prepared-plan caches belong to `MetalBackendSession`.
+`j2k-metal` lazily builds decode, encode, profiling, and small-buffer kernel
+groups. Same-device `MetalRuntime`s share them through a process cache, while
+owning their queues and scratch pools. Each group caches its pipelines or its
+error independently. Prepared-plan caches belong to `MetalBackendSession`.
 
-The Metal JPEG decoder has its own chapter:
-[Metal JPEG decoder](metal-jpeg-decoder.md).
+See [Metal JPEG routing](metal-jpeg-decoder.md#routing) for JPEG-specific
+kernels.
 
 ### Batches
 
@@ -407,17 +326,13 @@ grouping, destinations, and completion handling.
 
 - Sample conversion for signed grayscale and color matches the CPU. Color
   components of mixed signedness are rejected.
-- ROI maxshift (RGN markers) works when the coded bitplane count including the
-  shift is at most 31. Classic blocks must fit in 64x64; HT geometry and pass
-  limits depend on the backend. The tested profiles are under
-  [GPU adapter support](../book/machine-learning.md#gpu-adapter-support), and
-  what each backend runs is in [GPU decoding and encoding](../book/gpu.md).
+- See [GPU adapter support](../book/machine-learning.md#gpu-adapter-support)
+  for ROI maxshift and block limits. [GPU decoding and encoding](../book/gpu.md)
+  describes each backend's responsibilities.
 - Mixed precision or signedness, other component counts, and precision above
   16 bits go through the CPU component-plane APIs.
-- The CPU batch decoder handles images whose components are sampled
-  differently, for every kind of request. On a GPU, Metal and single-image
-  explicit CUDA decodes do, and only for full-image RGB (below); other such
-  requests are a capability error.
+- For components with different sampling, the CPU supports all requests.
+  Metal and explicit single-image CUDA support only full-image RGB.
 - Under `Auto`, a shape stays on the CPU until it has been measured. See
   [Benchmarks](benchmarks.md#auto-routing-tables) for how routing tables are
   built and [Performance](../book/performance.md) for the results.

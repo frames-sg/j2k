@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! DICOM RLE Lossless frames. This module only translates ABI fields into
-//! `j2k-tilecodec` calls; the codec validates every frame.
+//! This module only translates ABI fields into `j2k-tilecodec` calls; the
+//! codec validates every frame.
 
 #![forbid(unsafe_code)]
 
@@ -16,8 +16,6 @@ use j2k_tilecodec::{
     DicomRleCodec, DicomRleDecodeReport, DicomRleLayout, DicomRlePlanarConfiguration,
 };
 
-/// The codec layout `layout` describes, and whether it asks for lenient
-/// decoding.
 fn codec_layout(layout: &J2kCRleLayout) -> Result<(DicomRleLayout, bool)> {
     if layout.flags & !J2K_RLE_FLAGS != 0 {
         return Err(Error::argument("unknown DICOM RLE layout flags"));
@@ -53,7 +51,6 @@ fn codec_layout(layout: &J2kCRleLayout) -> Result<(DicomRleLayout, bool)> {
     Ok((codec, layout.flags & J2K_RLE_LENIENT != 0))
 }
 
-/// Decode one frame into the first `frame_len` bytes of `output`.
 pub(crate) fn decode(
     input: &[u8],
     layout: &J2kCRleLayout,
@@ -80,7 +77,6 @@ pub(crate) fn decode(
     })
 }
 
-/// Encode one frame of native samples.
 pub(crate) fn encode(samples: &[u8], layout: &J2kCRleLayout) -> Result<Vec<u8>> {
     let (codec, lenient) = codec_layout(layout)?;
     if lenient {

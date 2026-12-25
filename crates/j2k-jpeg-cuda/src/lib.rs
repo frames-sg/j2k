@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! CUDA-facing device-output adapter for `j2k-jpeg`.
+//! Decode JPEG into CUDA memory or encode JPEG from device buffers.
 //!
-//! This crate intentionally exposes the same backend-selection surface as the
-//! Metal adapter. CPU requests return host-backed surfaces. Scalar auto
-//! requests stay on CPU. Explicit CUDA requests use J2K-owned CUDA JPEG
-//! decode kernels when the runtime can handle the image, and otherwise return
-//! a clear unsupported or unavailable error.
+//! CPU and single-image `Auto` requests return host buffers. Explicit CUDA
+//! requests fail if the device or the requested operation is unavailable.
 
 #![warn(unreachable_pub)]
 mod allocation;

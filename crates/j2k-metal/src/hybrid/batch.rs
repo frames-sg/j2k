@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Batch routing for region-scaled Metal direct decode.
-
 use std::sync::Arc;
 
 use j2k_core::{Downscale, PixelFormat, Rect};

@@ -105,8 +105,6 @@ struct QuantizeCase {
     reversible: bool,
 }
 
-/// Metal's quantized coefficients for `case` against the CPU reference, on
-/// mixed fractional samples and on both sides of the deadzone boundaries.
 #[cfg(target_os = "macos")]
 fn assert_quantize_matches_cpu(name: &str, case: QuantizeCase) {
     let mut coefficients = (0_u16..257)
@@ -206,9 +204,6 @@ fn metal_quantize_subband_kernel_matches_cpu_reference_at_boundaries() {
     }
 }
 
-/// The step size `2^(range_bits - step_exponent) * (1 + mantissa / 2048)`
-/// across the exponents codestreams use, from steps far below one sample to
-/// steps of millions, with the extreme and a fractional mantissa each.
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_quantize_subband_matches_cpu_across_step_exponents() {
@@ -720,10 +715,7 @@ fn metal_validation_decodes_and_compares_lossless_codestream_on_device() {
 }
 
 /// f32 holds every integer only below 2^24, and the RCT and 5/3 lifting sums
-/// of 17- to 24-bit planes leave that range. The Metal deinterleave refuses
-/// such planes before RCT or 5/3 can see them, so an explicit Metal encode
-/// fails instead of transforming them, and the automatic host-output
-/// accelerator leaves the whole encode to the CPU.
+/// of 17- to 24-bit planes leave that range.
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_rct_and_dwt53_refuse_planes_wider_than_sixteen_bits() {

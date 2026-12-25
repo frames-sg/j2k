@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Invalid parameters and invalid data, and what an observer is told.
-
 use super::support::reference;
 use crate::j2c::block::{
     Block, BlockDecoder, BlockEncoder, Coded, Error, Mode, Orientation, PassKind, PassObserver,
@@ -111,14 +109,12 @@ fn bitplanes_and_passes() {
 #[test]
 fn segments_must_match_the_style() {
     let mismatch = Some(Error::SegmentMismatch);
-    // Default style: one segment.
     assert_eq!(decode(&BLOCK, 4, 4, &[(&[], 4)]), None);
     assert_eq!(decode(&BLOCK, 4, 4, &[(&[], 10)]), None);
     assert_eq!(decode(&BLOCK, 4, 4, &[]), mismatch);
     assert_eq!(decode(&BLOCK, 4, 4, &[(&[], 3)]), mismatch);
     assert_eq!(decode(&BLOCK, 4, 4, &[(&[], 3), (&[], 1)]), mismatch);
     assert_eq!(decode(&BLOCK, 4, 4, &[(&[], 0), (&[], 4)]), mismatch);
-    // More segments than needed are not looked at.
     assert_eq!(decode(&BLOCK, 4, 4, &[(&[], 4), (&[], 0)]), None);
 
     let every = Block {
@@ -286,7 +282,6 @@ fn invalid_stuffing_in_raw_segments() {
             };
             let strict = decode_raw_bits(bits, 12, raw, Mode::Strict);
             assert_eq!(strict, expected, "{bits} bits of {raw:02X?}");
-            // Without the refinement pass no bit is taken.
             assert!(decode_raw_bits(bits, 11, raw, Mode::Strict).is_ok());
             assert!(decode_raw_bits(bits, 10, raw, Mode::Strict).is_ok());
         }
@@ -371,7 +366,6 @@ fn observer_sees_every_pass() {
     }
 }
 
-/// Segments may come from any iterator, and only those that are needed are taken.
 #[test]
 fn segments_are_taken_as_needed() {
     let block = Block {
@@ -384,7 +378,6 @@ fn segments_are_taken_as_needed() {
     let samples: Vec<u32> = (0..64).map(|at| at * 5 % 23).collect();
     let mut encoder = BlockEncoder::new();
     let encoded = encoder.encode(&block, &samples, 8, None).unwrap();
-    // One buffer and a list of end offsets.
     let ends: Vec<usize> = encoded
         .segments()
         .scan(0, |end, segment| {

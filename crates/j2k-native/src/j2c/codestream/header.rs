@@ -50,27 +50,16 @@ pub(crate) fn read_header<'a>(
     .into_header(reader, settings, exact_reduction_levels)
 }
 
-/// What a main-header walk is for, and so what it keeps of the segments it
-/// reads. Both read and reject the same segments.
+/// Both modes read and reject the same segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MainHeaderUse {
-    /// Decoding, which keeps every segment it needs.
     Decode,
-    /// Inspection, which keeps SIZ, COD, COC, QCD, QCC and RGN, bounded by
-    /// the component count, and the PLM and PPM segments, at most 256 of
-    /// each, as slices of the input, which it checks without building
-    /// decoding's indexes of their contents. It reads POC segments without
-    /// keeping them.
     Inspect,
 }
 
-/// Zplm and Zppm are one byte, so a main header holds at most 256 PLM and
-/// 256 PPM segments (ITU-T T.800 A.7.2, A.7.4). A 257th of either is a
-/// malformed header.
+/// `Zplm` and `Zppm` are one-byte indexes (ITU-T T.800 A.7.2, A.7.4).
 const MAX_SEGMENTS_OF_A_SERIES: usize = 256;
 
-/// Where a main-header walk is: the marker it is at, once read, and that
-/// marker's offset. After a failed walk it names the segment that failed.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MainHeaderPosition {
     pub(crate) marker: Option<u8>,
@@ -84,8 +73,7 @@ impl MainHeaderPosition {
     }
 }
 
-/// The main-header marker segments from SIZ up to the first SOT, each read
-/// by its decoder parser, before the checks that need COD and QCD.
+/// Parsed segments before the checks that need COD and QCD.
 pub(crate) struct MainHeaderSegments<'a> {
     pub(crate) grid: ImageAndTileGrid,
     pub(crate) cod: Option<CodingDefaults>,
@@ -98,17 +86,13 @@ pub(crate) struct MainHeaderSegments<'a> {
     ppm_markers: Vec<PpmPayload<'a>>,
     pub(crate) capabilities: CapabilityMarkerState<'a>,
     marker_budget: HeaderMarkerBudget,
-    /// The `Lqcd` offset of the last QCD.
     qcd_offset: usize,
     /// For inspection, the `Lqcc` offset of each component's last QCC.
     qcc_offsets: Vec<Option<usize>>,
 }
 
-/// Read the main header that starts at `reader`, just after SOC, up to its
-/// first SOT, for `purpose`. SIZ must come first (ITU-T T.800 A.5); the
-/// other segments may come in any order (A.4.1). SIZ, COD, COC, QCD and QCC
-/// are read by their fields; the other segments by their lengths, as each
-/// parser does.
+/// Starts just after SOC and stops at the first SOT. SIZ must come first
+/// (ITU-T T.800 A.5). Other segments may come in any order (A.4.1).
 #[expect(
     clippy::too_many_lines,
     reason = "the ordered JPEG 2000 state machine stays cohesive to preserve marker, packet, pass, and sample order"
@@ -157,7 +141,6 @@ pub(crate) fn read_main_header_segments<'a>(
         if marker == markers::SOT {
             break;
         }
-        // Every other marker is taken here, with its segment still to read.
         reader.take_marker()?;
         match marker {
             markers::CAP => {
@@ -297,11 +280,8 @@ pub(crate) fn read_main_header_segments<'a>(
 }
 
 impl<'a> MainHeaderSegments<'a> {
-    /// Whether the codestream is HTJ2K (ITU-T T.814): its main header
-    /// declares Part 15 in CAP (`Pcap15`), or its COD or one of its COCs
-    /// selects HT block coding (code-block style bit 0x40). Tile-part
-    /// headers do not count. Inspection, JP2/JPH validation and the file a
-    /// codestream is wrapped in all use this rule.
+    /// Tile-part headers do not count. Inspection, JP2/JPH validation and the
+    /// file a codestream is wrapped in all use this rule.
     pub(crate) fn is_htj2k(&self) -> bool {
         self.capabilities.declares_part15()
             || self
@@ -312,8 +292,6 @@ impl<'a> MainHeaderSegments<'a> {
                 .any(|style| style.parameters.code_block_style.high_throughput())
     }
 
-    /// The coding parameters each component uses: those of its COC, or else
-    /// of COD. `None` without COD.
     pub(crate) fn component_coding_parameters(
         &self,
     ) -> Option<impl Iterator<Item = &WaveletAndBlockParameters>> {
@@ -334,17 +312,13 @@ impl<'a> MainHeaderSegments<'a> {
         count_plm_packet_lengths(&mut self.plm_segments, tile_parts).map(drop)
     }
 
-    /// Check the PPM segments as [`Self::into_header`] does, without
-    /// building the packet index.
     pub(crate) fn check_ppm(&mut self) -> core::result::Result<(), SegmentFailure> {
         check_ppm_markers(&mut self.ppm_markers)
     }
 
-    /// With COD and QCD present, check that every component's quantization
-    /// has the step sizes its coding style needs, as [`Self::into_header`]
-    /// does, without building the component table. On failure, the `Lqcd`
-    /// or `Lqcc` offset of the segment the component's quantization comes
-    /// from, recorded by an inspection walk.
+    /// With COD and QCD present, check that every component's quantization has
+    /// the step sizes its coding style needs, as [`Self::into_header`] does,
+    /// without building the component table.
     pub(crate) fn check_step_sizes(&self) -> core::result::Result<(), (usize, DecodeError)> {
         let (Some(cod), Some(qcd)) = (self.cod.as_ref(), self.qcd.as_ref()) else {
             return Ok(());
@@ -364,8 +338,6 @@ impl<'a> MainHeaderSegments<'a> {
         Ok(())
     }
 
-    /// The header a decode uses: COD and QCD must be present, and every
-    /// component's coding style and quantization must agree.
     fn into_header(
         self,
         tile_parts: &BitCursor<'_>,

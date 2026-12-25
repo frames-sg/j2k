@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Declarative Annex D/F encoder test scope and inventory validation.
-
 mod ics;
 mod matrix;
 mod model;

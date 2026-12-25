@@ -52,7 +52,6 @@ impl<'a> JpegFastPackets<'a> {
     }
 }
 
-/// Inspect sampling once and build only the matching fast-packet family.
 #[cfg(test)]
 pub(crate) fn build_shared_fast_packet(
     decoder: &CpuDecoder<'_>,

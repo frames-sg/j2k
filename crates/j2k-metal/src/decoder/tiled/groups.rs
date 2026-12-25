@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Splitting a tiled image into rectangles of whole tiles that each fit a
-//! device-memory budget.
-
 use std::ops::Range;
 
 use crate::Error;
@@ -11,13 +8,11 @@ use crate::Error;
 /// `j2k_native::Image::output_tile_rects` reports it.
 pub(super) type TileRect = (u32, u32, u32, u32);
 
-/// The image's tiles by row, in raster order.
 pub(super) struct TileGrid<'t> {
     rows: Vec<&'t [TileRect]>,
 }
 
-/// A rectangle of whole tiles that one plan and one command buffer decode:
-/// either whole tile rows, or a run of tiles within one row.
+/// Either whole tile rows, or a run of tiles within one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TileGroup {
     rows: Range<usize>,
@@ -25,8 +20,6 @@ pub(super) struct TileGroup {
 }
 
 impl TileGroup {
-    /// The group's two halves, by rows when it has several and by tiles
-    /// otherwise, or `None` for a single tile.
     pub(super) fn split(&self) -> Option<(Self, Self)> {
         let halves = |range: &Range<usize>| {
             let middle = range.start + range.len() / 2;
@@ -62,14 +55,13 @@ impl TileGroup {
     }
 }
 
-/// Consecutive whole rows being gathered into one group, and their cost.
 struct Band {
     rows: Range<usize>,
     cost: usize,
 }
 
 impl<'t> TileGrid<'t> {
-    /// The grid of `tiles`, which must be in raster order.
+    /// `tiles` must be in raster order.
     pub(super) fn new(tiles: &'t [TileRect]) -> Result<Self, Error> {
         let same_row = |left: &TileRect, right: &TileRect| left.1 == right.1;
         let row_count = tiles.chunk_by(same_row).count();
@@ -82,7 +74,6 @@ impl<'t> TileGrid<'t> {
         self.rows.iter().map(|row| row.len()).sum()
     }
 
-    /// The group's output rectangle `(x, y, width, height)`.
     pub(super) fn rect(&self, group: &TileGroup) -> TileRect {
         let first_row = self.rows.get(group.rows.start).copied().unwrap_or_default();
         let columns = first_row.get(group.columns.clone()).unwrap_or_default();
@@ -102,11 +93,8 @@ impl<'t> TileGrid<'t> {
         (x, y, last_x + last_width - x, height)
     }
 
-    /// Groups the tiles into rectangles whose summed `cost` stays within
-    /// `budget`: as many whole rows as fit, or, for a row that doesn't fit
-    /// by itself, as many consecutive tiles of it as fit. A tile whose own
-    /// cost is over the budget is a group of its own. The groups are in
-    /// raster order, in a vector with room to split every group down to
+    /// A tile whose own cost exceeds the budget gets its own group. Groups are
+    /// in raster order, and the vector has capacity to split them all into
     /// single tiles.
     pub(super) fn groups(
         &self,
@@ -200,7 +188,6 @@ fn same_columns(left: &[TileRect], right: &[TileRect]) -> bool {
 mod tests {
     use super::{TileGrid, TileRect};
 
-    /// The output rectangles of a `width` x `height` image in `tile` tiles.
     fn grid(width: u32, height: u32, tile: u32) -> Vec<TileRect> {
         let mut tiles = Vec::new();
         for y in (0..height).step_by(tile as usize) {

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Metal submission ownership, allocation, and completion.
-
 use super::resident::ResidentGroupView;
 use super::{
     validate_group_contract, BatchColor, BatchDecodeOptions, BatchGroupInfo, BatchLayout, Buffer,
@@ -65,7 +63,6 @@ impl SubmittedMetalGroupDecodeInto {
         self.submission.enqueue_consumer_wait(consumer_queue)
     }
 
-    /// Images whose Tier-1 code blocks this submission decoded on the CPU.
     #[cfg(test)]
     pub(crate) fn cpu_tier1_images_for_test(&self) -> usize {
         self.submission
@@ -264,8 +261,6 @@ pub(super) fn allocate_codec_owned_group_destination(
     allocate_codec_owned_destination(session, group.info.dimensions, group.len(), fmt)
 }
 
-/// A dense group output for the caller, from the session runtime's output
-/// heap when it has room.
 pub(super) fn allocate_codec_owned_destination(
     session: &crate::MetalBackendSession,
     dimensions: (u32, u32),

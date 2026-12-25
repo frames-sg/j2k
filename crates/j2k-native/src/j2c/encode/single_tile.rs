@@ -44,14 +44,14 @@ pub use retained::IrreversibleScaleEncoder;
 use reversible_i64::{encode_reversible_i64_single_tile_packets, ReversibleI64SingleTileRequest};
 use tile_encode::{encode_tile_packets, EncodedTilePackets};
 
-/// Where a single-tile encode sits in its image.
 #[derive(Clone, Copy)]
 enum TilePlacement {
-    /// The tile is the whole image and writes its own main header.
     WholeImage,
     /// The tile starts at this reference-grid origin in a multi-tile image,
     /// whose main header signals one quantization for every tile.
-    InGrid { origin: (u32, u32) },
+    InGrid {
+        origin: (u32, u32),
+    },
 }
 
 enum PreparedSingleTile {
@@ -163,9 +163,6 @@ pub(super) fn encode_as_one_tile(
     finalize_prepared_single_tile(prepared, options, profile_enabled, total_start, session)
 }
 
-/// Encode one already-isolated image tile through Tier-2 without serializing a
-/// temporary child codestream. Multi-tile orchestration consumes the returned
-/// packet owners directly into the parent tile-part graph.
 #[expect(
     clippy::too_many_arguments,
     reason = "this internal tile boundary keeps validated geometry and accelerator state explicit"
@@ -343,8 +340,6 @@ fn prepare_validated_single_tile(
     staged.encode(plan, accelerator)
 }
 
-/// The inputs of a single-tile encode's staged transform, Tier-1 and Tier-2
-/// path, which runs once the whole-tile hooks have declined.
 struct StagedSingleTileRequest<'a, 'input> {
     pixels: &'a [u8],
     width: u32,
@@ -385,9 +380,6 @@ impl StagedSingleTileRequest<'_, '_> {
     }
 }
 
-/// Stands in for an accelerator whose remaining hooks all decline (see
-/// [`J2kEncodeStageAccelerator::declines_every_stage`]): it keeps the CPU
-/// policies the remaining stages read and declines every hook.
 #[derive(Debug, Clone, Copy)]
 struct DeclinedEncodeStages {
     parallel_code_blocks: bool,
@@ -417,8 +409,6 @@ impl J2kEncodeStageAccelerator for DeclinedEncodeStages {
     }
 }
 
-/// Encode the prepared components, freeing each one's coefficients once its
-/// code blocks are prepared, and the vector that held them after the last.
 fn encode_prepared_components(
     request: &StagedSingleTileRequest<'_, '_>,
     plan: &mut SingleTilePlan,

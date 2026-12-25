@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Extended-precision JPEG decode routing.
-//!
-//! Focused submodules own sampling validation, entropy state, plane
-//! construction, upsampling, output writers, and sequential/progressive paths.
-
 mod planes;
 mod progressive;
 mod rgba;

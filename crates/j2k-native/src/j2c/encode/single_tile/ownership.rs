@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Exact allocator-capacity accounting for live single-tile plans.
-
 use alloc::vec::Vec;
 
 use super::super::allocation::{

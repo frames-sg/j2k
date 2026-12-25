@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The two conversions against their formulas, one sample at a time.
-
 use super::support::{on_every_level, real, Random};
 use crate::color::convert::{icc_from_lab, rgb_from_sycc, Error, LabAxis, LabParameters};
 use std::prelude::rust_2021::*;
@@ -18,7 +16,6 @@ fn random_planes(random: &mut Random, len: usize, bits: u8) -> Planes {
     [(); 3].map(|()| random.plane(len, top))
 }
 
-/// Equal bits, except that any NaN is as good as another.
 #[track_caller]
 fn assert_same(got: &Planes, want: &Planes, what: impl std::fmt::Debug) {
     for (plane, (got, want)) in got.iter().zip(want).enumerate() {
@@ -33,7 +30,6 @@ fn assert_same(got: &Planes, want: &Planes, what: impl std::fmt::Debug) {
     }
 }
 
-/// Applies `f` to one sample of every plane at a time.
 fn one_by_one(planes: &Planes, f: impl Fn([f32; 3]) -> [f32; 3]) -> Planes {
     let mut out = planes.clone();
     for i in 0..planes[0].len() {
@@ -87,7 +83,6 @@ fn sycc_all_depths() {
     }
 }
 
-/// Neutral samples stay as they are, and the primaries have the expected signs.
 #[test]
 fn sycc_known_colours() {
     on_every_level!(|simd| {
@@ -104,7 +99,6 @@ fn sycc_known_colours() {
     });
 }
 
-/// `2^k`, with everything from `2^32` on as the largest `u32`.
 fn power(k: u8) -> u64 {
     2_u64.pow(k.into()).min(4_294_967_295)
 }
@@ -198,7 +192,6 @@ fn lab_all_depths_and_precisions() {
     }
 }
 
-/// The usual encoding with 8 bits: L from 0 to 255 for 0 to 100, a and b from an offset.
 #[test]
 fn lab_known_values() {
     on_every_level!(|simd| {
@@ -219,7 +212,6 @@ fn lab_known_values() {
     });
 }
 
-/// Errors leave the planes alone.
 #[test]
 fn errors() {
     on_every_level!(|simd| {

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! ICC colour management stays within bounded memory.
-//!
-//! A multi-localized Unicode (`mluc`) tag's records may all name one string,
-//! and a profile's six text signatures may all name one tag, so parsing such
-//! text allocates in proportion to the square of the tag's size. Text never
-//! affects the colour transform, so it is not parsed. Under an explicit
-//! working limit, the colour-management state of a restricted profile is
-//! charged before it exists, so the operation's measured heap stays within
-//! the limit. Heap peaks come from the process-wide counting allocator of
-//! `j2k_alloc_probe`; the tests here take one lock and decode serially.
+//! Many ICC text signatures can share one tag, and many `mluc` records can
+//! share a string. Expanding them can cost quadratic memory without affecting
+//! color. Charge restricted profiles before allocating and serialize heap
+//! measurements because the allocator counts the whole process.
 
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -33,9 +27,6 @@ fn put32(bytes: &mut [u8], value: usize) {
     bytes[..4].copy_from_slice(&u32::try_from(value).expect("ICC field").to_be_bytes());
 }
 
-/// The standard sRGB profile with every text signature naming one `mluc`
-/// tag whose `records` all name the same `units` UTF-16 code units. With
-/// `duplicate`, the profile's own text entries are kept as well.
 fn srgb_profile_with_amplifying_text(records: usize, units: usize, duplicate: bool) -> Vec<u8> {
     let profile = moxcms::ColorProfile::new_srgb()
         .encode()
@@ -64,7 +55,6 @@ fn srgb_profile_with_amplifying_text(records: usize, units: usize, duplicate: bo
         .filter(|entry| duplicate || !TEXT_SIGNATURES.iter().any(|tag| entry[..4] == tag[..]))
         .collect();
     let new_count = kept.len() + TEXT_SIGNATURES.len();
-    // The rebuilt table moves the original tag data by its change in size.
     let shift = 12 * new_count - 12 * count;
     let mut data = profile[table_end..].to_vec();
     while !(table_end + shift + data.len()).is_multiple_of(4) {
@@ -208,8 +198,6 @@ fn rgb_profile_with_distinct_full_curves() -> Vec<u8> {
     profile.encode().expect("full-curve RGB profile")
 }
 
-/// Tagged RGB and gray fixtures with the restricted profile shapes whose
-/// colour-management state a working limit charges, and the RGB samples.
 fn working_limit_cases(width: u32, height: u32) -> (Vec<(&'static str, Vec<u8>)>, Vec<u8>) {
     let rgb: Vec<u8> = (0..width * height * 3)
         .map(|index| u8::try_from(index * 37 % 251).expect("masked"))

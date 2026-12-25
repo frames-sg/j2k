@@ -17,19 +17,16 @@ fn eighth(working_set: u64) -> usize {
 #[test]
 fn retained_cap_is_an_eighth_of_the_working_set_between_256_mib_and_1_gib() {
     let any_buffer = usize::MAX;
-    // An 8 GB Mac reports roughly two thirds of RAM as its working set.
     let eight_gb_class = 16 * GIB / 3;
     assert_eq!(
         retained_bytes_for_device(any_buffer, eight_gb_class),
         eighth(eight_gb_class)
     );
-    // 16 GB and larger devices reach the 1 GiB ceiling.
     assert_eq!(
         retained_bytes_for_device(any_buffer, 32 * GIB / 3),
         1024 * MIB
     );
     assert_eq!(retained_bytes_for_device(any_buffer, 96 * GIB), 1024 * MIB);
-    // Small or unreported working sets keep the previous 256 MiB cap.
     assert_eq!(retained_bytes_for_device(any_buffer, GIB), 256 * MIB);
     assert_eq!(retained_bytes_for_device(any_buffer, 0), 256 * MIB);
 }

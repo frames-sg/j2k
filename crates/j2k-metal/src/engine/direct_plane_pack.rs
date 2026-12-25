@@ -30,7 +30,6 @@ pub(super) struct PlaneStage {
     pub(super) color_space: NativeColorSpace,
     pub(super) has_alpha: bool,
     pub(super) bit_depths: [u32; 4],
-    /// Bit `c` is set when plane `c` stores signed samples.
     pub(super) signed_mask: u32,
     pub(super) planes: [Option<Buffer>; 4],
 }
@@ -230,7 +229,6 @@ pub(super) fn encode_plane_stage_to_surface_in_command_buffer(
     Surface::from_metal_buffer(out_buffer, stage.dims, fmt)
 }
 
-/// The `j2k_pack_mct_rgb8` parameters of an RGB8 surface and its byte length.
 #[cfg(target_os = "macos")]
 fn mct_rgb8_pack_params(
     dims: (u32, u32),
@@ -289,8 +287,6 @@ pub(super) fn encode_mct_rgb8_to_surface_in_command_buffer(
     Surface::from_metal_buffer(out_buffer, dims, PixelFormat::Rgb8)
 }
 
-/// Like [`encode_mct_rgb8_to_surface_in_command_buffer`], but synthesizes the
-/// planes' last wavelet level in the same kernel instead of reading them.
 #[cfg(target_os = "macos")]
 pub(super) fn encode_fused_idwt_mct_rgb8_to_surface_in_command_buffer(
     runtime: &MetalRuntime,

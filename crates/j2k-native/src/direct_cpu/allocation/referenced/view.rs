@@ -115,9 +115,8 @@ impl NativeScratchLayout {
     }
 }
 
-/// One owner shape used by accounting, retained-buffer normalization, and
-/// reservation. Keeping target lookup here makes all three phases size the
-/// same component, band, and plane owners.
+/// Accounting, reservation and buffer reuse must agree on which components own the
+/// scratch space.
 #[derive(Clone, Copy)]
 pub(super) struct ReferencedScratchLayout<'a> {
     plan: ReferencedPlanView<'a>,
@@ -543,8 +542,7 @@ pub(super) fn referenced_entropy_temporary_workspace_bytes(
     Ok(classic.max(ht).max(ht_dispatch).max(classic_dispatch))
 }
 
-/// Row-dispatch bytes of parallel referenced classic execution. Classic
-/// blocks inside HTJ2K plans always decode serially.
+/// Classic blocks inside HTJ2K plans always decode serially.
 #[cfg(feature = "parallel")]
 fn referenced_parallel_classic_dispatch_bytes(
     plan: ReferencedPlanView<'_>,
@@ -661,9 +659,6 @@ pub(in super::super::super) fn max_referenced_classic_dimensions(
     max_referenced_dimensions(ReferencedPlanView::Classic(plan), false)
 }
 
-/// Largest classic payload split over several input fragments (a
-/// multi-layer codestream), which a parallel task joins into its own buffer;
-/// zero when every payload is one input slice.
 pub(super) fn max_referenced_classic_fragmented_payload_bytes(
     plan: &J2kReferencedClassicPlan,
 ) -> usize {
@@ -675,9 +670,8 @@ pub(super) fn max_referenced_classic_fragmented_payload_bytes(
         .unwrap_or(0)
 }
 
-/// Most runs of code-block rows (consecutive jobs sharing `output_y`) in any
-/// classic sub-band. Runs are never fewer than the distinct rows one
-/// parallel dispatch decodes at once; an unreadable plan is unbounded.
+/// Runs are never fewer than the distinct rows one parallel dispatch
+/// decodes at once; an unreadable plan is unbounded.
 pub(super) fn max_referenced_classic_rows(plan: &J2kReferencedClassicPlan) -> usize {
     let view = ReferencedPlanView::Classic(plan);
     let mut maximum = 0usize;

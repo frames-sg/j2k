@@ -3,7 +3,6 @@
 use super::super::block::{PassKind, PassObserver};
 use crate::profile::{self, ProfileInstant};
 
-/// Time spent in the coding passes of classic code-blocks.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::struct_field_names, reason = "fields expose microsecond units")]
 pub(crate) struct J2kBlockDecodeStats {
@@ -13,7 +12,6 @@ pub(crate) struct J2kBlockDecodeStats {
     pub(crate) bypass_us: u128,
 }
 
-/// Adds the time of every pass to a [`J2kBlockDecodeStats`].
 pub(super) struct RecordedPasses<'a> {
     stats: &'a mut J2kBlockDecodeStats,
     started: Option<ProfileInstant>,

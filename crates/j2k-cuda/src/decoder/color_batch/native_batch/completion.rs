@@ -21,7 +21,6 @@ pub(super) struct StoredNativeColorBatch {
 
 pub(super) type NativeColorPendingCompletion = PendingDecodeCompletion<ChunkedHtj2kCleanup>;
 
-/// Code-block jobs that precede a pending chunk within its whole colour group.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ColorJobIndexBases {
     pub(super) ht: usize,
@@ -29,7 +28,7 @@ pub(super) struct ColorJobIndexBases {
 }
 
 impl ColorJobIndexBases {
-    /// Rebase a chunk-local job failure; source indices are already global.
+    /// Source indices are already global.
     pub(super) fn rebase(self, error: Error) -> Error {
         offset_color_batch_error(error, 0, self.ht, self.classic)
     }

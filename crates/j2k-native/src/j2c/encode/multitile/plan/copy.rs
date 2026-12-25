@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible checked copies for multi-tile plan ownership transitions.
-
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{checked_element_bytes, host_allocation_failed};

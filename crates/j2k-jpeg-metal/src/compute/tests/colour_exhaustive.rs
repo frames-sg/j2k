@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The shaders' colour conversions match the CPU's scalar reference for every
-//! 8-bit colour, all 2^24.
-
 use crate::compute::pipeline_registry::SHADER_SOURCE;
 use crate::metal_types::prelude::*;
 use j2k_codec_math::jpeg::ycbcr;
@@ -54,8 +51,6 @@ kernel void test_ycbcr_to_rgb_every_colour(
 }
 ";
 
-/// Runs `kernel` from `source` over every colour, one thread per colour, and
-/// reads back the three bytes per colour of each of its `outputs` buffers.
 fn run_every_colour(source: &str, kernel: &str, outputs: usize) -> Vec<Vec<[u8; 3]>> {
     let device = system_default_device().expect("Metal device");
     let loader = MetalPipelineLoader::new(&device, &format!("{SHADER_SOURCE}\n{source}"))
@@ -88,7 +83,6 @@ fn clamp_u8(value: i32) -> u8 {
     u8::try_from(value.clamp(0, 255)).expect("clamped sample fits u8")
 }
 
-/// The CPU encoder's scalar transform, `j2k_codec_math::jpeg::ycbcr`.
 fn cpu_rgb_to_ycbcr(colour: usize) -> [u8; 3] {
     let [_, red, green, blue] = u32::try_from(colour)
         .expect("colour index fits u32")

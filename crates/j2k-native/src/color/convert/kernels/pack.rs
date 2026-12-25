@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Interleaved bytes from whole planes of 8 bits.
-//!
-//! The compiler makes good vector code out of a loop over the pixels, except for x86. There, and
-//! only with the `simd` feature, blocks of eight pixels are converted at a time.
+//! The compiler makes good vector code out of a loop over the pixels,
+//! except for x86. There, and only with the `simd` feature, blocks of eight
+//! pixels are converted at a time.
 
 #[cfg(feature = "simd")]
 mod blocks;
@@ -32,14 +31,6 @@ use crate::math::Simd;
 ))]
 pub(crate) use kernels::pack_3_block;
 
-/// Rounds a plane of 8 bits to bytes.
-///
-/// Halves are rounded away from zero, the result is limited to 0 to 255, and NaN becomes 0.
-/// Bytes of `out` beyond the needed ones are left as they are.
-///
-/// # Errors
-///
-/// [`Error::OutputTooShort`]. Nothing is written then.
 #[inline(always)]
 pub(crate) fn pack_1<S: Simd>(simd: S, plane: &[f32], out: &mut [u8]) -> Result<(), Error> {
     let out = needed([plane], out)?;
@@ -47,12 +38,6 @@ pub(crate) fn pack_1<S: Simd>(simd: S, plane: &[f32], out: &mut [u8]) -> Result<
     Ok(())
 }
 
-/// Like [`pack_1`] for two planes, whose bytes alternate.
-///
-/// # Errors
-///
-/// [`Error::LengthMismatch`] if the planes are not equally long, [`Error::OutputTooShort`].
-/// Nothing is written then.
 #[inline(always)]
 pub(crate) fn pack_2<S: Simd>(simd: S, planes: [&[f32]; 2], out: &mut [u8]) -> Result<(), Error> {
     let out = needed(planes, out)?;
@@ -60,11 +45,6 @@ pub(crate) fn pack_2<S: Simd>(simd: S, planes: [&[f32]; 2], out: &mut [u8]) -> R
     Ok(())
 }
 
-/// Like [`pack_2`] for three planes.
-///
-/// # Errors
-///
-/// Those of [`pack_2`].
 #[inline(always)]
 pub(crate) fn pack_3<S: Simd>(simd: S, planes: [&[f32]; 3], out: &mut [u8]) -> Result<(), Error> {
     let out = needed(planes, out)?;
@@ -72,11 +52,6 @@ pub(crate) fn pack_3<S: Simd>(simd: S, planes: [&[f32]; 3], out: &mut [u8]) -> R
     Ok(())
 }
 
-/// Like [`pack_2`] for four planes.
-///
-/// # Errors
-///
-/// Those of [`pack_2`].
 #[inline(always)]
 pub(crate) fn pack_4<S: Simd>(simd: S, planes: [&[f32]; 4], out: &mut [u8]) -> Result<(), Error> {
     let out = needed(planes, out)?;
@@ -84,7 +59,6 @@ pub(crate) fn pack_4<S: Simd>(simd: S, planes: [&[f32]; 4], out: &mut [u8]) -> R
     Ok(())
 }
 
-/// The part of the output that will be written.
 #[inline(always)]
 fn needed<'a, const N: usize>(
     planes: [&[f32]; N],

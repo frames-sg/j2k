@@ -37,8 +37,6 @@ const CORPUS_CATEGORY_RULES: &[(&str, &str)] = &[
     ("pleiades", "remote-sensing"),
 ];
 
-/// Infers the benchmark corpus category from a path.
-///
 /// Rules are case-insensitive and intentionally ordered: when a path contains
 /// more than one known corpus marker, the first rule wins.
 #[must_use]
@@ -261,26 +259,18 @@ pub fn external_source_label(
     Ok(format!("external:{source_path}"))
 }
 
-/// CPU time and page faults the whole process has used, from `getrusage`.
-///
 /// Benchmarks take a snapshot before and after timed work and report the
 /// difference per decoded image, so allocator churn (system time, minor
 /// faults) is visible next to wall time.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ProcessUsage {
-    /// User CPU seconds over all threads.
     pub user_seconds: f64,
-    /// System CPU seconds over all threads.
     pub system_seconds: f64,
-    /// Page faults served without I/O (page reclaims on macOS).
     pub minor_faults: u64,
-    /// Page faults that needed I/O.
     pub major_faults: u64,
 }
 
 impl ProcessUsage {
-    /// The process's usage so far, or `None` where `getrusage` is unavailable
-    /// or fails.
     #[cfg(unix)]
     #[expect(
         unsafe_code,
@@ -310,14 +300,12 @@ impl ProcessUsage {
         })
     }
 
-    /// Always `None`: process usage is only read on Unix hosts.
     #[cfg(not(unix))]
     #[must_use]
     pub fn now() -> Option<Self> {
         None
     }
 
-    /// The usage between `earlier` and `self`.
     #[must_use]
     pub fn since(self, earlier: Self) -> Self {
         Self {
@@ -328,7 +316,6 @@ impl ProcessUsage {
         }
     }
 
-    /// The sum of two usage intervals.
     #[must_use]
     pub fn plus(self, other: Self) -> Self {
         Self {

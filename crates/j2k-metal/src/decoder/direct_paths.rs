@@ -113,7 +113,6 @@ macro_rules! define_ensure_prepared_direct_plan {
     };
 }
 
-/// A strict image for native hooks and requests that cannot borrow the CPU image.
 #[cfg(target_os = "macos")]
 pub(super) fn strict_image<'s, 'a>(
     bytes: &'a [u8],
@@ -360,8 +359,6 @@ impl J2kDecoder<'_> {
             None => self.ensure_prepared_direct_gray_plan()?,
         };
         let Some(plan) = plan else {
-            // A multi-tile image takes no plan here; one whose transforms
-            // aren't proven exact takes no Metal route at all.
             if self.transforms_not_proven_exact() {
                 return Err(crate::routing::reversible_transforms_rejection());
             }
@@ -520,48 +517,29 @@ pub(crate) fn is_direct_runtime_fallback_error(error: &Error) -> bool {
     )
 }
 
-/// One input's prepared plan, or `None` when it cannot take the direct route.
 #[cfg(target_os = "macos")]
 pub(super) type PreparedPlanOutcome<P> = Result<Option<Arc<P>>, Error>;
 
-/// The prepared plans of a batch's inputs.
 #[cfg(target_os = "macos")]
 pub(super) enum BatchPlans<P> {
-    /// Every input's plan, in input order.
     Ready(Vec<Arc<P>>),
-    /// An input cannot take the direct route.
     Unsupported,
 }
 
-/// Most inputs whose plans are prepared at once.
 #[cfg(target_os = "macos")]
 const MAX_PARALLEL_PLANS: usize = 16;
 
-/// Most input bytes planned at once, which bounds the planning memory in use
-/// at one time. An input larger than this is planned on its own.
+/// Bounds planning memory.
 #[cfg(target_os = "macos")]
 const MAX_PARALLEL_PLAN_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
-/// Most earlier inputs of one length and edge fingerprint that an input is
-/// compared with in full when looking for an identical one.
 #[cfg(target_os = "macos")]
 const MAX_IDENTITY_COMPARISONS: usize = 4;
 
-/// Looks up or builds the prepared plan of every input, stopping where a
-/// serial loop over the inputs would: at the first input, in input order,
-/// that fails or has no plan.
-///
-/// Identical inputs are planned once. The others are planned on the Rayon
-/// pool in input order, at most [`MAX_PARALLEL_PLANS`] inputs and
-/// [`MAX_PARALLEL_PLAN_INPUT_BYTES`] at a time; once an input fails, no
-/// later input starts, so later inputs are planned (and cached) only if they
-/// had already started.
-///
-/// With a session, plans come from and go to its cache. Without one, the
-/// workers run on the calling thread's runtime instead of initializing
-/// default sessions of their own, and when the calling thread has no
-/// runtime the inputs are prepared serially on it so that the error is the
-/// one the serial loop reports.
+/// Report the first failure or missing plan in input order. Already-started
+/// requests can still populate the session cache. Workers without a session
+/// must share the caller's runtime. If none exists, plan serially to preserve
+/// the caller's error.
 #[cfg(target_os = "macos")]
 pub(super) fn prepare_batch_plans<P: Send + Sync>(
     inputs: &[Arc<[u8]>],
@@ -665,8 +643,6 @@ pub(super) fn prepare_batch_plans<P: Send + Sync>(
     Ok(BatchPlans::Ready(plans))
 }
 
-/// How many of the next inputs, given their lengths, to plan at once: at
-/// most `max_inputs` and `max_bytes` in total, and always at least one.
 #[cfg(target_os = "macos")]
 pub(super) fn parallel_plan_chunk_len(
     lens: impl Iterator<Item = usize>,
@@ -685,11 +661,9 @@ pub(super) fn parallel_plan_chunk_len(
     count
 }
 
-/// For each input, the index of the first input with the same bytes, or its
-/// own index. An input is compared in full with at most
-/// [`MAX_IDENTITY_COMPARISONS`] earlier inputs of its length and edge
-/// fingerprint, so crafted inputs cannot make this quadratic in their size;
-/// past that, identical inputs are planned separately.
+/// Full comparisons are capped at [`MAX_IDENTITY_COMPARISONS`] so crafted
+/// inputs cannot make this quadratic in their size. Past that, identical
+/// inputs are planned separately.
 #[cfg(target_os = "macos")]
 fn first_identical_inputs(
     inputs: &[Arc<[u8]>],
@@ -730,8 +704,6 @@ fn first_identical_inputs(
     Ok(first)
 }
 
-/// Hash of an input's first and last bytes, which tells most distinct
-/// codestreams of one length apart without reading them whole.
 #[cfg(target_os = "macos")]
 fn edge_fingerprint(input: &[u8]) -> u64 {
     use std::hash::{DefaultHasher, Hasher};
@@ -844,10 +816,8 @@ pub(super) const fn referenced_payload_copy_is_bounded(input_len: usize) -> bool
     input_len <= DEFAULT_MAX_HOST_ALLOCATION_BYTES
 }
 
-/// Builds the whole image's referenced HTJ2K plan on this thread while a pool
-/// worker makes the codestream copy its payload ranges point into, so the
-/// copy no longer waits for the packet headers to be parsed. The copy is
-/// returned whether or not the plan builds.
+/// Copying the codestream can overlap packet parsing because the plan
+/// stores offsets. The copy is reusable even if the plan is rejected.
 #[cfg(target_os = "macos")]
 pub(super) fn build_referenced_plan_copying_codestream(
     source: &mut PlanSource<'_, '_>,
@@ -868,14 +838,9 @@ pub(super) fn build_referenced_plan_copying_codestream(
     Ok((plan, shared.unwrap_or_else(|| Arc::from(bytes))))
 }
 
-/// Builds and prepares the direct grayscale plan, or `None` when the image
-/// cannot take the direct route.
-///
 /// HTJ2K code-block payloads stay ranges into one shared copy of the
 /// codestream, so neither planning nor preparation copies them block by
-/// block; the execution upload reads them straight from that copy. Other
-/// codestreams, and HTJ2K images the referenced plan does not support, use
-/// the owned plan.
+/// block; the execution upload reads them straight from that copy.
 #[cfg(target_os = "macos")]
 fn build_prepared_direct_gray_plan<'a>(
     source: &mut PlanSource<'_, 'a>,
@@ -907,9 +872,6 @@ fn build_prepared_direct_gray_plan<'a>(
     }
 }
 
-/// Builds and prepares the direct RGB plan, or `None` when the image cannot
-/// take the direct route. HTJ2K payloads are referenced as for
-/// [`build_prepared_direct_gray_plan`].
 #[cfg(target_os = "macos")]
 fn build_prepared_direct_color_plan<'a>(
     source: &mut PlanSource<'_, 'a>,

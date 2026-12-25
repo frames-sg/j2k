@@ -1,12 +1,11 @@
 name: C packages
 
-# Builds the prebuilt C/C++ packages, tests each one from its archive in a new
-# directory, and records their SHA-256 manifest. A manual dispatch is a dry run
-# that only produces artifacts. publish.yml calls this workflow on release tags
-# and attaches the artifacts to the draft GitHub Release; full-validation.yml
-# calls it so release candidates are packaged before they are tagged. Only the
-# latter builds the macOS package on the maintainer's Mac: released files come
-# from GitHub's runners.
+# A manual dispatch is a dry run that only produces artifacts. publish.yml
+# calls this workflow on release tags and attaches the artifacts to the
+# draft GitHub Release; full-validation.yml calls it so release candidates
+# are packaged before they are tagged. Only the latter builds the macOS
+# package on the maintainer's Mac: released files come from GitHub's
+# runners.
 on:
   workflow_dispatch:
   workflow_call:
@@ -217,7 +216,6 @@ jobs:
             --fixture "${RUNNER_TEMP}/fixture/fixture.j2c" \
             --work "${RUNNER_TEMP}/consumer" ${floor[@]+"${floor[@]}"}
 
-  # One of these two builds the macOS package and tests it from its archive.
   mac-hosted:
     name: Build and test (macos-aarch64)
     needs: [version, fixture]
@@ -226,7 +224,6 @@ jobs:
     timeout-minutes: 45
     env:
       PACKAGE: j2k-c-${{ needs.version.outputs.version }}-macos-aarch64
-      # The oldest macOS the package supports.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic Tier-1 shared by the GPU and the CPU pool.
-
 use std::{sync::Arc, time::Duration};
 
 use super::super::{
@@ -81,7 +79,6 @@ fn encoded_rgb((width, height): (u32, u32), reversible: bool, precincts: bool) -
     encode(&pixels, width, height, 3, 8, false, &options).expect("encode classic RGB8")
 }
 
-/// Records splits balanced at `share` until the runtime's share is about it.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -97,8 +94,6 @@ fn set_cpu_share(transform: J2kWaveletTransform, share: f64) -> Result<(), Error
     Ok(())
 }
 
-/// Decodes `plans` to RGB8 and returns their bytes and the command buffers
-/// the decode created.
 fn metal_rgb8(plans: &[Arc<PreparedDirectColorPlan>]) -> Result<(Vec<u8>, usize), Error> {
     reset_metal_command_buffers_for_test();
     let surfaces = execute_prepared_direct_color_plan_batch(plans, PixelFormat::Rgb8)?;
@@ -108,17 +103,14 @@ fn metal_rgb8(plans: &[Arc<PreparedDirectColorPlan>]) -> Result<(Vec<u8>, usize)
     Ok((bytes, metal_command_buffers_for_test()))
 }
 
-/// A single-image classic RGB decode, small or large, shares Tier-1 with the
-/// CPU pool, in one extra command buffer, at any share; a precinct-partitioned
-/// image and a batch (of both transforms, which the stacked batch route
-/// declines) decode on the GPU alone. Each matches the host.
+/// Precinct partitioning rules out the CPU split. Mixing transforms keeps the
+/// batch off the stacked route.
 #[test]
 fn classic_rgb_decodes_split_tier1_when_eligible_and_match_host() {
     if !should_run_metal_runtime() {
         return;
     }
     let device = j2k_metal_support::system_default_device().expect("Metal device");
-    // (row, size, reversible, precincts, share, batch, split)
     let rows = [
         ("5/3 low share", LARGE, true, false, 0.05, false, true),
         ("5/3 even share", LARGE, true, false, 0.5, false, true),
@@ -163,8 +155,6 @@ fn classic_rgb_decodes_split_tier1_when_eligible_and_match_host() {
     }
 }
 
-/// A strict decode failure in a block the CPU pool decodes fails the decode
-/// with the GPU's error, and the next decode on the runtime matches the host.
 #[test]
 fn split_classic_tier1_failure_reports_the_gpu_error_and_keeps_the_runtime() {
     if !should_run_metal_runtime() {
@@ -202,9 +192,6 @@ fn split_classic_tier1_failure_reports_the_gpu_error_and_keeps_the_runtime() {
     .expect("isolated runtime");
 }
 
-/// Region and region-scaled colour decodes run Tier-1 on the Metal route, a
-/// classic one split with the CPU pool, store only the region's code blocks,
-/// and match the host's region decode.
 #[test]
 fn colour_region_decodes_run_metal_tier1_and_match_host() {
     if !should_run_metal_runtime() {
@@ -225,7 +212,6 @@ fn colour_region_decodes_run_metal_tier1_and_match_host() {
         w: 256,
         h: 256,
     };
-    // (row, image, roi, scale, split)
     let rows = [
         (
             "classic 5/3 region",

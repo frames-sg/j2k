@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A decode that fails in a kernel must not leave another image's pixels in
-//! the caller's destination.
-//!
-//! One command buffer runs Tier-1, the inverse transforms and the final store,
-//! and the host reads the Tier-1 statuses after it completes. A code block
-//! whose kernel fails leaves its coefficients as the session's pooled scratch
-//! held them, so the store used to write the previous image's low-pass band
-//! into the destination next to the `Err`. The contract these tests pin: an
-//! error returned once GPU work was committed leaves every pixel byte of the
-//! destination zero, and bytes outside the image rows untouched.
+//! A failed Tier-1 kernel can expose the previous image through pooled scratch.
+//! After submission, errors must clear every pixel byte and preserve padding.
 
 use super::*;
 use objc2::Message as _;
 
 const SENTINEL: u8 = 0x5A;
 const DIMENSIONS: (u32, u32) = (128, 128);
-/// Bytes past each pixel row that no decode or scrub may write.
 const ROW_PADDING: usize = 8;
 
 /// Flat 16x16 tiles of distinct values: nearly all energy is in the low-pass
@@ -47,8 +38,6 @@ fn encode_ht(samples: &[u8], channels: u16) -> Vec<u8> {
     encode_htj2k(samples, width, height, channels, 8, false, &options).expect("encode HTJ2K")
 }
 
-/// One image, or a dense group of them, in a shared buffer whose rows carry
-/// [`ROW_PADDING`] bytes of padding when it holds a single image.
 struct Target {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     layout: MetalImageLayout,
@@ -92,7 +81,6 @@ impl Target {
             .expect("destination")
     }
 
-    /// The pixel rows of every image packed tightly, and every other byte.
     fn split(&self) -> (Vec<u8>, Vec<u8>) {
         // SAFETY: called only after the decode that wrote the buffer finished.
         let bytes = unsafe {
@@ -116,8 +104,6 @@ impl Target {
         (pixels, outside)
     }
 
-    /// Asserts the contract for an error returned after GPU work was
-    /// committed: every pixel byte zero, nothing else written.
     fn assert_zeroed(&self, label: &str) {
         let (pixels, outside) = self.split();
         let nonzero = pixels.iter().filter(|&&byte| byte != 0).count();
@@ -142,7 +128,6 @@ fn decode_into(
     J2kDecoder::new(codestream)?.decode_into_metal_with_session(&target.destination(), session)
 }
 
-/// The bytes a successful Metal decode of `codestream` to `fmt` produces.
 fn surface_pixels(codestream: &[u8], fmt: PixelFormat) -> Vec<u8> {
     J2kDecoder::new(codestream)
         .expect("parse fixture")
@@ -157,8 +142,8 @@ fn is_kernel_decode_failure(error: &Error) -> bool {
     matches!(error, Error::Decode(_)) && error.to_string().contains("Metal kernel decode failure")
 }
 
-/// A copy of `valid` with one byte near the end of its last packet changed so
-/// that it still parses and prepares but an HT kernel reports a failure.
+/// The mutation must pass parsing and planning so the failure occurs inside the HT
+/// kernel.
 fn kernel_failing_corruption(valid: &[u8], fmt: PixelFormat) -> Vec<u8> {
     let body_end = valid.len() - 2;
     for back in 0..valid.len().min(400) {
@@ -183,9 +168,6 @@ fn kernel_failing_corruption(valid: &[u8], fmt: PixelFormat) -> Vec<u8> {
     panic!("no single-byte corruption reached an HT kernel status failure for {fmt:?}");
 }
 
-/// Decodes `previous` on a session, then a kernel-failing image into a
-/// destination preset to a sentinel, and requires zeros rather than the
-/// previous image.
 fn assert_failed_decode_leaves_no_previous_image(channels: u16, fmt: PixelFormat) {
     let previous = encode_ht(&tiled_samples(u32::from(channels)), channels);
     let valid = encode_ht(&flat_samples(u32::from(channels)), channels);
@@ -209,12 +191,10 @@ fn assert_failed_decode_leaves_no_previous_image(channels: u16, fmt: PixelFormat
     );
     target.assert_zeroed(&format!("{fmt:?} after the previous image"));
 
-    // The same holds for a destination that already held the previous image.
     let error = decode_into(&session, &corrupt, &primed).expect_err("kernel failure");
     assert!(is_kernel_decode_failure(&error), "{fmt:?}: {error:?}");
     primed.assert_zeroed(&format!("{fmt:?} over the previous image"));
 
-    // The failure poisons neither the session nor the destination.
     decode_into(&session, &valid, &target).expect("valid decode after the failure");
     let (pixels, outside) = target.split();
     assert_eq!(
@@ -242,8 +222,6 @@ fn failed_color_kernel_decode_zeroes_the_destination_instead_of_storing_the_prev
     assert_failed_decode_leaves_no_previous_image(3, PixelFormat::Rgb8);
 }
 
-/// A group fails as a whole: the image that decoded is not delivered either,
-/// whether the caller waits for the error or drops the submission.
 #[test]
 fn failed_group_decode_zeroes_every_image_of_the_external_destination() {
     if !should_run_metal_runtime() {
@@ -321,7 +299,6 @@ fn failed_group_decode_zeroes_every_image_of_the_external_destination() {
         .expect_err("the synchronous group decode reports its kernel failure");
     synchronous.assert_zeroed("synchronous group");
 
-    // The decoder still decodes a valid group afterwards.
     let valid_group = decoder
         .prepare(Vec::from([
             EncodedImage::full(valid.clone()),

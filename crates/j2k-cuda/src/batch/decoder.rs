@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Persistent CUDA batch decoder facade.
-
 #[cfg(not(feature = "cuda-runtime"))]
 use super::IndexedBatchError;
 #[cfg(feature = "cuda-runtime")]
@@ -364,8 +362,6 @@ impl CudaBatchDecoder {
     }
 }
 
-/// A build without the CUDA runtime fails its first group and reports
-/// preparation errors unchanged.
 #[cfg(not(feature = "cuda-runtime"))]
 fn unavailable(
     first_group: Option<&[usize]>,

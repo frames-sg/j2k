@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Fallible, phase-checked compact 9/7 packet-plan construction.
-
 use super::magnitude::required_compact_magnitude_bound;
 use super::{
     compact_payload_slice, preencoded_compact_97_level_count, quantize,

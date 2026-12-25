@@ -92,10 +92,8 @@ fn backend_preference_helpers_select_clear_routes() {
     );
 }
 
-/// Component planes that all share one sampling encode and pass the
-/// encoder's own round-trip check, which decodes them on the grid they lie
-/// on: a 17x13 image sampled 2x2 is a 9x7 grid. The check compared that
-/// decode with the image area and failed every such encode.
+/// Round-trip validation uses the component grid. A 17 × 13 image sampled 2 × 2
+/// has 9 × 7 samples.
 #[test]
 fn lossless_component_plane_encode_accepts_planes_that_share_one_sampling() {
     for (components, sampling) in [
@@ -1798,7 +1796,6 @@ fn cpu_lossless_round_trips_hostile_samples_on_both_sides_of_the_float_limit() {
     }
 }
 
-/// Subsampled planes past the float limit take the integer path too.
 #[test]
 fn lossless_component_planes_round_trip_hostile_sampled_planes_past_the_float_limit() {
     for depth in [21_u8, 22, 24] {
@@ -2923,7 +2920,6 @@ fn lossless_encode_host_allocation_cap_defaults_to_512_mib_and_follows_the_calle
     let samples = J2kLosslessSamples::new(&pixels, 128, 128, 3, 8, false).expect("samples");
     let default = encode_j2k_lossless(samples, &cpu_options()).expect("default-cap encode");
 
-    // A 128x128 RGB image holds more than 64 KiB in its transform phases.
     for mode in [
         J2kBlockCodingMode::Classic,
         J2kBlockCodingMode::HighThroughput,
@@ -2938,7 +2934,6 @@ fn lossless_encode_host_allocation_cap_defaults_to_512_mib_and_follows_the_calle
         );
     }
 
-    // A cap above the default changes nothing for an image that fits either.
     for cap in [
         None,
         Some(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES),
@@ -2958,7 +2953,6 @@ fn tiled_lossless_encode_follows_the_host_allocation_cap() {
     let tiled = cpu_options().with_tile_size(Some((32, 32)));
     let default = encode_j2k_lossless(samples, &tiled).expect("default-cap tiled encode");
 
-    // One 32x32 RGBA tile holds more than 4 KiB in its transform phases.
     let error = encode_j2k_lossless(samples, &tiled.with_max_host_allocation_bytes(Some(4096)))
         .expect_err("4 KiB cap refuses a tile");
     assert!(
@@ -2987,7 +2981,6 @@ fn high_bit_component_interleave_follows_the_host_allocation_cap() {
         });
     let samples =
         J2kLosslessComponentSamples::new(&planes, width, height, 29, false).expect("samples");
-    // The interleaved copy of two 64x64 planes of 4-byte samples is 32 KiB.
     let error = encode_j2k_lossless_components(
         samples,
         &cpu_options().with_max_host_allocation_bytes(Some(16 * 1024)),
@@ -3008,9 +3001,8 @@ fn deep_plane_bytes(width: u32, height: u32) -> Vec<u8> {
         .collect()
 }
 
-/// The untiled 8192x8192 RGBA8 encode from issue #335 needs 1 GiB in its
-/// deinterleave phase. The default cap refuses it before transforming, so
-/// this is cheap: the zeroed input is never touched.
+/// Deinterleaving 8192 × 8192 RGBA8 needs 1 GiB. The default cap rejects it
+/// before reading the zeroed input.
 #[test]
 fn lossless_encode_past_the_default_host_cap_is_refused_by_default() {
     let pixels = vec![0_u8; 8192 * 8192 * 4];
@@ -3027,8 +3019,6 @@ fn lossless_encode_past_the_default_host_cap_is_refused_by_default() {
     );
 }
 
-/// Untiled 8192x8192 RGBA encodes from issue #335: refused by default,
-/// accepted with a raised cap.
 #[test]
 #[ignore = "encodes 8192x8192 RGBA8 and RGBA16 images; run with --release --ignored"]
 fn lossless_encode_past_the_default_host_cap_succeeds_with_a_raised_cap() {

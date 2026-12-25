@@ -38,7 +38,6 @@ fn restart_work_for_mcu_range_slices_to_overlapping_restart_segments() {
 
     assert_eq!(restart_start_mcu, 8);
     assert_eq!(offsets, &[20, 30]);
-    // The last selected interval ends where the first one left out starts.
     assert_eq!(entropy_len, 40);
 }
 
@@ -52,7 +51,6 @@ fn restart_work_for_mcu_range_keeps_the_payload_end_for_the_final_segment() {
     assert_eq!(offsets, &[40, 50]);
     assert_eq!(entropy_len, 60);
 
-    // Without restart intervals the whole payload is one segment.
     let (restart_start_mcu, offsets, entropy_len) =
         restart_work_for_mcu_range(&[0], 0, 24, 9, 15, 60);
     assert_eq!(restart_start_mcu, 0);
@@ -150,8 +148,6 @@ fn restart_roi_gpu_does_not_validate_an_unselected_empty_entropy_segment() {
         j2k_jpeg::adapter::FastPacketError::Decode(j2k_jpeg::JpegError::HuffmanDecode { .. })
     ));
 
-    // Model a marker-only structural plan derived from that malformed stream:
-    // the first interval is empty and every later restart segment is unchanged.
     let removed = usize::try_from(structural_packet.restart_offsets[1])
         .expect("first entropy interval length");
     structural_packet.entropy_bytes.drain(..removed);
@@ -162,11 +158,8 @@ fn restart_roi_gpu_does_not_validate_an_unselected_empty_entropy_segment() {
             .expect("later restart offset follows first interval");
     }
 
-    // Every restart thread reads only its own interval. Segment zero is empty,
-    // so its Huffman lookahead is padded with one bits, which no code of these
-    // tables matches: the kernel reports the same Huffman failure the CPU
-    // checkpoint builder reported above, instead of decoding the bytes of
-    // segment one into the first MCUs and reporting success.
+    // Segment zero is empty, so its Huffman lookahead is padded with one bits,
+    // which no code of these tables matches.
     let error = decode(&structural_packet, full)
         .expect_err("an empty restart interval must not borrow the next interval's bytes");
     let expected = "Metal kernel error: invalid Huffman stream";

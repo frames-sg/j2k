@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Grayscale batch planning and retained input contracts.
-
 use super::{
     build_cuda_classic_grayscale_plans_from_referenced_with_profile,
     build_cuda_htj2k_grayscale_plan_from_bytes_for_device_plan_with_profile_and_cap,
@@ -25,9 +23,8 @@ pub(super) struct PreparedGrayscaleBatch {
     pub(super) source_indices: Vec<usize>,
 }
 
-/// Borrowed encoded bytes plus normalized geometry for one shared CUDA batch
-/// plan. `None` retains the legacy full-frame path that discovers dimensions
-/// while parsing.
+/// `None` geometry means full frame, with dimensions discovered during
+/// parsing.
 #[derive(Clone, Copy)]
 pub(crate) struct GrayscaleBatchInput<'a> {
     pub(crate) source_index: usize,

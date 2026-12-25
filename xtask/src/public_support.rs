@@ -7,12 +7,10 @@ use crate::command_support::rust_sources;
 const SUPPORT_DOC: &str = "book/format-support.md";
 const SUPPORT_INVENTORY: &str = "corpus/j2k-conformance/support-inventory.tsv";
 
-/// Directories whose Rust sources must define every required test.
 const SOURCE_ROOTS: &[&str] = &["crates", "xtask/src", "xtask/tests"];
 
 const REQUIRED_COLUMNS: &[&str] = &["ID", "Status", "Supported", "Remaining limitation"];
 
-/// Commands the support page must name.
 const REQUIRED_DOC_REFERENCES: &[&str] =
     &["cargo run -p xtask --features adoption -- adoption-report"];
 
@@ -32,8 +30,8 @@ const REQUIRED_SUPPORT_IDS: &[&str] = &[
     "external-speed-comparisons",
 ];
 
-/// Tests that back the support matrix. Each must exist as a function under
-/// [`SOURCE_ROOTS`]; the gate does not run them.
+/// Each must exist as a function under [`SOURCE_ROOTS`]; the gate does not
+/// run them.
 const REQUIRED_TEST_REFERENCES: &[&str] = &[
     "inspect_spec_valid_component_count_above_u8_is_reported_exactly",
     "native_parse_accepts_spec_component_count_above_u8",
@@ -243,9 +241,6 @@ const REQUIRED_MANIFEST_IDS: &[&str] = &[
     "encode_gt16_deferred",
 ];
 
-/// Verify the public J2K/HTJ2K support matrix stays synchronized with the
-/// support inventory and publication gates, and that every test backing it
-/// still exists in the source tree.
 pub(crate) fn public_support(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let mut require_final_statuses = false;
     for arg in args {
@@ -333,8 +328,6 @@ fn require_contains_all(haystack: &str, needles: &[&str], path: &str, failures: 
     }
 }
 
-/// Names of the functions `source` defines: each `fn` keyword followed by an
-/// identifier and then `(` or `<`.
 fn function_names(source: &str) -> impl Iterator<Item = &str> {
     source
         .match_indices("fn")
@@ -359,7 +352,6 @@ fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Every function name defined in the Rust sources under [`SOURCE_ROOTS`].
 fn defined_function_names(workspace_root: &Path) -> Result<BTreeSet<String>, String> {
     let mut names = BTreeSet::new();
     for source_root in SOURCE_ROOTS {

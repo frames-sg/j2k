@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The public decoder.
-
 mod scan;
 mod sink;
 

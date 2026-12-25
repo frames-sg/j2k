@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Where a line's samples come from and go to, and the loop that runs a filter over it.
-
 use core::cmp::Ordering;
 
 use crate::j2c::transform::lanes::Lanes;
@@ -12,7 +10,7 @@ pub(crate) const MAX_LANES: usize = 16;
 /// Samples needed beyond the end of a line, Tables F.3 and F.9.
 const BEYOND: usize = 4;
 
-/// Access to a line in pairs of vectors. Pair `k` starts at sample `2 * LEN * k`.
+/// Pair `k` starts at sample `2 * LEN * k`.
 pub(crate) trait Track<L: Lanes> {
     fn sample(&self, i: usize) -> L::Sample;
     fn set_sample(&mut self, i: usize, value: L::Sample);
@@ -31,10 +29,8 @@ pub(crate) trait Track<L: Lanes> {
     );
 }
 
-/// A line that is filtered in place.
 pub(crate) struct InPlace<'a, T>(pub(crate) &'a mut [T]);
 
-/// Two rows of separate samples going into one line.
 pub(crate) struct Merge<'a, T> {
     pub(crate) a: &'a [T],
     pub(crate) b: &'a [T],
@@ -199,7 +195,6 @@ fn ends<L: Lanes>(token: L::Token, track: &impl Track<L>, len: usize) -> [Pair<L
     }
 }
 
-/// Writes the `rest` samples of the last pair, which is number `full`.
 #[inline(always)]
 fn write_rest<L: Lanes>(track: &mut impl Track<L>, full: usize, rest: usize, pair: Pair<L>) {
     let width = 2 * L::LEN;
@@ -210,7 +205,6 @@ fn write_rest<L: Lanes>(track: &mut impl Track<L>, full: usize, rest: usize, pai
     }
 }
 
-/// Pair `k` of the line, of which `full` are complete, or what follows them.
 #[inline(always)]
 fn pair<L: Lanes>(
     token: L::Token,
@@ -227,7 +221,7 @@ fn pair<L: Lanes>(
     }
 }
 
-/// Filters a line of at least two samples.
+/// `len` must be at least 2.
 // Without optimization every intermediate vector has its own place on the stack, and
 // inlining this everywhere would need hundreds of kilobytes.
 #[cfg_attr(not(debug_assertions), inline(always))]

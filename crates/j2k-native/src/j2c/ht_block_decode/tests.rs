@@ -62,7 +62,6 @@ fn small_blocks_survive_a_round_trip() {
     assert_round_trip(&[largest, 0, 1, -1, 1 << 29, 0], 3, 2, 31);
 }
 
-/// Magnitudes of every size next to each other, with both signs.
 #[test]
 fn blocks_of_31_bitplanes_survive_a_round_trip() {
     let mut samples = vec![i32::MAX, -i32::MAX, 0, 0];
@@ -74,7 +73,6 @@ fn blocks_of_31_bitplanes_survive_a_round_trip() {
     assert_round_trip(&samples, 8, 16, 31);
 }
 
-/// Blocks can share a decoder: what one leaves behind doesn't change the next.
 #[test]
 fn a_used_decoder_decodes_like_a_new_one() {
     let samples = |seed: i32| -> Vec<i32> {
@@ -100,8 +98,7 @@ fn a_used_decoder_decodes_like_a_new_one() {
     }
 }
 
-/// A cleanup pass of bit-plane 0 has nothing below it to refine, so refinement
-/// passes after it are ignored.
+/// Bit-plane 0 has nothing below it to refine.
 #[test]
 fn refinement_after_a_bitplane_0_cleanup_is_ignored() {
     let samples = [1, -1, 0, 1, 0, 0, -1, 1, 1, 0, 1, -1, 0, 1, 0, 1];
@@ -123,8 +120,6 @@ fn refinement_after_a_bitplane_0_cleanup_is_ignored() {
     assert_eq!(actual, expected);
 }
 
-/// A lenient decode takes a block that can't have any passes as zeros, and a
-/// strict one refuses it without touching the output.
 #[test]
 fn invalid_bitplane_and_pass_counts() {
     let mut decoder = HtBlockDecoder::new();
@@ -216,7 +211,6 @@ fn segments_that_do_not_fit_the_data_are_an_error() {
     );
 }
 
-/// Timing a block separates its passes, which must not change the result.
 #[test]
 fn timed_decoding_gives_the_same_words() {
     let samples: Vec<i32> = (0..32 * 16).map(|index| index * 7 % 255 - 127).collect();
@@ -266,14 +260,11 @@ fn the_plan_is_what_a_decoder_can_allocate() {
         let planned = decoder.charged_bytes();
         decoder.allocate(width, height).expect("allocate");
         assert_eq!(decoder.charged_bytes(), planned, "{width}x{height}");
-        // Smaller blocks need no more.
         decoder.plan(4, 4).expect("plan");
         assert_eq!(decoder.charged_bytes(), planned, "{width}x{height}");
     }
 }
 
-/// The memory for the largest width and the largest height of several blocks is
-/// enough for each of them.
 #[test]
 fn workspace_for_two_shapes_has_room_for_both() {
     let mut decoder = HtBlockDecoder::new();
@@ -311,7 +302,6 @@ fn midpoint_output_keeps_the_fraction() {
     );
 }
 
-/// Rows against the definition, one sample at a time.
 #[test]
 #[expect(clippy::cast_precision_loss, reason = "samples are handed on as f32")]
 fn coefficient_rows_match_the_per_sample_conversion() {
@@ -354,8 +344,8 @@ fn coefficient_rows_match_the_per_sample_conversion() {
     }
 }
 
-/// A 41 x 1 block, found by fuzzing, whose cleanup pass marks samples in rows
-/// 1 to 3 as significant. Refinement must stay inside the block.
+/// The cleanup pass marks rows 1–3 significant even though the block is only one
+/// row tall.
 #[test]
 fn refinement_of_samples_below_a_one_row_block_stays_inside_it() {
     let data = [

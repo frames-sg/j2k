@@ -1,5 +1,3 @@
-//! Collects the tile-parts of each tile.
-
 use alloc::vec::Vec;
 
 use super::build::SubBandKind;
@@ -23,7 +21,6 @@ use metadata::{inherit_tile_metadata, TileMetadataBudget};
 pub(crate) use parsed::ParsedTiles;
 use tile_part::parse_tile_part;
 
-/// Common reduction ladder after applying every tile's coding overrides.
 pub(crate) fn max_reduction_levels_with_control(
     data: &[u8],
     main_header: &MainHeader<'_>,
@@ -45,7 +42,6 @@ pub(crate) fn max_reduction_levels_with_control(
         .ok_or_else(|| ValidationError::InvalidComponentMetadata.into())
 }
 
-/// Match the bitmap region decoder after effective tile coding overrides.
 /// Float bitmaps do not have the borrowed component API's precision limit.
 pub(crate) fn validate_region_bitmap_layout(
     data: &[u8],
@@ -83,15 +79,12 @@ pub(crate) fn tile_parse_calls() -> u64 {
     TILE_PARSE_CALLS.get()
 }
 
-/// A tile, as its tile-part headers describe it.
 #[derive(Debug)]
 pub(crate) struct TileToDecode<'a> {
     /// `Isot`, which counts the tiles row by row.
     pub(crate) index: u32,
-    /// The packets of the tile, in as many pieces as there are tile-parts.
     pub(crate) tile_parts: Vec<TilePartPackets<'a>>,
-    /// Coding style and quantization of each component: what the main header
-    /// says, unless the tile has segments of its own.
+    /// Main-header parameters with this tile's overrides applied.
     pub(crate) components: Vec<ComponentParameters>,
     /// What the tile covers on the reference grid.
     pub(crate) area: Rect,
@@ -106,19 +99,16 @@ pub(crate) struct TileToDecode<'a> {
     /// This tile's last tile part is the one the partial codestream ends
     /// inside: a packet that fails to parse there marks the end of the data.
     pub(crate) last_part_truncated: bool,
-    /// Built when it is first asked for.
     #[cfg(feature = "std")]
     pub(crate) packet_index: Option<alloc::sync::Arc<super::segment::directory::PacketDirectory>>,
 }
 
-/// A tile-part in which each packet begins with its header.
 #[derive(Debug)]
 pub(crate) struct InlineHeaderPackets<'a> {
     pub(crate) packets: BitCursor<'a>,
     plt_lengths: PltPacketLengths,
 }
 
-/// A tile-part whose packet headers are in PPM or PPT.
 #[derive(Debug)]
 pub(crate) struct PackedHeaderPackets<'a> {
     pub(crate) headers: Vec<BitCursor<'a>>,
@@ -132,7 +122,6 @@ pub(crate) enum TilePartPackets<'a> {
     PackedHeaders(PackedHeaderPackets<'a>),
 }
 
-/// The packet lengths that the PLT segments of a tile-part give.
 #[derive(Debug, Default)]
 struct PltPacketLengths {
     /// Whether there was a PLT at all, even an empty one.
@@ -171,8 +160,6 @@ impl TilePartPackets<'_> {
         }
     }
 
-    /// The number of PLT packet lengths when this tile-part's packets can be
-    /// skipped whole by length: headers in-band and lengths signalled.
     pub(crate) fn skippable_packet_count(&self) -> Option<usize> {
         match self {
             Self::InlineHeaders(part) if part.plt_lengths.plt_present => {
@@ -182,8 +169,7 @@ impl TilePartPackets<'_> {
         }
     }
 
-    /// Bytes holding this tile-part's packet headers: the whole tile-part
-    /// when headers are in-band, the PPM/PPT headers otherwise. Every packet
+    /// Counts the whole tile-part when headers are in-band. Every packet
     /// header takes at least one byte.
     pub(crate) fn packet_header_bytes(&self) -> usize {
         let len =
@@ -194,7 +180,6 @@ impl TilePartPackets<'_> {
         }
     }
 
-    /// Bytes of packet data in this tile-part, headers included.
     pub(crate) fn packet_bytes(&self) -> usize {
         let bodies = match self {
             Self::InlineHeaders(_) => 0,
@@ -205,9 +190,8 @@ impl TilePartPackets<'_> {
 }
 
 impl TileToDecode<'_> {
-    /// Give a tile without packet data one layer and the largest precincts
-    /// and code-blocks. All its coefficients are zero however it is divided,
-    /// and a header can divide it into millions of empty blocks.
+    /// Without packets, all coefficients are zero. Coalescing empty blocks avoids
+    /// allocating millions of records from a header alone.
     fn merge_blocks_without_packets(&mut self) {
         let has_packets = self.tile_parts.iter().any(|part| {
             part.packet_bytes() != 0 || part.skippable_packet_count().unwrap_or(0) != 0
@@ -227,7 +211,6 @@ impl TileToDecode<'_> {
         }
     }
 
-    /// Tile `idx`, counted row by row, or `None` if the image has no such tile.
     fn new(idx: u32, main_header: &MainHeader<'_>) -> Option<Self> {
         let size = &main_header.grid;
         let columns = size.tiles_across();
@@ -237,10 +220,8 @@ impl TileToDecode<'_> {
             #[cfg(feature = "std")]
             packet_index: None,
             index: idx,
-            // The tile-parts follow the main header.
             tile_parts: Vec::new(),
             area: rect,
-            // Until the tile's own header changes them.
             components: Vec::new(),
             progression_order: main_header.coding_defaults.progression_order,
             progression_changes: Vec::new(),
@@ -270,8 +251,7 @@ impl TileToDecode<'_> {
     }
 }
 
-/// A plan may borrow the tile graph retained by this operation. Its
-/// allocation is then already included in the caller's live baseline.
+/// A borrowed tile graph is already included in the caller's live baseline.
 pub(crate) enum PlanTiles<'s, 'a> {
     Borrowed(&'s ParsedTiles<'a>, usize),
     Parsed(ParsedTiles<'a>),
@@ -308,7 +288,6 @@ pub(crate) fn for_plan<'s, 'a>(
     }
 }
 
-/// Read all tile-parts and sort them by tile.
 pub(crate) fn parse<'a>(
     reader: &mut BitCursor<'a>,
     main_header: &MainHeader<'a>,
@@ -388,21 +367,15 @@ pub(crate) fn parse<'a>(
     ))
 }
 
-/// How a tile part ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TilePartEnd {
-    /// The tile part is present in full.
     Complete,
-    /// A partial codestream ends inside the tile part (or before its data):
-    /// nothing after it is present.
     Truncated,
 }
 
-/// One component within a tile.
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct TileComponentView<'a> {
     pub(crate) parameters: &'a ComponentParameters,
-    /// Its sizes, as the geometry of T.800 Annex B takes them.
     pub(crate) geometry: Component,
     /// The tile on the reference grid.
     tile: Rect,
@@ -411,9 +384,6 @@ pub(crate) struct TileComponentView<'a> {
 }
 
 impl<'a> TileComponentView<'a> {
-    /// # Errors
-    ///
-    /// `InvalidPrecinct` for parameters that no codestream can have.
     pub(crate) fn new(tile: &TileToDecode<'_>, component: &'a ComponentParameters) -> Result<Self> {
         let parameters = &component.coding.parameters;
         let geometry = Component::new(&tiles::ComponentParameters {
@@ -433,7 +403,6 @@ impl<'a> TileComponentView<'a> {
         })
     }
 
-    /// Its resolution levels, from the smallest up.
     pub(crate) fn resolution_tiles(&self) -> impl Iterator<Item = ResolutionLevelView> + use<> {
         let (geometry, tile) = (self.geometry, self.tile);
         (0..geometry.resolutions())
@@ -441,20 +410,15 @@ impl<'a> TileComponentView<'a> {
     }
 }
 
-/// One resolution level of a tile-component.
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct ResolutionLevelView {
     /// 0 is the lowest resolution.
     pub(crate) number: u8,
-    /// The samples of the level.
     pub(crate) area: Rect,
     geometry: Resolution,
 }
 
 impl ResolutionLevelView {
-    /// # Errors
-    ///
-    /// `InvalidPrecinct` if the component does not have the level.
     pub(crate) fn new(component: &TileComponentView<'_>, resolution: u8) -> Result<Self> {
         Self::find(&component.geometry, component.tile, resolution)
             .ok_or_else(|| DecodingError::InvalidPrecinct.into())
@@ -469,8 +433,8 @@ impl ResolutionLevelView {
         })
     }
 
-    /// The samples of a sub-band that belongs to this level: LL to the lowest
-    /// one and the others to those above it.
+    /// LL exists only at the lowest level, and the other sub-bands only above
+    /// it.
     pub(crate) fn sub_band_area(&self, sub_band_kind: SubBandKind) -> Rect {
         let sub_band = self.geometry.sub_band(match sub_band_kind {
             SubBandKind::LL => Orientation::Ll,
@@ -486,17 +450,10 @@ impl ResolutionLevelView {
         self.geometry.precinct_count()
     }
 
-    /// The size of the code-blocks of this level.
     pub(crate) fn code_block_size(&self) -> CellSize {
         self.geometry.code_block_size()
     }
 
-    /// The code-blocks that precinct `index`, counted row by row, has in the
-    /// sub-band `sub_band_rect` of this level.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidPrecinct` if there is no such precinct.
     pub(crate) fn code_blocks(&self, sub_band_rect: Rect, index: usize) -> Result<CodeBlockGrid> {
         let precinct = u64::try_from(index)
             .ok()
@@ -509,7 +466,6 @@ impl ResolutionLevelView {
         )?)
     }
 
-    /// All code-blocks of the sub-band `sub_band_rect` of this level.
     pub(crate) fn all_code_blocks(&self, sub_band_rect: Rect) -> Result<CodeBlockGrid> {
         Ok(CodeBlockGrid::new(
             sub_band_rect,
@@ -519,8 +475,6 @@ impl ResolutionLevelView {
     }
 }
 
-/// The samples of the sub-band that the code-blocks of `grid` cover together.
-/// `None` if there are none.
 pub(crate) fn code_block_area(grid: &CodeBlockGrid) -> Option<Rect> {
     let first = grid.code_block(0, 0)?;
     let last = grid.code_block(grid.columns() - 1, grid.rows() - 1)?;
@@ -553,8 +507,6 @@ mod tests {
             .area
     }
 
-    /// The code-blocks of all precincts cover each sub-band once, and there is
-    /// no precinct past the last.
     #[test]
     fn precincts_cover_each_sub_band_once() {
         for (sampling, exponents, rect) in [
@@ -670,7 +622,6 @@ mod tests {
         assert_eq!((size.tiles_across(), size.tiles_down()), (4, 4));
         assert_eq!(size.tile_count(), 16);
 
-        // Where the columns and the rows of tiles begin and end in each component.
         for (component, columns, rows) in [
             (0, [152, 396, 792, 1188, 1432], [234, 297, 594, 891, 954]),
             (1, [76, 198, 396, 594, 716], [117, 149, 297, 446, 477]),

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Hosted compile and fail-closed hardware validation for the Metal adapters.
-
 use std::{collections::BTreeSet, env};
 
 use crate::command_support::{listed_rust_tests, passed_rust_tests, passed_test_count};
@@ -136,7 +134,6 @@ const METAL_TEST_SUITES: &[MetalTestSuite] = &[
     },
 ];
 
-/// Compiles every Metal-facing target and runs default/pure tests on hosted macOS.
 pub(crate) fn metal_compile(args: impl Iterator<Item = String>) -> Result<(), String> {
     require_macos("metal-compile")?;
     if env::var_os("J2K_REQUIRE_METAL_RUNTIME").is_some() {
@@ -186,7 +183,6 @@ fn run_metal_compile(mode: ValidationMode) -> Result<(), String> {
     process::run_command(cargo(), &doc_args, CommandContext::new())
 }
 
-/// Runs every required Metal runtime suite and rejects all evidence of skipping.
 pub(crate) fn release_metal(args: impl Iterator<Item = String>) -> Result<(), String> {
     require_macos("release-metal")?;
     run_release_metal(ValidationMode::parse(args)?)

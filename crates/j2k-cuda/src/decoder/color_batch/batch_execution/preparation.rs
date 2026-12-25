@@ -76,9 +76,9 @@ impl PreparedColorCudaResidentBatch<'_> {
     }
 }
 
-/// Plans one color batch. Each image keeps its own payload; block offsets are
-/// rebased onto the batch layout, so the payloads upload back to back in input
-/// order without a host-side concatenation.
+/// Each image keeps its own payload; block offsets are rebased onto the batch
+/// layout, so the payloads upload back to back in input order without a
+/// host-side concatenation.
 pub(super) fn prepare_color_cuda_resident_batch<'a>(
     inputs: &[&'a [u8]],
     fmt: PixelFormat,
@@ -150,7 +150,6 @@ pub(super) fn prepare_color_cuda_resident_batch_with_cap<'a>(
                 payload: Vec::new(),
                 report: first.report.for_reuse(0),
             });
-            // An empty owned part adds no bytes to the combined upload.
             payloads.push(PreparedColorPayload::Owned);
         }
     }
@@ -176,11 +175,10 @@ fn build_color_plans_with_cap<'a>(
     )
 }
 
-/// Plans a single-tile RGB input from codestream ranges. `Ok(None)` means the
-/// input is not eligible for this route (not RGB, has alpha, has more than one
-/// tile, needs an added alpha channel, or uses a feature the referenced
-/// planner does not support), and the caller plans it from owned coefficients
-/// instead.
+/// `Ok(None)` means the input is not eligible for this route (not RGB, has
+/// alpha, has more than one tile, needs an added alpha channel, or uses a
+/// feature the referenced planner does not support), and the caller plans it
+/// from owned coefficients instead.
 fn build_referenced_color_plans_with_cap<'a>(
     input: &'a [u8],
     fmt: PixelFormat,
@@ -370,9 +368,6 @@ mod tests {
         encode(&pixels, width, height, 3, 8, false, &options).expect("encode fixture")
     }
 
-    /// Single-tile inputs must take the range route and describe the same GPU
-    /// work as the owned route: identical geometry and steps, and identical
-    /// bytes per block. Inputs the owned route rejects must fail the same way.
     #[test]
     fn color_plans_match_owned_route_or_fail_like_it() {
         let ours = [

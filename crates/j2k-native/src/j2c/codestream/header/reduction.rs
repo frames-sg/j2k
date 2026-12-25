@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Target-size selection and shared exact reduction geometry.
-
 use super::super::super::DecodeSettings;
 use super::super::validation::skipped_levels_to_reach_target;
 use super::super::{ComponentParameters, ImageAndTileGrid};
@@ -14,8 +12,6 @@ pub(super) fn apply_resolution_reduction(
     settings: &DecodeSettings,
     exact_reduction_levels: Option<u8>,
 ) -> Result<u8> {
-    // Components can have different resolution ladders, so the shortest one
-    // limits the number of levels that the complete image can discard.
     let min_num_resolution_levels = components
         .iter()
         .map(ComponentParameters::resolution_levels)
@@ -61,12 +57,8 @@ pub(super) fn apply_resolution_reduction(
     Ok(skipped_resolution_levels)
 }
 
-/// Reduce `grid` by `levels` more resolution levels.
-///
-/// # Errors
-/// Returns `UnsupportedFeature` when the reduced image has no samples: a 1 x 1
-/// image at reference-grid offset (1, 1) has none at half resolution, and no
-/// output layout can hold an empty image.
+/// Rounding both endpoints can leave no samples. A 1 × 1 image at (1, 1) is empty
+/// at half resolution.
 pub(crate) fn apply_reduction_to_size(grid: &mut ImageAndTileGrid, levels: u8) -> Result<()> {
     let divisor = reduced_divisor(grid, levels)?;
     if grid.output_size_at(divisor)?.is_empty() {
@@ -79,7 +71,6 @@ pub(crate) fn apply_reduction_to_size(grid: &mut ImageAndTileGrid, levels: u8) -
     Ok(())
 }
 
-/// The resolution divisor of `grid` after `levels` more resolution levels.
 fn reduced_divisor(grid: &ImageAndTileGrid, levels: u8) -> Result<GridDivisor> {
     let Some(factor) = 1_u32.checked_shl(u32::from(levels)) else {
         return Err(DecodingError::UnsupportedFeature(

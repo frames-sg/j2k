@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! From `CIELab` samples to the scale that an ICC profile expects.
-
 use crate::color::convert::kernels::planes::{largest, real, replace};
 use crate::color::convert::kernels::vector::Reals;
 use crate::color::convert::Error;
 use crate::math::Simd;
 
-/// How the samples of one of the three planes stand for a range of numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct LabAxis {
     /// The size of the range: RL, RA or RB.
@@ -20,24 +17,13 @@ pub(crate) struct LabAxis {
 /// absent have default values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct LabParameters {
-    /// Lightness.
     pub(crate) l: LabAxis,
-    /// From green to red.
     pub(crate) a: LabAxis,
-    /// From blue to yellow.
     pub(crate) b: LabAxis,
 }
 
-/// Converts L, a and b in place, so that the range of the bit depth covers 0 to 100 for L and
-/// -128 to 127 for a and b.
-///
-/// `precisions` are those of the planes, `depth` is the bit depth of the image.
-///
-/// # Errors
-///
-/// [`Error::Precision`] if a precision is not in 4 to 38, [`Error::BitDepth`] if `depth` is not
-/// in 3 to 38, [`Error::LengthMismatch`] if the planes are not equally long. The planes are
-/// unchanged then.
+/// Converts L, a and b in place, so that the range of the bit depth covers
+/// 0 to 100 for L and -128 to 127 for a and b.
 #[inline(always)]
 pub(crate) fn icc_from_lab<S: Simd>(
     simd: S,
@@ -67,7 +53,6 @@ pub(crate) fn icc_from_lab<S: Simd>(
     )
 }
 
-/// A sample `x` becomes `x * factor + start`.
 #[derive(Clone, Copy)]
 struct Step {
     factor: f32,
@@ -89,7 +74,6 @@ fn steps(parameters: LabParameters, precisions: [u8; 3], depth: u8) -> Result<[S
     let l = Span::new(l, (100, 0), precisions[0])?;
     let a = Span::new(a, (170, middle), precisions[1])?;
     let b = Span::new(b, (200, three_eighths), precisions[2])?;
-    // L from 0 to 100, a and b from -128 to 127.
     let (of_l, of_ab) = (full / 100.0, full / 255.0);
     Ok([
         Step {
@@ -107,21 +91,17 @@ fn steps(parameters: LabParameters, precisions: [u8; 3], depth: u8) -> Result<[S
     ])
 }
 
-/// `2^exponent`, or the largest number if that is too large.
 fn power(exponent: u8) -> u32 {
     1_u32.checked_shl(exponent.into()).unwrap_or(u32::MAX)
 }
 
-/// The numbers that the smallest and the largest sample stand for.
 struct Span {
     low: f32,
     high: f32,
-    /// The largest sample.
     levels: f32,
 }
 
 impl Span {
-    /// `default` has the range and the offset if they are absent.
     fn new(axis: LabAxis, default: (u32, u32), precision: u8) -> Result<Self, Error> {
         let levels = largest(precision, Error::Precision)?;
         let range = real(axis.range.unwrap_or(default.0).into());

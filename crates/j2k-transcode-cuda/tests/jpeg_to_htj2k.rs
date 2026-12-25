@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//
-// End-to-end pipeline parity: drive the full JPEG -> HTJ2K transcode through the
-// CUDA accelerator with the fused 9/7 code-block path active (supports_*
-// = true), and assert the produced codestream decodes correctly. This exercises
-// the CUDA-specific glue the isolated hook parity tests do not: DCT repack,
-// multi-component (YCbCr 4:2:0) job construction, sampling factors, and the
-// prequantized encode integration. Mirrors j2k-transcode-metal's
-// ycbcr_420_batch_transcodes_with_explicit_metal_97_codeblock_path.
-//
-// Compiled only with `cuda-runtime`; asserts only on the CUDA runner.
 #![cfg(feature = "cuda-runtime")]
 
 use j2k_native::{DecodeSettings, Image};
@@ -42,8 +32,8 @@ fn ycbcr_420_batch_transcodes_to_htj2k_with_explicit_cuda_97_codeblock_path() {
         .transcode_batch_with_accelerator(&inputs, &options, &mut accelerator)
         .expect("explicit CUDA 9/7 code-block batch transcode should succeed on the runner");
 
-    // Pipeline-level accounting: 4 tiles x 3 components = 12 jobs, grouped into
-    // luma plus the compatible chroma pair, no scalar fallback.
+    // 4 tiles x 3 components give 12 jobs in two groups, luma and the chroma
+    // pair.
     assert_eq!(batch.report.tile_count, inputs.len());
     assert_eq!(batch.report.successful_tiles, inputs.len());
     assert_eq!(batch.report.failed_tiles, 0);
@@ -52,7 +42,6 @@ fn ycbcr_420_batch_transcodes_to_htj2k_with_explicit_cuda_97_codeblock_path() {
     assert_eq!(batch.report.timings.accelerator_dispatched_jobs, 12);
     assert_eq!(batch.report.timings.cpu_fallback_jobs, 0);
 
-    // Real staged timings flowed through from the GPU code-block path.
     assert!(batch.report.timings.dwt97_batch_pack_upload_us > 0);
     assert!(batch.report.timings.dwt97_batch_idct_row_lift_us > 0);
     assert!(batch.report.timings.dwt97_batch_column_lift_us > 0);
@@ -92,7 +81,6 @@ fn ycbcr_420_batch_transcodes_to_htj2k_with_explicit_cuda_97_codeblock_path() {
     }
 }
 
-/// Assert the SIZ marker's per-component sub-sampling factors (`XRsiz`, `YRsiz`).
 fn assert_component_sampling(codestream: &[u8], expected: &[(u8, u8)]) {
     let siz = find_marker(codestream, 0x51).expect("SIZ marker");
     let component_info = siz + 40;

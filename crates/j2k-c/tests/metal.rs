@@ -130,7 +130,6 @@ fn metal_decode_matches_the_cpu_samples_and_never_falls_back() {
     }
     assert_eq!(handle.metal_init(), J2K_OK, "metal_init is not idempotent");
 
-    // Reuse the session for a second decode before replacing the codestream.
     for _ in 0..2 {
         let mut output = vec![0xA5; length];
         let (status, text) = handle.metal_decode(&options, &mut output, stride);

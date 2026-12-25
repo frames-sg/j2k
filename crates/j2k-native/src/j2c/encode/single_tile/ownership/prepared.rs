@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Prepared packet-tree accounting adapter for the single-tile coordinator.
-
 use alloc::vec::Vec;
 
 use super::super::super::tier1_allocation::{

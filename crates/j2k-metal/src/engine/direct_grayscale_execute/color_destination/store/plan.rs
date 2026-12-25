@@ -118,8 +118,6 @@ pub(super) fn plan_exact_native_color_store<'a>(
     })
 }
 
-/// Byte offset of each channel's first source plane, checked against the
-/// channel's buffer for `source_plane_count` consecutive planes.
 fn checked_source_plane_offsets(
     planes: &[Buffer],
     plane_stride: usize,

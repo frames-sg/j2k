@@ -170,7 +170,6 @@ fn reconstruct<T: Copy>(
         let denominator = 1_u32 << (component.decomposition_levels - resolution);
         let origin_x = component.rect.x0.div_ceil(denominator);
         let origin_y = component.rect.y0.div_ceil(denominator);
-        // Synthesis applies horizontal lifting before vertical lifting.
         let low_rows = (0..height)
             .map(|y| {
                 inverse(

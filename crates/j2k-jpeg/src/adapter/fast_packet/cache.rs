@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Backend-neutral ownership and retention cache for accelerator JPEG plans.
-
 use alloc::collections::TryReserveError;
 
 use super::FastPacketError;

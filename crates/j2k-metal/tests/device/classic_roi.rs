@@ -3,15 +3,10 @@
 use super::*;
 
 /// The classic irreversible Tier-1 reconstruction holds magnitudes doubled;
-/// its ROI rule must still read the undoubled magnitude (T.800 H.2), as the
-/// CPU decoder does.
-///
-/// The fixture moves `shift` of the encoder's seven guard bits into an RGN
-/// marker, so every decoded integer stays as encoded and each coefficient is
-/// a region one exactly when it reaches `2^shift`. At the smallest shift whose
-/// CPU decode matches the decode without the marker, every coefficient is
-/// background and the largest lies in `[2^(shift-1), 2^shift)`, where a rule
-/// reading the doubled magnitude takes it for a region one.
+/// ROI classification must use the undoubled magnitude (T.800 H.2). At the
+/// first shift whose CPU output matches the stream without RGN, all
+/// coefficients are below `2^shift` but at least one reaches `2^(shift - 1)`.
+/// A rule using doubled magnitudes therefore misclassifies that coefficient.
 #[test]
 fn irreversible_classic_roi_background_below_the_shift_matches_cpu_on_metal() {
     if !should_run_metal_runtime() {

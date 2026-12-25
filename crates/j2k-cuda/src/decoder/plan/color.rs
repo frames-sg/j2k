@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One-shot classic and HTJ2K color-plan construction.
-
 use super::{
     flatten_cuda_color_components, flatten_cuda_color_components_with_budget, native_decode_error,
     parse_at_scale, parse_with_host_cap, profile, rgba_bit_depths_from_rgb,
@@ -10,8 +8,7 @@ use super::{
     NativeDecoderContext, PixelFormat, Rect, UNIT_COMPONENT_SAMPLING,
 };
 
-/// The size of a component of sampling `sampling` in an origin-zero image of
-/// `dimensions`.
+/// Assumes an origin-zero image.
 pub(in crate::decoder) fn sampled_dimensions(
     dimensions: (u32, u32),
     sampling: (u8, u8),
@@ -22,8 +19,7 @@ pub(in crate::decoder) fn sampled_dimensions(
     )
 }
 
-/// Check that each component of a component-grid `plan` has the size its
-/// sampling gives it, which the replication onto the image grid relies on.
+/// Replication onto the image grid relies on these plane sizes.
 pub(super) fn check_component_grid(
     plan: &j2k_native::J2kDirectColorPlan,
     sampling: [(u8, u8); 3],

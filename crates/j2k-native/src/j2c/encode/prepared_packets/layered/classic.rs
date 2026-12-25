@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Classic Tier-1 block encoding for layered packet construction.
-
 use alloc::vec::Vec;
 
 use super::super::super::tier1_allocation::{segmented_block_ownership, Tier1PhaseTracker};

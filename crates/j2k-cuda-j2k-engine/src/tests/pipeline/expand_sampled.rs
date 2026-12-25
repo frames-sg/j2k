@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The sampled-plane expansion kernel against a host model of the CPU
-//! decoder's placement of a subsampled component.
-
 use super::super::cuda_runtime_gate;
 use crate::{
     f32_slice_as_bytes, f32_slice_as_bytes_mut, CudaContext, CudaJ2kExpandSampledPlaneJob,
 };
 
-/// Place every input sample over its footprint on the reference grid, clipped
-/// to the output plane, as the CPU decoder places a subsampled component.
-/// Output samples no footprint reaches keep the fill.
+/// Models the CPU decoder's placement of a subsampled component on the
+/// reference grid.
 fn place_footprints(input: &[f32], job: &CudaJ2kExpandSampledPlaneJob) -> Vec<f32> {
     let size = |value: u32| usize::try_from(value).expect("test geometry fits usize");
     let width = size(job.output_width);
@@ -35,7 +31,6 @@ fn place_footprints(input: &[f32], job: &CudaJ2kExpandSampledPlaneJob) -> Vec<f3
     output
 }
 
-/// Distinct samples, with fractions, negatives and both zeros.
 fn plane(width: u32, height: u32) -> Vec<f32> {
     (0..width * height)
         .map(|index| match index % 97 {
@@ -70,7 +65,6 @@ fn job(
 
 fn cases() -> Vec<CudaJ2kExpandSampledPlaneJob> {
     vec![
-        // Whole footprints.
         job((4, 3), (8, 6), (2, 2)),
         job((4, 3), (8, 3), (2, 1)),
         job((4, 3), (4, 6), (1, 2)),
@@ -78,7 +72,6 @@ fn cases() -> Vec<CudaJ2kExpandSampledPlaneJob> {
         job((4, 3), (16, 12), (4, 4)),
         job((4, 3), (4, 3), (1, 1)),
         job((1, 1), (255, 255), (255, 255)),
-        // The last footprints are clipped at the image edge.
         job((5, 4), (9, 7), (2, 2)),
         job((5, 4), (13, 7), (3, 2)),
         job((1, 1), (1, 1), (2, 2)),
@@ -111,7 +104,6 @@ fn cases() -> Vec<CudaJ2kExpandSampledPlaneJob> {
             offset_y: 6,
             ..job((2, 2), (7, 9), (2, 2))
         },
-        // No input at all.
         job((0, 0), (5, 3), (2, 2)),
     ]
 }
@@ -152,7 +144,6 @@ fn j2k_expand_sampled_plane_matches_cpu_placement_when_runtime_required() {
     }
 }
 
-/// The host model itself, on a case small enough to write out.
 #[test]
 fn the_host_model_places_footprints_and_fills_the_rest() {
     let model = CudaJ2kExpandSampledPlaneJob {

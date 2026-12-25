@@ -79,15 +79,12 @@ pub(crate) use tile::{
     max_reduction_levels_with_control, validate_region_bitmap_layout, ParsedTiles,
 };
 
-/// What opening a codestream gives.
 pub(crate) struct OpenedCodestream<'a> {
     pub(crate) main_header: MainHeader<'a>,
-    /// Everything from the first tile-part on.
     pub(crate) tile_part_bytes: &'a [u8],
 }
 
-/// Segment containing classic coding pass `pass_idx` in selective-bypass mode.
-/// The first ten passes share one. From there on two raw passes and a cleanup
+/// The first ten passes share a segment. Then two raw passes and one cleanup
 /// pass take turns (T.800 Table D.9).
 pub(crate) fn bypass_segment_index(pass_idx: u8) -> u8 {
     match pass_idx.checked_sub(10) {
@@ -98,21 +95,16 @@ pub(crate) fn bypass_segment_index(pass_idx: u8) -> u8 {
 
 #[cfg(test)]
 pub(crate) use j2k_types::MAX_F32_EXACT_REVERSIBLE_SAMPLE_BIT_DEPTH as MAX_F32_EXACT_REVERSIBLE_PRECISION;
-/// The deepest sample precision at which reversible coding may run in `f32`,
-/// the deepest samples an `f32` plane holds as whole numbers, and whether
-/// reversible coding of a precision needs integers. They live in `j2k-types`,
-/// with the reasoning, so the `j2k` facade routes on the same numbers;
-/// `tests/reversible_exactness.rs` holds the reversible limit in place from
-/// both sides.
+/// They live in `j2k-types`, with the reasoning, so the `j2k` facade routes
+/// on the same numbers; `tests/reversible_exactness.rs` holds the reversible
+/// limit in place from both sides.
 pub(crate) use j2k_types::{
     reversible_coding_needs_integers, MAX_F32_PLANE_SAMPLE_BIT_DEPTH as MAX_F32_PLANE_PRECISION,
 };
 
-/// The decoded plane of one component.
 #[derive(Debug)]
 pub(crate) struct DecodedComponentPlane {
     pub(crate) samples_f32: PaddedSamples<{ SIMD_WIDTH }>,
-    /// Present if the component was decoded with integers.
     pub(crate) samples_i64: Option<Vec<i64>>,
     pub(crate) sample_format: SampleFormat,
 }
@@ -160,10 +152,8 @@ pub(crate) fn parse_with_control<'a>(
         control,
     )?;
     let main_header = &parsed_codestream.main_header;
-    // Raw codestreams do not carry JP2 channel definitions. Keep the
-    // conventional grayscale/RGB assumptions for 1- and 3-component images,
-    // but preserve two-component data as independent channels instead of
-    // forcing it through grayscale validation.
+    // Raw codestreams carry no JP2 channel definitions, so two components stay
+    // independent channels instead of going through grayscale validation.
     let (cs, enumerated_value) = match main_header.components.len() {
         1 => (
             ColourSpace::Enumerated(EnumeratedColour::Greyscale),
@@ -244,7 +234,6 @@ pub(crate) fn open_codestream_with_control<'a>(
     let mut reader = BitCursor::with_stop_flag(stream, control.cancellation());
 
     if settings.partial_codestream && !partial::header_is_present(stream, 2, markers::SOT) {
-        // A partial codestream needs its main header in full.
         return Err(FormatError::TruncatedAt {
             offset: stream.len(),
             segment: "codestream main header",
@@ -263,8 +252,8 @@ pub(crate) fn open_codestream_with_control<'a>(
         .ok_or(FormatError::MissingCodestream)?;
 
     if let Some(levels) = exact_reduction_levels {
-        // Tile coding overrides can lengthen the main defaults. Inspect their
-        // effective ladders only when the main header cannot admit the request.
+        // Tile coding overrides can have longer resolution ladders than the
+        // main header.
         let main_maximum = main_header
             .components
             .iter()

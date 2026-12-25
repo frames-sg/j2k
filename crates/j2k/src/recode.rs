@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! JPEG 2000-family coefficient-domain recoding APIs.
-//!
-//! The direct 5/3 path decodes classic JPEG 2000 Tier-1 code-blocks into
-//! reversible wavelet coefficients and re-encodes those coefficients with
-//! HTJ2K block coding. It does not run inverse DWT, forward DWT, or a
-//! pixel-domain lossless encode. The output is coefficient-preserving for the
-//! supported reversible 5/3 profile, not byte-preserving unless passthrough is
-//! reported.
+//! The output is coefficient-preserving for the supported reversible 5/3
+//! profile, not byte-preserving unless passthrough is reported.
 
 use alloc::vec::Vec;
 

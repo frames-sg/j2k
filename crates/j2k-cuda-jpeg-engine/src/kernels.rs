@@ -14,7 +14,6 @@ use crate::build_flags::ensure_jpeg_encode_ptx_built;
 #[cfg(feature = "cuda-oxide-jpeg-lossless-encode")]
 use crate::build_flags::ensure_jpeg_lossless_encode_ptx_built;
 
-/// Each kernel exists only with the feature that builds its PTX module.
 #[cfg(j2k_cuda_oxide_enabled)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CudaKernel {

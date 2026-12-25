@@ -22,44 +22,31 @@ pub(crate) fn level_buffer_sizes(rect: Rect) -> Result<(usize, usize)> {
     Ok((min, max))
 }
 
-/// A component after the transform.
 pub(crate) struct ReconstructedComponent {
-    /// Its samples, row by row.
     pub(crate) samples_f32: Vec<f32>,
-    /// The buffer that will hold exact reversible integer coefficients.
     pub(crate) samples_i64: Vec<i64>,
-    /// What the samples cover: the rectangle of the highest level that was
-    /// reconstructed. It can be larger than the tile, so whoever copies them has
-    /// to pick the part of the tile.
+    /// The highest reconstructed level can extend beyond the tile. Copy only
+    /// the overlap.
     pub(crate) area: Rect,
-    /// Where the region IDWT left the last level.
     pub(crate) placement: IdwtPlacement,
-    /// Whether the final level already applied the tile component's
-    /// `SampleShift` in place so `store` can skip a second full-plane pass.
     pub(crate) shift_applied: bool,
-    /// Whether `coefficients` hold the `i32` bits of an IDWT in lanes (see
-    /// `super::integer`), without the level shift, which the store adds as
-    /// it turns them into values.
+    /// `samples_f32` holds unshifted `i32` bit patterns when set. The store
+    /// converts and level-shifts them.
     pub(crate) bits: bool,
 }
 
-/// Where [`ReconstructedComponent`] holds the last level for `store`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum IdwtPlacement {
-    /// In `coefficients`, covering `rect`.
     #[default]
     Coefficients,
-    /// In the padding of the component's `component_planes` plane, as the window
-    /// `rect`, for `store` to compact in place.
+    /// The store compacts `area` from channel padding in place.
     ChannelPadding,
-    /// Already in the component's `component_planes` plane, without its level
-    /// shift: `rect` is the last window, and `store` shifts its overlap with
-    /// the tile and region in place.
+    /// The store applies the level shift in place only where `area` overlaps
+    /// the tile and region.
     ChannelPlane,
 }
 
 impl ReconstructedComponent {
-    /// Give the `f32` samples' memory back, as before any level was written.
     #[cfg(feature = "parallel")]
     pub(crate) fn forget_samples(&mut self) {
         self.placement = IdwtPlacement::Coefficients;
@@ -81,7 +68,6 @@ impl Default for ReconstructedComponent {
     }
 }
 
-/// What one level of the inverse transformation leaves behind.
 pub(super) struct ReconstructedLevel {
     pub(super) area: Rect,
 }
@@ -141,7 +127,6 @@ impl<'a> IntegerSubBandSamples<'a> {
     }
 }
 
-/// A sub-band that one level of the inverse transformation reads.
 #[derive(Clone, Copy)]
 pub(super) struct SubBandSamples<'a> {
     pub(super) area: Rect,

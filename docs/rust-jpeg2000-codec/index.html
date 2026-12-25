@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pure-Rust JPEG 2000 Codec — J2K</title>
-  <meta name="description" content="J2K is a pure-Rust JPEG 2000 and HTJ2K codec with safe APIs for J2K/J2C codestreams, JP2/JPH files, decode, encode, recode, CUDA, and Apple Metal.">
+  <meta name="description" content="Inspect, decode, encode, and convert JPEG 2000 and HTJ2K images with the Rust j2k crate.">
   <link rel="canonical" href="https://frames-sg.com/j2k/rust-jpeg2000-codec/">
   <meta property="og:title" content="Pure-Rust JPEG 2000 Codec — J2K">
-  <meta property="og:description" content="Pure-Rust JPEG 2000 and HTJ2K codec APIs for codestream and still-image workflows.">
+  <meta property="og:description" content="Inspect, decode, encode, and convert JPEG 2000 and HTJ2K images with the Rust j2k crate.">
   <meta property="og:url" content="https://frames-sg.com/j2k/rust-jpeg2000-codec/">
   <meta property="og:type" content="article">
   <meta property="og:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
@@ -15,7 +15,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Pure-Rust JPEG 2000 Codec — J2K">
-  <meta name="twitter:description" content="Pure-Rust JPEG 2000 and HTJ2K codec APIs for codestream and still-image workflows.">
+  <meta name="twitter:description" content="Inspect, decode, encode, and convert JPEG 2000 and HTJ2K images with the Rust j2k crate.">
   <meta name="twitter:image" content="https://frames-sg.github.io/j2k/assets/og-card.png">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
@@ -24,7 +24,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Pure-Rust JPEG 2000 Codec — J2K",
-    "description": "J2K is a pure-Rust JPEG 2000 and HTJ2K codec with safe APIs for J2K/J2C codestreams, JP2/JPH files, decode, encode, and recode.",
+    "description": "Inspect, decode, encode, and convert JPEG 2000 and HTJ2K images with the Rust j2k crate.",
     "url": "https://frames-sg.github.io/j2k/rust-jpeg2000-codec/",
     "isPartOf": { "@type": "SoftwareSourceCode", "name": "J2K", "codeRepository": "https://github.com/frames-sg/j2k", "programmingLanguage": "Rust" }
   }
@@ -46,22 +46,22 @@
   <aside class="site-move" aria-label="Primary Frames website">
     <div class="wrap site-move-inner">
       <span class="site-move-label">Primary site</span>
-      <p class="site-move-copy">J2K has a new home on <strong>frames-sg.com</strong>.</p>
-      <a class="site-move-link" href="https://frames-sg.com/j2k/rust-jpeg2000-codec/">Open the current Rust JPEG 2000 codec page <span aria-hidden="true">↗</span></a>
+      <p class="site-move-copy">J2K on <strong>frames-sg.com</strong></p>
+      <a class="site-move-link" href="https://frames-sg.com/j2k/rust-jpeg2000-codec/">Open the Rust JPEG 2000 codec page <span aria-hidden="true">↗</span></a>
     </div>
   </aside>
   <main>
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">Rust JPEG 2000 codec</p>
-          <h1>Pure-Rust JPEG 2000 Codec</h1>
-          <p class="lead">Use <code>j2k</code> as a pure-Rust JPEG 2000 and HTJ2K codec: inspect, decode, encode, recode, handle JP2/JPH still-image containers, and process J2K/J2C codestreams through safe public APIs. Audited unsafe code remains isolated at documented implementation boundaries.</p>
+          <p class="eyebrow">Rust crate</p>
+          <h1>JPEG 2000 in Rust</h1>
+          <p class="lead">Use <code>j2k</code> to inspect, decode, encode, and convert JPEG 2000 and HTJ2K images through safe Rust APIs.</p>
           <div class="actions">
             <a class="button primary" href="https://crates.io/crates/j2k">cargo add j2k</a>
             <a class="button" href="https://docs.rs/j2k">API docs</a>
           </div>
-          <p class="note"><strong>Release status:</strong> See <a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> for the current version.</p>
+          <p class="note"><a href="https://github.com/frames-sg/j2k/releases">GitHub Releases</a> and <a href="https://crates.io/crates/j2k">crates.io</a> list current releases.</p>
         </div>
         <img class="diagram" src="../assets/j2k-gpu-pipeline.svg?v=4" alt="Rust JPEG 2000 codec pipeline">
       </div>
@@ -70,12 +70,12 @@
       <div class="wrap grid two">
         <article class="card">
           <h2>Primary crate</h2>
-          <p>The public crate is <code>j2k</code>. Lower-level crates exist for native codec internals, shared contracts, JPEG input, and GPU backends.</p>
+          <p>Start with <code>j2k</code> for CPU decoding. Add a CUDA or Metal crate for GPU output.</p>
           <pre class="code">cargo add j2k</pre>
         </article>
         <article class="card">
           <h2>Safe Rust API</h2>
-          <p>J2K exposes safe Rust APIs for decode, encode, component planes, row streaming, tile-batch decode, scaled region decode, native wavelet-band extraction, scratch pools, backend requests, and compressed-payload passthrough checks.</p>
+          <p>Stream rows, decode regions at reduced resolution, or read tiles in parallel. You can also extract native component planes and wavelet bands.</p>
         </article>
       </div>
     </section>
@@ -83,15 +83,15 @@
       <div class="wrap grid three">
         <article class="card">
           <h2>Part 1 codestreams</h2>
-          <p>Raw J2K/J2C support covers Part 1 still-image codestream parse, inspect, decode, encode, signed samples, high-bit samples, component counts, ROI, progression, tile parts, packet markers, and precinct/layer behavior tracked by the support matrix.</p>
+          <p>Raw J2K and J2C streams support signed and high-precision samples, regions of interest, progression orders, tile-parts, markers, and quality layers.</p>
         </article>
         <article class="card">
           <h2>JP2 wrapper</h2>
-          <p>JP2 still-image wrapping covers IHDR, COLR, BPCC, PCLR, CMAP, CDEF, ICC preservation paths, and codestream-brand validation for standard Part 1 still-image files.</p>
+          <p>Read and write JP2 metadata, including palettes, component mappings, channel definitions, and ICC profiles.</p>
         </article>
         <article class="card">
-          <h2>Not JPX</h2>
-          <p>JPX and JPEG 2000 Part 2 extensions are not supported, except where ordinary JP2/JPH decoding needs them.</p>
+          <h2>JPX limits</h2>
+          <p>J2K accepts the JP2-compatible subset of JPX required by Annex G. General Part 2 extensions are unsupported.</p>
         </article>
       </div>
     </section>
@@ -104,7 +104,7 @@
   </main>
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>J2K Rust JPEG 2000 codec documentation.</p>
+      <p>J2K for Rust.</p>
       <p><a href="../sitemap.xml">Sitemap</a></p>
     </div>
   </footer>

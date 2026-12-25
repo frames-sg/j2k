@@ -253,9 +253,7 @@ pub(super) fn validate_dwt97_codeblock_batch_geometry(
 pub(super) fn validate_htj2k97_codeblock_options(
     options: Htj2k97CodeBlockOptions,
 ) -> Result<(), MetalTranscodeError> {
-    // Shared with CUDA so the two backends accept/reject identical options.
-    // Each typed option category keeps its own stable decline reason instead
-    // of being collapsed into the grid-geometry fallback.
+    // Shared with CUDA so both backends accept and reject identical options.
     j2k_transcode::validate_htj2k97_codeblock_options(options)
         .map(|_| ())
         .map_err(htj2k97_options_error)
@@ -292,7 +290,6 @@ pub(super) fn dwt97_total_bitplanes(
     htj2k97_subband_total_bitplanes(options, sub_band_type)
 }
 
-/// The canonical binary32 reciprocal step every 9/7 transcode backend uses.
 pub(super) fn dwt97_quantize_inv_delta(
     options: Htj2k97CodeBlockOptions,
     sub_band_type: J2kSubBandType,

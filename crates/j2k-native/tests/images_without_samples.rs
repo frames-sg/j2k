@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! An image area can hold no sample: of the grid that all components share,
-//! or of a lower resolution. Such an image or reduction is an error.
+//! A nonempty image rectangle can contain no samples after subsampling or
+//! reduction.
 
 use j2k_native::{
     inspect_j2k_codestream_header, inspect_j2k_reference_grid, DecodeError, DecodeSettings,
     DecodingError, Image, J2kCodestreamHeaderError, ValidationError,
 };
 
-/// SIZ geometry of a hand-built codestream.
 #[derive(Clone, Copy)]
 struct Siz {
-    /// `Xsiz`, `Ysiz`.
     extent: (u32, u32),
-    /// `XOsiz`, `YOsiz`.
     origin: (u32, u32),
-    /// `XTsiz`, `YTsiz`.
     tile: (u32, u32),
 }
 
@@ -24,9 +20,7 @@ fn marker(code: u8, body: &[u8]) -> Vec<u8> {
     [&[0xff, code][..], &length.to_be_bytes(), body].concat()
 }
 
-/// A reversible 5/3 codestream of 8-bit unsigned components with the given
-/// `(XRsiz, YRsiz)` each, `levels` decomposition levels, and one tile-part of
-/// empty packets per tile, which decode to mid-grey.
+/// Empty packets in this reversible 8-bit stream decode to mid-gray.
 fn codestream(siz: Siz, sampling: &[(u8, u8)], levels: u8) -> Vec<u8> {
     let mut body = Vec::from([0_u8, 0]);
     let (tiles_x, tiles_y) = (
@@ -73,8 +67,7 @@ fn codestream(siz: Siz, sampling: &[(u8, u8)], levels: u8) -> Vec<u8> {
     bytes
 }
 
-/// 89 bytes: the image area `[1, 2) x [0, 2)` holds no
-/// multiple of its one component's horizontal sampling of 2.
+/// No multiple of two lies in `[1, 2)`.
 fn sampled_2x2_without_samples() -> Vec<u8> {
     let siz = Siz {
         extent: (2, 2),
@@ -106,7 +99,6 @@ fn image_without_samples_on_its_component_grid_is_rejected_at_parse() {
         );
     }
 
-    // The same area without samples vertically, and under three components.
     let siz = Siz {
         extent: (4, 6),
         origin: (0, 5),
@@ -157,9 +149,8 @@ fn reduction_that_leaves_no_sample_is_refused_and_a_target_stops_above_it() {
         );
     }
 
-    // Five samples from an odd origin, [1, 6): an eighth of the grid holds
-    // none of them, a quarter holds one. A target smaller than the image is
-    // only a hint, so it never selects a level without samples.
+    // The interval [1, 6) contains a multiple of four but none of eight. A size
+    // hint must still select a nonempty level.
     let siz = Siz {
         extent: (6, 6),
         origin: (1, 1),

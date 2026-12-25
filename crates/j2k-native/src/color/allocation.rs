@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Retained allocation accounting for owned native decode outputs.
-
 use super::RawBitmap;
 
 fn bit_capacity_bytes(bits: usize) -> Option<usize> {
@@ -9,7 +7,6 @@ fn bit_capacity_bytes(bits: usize) -> Option<usize> {
 }
 
 impl RawBitmap {
-    /// Return the actual heap capacity retained by this owned result.
     #[must_use]
     pub(crate) fn allocated_bytes(&self) -> Option<usize> {
         self.data

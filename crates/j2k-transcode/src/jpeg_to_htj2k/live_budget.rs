@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Actual-capacity accounting for owners retained across transcode phases.
-
 use core::mem::size_of;
 
 use super::{

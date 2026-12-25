@@ -1,42 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Tier-1 decoded band by band on the worker pool, ahead of the streamed IDWT.
+//! Workers fill sub-band rings ahead of the streamed IDWT. The IDWT takes
+//! unstarted work itself so a busy pool cannot deadlock it. It frees slots as
+//! it reads and resubmits workers. A running band with no live worker forces a
+//! whole-window retry.
 //!
-//! A serial region decode on the streamed IDWT decodes each band of
-//! code-block rows just before the IDWT reads it (see `banded_tier1`). With
-//! several threads, the tile route instead decodes every code-block of a
-//! component before the IDWT starts. Here the route's code-block rows are
-//! bands that pool workers decode ahead of the IDWT, which runs on the
-//! calling thread, so the two overlap:
-//!
-//! - Each sub-band holds a ring of band slots. Its band `k` can start once the
-//!   IDWT has read all of band `k - slots`, which frees that band's slot.
-//! - Workers take the band the IDWT will read first. A worker that finds no
-//!   band it can start returns to the pool rather than wait, and the IDWT
-//!   sends workers again when it frees slots.
-//! - The IDWT waits only for a band a worker is decoding. A band nobody has
-//!   started it decodes itself, so it never depends on a pool thread being
-//!   free, even when the pool is busy with other work.
-//! - When the finest level's slots ahead of the IDWT hold fewer bands than
-//!   the pool has threads, as with one component, a classic band splits into
-//!   parts, runs of its blocks that threads decode at once into the band's
-//!   slot, so every thread has work without holding more bands.
-//!
-//! Every band is decoded once, including bands the IDWT never reads, so a
-//! decode visits, decodes and rejects the code-blocks the whole-window route
-//! does. Workers fail in any order, so a failure reruns whole-window Tier-1
-//! serially for the error the whole-window path reports.
-//!
-//! A region decode that streams its rows to a sink runs every component's
-//! bands on one executor instead, while the IDWT advances the components
-//! together, a row of each at a time, as the serial bands of
-//! `banded_tier1::decode_tile_rows` do. The pool then holds every
-//! component's next bands at once, and the region needs no planes.
-//!
-//! A running band always belongs to a worker that is still active. A wait
-//! that finds a running band with no worker active would otherwise last
-//! forever, so it gives up the pool instead, and the component decodes over
-//! whole windows; a debug build asserts.
+//! Decode even unread bands to catch the same errors as the whole-window path.
+//! On failure, rerun serially to preserve error order. Row sinks advance all
+//! components together on one executor.
 
 use alloc::collections::BinaryHeap;
 use alloc::vec::Vec;
@@ -65,20 +36,11 @@ use crate::measures::BlockCoder;
 use crate::profile;
 use crate::tiles::Rect;
 
-/// Sub-band rows of support on each side of the rows a level's lifting
-/// reads, in rows of that level, for ordering bands: a 9/7 lift reads two
-/// rows past each side, and both of its stages do.
+/// Each of the two 9/7 lifting stages needs two rows of support on either side.
 const SUPPORT_ROWS: i64 = 4;
 
-/// How often a wait for a running band checks that a worker is still active
-/// to finish it.
 const STRANDED_CHECK: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Whether a tile's components decode their bands on the worker pool: it
-/// feeds the streamed IDWT, in stored windows clipped to it, under `Auto`
-/// with two threads or more, every component has a level to reconstruct, and
-/// the tile route decodes its code-blocks. The serial bands of
-/// [`banded_tier1`] cover the other streamed tiles.
 pub(super) fn applies(
     main_header: &MainHeader<'_>,
     tile: &TileToDecode<'_>,
@@ -100,10 +62,6 @@ pub(super) fn applies(
     bands
 }
 
-/// Decode component `component_index`: its bands on the pool while the
-/// streamed IDWT reads them, then the bands it never read. Returns `false`
-/// when the route declines the component's bands; its sub-bands then hold
-/// whole windows again, for the whole-window path.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -203,7 +161,6 @@ pub(super) fn decode_component<'a>(
             Ok(true)
         }
         Ok(Some(false)) => {
-            // A band was left running with no worker to finish it.
             #[cfg(test)]
             let simulated = workspace.strand_pool_band;
             #[cfg(not(test))]
@@ -225,11 +182,6 @@ pub(super) fn decode_component<'a>(
     }
 }
 
-/// Decode the bands of `route`'s component on the pool while the streamed
-/// IDWT reads them. Returns `None`, before anything decodes, when the
-/// rings and bands, the executor's records or its threads' scratch do not
-/// fit beside the route's plan, and `Some(false)` when a band was left
-/// running with no worker to finish it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
@@ -268,8 +220,6 @@ fn decode_route(
             |band, parts| route.strip_parts(band.strip, parts),
         )?;
     }
-    // So do the executor's records and each thread's scratch, the route's
-    // workers' and this thread's.
     if declines(budget.include_bytes(executor_bytes(&rings, &bands, (route.workers(), 1))?))? {
         return Ok(None);
     }
@@ -352,8 +302,6 @@ fn decode_route(
     }
 }
 
-/// Whether `result` failed for want of budget, which declines the pool's
-/// bands; other errors pass on.
 fn declines(result: Result<()>) -> Result<bool> {
     match result {
         Err(error) if super::reuse::is_capacity_error(&error) => Ok(true),
@@ -361,13 +309,7 @@ fn declines(result: Result<()>) -> Result<bool> {
     }
 }
 
-/// Decode every component of a tile whose rows stream to a sink: the bands
-/// of all its components on the pool at once, while the streamed IDWT
-/// advances the components together on this thread and hands their rows
-/// over, as `banded_tier1::decode_tile_rows` does with serial bands.
-/// Returns `false`, before anything is decoded or streamed, when the route
-/// declines a component, or when a band was stranded before any row was
-/// streamed; the tile's bands then decode serially.
+/// A serial retry is possible only before the sink receives its first row.
 #[expect(
     clippy::too_many_lines,
     reason = "the streamed tile keeps its plans, executor, rings, and failure handling together"
@@ -383,10 +325,7 @@ pub(super) fn decode_tile_rows<'a>(
 ) -> Result<bool> {
     let stage_start = profile::profile_now(profile_enabled);
     let components = tile.components.len();
-    // Every component's route stays live beside the others' while the
-    // executor runs them all, so each is planned in the budget the last one
-    // left, as one budget, which starts with the list of routes.
-    // A budget too small for the pool leaves the tile to serial bands.
+    // All component plans stay live together.
     let mut live = DecodeAllocationBudget::for_storage(records)?;
     let mut routes = Vec::new();
     if declines(live.reserve_new(&mut routes, components))? {
@@ -439,8 +378,6 @@ pub(super) fn decode_tile_rows<'a>(
     }
     let (rings, mut bands, strip_starts, active_levels) =
         plan_tile_rings(&routes, records, main_header)?;
-    // So do the streamed IDWT's plans, its rings' lengths and its
-    // reconstructions, one of each per component.
     let line_lists = components
         .checked_mul(
             size_of::<LinePlan>() + size_of::<usize>() + size_of::<LineReconstruction<'_>>(),
@@ -464,9 +401,6 @@ pub(super) fn decode_tile_rows<'a>(
     let coding = routes
         .first()
         .map_or(BlockCoder::Part1, |route| route.coding());
-    // Each component's reconstruction reads through its own view of the
-    // bands, with a workspace of its own from the bank the routes prepared
-    // for their workers and the calling thread.
     let bank = match coding {
         BlockCoder::Part1 => tile_workspace.classic_task_workspaces.len(),
         BlockCoder::HighThroughput => tile_workspace.ht_task_workspaces.len(),
@@ -498,14 +432,9 @@ pub(super) fn decode_tile_rows<'a>(
             },
         )?;
     }
-    // The executor's records live beside every route's plan and scratch
-    // while the bands decode.
     if declines(live.include_bytes(executor_bytes(&rings, &bands, (workers, readers))?))? {
         return Ok(false);
     }
-    // Each thread's scratch serves every component's bands, so it holds,
-    // and is charged once for, the largest of the routes'; the serial bands
-    // need none.
     let threads = workers + readers;
     #[cfg(test)]
     let unscratched = live.live_bytes();
@@ -521,13 +450,9 @@ pub(super) fn decode_tile_rows<'a>(
     {
         tile_workspace.debug_counters.thread_scratch_charged += live.live_bytes() - unscratched;
     }
-    // A reader per component reconstructs its rows in batches, as many as
-    // fit rows of the region's width but never more than the tile's width is
-    // charged for (see `roi_idwt_peak_elements`): two of them for an HTJ2K
-    // tile, so one finishes while the next reconstructs; a classic
-    // tile's readers wait on Tier-1 instead, and hold one batch of half the
-    // rows, with deep band rings when they read whole rows. One reader
-    // finishes each row in the IDWT's ring, as serial bands do.
+    // HTJ2K overlaps reconstruction with output and needs two batches. Classic
+    // readers wait on Tier-1 and keep one smaller batch. Stay within the tile
+    // width charged by `roi_idwt_peak_elements`.
     let pipelined = readers > 1 && coding == BlockCoder::HighThroughput;
     let batch_rows =
         |width: u32| streamed_batch_rows(width as usize, copy.height() as usize, !pipelined);
@@ -667,9 +592,7 @@ pub(super) fn decode_tile_rows<'a>(
         }
         Ok(completed)
     });
-    // Neither the serial bands' nor the whole-window rerun's budget includes
-    // the plans, the executor's records or the threads' scratch, so they go
-    // first.
+    // Neither fallback's budget includes these live allocations.
     drop((
         routes,
         rings,
@@ -687,7 +610,6 @@ pub(super) fn decode_tile_rows<'a>(
             Ok(true)
         }
         Ok(false) => {
-            // A band was left running with no worker to finish it.
             #[cfg(test)]
             let simulated = tile_workspace.strand_pool_band;
             #[cfg(not(test))]
@@ -710,15 +632,7 @@ pub(super) fn decode_tile_rows<'a>(
     }
 }
 
-/// Whether a tile streaming its rows from pool bands may hold deeper band
-/// rings (see `TileRecords::deep_band_rings`): a classic tile of
-/// several components on a pool of [`MIN_CLASSIC_SYNTHESIS_THREADS`] threads
-/// or more, which reconstructs each on its own reader (see
-/// [`parallel_synthesis`]). Its readers wait on classic Tier-1, which more
-/// bands in flight keep busier when it reads whole rows (see
-/// [`reads_whole_rows`]); it holds one batch of rows instead of two. HTJ2K
-/// bands keep up with the shallower rings, and its readers gain more from
-/// the second batch.
+/// HTJ2K benefits more from keeping a second row batch.
 pub(super) fn deep_rings(tile: &TileToDecode<'_>) -> bool {
     tile.components.len() > 1
         && rayon::current_num_threads() >= MIN_CLASSIC_SYNTHESIS_THREADS
@@ -731,15 +645,10 @@ pub(super) fn deep_rings(tile: &TileToDecode<'_>) -> bool {
         })
 }
 
-/// Whether a tile reads whole rows at full resolution: no resolution level
-/// skipped, and full-width windows (see [`reads_full_width`]). Only such
-/// tiles hold deep band rings: a reduced or narrower read decodes as fast
-/// without the extra band in every ring.
 pub(super) fn reads_whole_rows(main_header: &MainHeader<'_>, records: &TileRecords<'_>) -> bool {
     main_header.omitted_resolutions == 0 && reads_full_width(records)
 }
 
-/// Whether every sub-band window a tile's IDWT reads spans its sub-band.
 fn reads_full_width(records: &TileRecords<'_>) -> bool {
     records.region_plan.as_ref().is_some_and(|plan| {
         records
@@ -753,17 +662,7 @@ fn reads_full_width(records: &TileRecords<'_>) -> bool {
     })
 }
 
-/// Whether a tile streaming its rows from pool bands holds one band fewer in
-/// each ring of its finest level (see
-/// `TileRecords::shallow_band_rings`): a classic tile of several
-/// components that reconstructs each on its own reader without deep band
-/// rings, as on 10 and 11 threads or at a reduced resolution, reading
-/// full-width windows, on a pool with more threads than the tile has
-/// finest-level sub-bands. Its readers wait on classic Tier-1. With two slots
-/// the bands ahead of them are then fewer than the pool's threads, so the
-/// bands split into parts (see [`plan_parts`]) that every thread takes, which
-/// keeps the pool as busy as a band more in every ring did. Narrower regions
-/// keep their rings.
+/// Two ring slots suffice when spare threads can split full-width bands.
 pub(super) fn shallow_rings(tile: &TileToDecode<'_>, records: &TileRecords<'_>) -> bool {
     let components = tile.components.len();
     records.parallel_bands
@@ -782,24 +681,13 @@ pub(super) fn shallow_rings(tile: &TileToDecode<'_>, records: &TileRecords<'_>) 
         && reads_full_width(records)
 }
 
-/// Whether a tile streaming its rows from pool bands holds the shared rings
-/// (see `TileRecords::shared_pool_band_rings`): its decode shares
-/// the pool with other images (see `TileWorkspace::shared_pool`), on
-/// fewer than [`MIN_CLASSIC_SYNTHESIS_THREADS`] threads. From there a lone
-/// classic tile holds deep rings, and two bands a ring left a batch filling
-/// an 18-thread pool 1-2% slower.
+/// Shared small pools keep shallow rings so other images can fill the pool.
 pub(super) fn shared_rings(workspace: &TileWorkspace, records: &TileRecords<'_>) -> bool {
     records.parallel_bands
         && workspace.shared_pool
         && rayon::current_num_threads() < MIN_CLASSIC_SYNTHESIS_THREADS
 }
 
-/// Whether a tile streaming its rows from pool bands reconstructs them
-/// through one reader whatever workers its routes plan (see
-/// [`parallel_synthesis`]): it has one component, or classic code-blocks on
-/// too few pool threads for its size to reconstruct each component on its
-/// own (see [`reader_per_component`]). The size is the largest final window
-/// of a component, which holds the rows [`parallel_synthesis`] counts.
 pub(super) fn one_reader(tile: &TileToDecode<'_>, records: &TileRecords<'_>) -> bool {
     let components = tile.components.len();
     let classic = tile.components.iter().all(|component| {
@@ -824,37 +712,16 @@ pub(super) fn one_reader(tile: &TileToDecode<'_>, records: &TileRecords<'_>) -> 
     !reader_per_component(components, coding, rayon::current_num_threads(), samples)
 }
 
-/// Pool threads from which a classic tile reconstructs each component on its
-/// own reader whatever its size, and its band rings are deep.
 const MIN_CLASSIC_SYNTHESIS_THREADS: usize = 12;
 
-/// Pool threads from which a classic tile of [`MIN_CLASSIC_READER_SAMPLES`]
-/// or more reconstructs each component on its own reader below
-/// [`MIN_CLASSIC_SYNTHESIS_THREADS`]. A reader waiting for a band holds its
-/// thread, and classic Tier-1 keeps readers waiting, so a smaller pool does
-/// better with one reader that decodes bands while it waits (4-7% on 8
-/// threads). From 10 threads that one reader, which reconstructs every
-/// component and packs every row alone, bounds a large tile: a reader per
-/// component decodes 18000 x 12000 RGB 11-19% and 5661 x 8287 RGB 8-13%
-/// faster on 10 and 11 threads.
 const MIN_CLASSIC_READER_THREADS: usize = 10;
 
-/// Samples of each component from which a classic tile takes a reader per
-/// component on [`MIN_CLASSIC_READER_THREADS`] threads. Smaller tiles spend
-/// more of their time in Tier-1, from which the readers take two pool
-/// threads: on 10 threads a 4096 x 2048 lossless RGB image and the 2830 x
-/// 4143 to 708 x 1036 reduced decodes of a 5661 x 8287 one were 1-11% slower
-/// with them.
 #[cfg(not(test))]
 const MIN_CLASSIC_READER_SAMPLES: usize = 1 << 24;
-/// The unit tests' fixtures are far below the size, so their gate lies
-/// between a 203 x 157 component and its 102 x 79 half.
+/// Keeps the test threshold between full and half-size fixtures.
 #[cfg(test)]
 const MIN_CLASSIC_READER_SAMPLES: usize = 1 << 14;
 
-/// Whether a streamed tile's `components` reconstruct on the pool, one per
-/// task, given its block coding, a workspace bank of `bank`, routes planned
-/// for `route_workers` pool threads and `samples` reconstructed per component.
 fn parallel_synthesis(
     components: usize,
     coding: BlockCoder,
@@ -867,13 +734,6 @@ fn parallel_synthesis(
         && reader_per_component(components, coding, rayon::current_num_threads(), samples)
 }
 
-/// Whether a streamed tile of `components` of `coding` blocks may reconstruct
-/// each component on its own reader on a pool of `threads`, with `samples`
-/// reconstructed per component: HTJ2K tiles on any pool, classic ones from
-/// [`MIN_CLASSIC_SYNTHESIS_THREADS`], or from [`MIN_CLASSIC_READER_THREADS`]
-/// at [`MIN_CLASSIC_READER_SAMPLES`] or more. [`parallel_synthesis`] decides
-/// by it and [`one_reader`] charges by it, so a tile charged for one reader
-/// never runs several.
 fn reader_per_component(
     components: usize,
     coding: BlockCoder,
@@ -886,8 +746,6 @@ fn reader_per_component(
             || (threads >= MIN_CLASSIC_READER_THREADS && samples >= MIN_CLASSIC_READER_SAMPLES))
 }
 
-/// The route of a band's `strip`, counted over every component's route from
-/// `strip_starts`, and the strip in that route.
 fn route_strip<'r, 'a>(
     routes: &'r [Box<BandRoute<'a>>],
     strip_starts: &[usize],
@@ -903,9 +761,6 @@ fn route_strip<'r, 'a>(
     Ok((route, strip - strip_starts[component]))
 }
 
-/// Every component's rings and bands, in component order, as one executor
-/// takes them, with the first strip of each component's route among the
-/// strips of all routes, and the levels each component reconstructs.
 type TileRings = (Vec<Ring>, Vec<Band>, Vec<usize>, Vec<usize>);
 
 fn plan_tile_rings(
@@ -961,19 +816,9 @@ fn plan_tile_rings(
     Ok((rings, bands, strip_starts, active_levels))
 }
 
-/// The bytes the executor holds for `rings` and `bands` while `workers`
-/// pool threads and `readers` readers decode them, besides the rings and
-/// bands themselves (see [`ring_plan_bytes`]) and the slots' samples: each
-/// band's status, held and owned slot, part counters, decoded-list entry
-/// and shared output; a queue entry for each part of each band, as many as
-/// its parts put in it; each ring's cursors, slot list and slots; each
-/// reader's view, with its band being read and next band in every ring, and
-/// its entry in the readers' list; each thread's workspace and scratch
-/// pair; the pool's job for each worker running or queued, and for each
-/// pool thread whose worker finished before the pool freed its job; what
-/// the shared output of each band decoding in parts, the shared state's
-/// lock and its condition variable allocate when first used; and what the
-/// pool takes when entered from outside it.
+/// Exclude ring plans and sample storage charged elsewhere. Count jobs awaiting
+/// retirement as well as active workers. Locks and the condition variable can
+/// allocate on first use, and callers outside the pool need queue storage.
 fn executor_bytes(
     rings: &[Ring],
     bands: &[Band],
@@ -1006,8 +851,6 @@ fn executor_bytes(
         workers
             .checked_add(rayon::current_num_threads())
             .and_then(|jobs| jobs.checked_mul(SENT_WORKER_BYTES)),
-        // Called from outside the pool, its workers queue on the pool's
-        // shared queue, and this thread waits for them to finish.
         Some(pool_entry_bytes()),
         bands
             .iter()
@@ -1021,27 +864,20 @@ fn executor_bytes(
     .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// An entry of the executor's queue of bands that can start or hand out a
-/// part: soonest read first, then largest first, and the band.
 type QueueEntry = Reverse<(i64, Reverse<usize>, usize)>;
 
-/// The most entries the executor's queue holds for `bands`: a band enters
-/// it once when its ring has a slot for it and again for each part after
-/// one it hands out, and a reader may start a band without taking its
-/// entry, so a band puts as many entries in it as it has parts.
+/// A reader can start a band without consuming its queued entry. Allow one
+/// outstanding entry per part.
 fn queue_entries(bands: &[Band]) -> usize {
     bands
         .iter()
         .fold(0usize, |entries, band| entries.saturating_add(band.parts))
 }
 
-/// Bytes of the job the pool boxes for each worker the executor sends: the
-/// worker's closure, its two references, with the scope it runs in and the
-/// job's context.
+/// Rayon's boxed job per worker holds the closure's two references, the scope
+/// and the job context.
 const SENT_WORKER_BYTES: usize = 4 * size_of::<usize>();
 
-/// The bytes the rings and bands of the component of `route` hold once
-/// planned, and the rows' scales planning them holds beside them.
 fn ring_plan_bytes(
     route: &BandRoute<'_>,
     records: &TileRecords<'_>,
@@ -1060,10 +896,6 @@ fn ring_plan_bytes(
     Ok((planned, scales))
 }
 
-/// The bytes every route's rings and bands hold once [`plan_tile_rings`]
-/// planned them, with each component's first strip and levels, and the
-/// most it holds beside them while it plans one component: that one's own
-/// rings, bands and row scales.
 fn tile_ring_plan_bytes(
     routes: &[Box<BandRoute<'_>>],
     records: &TileRecords<'_>,
@@ -1084,8 +916,6 @@ fn tile_ring_plan_bytes(
     Ok((planned, planning))
 }
 
-/// The rings and bands [`plan_rings`] plans for the component of `route`:
-/// one ring for each sub-band it reconstructs, one band for each strip.
 fn ring_counts(
     route: &BandRoute<'_>,
     records: &TileRecords<'_>,
@@ -1100,8 +930,6 @@ fn ring_counts(
     Ok((rings, route.strips().count()))
 }
 
-/// The levels the component reconstructs: its decompositions, but the
-/// resolution levels the decode skips.
 fn active_levels(
     records: &TileRecords<'_>,
     main_header: &MainHeader<'_>,
@@ -1118,38 +946,29 @@ fn active_levels(
         .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
 }
 
-/// A sub-band's ring of band slots and its bands, in row order.
 struct Ring {
     sub_band: usize,
     stored: Rect,
     slots: usize,
-    /// Whether the sub-band belongs to the finest level the IDWT reads.
     finest: bool,
-    /// Whether the ring holds the sub-band's whole window, because its bands
-    /// fit in fewer rows than its slots would: each band then decodes into
-    /// its own rows of the window, and all of them can be in flight at once.
+    /// Each band decodes into its own rows of the sub-band window, so all can
+    /// be in flight at once.
     whole_window: bool,
     bands: Range<usize>,
 }
 
-/// A band: one strip of the route, in its ring's order.
 struct Band {
     strip: usize,
     ring: usize,
-    /// The band's rows, in absolute sub-band coordinates.
+    /// Absolute sub-band coordinates.
     rows: Range<u32>,
-    /// Where the IDWT first reads the band, in rows of the reconstructed
-    /// component, approximately: bands it reads sooner start sooner.
+    /// Approximate first IDWT read, in reconstructed component rows.
     order: i64,
     work: usize,
-    /// Runs of its blocks the band decodes in, on as many threads at once.
     parts: usize,
-    /// The count its blocks were split for, which gives those `parts` runs.
     split: usize,
 }
 
-/// The component's rings, its bands grouped by ring in row order, and the
-/// number of levels it reconstructs.
 fn plan_rings(
     route: &BandRoute<'_>,
     records: &TileRecords<'_>,
@@ -1243,8 +1062,6 @@ fn plan_rings(
     Ok((rings, bands, active_levels))
 }
 
-/// Count the deepest of `rings` that hold no whole window, at the finest
-/// level and at the others, in the decode's debug counters.
 #[cfg(test)]
 fn count_ring_slots(workspace: &mut TileWorkspace, rings: &[Ring]) {
     let counters = &mut workspace.debug_counters;
@@ -1258,20 +1075,13 @@ fn count_ring_slots(workspace: &mut TileWorkspace, rings: &[Ring]) {
     }
 }
 
-/// Most parts a band splits into.
 const MAX_BAND_PARTS: usize = 8;
 
-/// Parts of finest-level bands that a split aims at per thread: with two, a
-/// thread that finishes a part finds another while the band's last parts
-/// finish. One part per thread left 5792 x 5792 gray 14% slower (80 against
-/// 70 ms on 18 threads).
+/// Parts of finest-level bands aimed at each thread, so one finishing early
+/// can claim another while the last parts run.
 const BAND_PARTS_PER_THREAD: usize = 2;
 
-/// Split a classic tile's bands into parts for `threads` threads (see
-/// [`plan_parts`]), and count the bands that split. A tile on the shared
-/// rings (see `TileRecords::shared_pool_band_rings`) keeps its bands
-/// whole: the other images' bands keep the pool's threads busy, and the parts
-/// left a batch filling a 10-thread pool 1% slower.
+/// Shared rings leave their bands whole because other images can fill the pool.
 fn split_bands(
     workspace: &mut TileWorkspace,
     shared: bool,
@@ -1292,13 +1102,8 @@ fn split_bands(
     Ok(())
 }
 
-/// Split `bands` into parts, through `split` (which returns the runs a band
-/// splits into for a wanted count), when the finest level's slots ahead of
-/// the bands being read hold fewer bands than `threads`: each finest band
-/// into as many parts as give [`BAND_PARTS_PER_THREAD`] parts per thread, and
-/// every other band into parts of about the same work. A tile whose rings
-/// hold bands enough keeps them whole. `forced` splits every band into that
-/// many parts instead.
+/// Split only when available finest-level bands cannot occupy the pool.
+/// Match coarser parts to the work per finest-level part.
 fn plan_parts(
     rings: &[Ring],
     bands: &mut [Band],
@@ -1343,12 +1148,8 @@ fn plan_parts(
     Ok(())
 }
 
-/// Each ring's free slots and the slot each band of a whole-window ring
-/// owns.
 type Slots<'c> = (Vec<Vec<&'c mut [f32]>>, Vec<Option<&'c mut [f32]>>);
 
-/// Split each ring's coefficients into its slots: equal slots as long as its
-/// longest band, or in a whole-window ring, each band's own rows.
 fn split_slots<'c>(
     rings: &[Ring],
     bands: &[Band],
@@ -1405,9 +1206,8 @@ fn split_slots<'c>(
                     offset = start + len;
                 }
             } else {
-                // Each slot holds whole rows of the sub-band, as many as the
-                // ring's share of them: at least its longest band's, which
-                // can be fewer than the rows the ring was laid out for.
+                // Slots hold whole rows. The longest band can have fewer rows
+                // than the ring was laid out for.
                 let width = ring.stored.width() as usize;
                 let slot_len = range
                     .len()
@@ -1429,62 +1229,41 @@ fn split_slots<'c>(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
-    /// Not started; ready to start once its ring has a free slot.
     Waiting,
-    /// Being decoded.
     Running,
-    /// Decoded, holding its slot until the IDWT has read it.
     Done,
-    /// Read, its slot back in its ring.
     Freed,
 }
 
-/// What the IDWT and the workers share, behind one lock.
 struct State<'c, 'w, W> {
     status: Vec<Status>,
-    /// The slot of each band that holds one and isn't in a thread's hands.
     held: Vec<Option<&'c mut [f32]>>,
     free_slots: Vec<Vec<&'c mut [f32]>>,
-    /// The rows of the window each band of a whole-window ring decodes into,
-    /// until it starts.
     owned: Vec<Option<&'c mut [f32]>>,
-    /// Bands that can start, or hand out another part, soonest read first,
-    /// then largest first. Entries for bands with nothing left to hand out
-    /// are skipped.
+    /// May hold stale entries for bands with nothing left to hand out.
     ready: BinaryHeap<QueueEntry>,
-    /// Each ring's next band to make ready.
     next_ready: Vec<usize>,
-    /// Parts of each band handed out, and parts still decoding or to hand
-    /// out.
     next_part: Vec<usize>,
     parts_left: Vec<usize>,
-    /// How many of each ring's bands, from its first, have been freed.
     freed_prefix: Vec<usize>,
-    /// Bands that finished decoding, for the drain to free; bands the IDWT
-    /// has since read are skipped.
+    /// For the drain to free. May include bands the IDWT has already read.
     decoded: Vec<usize>,
     running: usize,
     freed: usize,
     workspaces: Vec<(&'w mut W, &'w mut BlockScratch)>,
-    /// Workers on the pool.
     active: usize,
     error: Option<DecodeError>,
-    /// Whether a wait found a running band with no worker active.
     stranded: bool,
 }
 
 struct Shared<'p, 'c, 'w, W> {
     rings: &'p [Ring],
     bands: &'p [Band],
-    /// The slot of each band decoding in parts, which its parts share.
     outputs: Vec<Mutex<&'c mut [f32]>>,
     max_workers: usize,
-    /// Test-only: the worker or reader that starts the band task after this
-    /// many abandons it (a negative count: none does).
     #[cfg(test)]
     strand_after: core::sync::atomic::AtomicIsize,
     state: Mutex<State<'c, 'w, W>>,
-    /// Signalled when a band is decoded or a decode fails.
     decoded: Condvar,
 }
 
@@ -1495,7 +1274,6 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
             .map_err(|_| DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// Make ring `ring`'s next bands ready while it has free slots.
     fn refill(&self, state: &mut State<'c, 'w, W>, ring: usize) {
         let ring_bands = &self.rings[ring].bands;
         while state.next_ready[ring] < ring_bands.end
@@ -1511,8 +1289,6 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
         }
     }
 
-    /// Take the next ready band, marked running, with a slot to decode
-    /// into, or the next part of a running band.
     fn start_next(&self, state: &mut State<'c, 'w, W>) -> Result<Option<Task<'c>>> {
         while let Some(Reverse((_, _, index))) = state.ready.pop() {
             match state.status[index] {
@@ -1544,15 +1320,11 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
         Ok(self.next_part(state, index))
     }
 
-    /// Whether running band `index` decodes in parts and has parts left to
-    /// hand out.
     fn has_part(&self, state: &State<'c, 'w, W>, index: usize) -> bool {
         let parts = self.bands[index].parts;
         parts > 1 && state.next_part[index] < parts
     }
 
-    /// Hand out the next part of running band `index`, leaving the band
-    /// ready while it has more.
     fn next_part(&self, state: &mut State<'c, 'w, W>, index: usize) -> Task<'c> {
         let part = state.next_part[index];
         state.next_part[index] += 1;
@@ -1571,8 +1343,6 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
             .map_err(|_| DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// Record a part of band `index`, decoded outside the lock; the last
-    /// part to finish leaves the band decoded.
     fn finish_part(&self, index: usize, result: Result<()>) -> Result<()> {
         let mut state = self.lock()?;
         match result {
@@ -1593,14 +1363,12 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
         Ok(())
     }
 
-    /// Band `index`, running, has decoded.
     fn decoded(state: &mut State<'c, 'w, W>, index: usize) {
         state.status[index] = Status::Done;
         state.running -= 1;
         state.decoded.push(index);
     }
 
-    /// Record band `index`'s decode, which its decoder ran outside the lock.
     fn finish(&self, index: usize, slot: &'c mut [f32], result: Result<()>) -> Result<()> {
         let mut state = self.lock()?;
         match result {
@@ -1617,8 +1385,6 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
         Ok(())
     }
 
-    /// Return band `index`'s slot to its ring and make the ring's next band
-    /// ready.
     fn free(&self, state: &mut State<'c, 'w, W>, index: usize, slot: &'c mut [f32]) {
         let ring = self.bands[index].ring;
         // A whole-window ring's slots belong to their bands.
@@ -1637,19 +1403,13 @@ impl<'c, 'w, W> Shared<'_, 'c, 'w, W> {
     }
 }
 
-/// A thread's next decode: a band of one part, straight into its slot, or
-/// part `.1` of band `.0`, into the slot its parts share.
 enum Task<'c> {
     Whole(usize, &'c mut [f32]),
     Part(usize, usize),
 }
 
-/// Decode `bands` into `slots` on up to `workers` pool threads while `run`
-/// drives the IDWT through `readers` views of them, then decode the bands it
-/// didn't read. Each view reads its own sub-bands and decodes a band nobody
-/// has started with a workspace and scratch of its own, so views may run on
-/// different threads. Views that `help` decode other bands while they wait.
-/// Returns `false` when a band was stranded.
+/// Each reader view decodes unstarted bands with its own workspace and
+/// scratch, so views may run on different threads.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1720,9 +1480,8 @@ fn run_bands<W: TaskScratch>(
         state: Mutex::new(state),
         decoded: Condvar::new(),
     };
-    // Where locks allocate when first used, the state's is first locked
-    // below, and the condition variable is first used here, before any
-    // worker races to allocate it.
+    // Lazily allocated locks and the condition variable are first used here,
+    // before workers can race to allocate them.
     shared.decoded.notify_all();
     {
         let mut state = shared.lock()?;
@@ -1765,7 +1524,6 @@ fn run_bands<W: TaskScratch>(
                 .map(|view| view as &mut (dyn SubBandRows + Send)),
         );
         let result = run(&mut readers).and_then(|()| {
-            // Every view hands its bands back before the first drains.
             for view in &mut views[1..] {
                 view.release_all()?;
             }
@@ -1773,7 +1531,6 @@ fn run_bands<W: TaskScratch>(
         });
         *tier1_us = views.iter().map(|view| view.tier1_us).sum();
         if result.is_err() {
-            // Let the workers stop at their next band.
             if let Ok(mut state) = shared.lock() {
                 state.ready.clear();
             }
@@ -1790,7 +1547,6 @@ fn run_bands<W: TaskScratch>(
     error.map_or(Ok(true), Err)
 }
 
-/// The band task a test strands (see `TileWorkspace::strand_pool_band`).
 #[cfg(test)]
 fn test_strand(workspace: &TileWorkspace) -> Option<usize> {
     workspace
@@ -1798,20 +1554,17 @@ fn test_strand(workspace: &TileWorkspace) -> Option<usize> {
         .then_some(workspace.strand_pool_band_after)
 }
 
-/// No band task is stranded outside tests.
 #[cfg(not(test))]
 const fn test_strand(_: &TileWorkspace) -> Option<usize> {
     None
 }
 
-/// Test-only: count one more event down on `left`, and whether it was the
-/// one the count waited for (a negative count waits for none).
+/// A negative count never ends.
 #[cfg(test)]
 fn test_countdown_ends(left: &core::sync::atomic::AtomicIsize) -> bool {
     left.fetch_sub(1, core::sync::atomic::Ordering::Relaxed) == 0
 }
 
-/// Test-only: a countdown of `events` for [`test_countdown_ends`].
 #[cfg(test)]
 fn test_countdown(events: Option<usize>) -> core::sync::atomic::AtomicIsize {
     core::sync::atomic::AtomicIsize::new(
@@ -1846,7 +1599,6 @@ fn try_filled_with<T>(len: usize, value: impl FnMut() -> T) -> Result<Vec<T>> {
     Ok(values)
 }
 
-/// Run `task` with `workspace` and `scratch`, and record it.
 fn run_task<'c, W>(
     shared: &Shared<'_, 'c, '_, W>,
     decode: &(impl Fn(usize, BandOutput<'_, '_>, &mut W, &mut BlockScratch) -> Result<()> + Sync),
@@ -1874,7 +1626,6 @@ fn run_task<'c, W>(
     }
 }
 
-/// A pool worker: decode ready bands until none is left to start.
 fn work<W: TaskScratch>(
     shared: &Shared<'_, '_, '_, W>,
     decode: &(impl Fn(usize, BandOutput<'_, '_>, &mut W, &mut BlockScratch) -> Result<()> + Sync),
@@ -1903,7 +1654,6 @@ fn work<W: TaskScratch>(
         drop(state);
         #[cfg(test)]
         if test_countdown_ends(&shared.strand_after) {
-            // Leave the band running, as the stranding bug would.
             if let Ok(mut state) = shared.lock() {
                 state.active -= 1;
             }
@@ -1923,20 +1673,14 @@ fn work<W: TaskScratch>(
     shared.decoded.notify_all();
 }
 
-/// The IDWT's view of the bands: each sub-band's current band, which it
-/// holds while it reads it.
 struct PoolRows<'s, 'p, 'c, 'w, W, D> {
     shared: &'p Shared<'p, 'c, 'w, W>,
     scope: &'s rayon::Scope<'p>,
     decode: &'p D,
     workspace: &'w mut W,
     scratch: &'w mut BlockScratch,
-    /// Each ring's band being read, with its slot.
     current: Vec<Option<(usize, &'c mut [f32])>>,
-    /// Each ring's next band to read.
     next: Vec<usize>,
-    /// Whether a wait for a running band first decodes the next band
-    /// nobody has started.
     helps: bool,
     profile_enabled: bool,
     tier1_us: u128,
@@ -1948,7 +1692,6 @@ where
     D: Fn(usize, BandOutput<'_, '_>, &mut W, &mut BlockScratch) -> Result<()> + Sync,
     'c: 'p,
 {
-    /// Send pool workers, up to the plan's count, while bands are ready.
     fn send_workers(&self) -> Result<()> {
         let sent = {
             let mut state = self.shared.lock()?;
@@ -1972,7 +1715,6 @@ where
             .ok_or(DecodingError::CodeBlockDecodeFailure.into())
     }
 
-    /// Hand back the band ring `ring` is reading.
     fn release(&mut self, ring: usize) -> Result<()> {
         if let Some((index, slot)) = self.current[ring].take() {
             let mut state = self.shared.lock()?;
@@ -1983,8 +1725,6 @@ where
         Ok(())
     }
 
-    /// Band `index`, decoded, with its slot: wait for a worker decoding it,
-    /// or decode it here if nobody has started it.
     fn acquire(&mut self, index: usize) -> Result<&'c mut [f32]> {
         let mut state = self.shared.lock()?;
         loop {
@@ -2000,12 +1740,7 @@ where
                         .ok_or(DecodingError::CodeBlockDecodeFailure.into());
                 }
                 Status::Freed => return Err(DecodingError::CodeBlockDecodeFailure.into()),
-                // A band nobody has started, or its first part, decodes
-                // here; its other parts go to the pool.
                 Status::Waiting => Some(self.shared.start(&mut state, index)?),
-                // A reader decodes a part of this band nobody has started,
-                // and one that helps the next band or part nobody has
-                // started, while this one runs.
                 Status::Running if self.shared.has_part(&state, index) => {
                     Some(self.shared.next_part(&mut state, index))
                 }
@@ -2040,14 +1775,11 @@ where
         }
     }
 
-    /// Decode `task`, a band or part this reader, another one or the drain
-    /// will take, and hand it over as a worker does.
     fn decode_for_pool(&mut self, task: Task<'c>) -> Result<()> {
         // A reader's band task counts toward a test's strand as a worker's
         // does: a reader may decode every band before a worker runs at all.
         #[cfg(test)]
         if test_countdown_ends(&self.shared.strand_after) {
-            // Leave the band running with nobody to finish it.
             return Ok(());
         }
         let start = profile::profile_now(self.profile_enabled);
@@ -2073,7 +1805,6 @@ where
         Ok(())
     }
 
-    /// Hand back every band this view is reading.
     fn release_all(&mut self) -> Result<()> {
         for ring in 0..self.current.len() {
             self.release(ring)?;
@@ -2081,8 +1812,6 @@ where
         Ok(())
     }
 
-    /// After the IDWT, free its bands and decode every band it didn't read,
-    /// here and on the pool.
     fn drain(&mut self) -> Result<()> {
         self.release_all()?;
         loop {
@@ -2092,7 +1821,6 @@ where
             if let Some(error) = state.error {
                 return Err(error);
             }
-            // Free every decoded band, which lets its ring's next band start.
             while let Some(index) = state.decoded.pop() {
                 if state.status[index] == Status::Done {
                     let slot = state.held[index]
@@ -2247,10 +1975,6 @@ mod tests {
         }
     }
 
-    /// Every live component plan and the scratch of the threads that serve
-    /// them must fit beside the executor, including the shared executor that
-    /// streams RGB rows. Simulated retained memory leaves room for either
-    /// owner, but not both.
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -2335,9 +2059,6 @@ mod tests {
                             live = Some(route.budget());
                             routes.push(route);
                         }
-                        // Reuse the existing peak accounting for the routes'
-                        // owned tables and their threads' scratch, excluding
-                        // the retained bank: the workers and one reader.
                         let threads = routes
                             .iter()
                             .map(|route| route.workers() + 1)
@@ -2417,8 +2138,6 @@ mod tests {
                             "the executor must decline before decoding: {declined:?}"
                         );
                         drop(route);
-                        // Where the executor does not fit, the serial bands
-                        // decode the component as the pool does with room.
                         let mut decode = |headroom: usize| {
                             storage.structural_workspace_bytes =
                                 structural + DEFAULT_MAX_DECODE_BYTES - baseline - headroom;
@@ -2483,8 +2202,6 @@ mod tests {
         }
     }
 
-    /// Collects the sample bits a sink receives, by component, and how often
-    /// each sample arrives.
     struct Collected {
         width: usize,
         planes: Vec<Vec<u32>>,
@@ -2522,39 +2239,23 @@ mod tests {
         }
     }
 
-    /// The bytes a streamed tile's pool bands charge beyond the decode's
-    /// baseline, in the order they charge them: the list of routes, every
-    /// route's plan, the rings and bands, with the most planning them holds
-    /// beside them, the executor's records and the threads' scratch.
     #[derive(Clone, Copy, Debug)]
     struct Steps {
         routes: usize,
         plans: usize,
         rings: usize,
         planning: usize,
-        /// The streamed IDWT's plan, ring length and reconstruction of each
-        /// component.
         lines: usize,
         executor: usize,
         scratch: usize,
-        /// The tile's readers, beside its workers.
         readers: usize,
     }
 
-    /// How a streamed tile decoded: on the pool's bands or, declined there,
-    /// on serial bands, and to what rows or capacity error.
     struct Streamed {
         pooled: bool,
         rows: Result<Collected>,
     }
 
-    /// Decode the one tile of `image` on a fresh context, streaming its rows
-    /// to a sink: first with room to spare, which warms the workspace bank
-    /// and gives the rows and the [`Steps`], measured from what the routes,
-    /// records and scratch hold; then again as `decode_tile` does, on the
-    /// pool's bands or, when they decline the tile, on serial bands, with all
-    /// but `headroom` bytes beyond the baseline taken as if retained, which
-    /// every budget of the decode sees.
     #[expect(
         clippy::too_many_lines,
         reason = "the warm pass measures the steps the budgeted pass is then checked against, on one context"
@@ -2626,8 +2327,8 @@ mod tests {
             routes.push(route);
         }
         let plans = live.live_bytes() - start - routes_bytes;
-        // With the bank warm, planning charges no workspace; it charges the
-        // plans' tables, and a task per strip.
+        // With the bank warm, planning charges only the plans' tables and a
+        // task per strip.
         let recorded = tile_workspace.debug_counters.pool_band_plan_bytes;
         BandRoute::record_live(
             routes.iter().map(|route| &**route),
@@ -2648,9 +2349,6 @@ mod tests {
         let ring_bytes = rings.capacity() * size_of::<Ring>()
             + bands.capacity() * size_of::<Band>()
             + (strip_starts.capacity() + active_levels.capacity()) * size_of::<usize>();
-        // The threads the tile streamed on: the most workers its routes
-        // planned that the bank holds beside its readers, which split its
-        // bands.
         let readers = tile_workspace.debug_counters.pool_band_readers;
         let route_workers = routes
             .iter()
@@ -2725,20 +2423,12 @@ mod tests {
         (steps, warm, Streamed { pooled, rows })
     }
 
-    /// A tile of blocks of several codeword segments streams its rows from
-    /// pool bands, with one reader or one per component, under exactly the
-    /// bytes they charge: the list of routes, the plans, the executor's
-    /// records and the threads' scratch, as their sizes give them, the
-    /// records' from their types and counts. A byte short of the list, of the
-    /// plans, of the records or of the scratch, the pool declines the tile,
-    /// before any row reaches the sink, and under the same retained bytes
-    /// serial bands stream the same rows when they fit and fail with a
-    /// capacity error when they don't.
+    /// A one-byte shortfall at any stage must let the pool decline before the
+    /// sink sees a row. Serial retry must still account for retained storage.
     #[test]
     fn streamed_pool_bands_take_a_segmented_tile_at_exactly_their_bytes() {
         let bytes = include_bytes!("../../../fixtures/multi_segment/bypass_termall_rgb_53.j2k");
         let image = Image::new(bytes, &DecodeSettings::default()).expect("parse fixture");
-        // One reader for the tile on 4 threads, one per component on 12.
         for (threads, expected_readers) in [(4, 1), (12, 3)] {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
@@ -2812,17 +2502,9 @@ mod tests {
         );
     }
 
-    /// The bytes of the records the band executor allocates while `workers`
-    /// and `readers` threads decode `bands` of `rings`, from their types: per
-    /// band its status, held and owned slot, part counters, decoded entry
-    /// and shared output; a queue entry per part; per ring its readiness and
-    /// freed counters, slot list and slots, and each reader's band being read
-    /// and next band; per thread its workspace pair; per reader its view and
-    /// its entry in the readers' list; and the pool's job per worker and per
-    /// pool thread that may retire one, and what the locks of bands in parts
-    /// and of the shared state allocate, which
-    /// `band_executor_allocates_within_its_charge` measures. It decodes in a
-    /// pool, so its workers take no block of the pool's shared queue.
+    /// This reference counts records by type independently of the planner. The
+    /// caller already runs inside the pool, so no external queue block is
+    /// charged.
     fn executor_records(rings: &[Ring], bands: &[Band], workers: usize, readers: usize) -> usize {
         let per_band = size_of::<Status>()
             + 2 * size_of::<Option<&mut [f32]>>()
@@ -2847,21 +2529,13 @@ mod tests {
             + locks * LOCK_BYTES
     }
 
-    /// What the band executor allocated for a tile, measured under the
-    /// counting allocator, beside what the decode charges for it.
     #[derive(Debug)]
     struct Measured {
-        /// The most planning the routes held at once, and what they kept,
-        /// against what their budgets charged.
+        /// Peak and retained bytes.
         routing: (usize, usize),
         routing_charge: usize,
-        /// The most planning the rings and bands held at once, and what it
-        /// kept, against the bytes charged for them and for the most beside
-        /// them.
         planning: (usize, usize),
         planning_charge: (usize, usize),
-        /// The most the executor held at once while the bands decoded,
-        /// against its charge.
         running: usize,
         running_charge: usize,
         readers: usize,
@@ -2870,15 +2544,11 @@ mod tests {
         deep: bool,
         shallow: bool,
         shared: bool,
-        /// The deepest finest-level and coarser-level rings that hold no
-        /// whole window.
         slots: (usize, usize),
     }
 
-    /// Read every row of the rings that `ring_readers` gives to `readers`,
-    /// the first of which is reader `first`: each reader on a thread of its
-    /// own in a pool, and one after another outside one, where handing them
-    /// to the pool would allocate.
+    /// Outside a pool, readers run in turn because handing them to the pool
+    /// would allocate.
     fn read_rings(
         rings: &[Ring],
         ring_readers: &[usize],
@@ -2911,12 +2581,6 @@ mod tests {
         mine.and(theirs)
     }
 
-    /// Decode the tile of `bytes`, or its `roi`, streaming its rows on the
-    /// current pool, with its classic bands in `parts` parts when given:
-    /// once to warm the bank, then, under the counting allocator, planning
-    /// its routes, rings and bands and running the band executor as the
-    /// streamed tile drives it, reading every row of every ring, each
-    /// component's through its own reader when it has one.
     #[expect(
         clippy::too_many_lines,
         reason = "the planning and executor phases are measured in order under the counting allocator, on one warm bank"
@@ -3054,8 +2718,6 @@ mod tests {
         .expect("thread scratch");
         let helps = readers == 1 && coding == BlockCoder::Part1;
         let mut coefficients = core::mem::take(&mut storage.coefficients_f32);
-        // Each component's rings read through its own reader, when it has
-        // one.
         let mut ring_readers = Vec::new();
         for (component_idx, route) in routes.iter().enumerate() {
             let (component_rings, _) =
@@ -3070,9 +2732,8 @@ mod tests {
         let read = |readers: &mut [&mut (dyn SubBandRows + Send)]| -> Result<()> {
             read_rings(&rings, &ring_readers, readers, 0)
         };
-        // A block decoder allocates when a block needs it, within the charge
-        // for the bank. Here it does that before, so that the measurement
-        // has only what the executor itself allocates.
+        // Allocate block decoders before measuring. The bank's charge covers
+        // them.
         for slot in &mut tile_ctx.ht_task_workspaces {
             let (width, height) = (slot.prepared_width, slot.prepared_height);
             slot.workspace
@@ -3135,8 +2796,6 @@ mod tests {
         }
     }
 
-    /// The most slots of a finest-level ring, and of a coarser-level one,
-    /// that holds no whole window.
     fn deepest_rings(rings: &[Ring]) -> (usize, usize) {
         let deepest = |finest: bool| {
             rings
@@ -3149,10 +2808,8 @@ mod tests {
         (deepest(true), deepest(false))
     }
 
-    /// Whether this process is the one that measures the test `name`: the
-    /// allocator's high-water mark is the process's, so when it is not,
-    /// this runs the test alone in a process of its own and checks that it
-    /// passed there.
+    /// The allocator's high-water mark is process-wide, so each measurement
+    /// runs alone in a child process.
     fn measures_alone(name: &str) -> bool {
         const PROBE: &str = "J2K_NATIVE_BAND_EXECUTOR_PROBE";
         if std::env::var_os(PROBE).is_some() {
@@ -3182,10 +2839,8 @@ mod tests {
         false
     }
 
-    /// Under the counting allocator, the whole-window tile route, entered
-    /// from a thread outside the pool that never entered it before, holds
-    /// at most what it charges for its plan, tasks and threads' scratch,
-    /// the locks it shares and what the pool takes for it.
+    /// Use a fresh external caller so the measurement includes the pool's
+    /// first-use allocations.
     #[test]
     fn tile_route_allocates_within_its_charge() {
         use core::sync::atomic::{AtomicBool, Ordering};
@@ -3287,8 +2942,8 @@ mod tests {
         }
     }
 
-    /// Pools of `threads` threads each, every thread of which has run a
-    /// job, so none allocates its first job's state inside a measurement.
+    /// Each thread runs one job so its first-job state is allocated before
+    /// measurement.
     fn warmed_pools(threads: &[usize]) -> Vec<rayon::ThreadPool> {
         threads
             .iter()
@@ -3303,20 +2958,12 @@ mod tests {
             .collect()
     }
 
-    /// Under the counting allocator, the band executor holds at most what
-    /// the decode charges for it, planning its routes, rings and bands and
-    /// while they decode: for classic and HTJ2K tiles, whole and in a
-    /// region, with bands in parts, on pools of 2, 4, 10, 11 and 12 threads
-    /// and from outside a pool, with one reader and with one per component,
-    /// with shallow rings and deep ones, with the shared-pool mark and
-    /// without.
     #[test]
     fn band_executor_allocates_within_its_charge() {
         if !measures_alone("band_executor_allocates_within_its_charge") {
             return;
         }
-        // The decode from outside a pool streams on the global pool, of
-        // enough threads whatever the machine.
+        // The decode outside a pool uses the global pool, so fix its size.
         rayon::ThreadPoolBuilder::new()
             .num_threads(12)
             .build_global()
@@ -3356,10 +3003,8 @@ mod tests {
             clipped |= measured.bands < whole.bands;
             deep |= measured.deep;
         };
-        // The pools, and the global one, stay up until every measurement
-        // ends, so no pool's teardown frees bytes inside another's window.
-        // Every thread of each runs a job before any measurement, and every
-        // measurement waits until they idle (see `settle`).
+        // Keep every pool alive until the last measurement so no teardown
+        // frees bytes inside another's window.
         let pools = warmed_pools(&[2, 4, 10, 11, 12]);
         rayon::broadcast(|_| ());
         for pool in &pools {
@@ -3447,7 +3092,6 @@ mod tests {
         .expect("encode shallow ring fixture")
     }
 
-    /// A three-component 64 x 64 HTJ2K image in 16 x 16 code-blocks.
     fn ht_fixture() -> Vec<u8> {
         let mut state = 0x2545_f491_u32;
         let pixels: Vec<u8> = (0..64 * 64 * 3)

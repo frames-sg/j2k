@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Resident-output validation and strategy selection.
-
 use j2k_jpeg::{ColorSpace as JpegColorSpace, Decoder as CpuDecoder};
 
 use super::{
@@ -61,7 +59,6 @@ pub(in crate::viewport) fn validate_resident_viewport_composition_request(
     Ok(())
 }
 
-/// Choose the resident Metal strategy for a reusable viewport output request.
 pub(crate) fn choose_resizable_metal_viewport_strategy(
     decoder: &CpuDecoder<'_>,
     workload: &ViewportWorkload,

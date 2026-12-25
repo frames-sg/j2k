@@ -34,7 +34,6 @@ pub(crate) use self::native::{
 };
 use self::native::{try_clone_color_space, NativeOutputBudget};
 
-/// Planes and any work left for the interleaved 8-bit pack.
 struct DecodedForU8<'ctx, 'boxes> {
     image: DecodedImage<'ctx, 'boxes>,
     retained_bytes: usize,
@@ -75,18 +74,15 @@ impl DecodedForU8<'_, '_> {
     }
 }
 
-/// Post-decode owners carried into output conversion. Borrowed plane handoff
-/// adds the current packet cache itself so that it can evict that optional owner.
+/// Borrowed plane handoff adds the current packet cache itself so that it can
+/// evict that optional owner.
 struct DecodeOutputBytes {
     total: usize,
     without_packet_cache: usize,
 }
 
-/// The sampling every one of `components` shares, or `(1, 1)` when they
-/// differ or there are none: the sampling of the grid decodes write. Decodes
-/// of components that share one sampling write the grid those components
-/// lie on (ITU-T T.800 B.2); other components are upsampled onto the image
-/// area.
+/// Components that share one sampling decode onto their own grid (ITU-T T.800
+/// B.2). Others are upsampled onto the image area, so this gives `(1, 1)`.
 pub(crate) fn shared_sampling(mut components: impl Iterator<Item = (u8, u8)>) -> (u8, u8) {
     let Some(first) = components.next() else {
         return (1, 1);
@@ -98,8 +94,8 @@ pub(crate) fn shared_sampling(mut components: impl Iterator<Item = (u8, u8)>) ->
     }
 }
 
-/// The error for input that starts with neither signature. A partial
-/// codestream shorter than a signature it begins is cut off, not foreign.
+/// A partial codestream shorter than a signature it begins is cut off, not
+/// foreign.
 pub(crate) fn unrecognized_signature(data: &[u8], settings: &DecodeSettings) -> crate::DecodeError {
     let prefix_of = |magic: &[u8]| data.len() < magic.len() && magic.starts_with(data);
     if settings.partial_codestream && (prefix_of(JP2_FILE_START) || prefix_of(CODESTREAM_START)) {
@@ -212,30 +208,19 @@ impl Default for DecodeSettings {
 
 /// A JPEG2000 image or codestream.
 pub struct Image<'a> {
-    /// Complete encoded input retained by the caller. Referenced execution
-    /// plans express compressed payload ranges relative to this owner.
+    /// Referenced execution plans express compressed payload ranges relative to
+    /// this owner.
     pub(crate) file_bytes: &'a [u8],
-    /// The codestream from its first tile-part on.
     pub(crate) tile_part_bytes: &'a [u8],
-    /// The header of the J2C codestream.
     pub(crate) main_header: MainHeader<'a>,
     /// The main header and original file boxes are fixed after parsing.
     /// Charge the resolved colour profile and operation state separately.
     container_bytes: usize,
-    /// What the boxes of the file say, or what stands in for them if there is
-    /// only a codestream.
     pub(crate) box_contents: Jp2BoxContents,
-    /// What the caller chose.
     pub(crate) caller_settings: DecodeSettings,
-    /// Whether parsing used one of the explicitly documented lenient
-    /// container-metadata recoveries.
     pub(crate) box_fault_ignored: bool,
-    /// Whether the last channel is alpha.
     pub(crate) last_channel_alpha: bool,
-    /// The color space of the image.
     pub(crate) colour_space: ColorSpace,
-    /// Trailing codestream components that decoded output omits: extra
-    /// channels no channel definition describes (see [`ResolvedColor`]).
     pub(crate) trailing_components_omitted: usize,
     /// Codec-owned bytes already live when this image was parsed, set by
     /// `new_with_retained_baseline`. Only the planning entry points charge it:
@@ -716,7 +701,6 @@ impl<'a> Image<'a> {
         self.trailing_components_omitted = 0;
     }
 
-    /// Drop the [`Self::ignored_components`] from the end of `components`.
     pub(crate) fn drop_ignored_components(&self, components: &mut Vec<DecodedComponentPlane>) {
         let kept = components
             .len()
@@ -829,7 +813,8 @@ impl<'a> Image<'a> {
         self.main_header.components[0].siz.depth.bits
     }
 
-    /// Whether decode finishes with additional host-side component mutation or reordering.
+    /// Whether device planes can be reused without host-side component changes
+    /// or reordering.
     #[doc(hidden)]
     #[must_use]
     pub fn supports_direct_device_plane_reuse(&self) -> bool {
@@ -1261,14 +1246,9 @@ impl<'a> Image<'a> {
         })
     }
 
-    /// Whether [`Self::decode_into`] and the native-depth full decode move
-    /// onto the pool: an `Auto` decode
-    /// called from outside a pool of two or more threads whose estimated
-    /// serial time is at least 1.25 times the fork cost, unless stage
-    /// profiling is on (a pool thread would keep its rows). With one thread
-    /// the move only adds a hop between threads, and a decode only just worth
-    /// forking spends much of its time in serial parts, which then run on a
-    /// pool thread.
+    /// Stage profiling must stay on the calling thread to retain its rows. A
+    /// one-thread pool adds a handoff without parallel work. Near the fork
+    /// threshold, serial work can still occupy a pool thread.
     #[cfg(feature = "parallel")]
     pub(crate) fn enters_pool(&self, decoder_context: &DecoderContext<'_>) -> bool {
         #[cfg(test)]
@@ -1340,8 +1320,6 @@ impl<'a> Image<'a> {
         ))
     }
 
-    /// Leave inverse MCT and, where possible, the final IDWT level to the
-    /// 8-bit pack. Only full-image decodes can defer the final level.
     fn decode_image_for_u8<'ctx>(
         &self,
         decoder_context: &'ctx mut DecoderContext<'a>,
@@ -1353,8 +1331,7 @@ impl<'a> Image<'a> {
         #[cfg(test)]
         let plain = plain && !decoder_context.tile_decode_context.staged_rgb8_pack;
         decoder_context.set_defer_mct(plain);
-        // Small images showed mixed results. Use the fused pack once the
-        // full f32 plane is large enough for the extra traversal to matter.
+        // Fusing the pack avoids a second traversal of the full `f32` plane.
         let defer_gray = cfg!(feature = "parallel")
             && plain
             && parallel
@@ -1385,7 +1362,6 @@ impl<'a> Image<'a> {
             retained_bytes,
             workspace.straight_alpha_output,
         )?;
-        // Only a one-component image defers its last level here.
         let gray = match workspace.deferred_native_last_level.take() {
             Some((level, j2c::mct::NativePackTransform::Gray(shift))) => Some((level, shift)),
             Some((_, j2c::mct::NativePackTransform::Rgb { .. })) => {
@@ -1474,9 +1450,6 @@ impl<'a> Image<'a> {
         decoded
     }
 
-    /// The parallelism a decode with `decoder_context` runs with: an `Auto`
-    /// full-image decode whose estimated serial time is shorter than waking
-    /// the pool's threads costs runs serially.
     pub(crate) fn decode_parallelism(
         &self,
         decoder_context: &DecoderContext<'_>,
@@ -1513,14 +1486,9 @@ impl<'a> Image<'a> {
         }
     }
 
-    /// A full-image decode's estimated serial nanoseconds, and what waking
-    /// `threads` pool threads costs it. The estimate counts the samples and
-    /// the coded bytes, which classic code-blocks take far longer to decode
-    /// than HT ones.
+    /// The estimate counts the samples and the coded bytes, which classic
+    /// code-blocks take far longer to decode than HT ones.
     pub(crate) fn full_decode_cost_ns(&self, threads: usize) -> (u64, u64) {
-        /// Estimated serial nanoseconds per component sample and per coded
-        /// byte of HT and of classic code-blocks, and the fork cost per pool
-        /// thread that a decode must repay.
         const SAMPLE_NS: u64 = 1;
         const HT_BYTE_NS: u64 = 1;
         const CLASSIC_BYTE_NS: u64 = 72;
@@ -1674,9 +1642,8 @@ impl<'a> Image<'a> {
         })
     }
 
-    /// Whether a region decode of this image may use the row-streamed region
-    /// IDWT: it has no palette, component-definition, sYCC or `CIELab`
-    /// post-processing, which keep the whole-window path.
+    /// Palette, channel-definition, sYCC and `CIELab` post-processing keep the
+    /// whole-window path.
     pub(crate) fn permits_line_region_idwt(&self) -> bool {
         self.box_contents.palette.is_none()
             && self.box_contents.channel_definitions.is_none()

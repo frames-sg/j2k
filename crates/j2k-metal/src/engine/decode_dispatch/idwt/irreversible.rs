@@ -275,9 +275,8 @@ pub(super) fn dispatch_irreversible97_horizontal_scale(
     encoder.memory_barrier_with_resources(&[decoded]);
 }
 
-/// Threadgroup geometry of the fused lifting kernels; must match
-/// `J2K_IDWT97_*` in `idwt.metal`. Each horizontal group owns whole rows and
-/// each vertical group a whole strip of columns.
+/// Must match `J2K_IDWT97_*` in `idwt.metal`. Each horizontal group owns
+/// whole rows and each vertical group a whole strip of columns.
 pub(super) const IDWT97_ROWS_PER_GROUP: u32 = 4;
 pub(super) const IDWT97_ROW_THREADS: u32 = 64;
 pub(super) const IDWT97_ROW_TILE: u32 = 128;
@@ -304,8 +303,6 @@ fn dispatch_irreversible97_fused_2d(
     let params = dispatch.params;
     #[cfg(test)]
     {
-        // One stage sequence for the level, and one launch covering each
-        // output sample once.
         crate::engine::test_counters::record_idwt97_stage_sequence();
         crate::engine::test_counters::record_idwt97_logical_dispatch((
             params.width,
@@ -368,8 +365,6 @@ pub(super) fn irreversible97_horizontal_lift_steps(
     }
 }
 
-/// Encodes the horizontal lifting steps, vertical scale, and vertical lifting
-/// steps as two fused tile dispatches.
 pub(super) fn dispatch_irreversible97_stages_after_horizontal_scale(
     encoder: &ComputeCommandEncoderRef,
     kernels: &crate::engine::runtime::DecodeKernels,

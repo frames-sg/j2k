@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! HT refinement passes must write only inside their own code block.
-//!
-//! The cleanup pass of a malformed block can mark samples of a quad that lies
-//! across the block edge as significant. The magnitude-refinement pass used to
-//! write every sample the significance map marks, so a codestream whose SIZ
-//! extent was reduced after encoding (each edge block then decodes with fewer
-//! rows or columns than were coded) wrote past its block into the coefficient
-//! planes of whatever shared the buffer: in a batch, the next image.
+//! A shortened SIZ extent can leave significant samples outside an edge block.
+//! Refinement writes there could corrupt the next image in the batch.
 
 use super::*;
 use j2k_metal_support::{
@@ -25,8 +19,6 @@ use objc2_metal::{
     MTLDevice,
 };
 
-/// Byte offsets of the big-endian SIZ extents in a raw codestream that starts
-/// with SOC then SIZ: `Xsiz`, `Ysiz`, `XTsiz` and `YTsiz`.
 const SIZ_XSIZ: usize = 8;
 const SIZ_YSIZ: usize = 12;
 const SIZ_XTSIZ: usize = 24;
@@ -76,8 +68,7 @@ fn encode_ht_gray8(pixels: &[u8], width: u32, height: u32, levels: u8, layers: u
     encode_htj2k(pixels, width, height, 1, 8, false, &options).expect("encode HTJ2K")
 }
 
-/// Rewrite one SIZ image extent, and the tile extent when the single tile
-/// spanned the image, so the stream still describes a one-tile image.
+/// Keep the stream single-tiled when shrinking its SIZ extent.
 fn patch_siz_extent(bytes: &mut [u8], image: usize, tile: usize, coded: u32, declared: u32) {
     assert_eq!(bytes[..4], [0xFF, 0x4F, 0xFF, 0x51], "SOC then SIZ");
     let coded = coded.to_be_bytes();
@@ -88,8 +79,6 @@ fn patch_siz_extent(bytes: &mut [u8], image: usize, tile: usize, coded: u32, dec
     }
 }
 
-/// A refinement-bearing stream coded `width` x `coded_height` whose header
-/// declares `height` rows: its bottom blocks hold more rows than they decode.
 fn height_truncated_stream(width: u32, coded_height: u32, height: u32, levels: u8) -> Vec<u8> {
     let pixels = noise(width, coded_height, 0x000A_77AC, 200);
     let mut bytes = encode_ht_gray8(&pixels, width, coded_height, levels, 3);
@@ -97,7 +86,6 @@ fn height_truncated_stream(width: u32, coded_height: u32, height: u32, levels: u
     bytes
 }
 
-/// As [`height_truncated_stream`], for columns.
 fn width_truncated_stream(coded_width: u32, width: u32, height: u32, levels: u8) -> Vec<u8> {
     let pixels = noise(coded_width, height, 0x5EED, 200);
     let mut bytes = encode_ht_gray8(&pixels, coded_width, height, levels, 3);
@@ -115,7 +103,6 @@ fn cpu_gray8(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 }
 
 struct MetalBatchOutput {
-    /// Decoded pixels by input index; `None` for an input reported as failed.
     images: Vec<Option<Vec<u8>>>,
     ht_refinement_dispatches: usize,
 }
@@ -226,7 +213,6 @@ fn hostile_ht_refinement_leaves_other_batch_images_bit_identical() {
                     );
                 }
                 for (index, (_, image)) in slots().filter(|(_, (&input, _))| input == Hostile) {
-                    // A hostile image that is not rejected decodes as on the CPU.
                     if let Some(pixels) = image {
                         assert_eq!(
                             Ok(pixels),
@@ -240,11 +226,10 @@ fn hostile_ht_refinement_leaves_other_batch_images_bit_identical() {
     }
 }
 
-/// Fill for every word of the test plane the kernel must not write.
 const GUARD_WORD: u32 = 0xA5A5_A5A5;
-/// Guard columns right of the block and rows below it. A `MagRef` group spans
-/// 8 columns by 4 rows from a sample inside the block, so an unbounded write
-/// still lands on a guard word of the plane rather than outside the buffer.
+/// A `MagRef` group spans 8 columns by 4 rows from a sample inside the
+/// block, so an unbounded write still lands on a guard word of the plane
+/// rather than outside the buffer.
 const GUARD_COLUMNS: u32 = 8;
 const GUARD_ROWS: u32 = 4;
 const HT_STATUS_OK: u32 = 0;
@@ -256,8 +241,6 @@ struct HtBlockKernel {
 }
 
 impl HtBlockKernel {
-    /// The shipped `ht_cleanup.metal`, compiled as the decode library
-    /// compiles it.
     fn new() -> Self {
         let source = [
             "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -278,8 +261,6 @@ impl HtBlockKernel {
         }
     }
 
-    /// Decode `job` at the top-left of a guard-filled plane. Returns the
-    /// kernel status code and every `(x, y)` outside the block that changed.
     fn decode_guarded(&self, job: &HtOwnedCodeBlockBatchJob) -> (u32, Vec<(u32, u32)>) {
         let stride = job.width + GUARD_COLUMNS;
         let rows = job.height + GUARD_ROWS;
@@ -346,8 +327,6 @@ impl HtBlockKernel {
     }
 }
 
-/// The HT code-block jobs of a single-component stream, as the direct
-/// grayscale plan hands them to the GPU.
 fn ht_block_jobs(bytes: &[u8]) -> Vec<HtOwnedCodeBlockBatchJob> {
     let image = Image::new(bytes, &DecodeSettings::default()).expect("parse codestream");
     let plan = image

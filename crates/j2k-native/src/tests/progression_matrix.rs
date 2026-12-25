@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Region decodes over codestreams the native encoder generates across
-//! progression orders and packet layouts, which the T.803 codestreams do not
-//! sweep. Every combination of values from any three axes appears in some
-//! codestream. Each region must match the same area of a full decode, and
-//! reversible codestreams must decode to their source exactly.
+//! T.803 omits some progression orders and packet layouts. Cover every
+//! combination of values on any three axes.
 
 use alloc::format;
 use alloc::string::String;
@@ -20,8 +17,7 @@ use crate::{encode, DecodeSettings, DecoderContext, EncodeOptions, Image};
 const WIDTH: u32 = 235;
 const HEIGHT: u32 = 181;
 
-/// Each axis's values as case names show them, in the order `Case::new` reads
-/// them. An empty name leaves the option out of the case name.
+/// Each axis's values in the order `Case::new` reads them.
 const AXES: [&[&str]; 12] = [
     &["lrcp", "rlcp", "rpcl", "pcrl", "cprl"],
     &["classic", "ht"],
@@ -37,7 +33,6 @@ const AXES: [&[&str]; 12] = [
     &["3levels", "5levels"],
 ];
 
-/// Three axes in order, with one value each.
 type Triple = [(usize, usize); 3];
 
 struct Case {
@@ -89,8 +84,7 @@ impl Case {
         }
     }
 
-    /// Deterministic noise, so every sub-band carries significant coefficients,
-    /// and its codestream.
+    /// Noise gives every sub-band significant coefficients.
     fn encode(&self) -> (Vec<u8>, Vec<u8>) {
         let mut state = 0x2545_f491_u32;
         let mut source = Vec::new();
@@ -140,10 +134,7 @@ fn holds(row: &[Option<usize>], triple: &Triple) -> bool {
     triple.iter().all(|&(axis, value)| row[axis] == Some(value))
 }
 
-/// Rows that together hold every triple. Each row starts from the first
-/// uncovered triple and gives each other axis the value that completes the
-/// most uncovered triples, breaking ties in a rotating order so the filler
-/// values vary.
+/// Ties break in a rotating order so filler values vary.
 fn rows() -> Vec<[usize; AXES.len()]> {
     let mut uncovered = triples();
     let mut rows = Vec::new();
@@ -206,7 +197,6 @@ fn check_regions(case: &Case, source: &[u8], codestream: &[u8]) {
                 "{name}: lossless decode differs from the source"
             );
         }
-        // A tile corner, or the middle of an untiled image.
         let (corner_x, corner_y) = case
             .options
             .tile_size

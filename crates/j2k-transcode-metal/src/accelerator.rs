@@ -16,13 +16,10 @@ use crate::MetalTranscodeSession;
 mod dispatch;
 
 const DEFAULT_AUTO_MIN_SAMPLES: usize = 224 * 224;
-// Metal single-job Auto dispatch is disabled for the transcode paths whose
-// current evidence is batch-shaped. Callers can opt in per stage with the
-// public threshold setters when they have host-local evidence.
+// Batch measurements cannot set single-job thresholds. Callers can opt in per
+// stage with local measurements.
 const DEFAULT_AUTO_DWT97_MIN_SAMPLES: usize = usize::MAX;
 const DEFAULT_AUTO_REVERSIBLE_MIN_SAMPLES: usize = usize::MAX;
-// Auto avoids the staged 9/7 Metal path for very large tile axes by default;
-// strict Metal and caller-lowered thresholds remain explicit policy decisions.
 const MAX_AUTO_DWT97_STAGED_BATCH_AXIS: usize = 1024;
 
 /// Optional Metal accelerator for `j2k-transcode` transform stages.

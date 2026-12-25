@@ -162,8 +162,8 @@ pub struct J2kLosslessComponentPlane<'a> {
     pub y_rsiz: u8,
 }
 
-/// Borrowed component-plane samples and reference-grid image geometry for
-/// lossless encoding.
+/// Lossless input with one bit depth and signedness for all planes.
+/// Use [`J2kLosslessTypedComponentSamples`] when either varies by component.
 #[derive(Debug, Clone, Copy)]
 pub struct J2kLosslessComponentSamples<'a> {
     /// Component planes in codestream order.
@@ -172,11 +172,9 @@ pub struct J2kLosslessComponentSamples<'a> {
     pub width: u32,
     /// Reference-grid image height in pixels.
     pub height: u32,
-    /// Significant bits per component sample. Mixed component bit depths are
-    /// not yet supported by the encode facade.
+    /// Significant bits per sample.
     pub bit_depth: u8,
-    /// Whether every component sample is signed. Mixed signedness is not yet
-    /// supported by the encode facade.
+    /// Whether samples are signed.
     pub signed: bool,
 }
 

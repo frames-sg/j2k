@@ -45,7 +45,6 @@ impl LosslessDeviceEncodePlan {
 
 pub(super) const RESIDENT_CLASSIC_CODE_BLOCK_EDGE: u32 = 32;
 
-/// Whether the encode applies the colour transform, and the QCD guard bits.
 #[derive(Clone, Copy)]
 pub(super) struct ComponentTransform {
     pub(super) use_mct: bool,
@@ -53,8 +52,7 @@ pub(super) struct ComponentTransform {
 }
 
 impl ComponentTransform {
-    /// The CPU encoder's lossless rule: the RCT when requested for three or
-    /// four components, with two guard bits; otherwise the default one.
+    /// Matches the CPU encoder's lossless rule.
     pub(super) fn lossless(components: u8, options: J2kLosslessEncodeOptions) -> Self {
         let use_mct = options.reversible_transform == ReversibleTransform::Rct53
             && matches!(components, 3 | 4);

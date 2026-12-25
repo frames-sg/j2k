@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! MCU-row kernel for luma-only decodes of YCbCr scans whose chroma
-//! components are coded 1x1: 4:4:4, 4:2:2, 4:4:0, 4:2:0, 4:1:1 and the other
-//! layouts with full-resolution luma, at full size and at every reduced size.
-//!
-//! Gray output reads the luma plane alone, so the chroma blocks are
-//! entropy-skipped: nothing of them is stored, dequantized, transformed or
-//! deposited. Luma blocks are decoded, skipped and deposited exactly as the
-//! generic kernel in [`super::row`] would, in the same order.
+//! Gray output needs only luma. With full-resolution luma and 1x1 chroma
+//! sampling, skip chroma in the entropy stream and preserve the block order of
+//! [`super::row`] at every scale.
 
 use super::super::deposit::{
     assert_stripe_deposit_capacity, FastTile420Components, PlaneBlockTarget,
@@ -23,19 +18,14 @@ use crate::error::JpegError;
 use crate::info::ColorSpace;
 use crate::internal::bit_reader::BitReader;
 
-/// The coded luma shape and IDCT size of a scan the kernel here decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LumaRowKernel {
-    /// Coded luma sampling factors: 4:1:1 is 4 by 1.
     h: u32,
     v: u32,
-    /// IDCT output size of a luma block: 8 at full size, else 4, 2 or 1.
     block_size: u32,
 }
 
 impl LumaRowKernel {
-    /// The kernel for a luma-only decode of `plan`'s scan, when it is YCbCr
-    /// in one of the shapes above with its components in output order.
     pub(super) fn for_scan(plan: &PreparedDecodePlan, scaled: &ScaledSampling) -> Option<Self> {
         if plan.color_space != ColorSpace::YCbCr {
             return None;
@@ -50,8 +40,6 @@ impl LumaRowKernel {
     }
 }
 
-/// Decode MCU row `mcu_y` of a scan `kernel` describes into plane 0 of
-/// `stripe`. The other planes are left as they were.
 pub(super) fn decode_mcu_row_luma<const N: usize>(
     kernel: LumaRowKernel,
     context: &McuRowContext<'_>,
@@ -76,8 +64,6 @@ pub(super) fn decode_mcu_row_luma<const N: usize>(
     }
 }
 
-/// The row decoded an MCU at a time, when the scan is dense enough for it;
-/// `None` when the kernel below should decode it.
 #[inline(never)]
 fn decode_mcu_row_luma_dense<const N: usize>(
     kernel: LumaRowKernel,
@@ -135,9 +121,8 @@ fn decode_mcu_row_luma_size<const N: usize, const LUMA_SIZE: u32>(
         .ok_or(JpegError::InternalInvariant {
             reason: "luma row decode requires three DC predictors",
         })?;
-    // Decode against locals so the bit accumulator and DC predictors live in
-    // registers for the whole row. They are written back even when the row
-    // fails.
+    // Locals keep the bit accumulator and DC predictors in registers. Write
+    // them back even when the row fails.
     let mut br = state.br.clone();
     let [mut y_dc, mut cb_dc, mut cr_dc] = *dc;
     let result = decode_mcu_row_luma_local::<N, LUMA_SIZE>(
@@ -161,7 +146,6 @@ fn decode_mcu_row_luma_size<const N: usize, const LUMA_SIZE: u32>(
     result
 }
 
-/// The entropy reader and DC predictors a row decodes against.
 struct RowEntropy<'a, 'b> {
     br: &'a mut BitReader<'b>,
     y_dc: &'a mut i32,
@@ -169,8 +153,6 @@ struct RowEntropy<'a, 'b> {
     cr_dc: &'a mut i32,
 }
 
-/// The row state the kernel keeps behind pointers: the full-size pixel block
-/// it decodes into and the restart bookkeeping.
 struct RowScratch<'a> {
     pixels: &'a mut [u8; 64],
     restart: &'a mut RestartState,
@@ -205,9 +187,6 @@ fn decode_mcu_row_luma_local<const N: usize, const LUMA_SIZE: u32>(
     let columns = context.columns;
     let whole_image = context.full_output_rect;
     let rect = context.output_rect;
-    // A region decode skips the luma blocks of its MCU columns that lie
-    // outside the requested rectangle. A block covers `LUMA_SIZE` output
-    // pixels each way.
     let is_visible = |x: u32, y: u32| {
         whole_image
             || (x < rect.x + rect.w

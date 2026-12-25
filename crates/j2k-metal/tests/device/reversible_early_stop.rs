@@ -91,7 +91,6 @@ fn cooperative_batch_of_early_stopped_reversible_blocks_matches_on_cpu_and_gpu()
     let mut decoder = MetalBatchDecoder::system_default_with_options(options).unwrap();
     let prepared = decoder.prepare(inputs).unwrap();
 
-    // Every image's Tier-1 on the GPU.
     let strict = decoder
         .decode_prepared(&prepared)
         .expect("GPU Tier-1 decode");
@@ -101,7 +100,6 @@ fn cooperative_batch_of_early_stopped_reversible_blocks_matches_on_cpu_and_gpu()
     assert!(group.dispatch_report().classic_tier1 > 0);
     assert_eq!(&completed_resident_batch_bytes(group), expected);
 
-    // Some images' Tier-1 on the CPU, the rest on the GPU.
     let cooperative = decoder
         .decode_prepared_cooperative(&prepared, std::num::NonZeroUsize::new(12).unwrap())
         .expect("cooperative decode");

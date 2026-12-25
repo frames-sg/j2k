@@ -19,8 +19,6 @@ fn lossless_info(dimensions: (u32, u32), sampling: &[(u8, u8)], bit_depth: u8) -
     }
 }
 
-/// Planes for a `width`-pixel frame: full-size luma, chroma `h_expand` by
-/// `v_expand` subsampled, sized as `lossless_plane_layout` sizes them.
 fn layout(width: usize, height: usize, h_expand: usize, v_expand: usize) -> LosslessPlaneLayout {
     let (cw, ch) = (width.div_ceil(h_expand), height.div_ceil(v_expand));
     let plane = |offset, width, height, h_expand, v_expand| LosslessPlane {
@@ -81,7 +79,6 @@ fn plane_layout_sizes_odd_frames_and_any_whole_ratio() {
 
 #[test]
 fn plane_rows_replicate_subsampled_components() {
-    // 4x2 4:2:0: chroma sample (0, 0) covers pixels x 0..2, rows 0..2.
     let samples: [u8; 12] = [10, 20, 30, 40, 50, 60, 70, 80, 1, 2, 5, 6];
     let layout = layout(4, 2, 2, 2);
     let mut row = vec![0u8; 12];

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Full sampled-component reconstruction without intermediate host readback.
-
 use super::{
     allocate_direct_color_batch_execution, allocation::DirectExecutionMetadata,
     color_batch_completion::complete_direct_color_batch_command,
@@ -30,11 +28,6 @@ fn unsupported() -> Error {
     }
 }
 
-/// Prepares full-image RGB component plans on their own sampling grids, or
-/// returns `None` when the geometry needs another route.
-///
-/// The returned plan records each component's sampling factors; decode
-/// replicates subsampled components onto the image grid before the store.
 pub(crate) fn prepare_component_grid_color_plan(
     input: &[u8],
     settings: &DecodeSettings,
@@ -195,9 +188,6 @@ fn expand_plane(
     output
 }
 
-/// Encodes replication of `count` consecutive component planes sampled by
-/// `sampling` onto `dims`-sized planes and returns the expanded stack.
-///
 /// Each input plane is `dims` divided by `sampling`, rounded up, as the
 /// origin-zero component grid defines it.
 pub(in crate::engine) fn encode_expand_sampled_planes(

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Owned-batch lifecycle for reusable native worker state.
-
 use j2k_core::{BatchInfrastructureError, PixelFormat, ScratchPool};
 
 use super::BatchWorker;
@@ -19,9 +17,6 @@ impl BatchWorker {
         *self = Self::new(CpuDecodeParallelism::Serial, None);
     }
 
-    /// Prepare retained facade context and row scratch for one independent
-    /// owned batch job. Nested native parallelism stays disabled unless the
-    /// scheduler admitted fewer workers than the host has threads.
     pub(crate) fn prepare_owned_decode(&mut self) -> CpuDecodeParallelism {
         self.ctx
             .set_cpu_decode_parallelism(self.owned_inner_parallelism);
@@ -29,8 +24,6 @@ impl BatchWorker {
         self.ctx.cpu_decode_parallelism()
     }
 
-    /// Parallelism of this worker's next decodes, on every route: owned
-    /// batch images, offset plans and the free batch functions' tiles.
     pub(crate) fn set_owned_inner_parallelism(&mut self, parallelism: CpuDecodeParallelism) {
         let parallelism = if self.inner_parallel_allowed {
             parallelism
@@ -41,21 +34,14 @@ impl BatchWorker {
         self.ctx.set_cpu_decode_parallelism(parallelism);
     }
 
-    /// Mark the current claim as one that parallelizes only because it comes
-    /// late in the batch (see `J2kDecoder::late_claim_decodes_alone`).
     pub(crate) fn set_tail_claim(&mut self, tail: bool) {
         self.tail_claim = tail;
     }
 
-    /// The leased pool this worker's parallel region decodes run on while it
-    /// runs on a spawned thread (see `BatchThreads::inner_pool`).
     pub(crate) fn set_inner_pool(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
         self.inner_pool = pool;
     }
 
-    /// Whether the batch this worker runs in may parallelize inside an
-    /// image (see `BatchThreads`); when not, the worker decodes serially
-    /// whatever parallelism it is given until this is set again.
     pub(crate) fn allow_inner_parallelism(&mut self, allowed: bool) {
         self.inner_parallel_allowed = allowed;
         if !allowed {
@@ -63,9 +49,8 @@ impl BatchWorker {
         }
     }
 
-    /// Full-tile jobs for a retained session worker. The native decode
-    /// workspace stays with this worker across tiles and calls instead of
-    /// being reallocated for every tile.
+    /// The native decode workspace stays with this worker across tiles and
+    /// calls instead of being reallocated for every tile.
     pub(crate) fn decode_retained_tile_jobs(
         &mut self,
         jobs: &mut [TileDecodeJob<'_, '_>],
@@ -123,7 +108,10 @@ impl BatchWorker {
         self.pool = crate::J2kScratchPool::new();
         self.direct = super::DirectWorkerState::default();
         self.prepared_plan_scratch = j2k_native::J2kDirectCpuScratch::new();
-        self.prepared_entropy_workspace = j2k_native::J2kDirectCpuEntropyWorkspace::default();
+        #[cfg(test)]
+        {
+            self.prepared_entropy_workspace = j2k_native::J2kDirectCpuEntropyWorkspace::default();
+        }
     }
 
     pub(crate) fn build_prepared_htj2k_plan(
@@ -179,7 +167,6 @@ impl BatchWorker {
         self.native_workspace.stats()
     }
 
-    /// Row-scratch capacity the worker's pool keeps between decodes.
     pub(crate) fn retained_row_scratch_bytes(&self) -> usize {
         self.pool.bytes_allocated()
     }
@@ -270,8 +257,6 @@ impl BatchWorker {
         Ok(used)
     }
 
-    /// Nested parallelism of the next offset-plan execution: only where the
-    /// owned scheduler allowed it for this worker's decodes.
     fn prepare_plan_parallelism(&mut self) {
         let parallel = self.owned_inner_parallelism == CpuDecodeParallelism::Auto;
         #[cfg(test)]
@@ -281,7 +266,6 @@ impl BatchWorker {
         self.prepared_plan_scratch.set_parallel_decode(parallel);
     }
 
-    /// Offset-plan executions with nested parallelism so far.
     #[cfg(test)]
     pub(crate) const fn parallel_plan_decode_calls(&self) -> u64 {
         self.parallel_plan_decode_calls
@@ -295,6 +279,25 @@ impl BatchWorker {
         self.native_output_plan_decode_calls
     }
 
+    pub(crate) fn prepared_plan_ht_workspace_bytes(&self) -> usize {
+        let bytes = self.prepared_plan_scratch.retained_ht_workspace_bytes();
+        #[cfg(test)]
+        let bytes = bytes.saturating_add(self.prepared_entropy_workspace.retained_ht_bytes());
+        bytes
+    }
+
+    pub(crate) fn prepared_plan_classic_workspace_bytes(&self) -> usize {
+        let bytes = self
+            .prepared_plan_scratch
+            .retained_classic_workspace_bytes();
+        #[cfg(test)]
+        let bytes = bytes.saturating_add(self.prepared_entropy_workspace.retained_classic_bytes());
+        bytes
+    }
+}
+
+#[cfg(test)]
+impl BatchWorker {
     pub(crate) fn prepare_staged_htj2k_plan(
         &mut self,
         plan: &j2k_native::J2kReferencedHtj2kPlan,
@@ -375,17 +378,5 @@ impl BatchWorker {
             image_scratch,
             &mut self.prepared_entropy_workspace,
         )
-    }
-
-    pub(crate) fn prepared_plan_ht_workspace_bytes(&self) -> usize {
-        self.prepared_plan_scratch
-            .retained_ht_workspace_bytes()
-            .saturating_add(self.prepared_entropy_workspace.retained_ht_bytes())
-    }
-
-    pub(crate) fn prepared_plan_classic_workspace_bytes(&self) -> usize {
-        self.prepared_plan_scratch
-            .retained_classic_workspace_bytes()
-            .saturating_add(self.prepared_entropy_workspace.retained_classic_bytes())
     }
 }

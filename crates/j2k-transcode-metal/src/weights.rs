@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Scalar-derived wavelet projection weight rows for Metal kernels.
-
 mod budget;
 mod dense;
 mod error;
