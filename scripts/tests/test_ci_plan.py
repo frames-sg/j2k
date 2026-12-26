@@ -401,6 +401,14 @@ class OwnMacTests(unittest.TestCase):
                     self.assertIn(command, " ".join(workflow(hosted).split()))
                     self.assertIn(command, runner)
 
+    def test_the_cuda_wheel_check_replaces_an_installed_wheel(self) -> None:
+        # The runner keeps its Python between jobs, and pip skips an installed j2k.
+        self.assertIn(
+            "python -m pip install --force-reinstall --no-deps --no-index"
+            " --find-links target/python-cuda-wheels j2k",
+            workflow("python-bindings.yml"),
+        )
+
     def test_the_own_mac_builds_the_c_package_as_the_hosted_job_does(self) -> None:
         def commands(name: str) -> str:
             text = workflow(name).replace("\\\n", " ")
