@@ -12,6 +12,12 @@ If you decode files from sources you don't trust, update: see
 
 ### Upgrading
 
+- **Output change:** when an image starts between samples of a subsampled
+  component, the decoder extends the first sample to the image edge. This
+  removes a green border from some sYCC images at full or reduced resolution.
+  Region decodes also use samples from neighboring tiles at tile boundaries.
+  ([#497](https://github.com/frames-sg/j2k/issues/497))
+
 - **Output change:** lossy HTJ2K files with two or more quality layers,
   including JPEG transcodes, no longer get wrong refinement data. It lowered
   their quality by 2 to 4 dB at 2 bits per pixel in our three-layer tests.

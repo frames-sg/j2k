@@ -42,6 +42,15 @@ same rule to rows with `YRsiz`, including the image origin (T.800 B.2).
 This matches `opj_decompress -d`. A reduction covers the reduced samples
 that overlap those columns and rows.
 
+When components have different sampling, the decoder repeats each sample
+on the output grid. If the image starts between samples, the first sample
+extends to the left or top edge. The same rule applies after reduction.
+For example, a 4:2:0 image starting at (1, 1) uses the chroma at (2, 2)
+for its top-left pixel. To check lossless decoding, compare each component
+at its sample positions before color conversion. The RGB bytes can differ
+from `opj_decompress`, which uses zero for some missing chroma values and
+rounds colors differently.
+
 ## Output sample conversion
 
 CPU, CUDA, and Metal use the same conversions for supported 1–16-bit

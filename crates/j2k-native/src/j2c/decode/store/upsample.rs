@@ -24,6 +24,16 @@ pub(super) struct SubsampledPlacement<'a> {
     pub(super) image_offset: (u32, u32),
 }
 
+// WHY: Only the image's first sample can be less than one step past the
+// origin. Extending later tiles or crops would shift their sample grid.
+fn footprint_start(position: u32, origin: u32, step: u32) -> u32 {
+    if position.saturating_sub(origin) < step {
+        origin
+    } else {
+        position
+    }
+}
+
 pub(super) fn place_subsampled(placement: &SubsampledPlacement<'_>, output: &mut [f32]) {
     let (scale_x, scale_y) = placement.scale;
     let (image_width, image_height) = placement.image_size;
@@ -35,11 +45,16 @@ pub(super) fn place_subsampled(placement: &SubsampledPlacement<'_>, output: &mut
         return;
     }
     let width = image_width as usize;
-    let written = (first_column - x_offset) as usize..(end_column - x_offset) as usize;
+    let left = footprint_start(first_column, x_offset, scale_x);
+    let written = (left - x_offset) as usize..(end_column - x_offset) as usize;
     let input_columns =
         (x0 - placement.component_origin.0) as usize..(x1 - placement.component_origin.0) as usize;
     for y in placement.rows.clone() {
-        let first_row = (scale_y * y).max(y_offset);
+        let first_row = if y == placement.rows.start {
+            footprint_start(scale_y * y, y_offset, scale_y)
+        } else {
+            (scale_y * y).max(y_offset)
+        };
         let end_row = (scale_y * y + scale_y).min(image_height + y_offset);
         if first_row >= end_row {
             continue;
@@ -47,11 +62,12 @@ pub(super) fn place_subsampled(placement: &SubsampledPlacement<'_>, output: &mut
         let input_row = &placement.input
             [(y - placement.component_origin.1) as usize * placement.input_stride..];
         let out_row = (first_row - y_offset) as usize;
-        fill_row(
-            &input_row[input_columns.clone()],
-            &mut output[out_row * width..][..width],
-            placement,
-        );
+        let samples = &input_row[input_columns.clone()];
+        let row = &mut output[out_row * width..][..width];
+        if left < first_column {
+            row[..(first_column - x_offset) as usize].fill(samples[0]);
+        }
+        fill_row(samples, row, placement);
         for row in out_row + 1..(end_row - y_offset) as usize {
             output.copy_within(
                 out_row * width + written.start..out_row * width + written.end,
@@ -98,6 +114,7 @@ pub(super) struct Axis {
     /// By how much the whole image shrinks because no component uses the grid
     /// fully.
     shrink: u32,
+    origin: u32,
     plane: Range<u32>,
 }
 
@@ -110,13 +127,20 @@ impl Axis {
         Self {
             separation: u32::from(separation),
             shrink,
+            origin: offset,
             plane: offset + plane.start..offset + plane.end.min(image),
         }
     }
 
-    fn filled(&self, samples: Range<u32>) -> Range<usize> {
+    fn filled(&self, samples: Range<u32>, first_sample: u32) -> Range<usize> {
         let place = |sample: u32| self.separation * sample / self.shrink;
-        let start = place(samples.start).max(self.plane.start);
+        let first = place(samples.start);
+        let start = if self.shrink == 1 && samples.start == first_sample {
+            footprint_start(first, self.origin, self.separation)
+        } else {
+            first
+        }
+        .max(self.plane.start);
         let end = place(samples.end - 1)
             .saturating_add(self.separation)
             .min(self.plane.end);
@@ -145,10 +169,10 @@ pub(super) fn spread<T: Copy>(
     }
     let missing = DecodingError::CodeBlockDecodeFailure;
     let width = columns.len();
-    let filled = columns.filled(needed.x.start()..needed.x.end());
+    let filled = columns.filled(needed.x.start()..needed.x.end(), needed.x.start());
     for y in needed.y.start()..needed.y.end() {
         check()?;
-        let mut rows = rows.filled(y..y + 1);
+        let mut rows = rows.filled(y..y + 1, needed.y.start());
         let Some(first) = rows.next() else {
             continue;
         };
@@ -161,7 +185,7 @@ pub(super) fn spread<T: Copy>(
             .get_mut(first * width..(first + 1) * width)
             .ok_or(missing)?;
         for (x, &sample) in (needed.x.start()..needed.x.end()).zip(samples) {
-            row[columns.filled(x..x + 1)].fill(convert(sample));
+            row[columns.filled(x..x + 1, needed.x.start())].fill(convert(sample));
         }
         if rows.end * width > output.len() {
             return Err(missing.into());
@@ -185,17 +209,22 @@ mod tests {
         let (scale_x, scale_y) = placement.scale;
         let (image_width, image_height) = placement.image_size;
         let (x_offset, y_offset) = placement.image_offset;
+        let start = |sample: u32, first: u32, origin: u32, step: u32| {
+            if sample == first && sample == origin.div_ceil(step) {
+                origin
+            } else {
+                (sample * step).max(origin)
+            }
+        };
         for y in placement.rows.clone() {
             let relative_y = (y - placement.component_origin.1) as usize;
+            let top = start(y, placement.rows.start, y_offset, scale_y);
             for x in placement.columns.clone() {
                 let relative_x = (x - placement.component_origin.0) as usize;
                 let sample = placement.input[relative_y * placement.input_stride + relative_x];
-                for x_position in
-                    (scale_x * x).max(x_offset)..(scale_x * x + scale_x).min(image_width + x_offset)
-                {
-                    for y_position in (scale_y * y).max(y_offset)
-                        ..(scale_y * y + scale_y).min(image_height + y_offset)
-                    {
+                let left = start(x, placement.columns.start, x_offset, scale_x);
+                for x_position in left..(scale_x * x + scale_x).min(image_width + x_offset) {
+                    for y_position in top..(scale_y * y + scale_y).min(image_height + y_offset) {
                         output[(y_position - y_offset) as usize * image_width as usize
                             + (x_position - x_offset) as usize] = sample;
                     }
@@ -207,11 +236,10 @@ mod tests {
     #[test]
     fn placement_matches_the_per_sample_reference() {
         for scale in [(1_u32, 1_u32), (2, 1), (1, 2), (2, 2), (3, 2)] {
-            // Offsets and component origins that clip the first and last
-            // footprints, alongside an aligned case.
             for (image_offset, origin, columns, rows) in [
                 ((0_u32, 0_u32), (0_u32, 0_u32), 0_u32..5, 0_u32..4),
                 ((1, 1), (0, 0), 0..5, 0..4),
+                ((1, 1), (1, 1), 1..5, 1..4),
                 ((0, 0), (2, 1), 2..6, 1..4),
                 ((3, 2), (1, 1), 1..6, 1..5),
             ] {
@@ -255,8 +283,14 @@ mod tests {
         plane: Rect,
     ) -> Vec<i64> {
         let covers = |sample: u32, axis: usize, position: u32| {
-            let start = u32::from(separation[axis]) * sample / shrink[axis];
-            (start..start + u32::from(separation[axis])).contains(&(position + offset[axis]))
+            let step = u32::from(separation[axis]);
+            let first = [needed.x.start(), needed.y.start()][axis];
+            let at = position + offset[axis];
+            if shrink[axis] == 1 && first == offset[axis].div_ceil(step) {
+                return sample == (at / step).max(first);
+            }
+            let start = step * sample / shrink[axis];
+            (start..start + step).contains(&at)
         };
         let mut out = vec![-1; (plane.width() * plane.height()) as usize];
         for (index, value) in (0_u32..).zip(&mut out) {
@@ -289,12 +323,18 @@ mod tests {
             Rect::spanning(4..4, 4..6),
         ] {
             for (separation, shrink) in [
+                ([2, 2], [1, 1]),
                 ([2, 2], [2, 2]),
                 ([3, 2], [2, 1]),
                 ([4, 3], [1, 3]),
                 ([5, 1], [2, 1]),
             ] {
-                for (offset, plane) in [([0, 0], whole), ([3, 5], whole), ([1, 2], part)] {
+                for (offset, plane) in [
+                    ([0, 0], whole),
+                    ([3, 1], whole),
+                    ([3, 5], whole),
+                    ([1, 2], part),
+                ] {
                     let axis = |axis: usize, image, plane| {
                         Axis::new(
                             (separation[axis], shrink[axis]),
