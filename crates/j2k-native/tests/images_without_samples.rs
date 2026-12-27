@@ -78,6 +78,38 @@ fn sampled_2x2_without_samples() -> Vec<u8> {
 }
 
 #[test]
+fn subsampled_components_reach_the_image_edges() {
+    // WHY: The two-pixel tile at the origin has no chroma. With three-pixel
+    // tiles, the sample at 2 also covers 3 in the next tile.
+    for (origin, tile, levels) in [(1, 17, 0), (2, 18, 1), (1, 2, 0), (1, 3, 0)] {
+        let siz = Siz {
+            extent: (origin + 16, origin + 16),
+            origin: (origin, origin),
+            tile: (tile, tile),
+        };
+        for chroma in [(2, 1), (2, 2)] {
+            let bytes = codestream(siz, &[(1, 1), chroma, chroma], 1);
+            let image = Image::new_with_reduction(&bytes, &DecodeSettings::strict(), levels)
+                .expect("parse subsampled image");
+            let full = image.decode().expect("decode image");
+            assert_eq!(full.len(), 3 * (16 >> levels) * (16 >> levels));
+            assert!(
+                full.iter().all(|&sample| sample == 128),
+                "origin {origin} tile {tile} {chroma:?} reduction {levels}, corner {:?}",
+                &full[..3]
+            );
+            for at in [0, 2] {
+                let pixel = image.decode_region((at, at, 1, 1)).expect("decode pixel");
+                assert_eq!(
+                    pixel.data, [128; 3],
+                    "origin {origin} tile {tile} {chroma:?} reduction {levels} at {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn image_without_samples_on_its_component_grid_is_rejected_at_parse() {
     let bytes = sampled_2x2_without_samples();
     assert_eq!(bytes.len(), 89);

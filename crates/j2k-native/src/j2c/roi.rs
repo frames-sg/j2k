@@ -27,11 +27,40 @@ pub(crate) fn tile_intersects_output_region(
         .saturating_mul(grid.resolution_divisor.rows)
         .max(1);
     let region = output_region_rect(grid, output_region);
-    let tile_rect = Rect::spanning(
+    let projected = Rect::spanning(
         tile_rect.x.start() / x_shrink..tile_rect.x.end().div_ceil(x_shrink),
         tile_rect.y.start() / y_shrink..tile_rect.y.end().div_ceil(y_shrink),
     );
-    tile_rect.intersects(region)
+    if projected.intersects(region) {
+        return true;
+    }
+    if grid.shared_separation.columns != 1 || grid.shared_separation.rows != 1 {
+        return false;
+    }
+
+    // WHY: A sample in a preceding tile can reach into the region. At the
+    // image edge the first sample can instead lie in the next tile.
+    let needed = |start: u32, end: u32, origin: u32, step: u32| {
+        let first = origin.div_ceil(step);
+        (start / step).max(first)..end.div_ceil(step).max(first.saturating_add(1))
+    };
+    grid.components.iter().any(|component| {
+        let sx = u32::from(component.separation_x.get());
+        let sy = u32::from(component.separation_y.get());
+        if (sx, sy) == (1, 1) {
+            return false;
+        }
+        let (x0, y0) = output_grid_offset(grid);
+        let samples = Rect::spanning(
+            needed(region.x.start(), region.x.end(), x0, sx),
+            needed(region.y.start(), region.y.end(), y0, sy),
+        );
+        let tile = Rect {
+            x: tile_rect.x.thinned(u64::from(sx) * u64::from(x_shrink)),
+            y: tile_rect.y.thinned(u64::from(sy) * u64::from(y_shrink)),
+        };
+        !tile.is_empty() && tile.intersects(samples)
+    })
 }
 
 pub(crate) fn output_region_rect(grid: &ImageAndTileGrid, output_region: WantedOutput) -> Rect {
