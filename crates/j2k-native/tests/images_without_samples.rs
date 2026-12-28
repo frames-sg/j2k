@@ -81,7 +81,13 @@ fn sampled_2x2_without_samples() -> Vec<u8> {
 fn subsampled_components_reach_the_image_edges() {
     // WHY: The two-pixel tile at the origin has no chroma. With three-pixel
     // tiles, the sample at 2 also covers 3 in the next tile.
-    for (origin, tile, levels) in [(1, 17, 0), (2, 18, 1), (1, 2, 0), (1, 3, 0)] {
+    for (origin, tile, levels) in [
+        (1, 17, 0),
+        (2, 18, 1),
+        (1, 2, 0),
+        (1, 3, 0),
+        (u32::MAX - 16, u32::MAX, 0),
+    ] {
         let siz = Siz {
             extent: (origin + 16, origin + 16),
             origin: (origin, origin),

@@ -70,6 +70,11 @@ If you decode files from sources you don't trust, update: see
 
 ### Security
 
+- **Output change:** the CPU decoder now fills subsampled components correctly
+  near the largest JPEG 2000 grid coordinates. It could skip samples in
+  release builds or panic with overflow checks enabled.
+  ([#505](https://github.com/frames-sg/j2k/issues/505))
+
 - A small file can no longer keep the CPU decoder busy by declaring a huge
   number of blocks or packets. A 130-byte file took 47 seconds to decode as a
   thumbnail and now takes 40 milliseconds. A file that declares far more than

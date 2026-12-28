@@ -39,8 +39,10 @@ pub(super) fn place_subsampled(placement: &SubsampledPlacement<'_>, output: &mut
     let (image_width, image_height) = placement.image_size;
     let (x_offset, y_offset) = placement.image_offset;
     let (x0, x1) = (placement.columns.start, placement.columns.end);
-    let first_column = (scale_x * x0).max(x_offset);
-    let end_column = (scale_x * x1).min(image_width + x_offset);
+    // WHY: The last footprint can extend past u32::MAX, but the image ends
+    // at or before it.
+    let first_column = scale_x.saturating_mul(x0).max(x_offset);
+    let end_column = scale_x.saturating_mul(x1).min(image_width + x_offset);
     if first_column >= end_column {
         return;
     }
@@ -50,12 +52,13 @@ pub(super) fn place_subsampled(placement: &SubsampledPlacement<'_>, output: &mut
     let input_columns =
         (x0 - placement.component_origin.0) as usize..(x1 - placement.component_origin.0) as usize;
     for y in placement.rows.clone() {
+        let top = scale_y.saturating_mul(y);
         let first_row = if y == placement.rows.start {
-            footprint_start(scale_y * y, y_offset, scale_y)
+            footprint_start(top, y_offset, scale_y)
         } else {
-            (scale_y * y).max(y_offset)
+            top.max(y_offset)
         };
-        let end_row = (scale_y * y + scale_y).min(image_height + y_offset);
+        let end_row = top.saturating_add(scale_y).min(image_height + y_offset);
         if first_row >= end_row {
             continue;
         }
@@ -81,17 +84,20 @@ fn fill_row(samples: &[f32], out_row: &mut [f32], placement: &SubsampledPlacemen
     let scale_x = placement.scale.0;
     let x_offset = placement.image_offset.0;
     let (x0, x1) = (placement.columns.start, placement.columns.end);
-    if scale_x * x0 < x_offset || scale_x * x1 > placement.image_size.0 + x_offset {
+    let limit = placement.image_size.0 + x_offset;
+    let start = scale_x.saturating_mul(x0);
+    let Some(end) = scale_x
+        .checked_mul(x1)
+        .filter(|&end| start >= x_offset && end <= limit)
+    else {
+        let column =
+            |x: u32| (scale_x.saturating_mul(x).clamp(x_offset, limit) - x_offset) as usize;
         for (x, &sample) in (x0..x1).zip(samples) {
-            let first = (scale_x * x).max(x_offset);
-            let end = (scale_x * x + scale_x).min(placement.image_size.0 + x_offset);
-            if first < end {
-                out_row[(first - x_offset) as usize..(end - x_offset) as usize].fill(sample);
-            }
+            out_row[column(x)..column(x + 1)].fill(sample);
         }
         return;
-    }
-    let out = &mut out_row[(scale_x * x0 - x_offset) as usize..(scale_x * x1 - x_offset) as usize];
+    };
+    let out = &mut out_row[(start - x_offset) as usize..(end - x_offset) as usize];
     match scale_x {
         1 => out.copy_from_slice(samples),
         2 => {
