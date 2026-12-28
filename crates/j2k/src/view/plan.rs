@@ -408,7 +408,7 @@ impl J2kDecoder<'_> {
             }
             let levels = self.info.resolution_levels;
             let image = self.cached_image()?;
-            if rows_stream_whole(image, levels) {
+            if rows_stream_whole(image, levels, self.native_context.cpu_decode_parallelism()) {
                 return Ok(J2kDecodePlan {
                     route: J2kDecodeRoute::StreamedRows,
                     blocker: None,
@@ -452,6 +452,7 @@ fn full_decode_blocker(
         image.full_decode_planes_floor_with_operation_control(
             0,
             context.retained_allocation_bytes().unwrap_or(usize::MAX),
+            context.cpu_decode_parallelism(),
             context.operation_control(),
         ),
         Ok(Some(_))

@@ -64,7 +64,7 @@ pub(crate) fn zero_initialized_samples() -> usize {
 /// The buffer never shrinks. Every level and band writes all `len` samples
 /// before reading any of them, so samples a previous level or component left
 /// behind need no zeroing; only newly grown samples are initialized.
-fn try_grow_level_buffer(buffer: &mut Vec<f32>, len: usize) -> Result<()> {
+fn try_grow_level_buffer(buffer: &mut Vec<f32>, len: usize, parallel: bool) -> Result<()> {
     if buffer.len() >= len {
         return Ok(());
     }
@@ -75,7 +75,7 @@ fn try_grow_level_buffer(buffer: &mut Vec<f32>, len: usize) -> Result<()> {
         // by a zeroed one rather than copied into a larger allocation.
         buffer.clear();
     }
-    try_zero_fill_decode_elements(buffer, len)
+    try_zero_fill_decode_elements(buffer, len, parallel)
 }
 
 #[cfg(test)]

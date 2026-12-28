@@ -39,7 +39,7 @@ fn request(fmt: PixelFormat, budget: usize, parallelism: CpuDecodeParallelism) -
 fn floor(bytes: &[u8], scale: Downscale) -> usize {
     let image = image_at_scale(bytes, DecodeSettings::default(), scale).expect("image");
     image
-        .full_decode_planes_floor(0)
+        .full_decode_planes_floor(0, CpuDecodeParallelism::Auto)
         .expect("plan")
         .expect("a streamable image has a floor")
 }
@@ -114,14 +114,14 @@ fn full_planes_floor_accounts_live_planning_owners_without_changing_estimate() {
     let settings = DecodeSettings::default().to_native(None);
     let ordinary = Image::new(&bytes, &settings).expect("ordinary image");
     let expected = ordinary
-        .full_decode_planes_floor(0)
+        .full_decode_planes_floor(0, CpuDecodeParallelism::Auto)
         .expect("ordinary floor");
     assert!(expected.is_some());
     let with_owners = Image::new_with_retained_baseline(&bytes, &settings, 1024)
         .expect("image beside retained owners");
     assert_eq!(
         with_owners
-            .full_decode_planes_floor(0)
+            .full_decode_planes_floor(0, CpuDecodeParallelism::Auto)
             .expect("same execution estimate"),
         expected
     );
@@ -135,7 +135,7 @@ fn full_planes_floor_accounts_live_planning_owners_without_changing_estimate() {
     )
     .expect("main header fits");
     let error = tight
-        .full_decode_planes_floor(0)
+        .full_decode_planes_floor(0, CpuDecodeParallelism::Auto)
         .expect_err("tile metadata must fit beside retained owners");
     assert!(matches!(
         error.classify(),
@@ -262,12 +262,12 @@ fn tiles_with_empty_coarse_levels_stream_past_the_budget() {
                         .collect::<Vec<_>>()
                 };
                 assert_eq!(
-                    native_components_route(&image, 0),
+                    native_components_route(&image, 0, CpuDecodeParallelism::Auto),
                     NativeRoute::Rows,
                     "{label}"
                 );
                 assert_eq!(
-                    native_components_route(&image, usize::MAX),
+                    native_components_route(&image, usize::MAX, CpuDecodeParallelism::Auto),
                     NativeRoute::Planes,
                     "{label}"
                 );
@@ -966,7 +966,7 @@ fn deep_and_signed_images_stream_past_the_budget() {
             "{label}"
         );
         assert_eq!(
-            native_components_route(&image, 0),
+            native_components_route(&image, 0, CpuDecodeParallelism::Auto),
             NativeRoute::Rows,
             "{label}"
         );
@@ -975,7 +975,10 @@ fn deep_and_signed_images_stream_past_the_budget() {
             full_image_route(&image, request(fmt, budget, CpuDecodeParallelism::Serial)),
             FullImageRoute::Planes
         );
-        assert_eq!(native_components_route(&image, budget), NativeRoute::Planes);
+        assert_eq!(
+            native_components_route(&image, budget, CpuDecodeParallelism::Auto),
+            NativeRoute::Planes
+        );
         for levels in [0, 1, 3] {
             let decode = |budget| {
                 let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
@@ -1033,7 +1036,10 @@ fn native_region_rows_only_for_images_whose_region_decodes_stream() {
         assert_eq!(image.streamed_rows_native_precision(), Some(8), "{label}");
         assert_eq!(image.region_decode_streams_rows(), streams, "{label}");
         assert_eq!(
-            image.full_decode_planes_floor(0).expect("plan").is_some(),
+            image
+                .full_decode_planes_floor(0, CpuDecodeParallelism::Auto)
+                .expect("plan")
+                .is_some(),
             streams,
             "{label}"
         );
@@ -1184,7 +1190,9 @@ fn a_preferred_stream_past_the_budget_decodes_on_the_planes() {
     let width = 1_u32 << 23;
     let bytes = wide_and_shallow(width, 1);
     let image = image_at_scale(&bytes, DecodeSettings::default(), Downscale::None).expect("image");
-    let planes_floor = image.full_decode_planes_floor(0).expect("plan");
+    let planes_floor = image
+        .full_decode_planes_floor(0, CpuDecodeParallelism::Auto)
+        .expect("plan");
     assert!(
         planes_floor.is_some_and(|floor| floor <= j2k_native::DEFAULT_MAX_DECODE_BYTES),
         "{planes_floor:?}"

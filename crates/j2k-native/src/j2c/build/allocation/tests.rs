@@ -327,19 +327,19 @@ fn skipped_resolution_idwt_workspace_uses_padded_active_high_water() {
         Rect::with_size(0, 0, 16, 9),
     ];
 
-    let mut skipped_one = IdwtWorkspaceTracker::new(Some(2), Transformation::Irreversible97);
+    let mut skipped_one = IdwtWorkspaceTracker::new(Some(2), Transformation::Irreversible97, true);
     for rect in rects {
         skipped_one.observe(rect);
     }
     assert_eq!(skipped_one.finish(ll).unwrap(), Some(54 + 20));
 
-    let mut full = IdwtWorkspaceTracker::new(Some(3), Transformation::Irreversible97);
+    let mut full = IdwtWorkspaceTracker::new(Some(3), Transformation::Irreversible97, true);
     for rect in rects {
         full.observe(rect);
     }
     assert_eq!(full.finish(ll).unwrap(), Some(170 + 54));
 
-    let mut ll_only = IdwtWorkspaceTracker::new(Some(0), Transformation::Irreversible97);
+    let mut ll_only = IdwtWorkspaceTracker::new(Some(0), Transformation::Irreversible97, true);
     for rect in rects {
         ll_only.observe(rect);
     }
@@ -412,7 +412,7 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
                 let (_, charged) = super::plan::build_allocation_plan(
                     &tiles[0],
                     0,
-                    false,
+                    (false, true),
                     false,
                     BuildWorkspace::DecodePixels {
                         skipped_resolution_levels: 0,
@@ -478,7 +478,10 @@ fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
         coefficient_layout: CoefficientLayout::Component,
     };
     let build = |baseline: usize, workspace| {
-        let mut records = TileRecords::default();
+        let mut records = TileRecords {
+            parallel: true,
+            ..TileRecords::default()
+        };
         let result =
             crate::j2c::build::build(&tiles[0], &mut records, baseline, false, workspace, None);
         (result, records)
@@ -587,7 +590,7 @@ fn zeroed_growth_releases_the_old_buffer_before_taking_the_new_one() {
     assert_eq!(reallocation.live_bytes(), baseline + old_bytes);
 
     reallocation
-        .reserve_zeroed(&mut records.coefficients_f32, target)
+        .reserve_zeroed(&mut records.coefficients_f32, target, true)
         .expect("the old buffer is released first");
     assert_eq!(records.coefficients_f32, vec![0.0; target]);
     assert_eq!(
@@ -606,9 +609,10 @@ fn zeroed_reuse_keeps_the_allocation_and_none_of_its_samples() {
         ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
 
     reallocation
-        .reserve_zeroed(&mut records.coefficients_f32, 6)
+        .reserve_zeroed(&mut records.coefficients_f32, 6, true)
         .expect("the retained allocation has room");
-    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, 6).expect("zero fill");
+    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, 6, true)
+        .expect("zero fill");
     assert_eq!(records.coefficients_f32.capacity(), capacity);
     assert_eq!(records.coefficients_f32, vec![0.0; 6]);
     assert_eq!(reallocation.live_bytes(), DEFAULT_MAX_DECODE_BYTES);
@@ -628,7 +632,7 @@ fn zeroed_growth_rejects_a_target_over_the_aggregate_cap() {
     let target = records.coefficients_f32.capacity() + 1;
 
     assert_eq!(
-        reallocation.reserve_zeroed(&mut records.coefficients_f32, target),
+        reallocation.reserve_zeroed(&mut records.coefficients_f32, target, true),
         Err(DecodeError::Validation(ValidationError::ImageTooLarge))
     );
     assert_eq!(records.coefficients_f32.capacity(), 0);

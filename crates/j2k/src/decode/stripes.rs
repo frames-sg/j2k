@@ -12,6 +12,7 @@ use core::ops::Range;
 use crate::backend::{ColorSpace, Image};
 use crate::J2kError;
 use j2k_core::{DecodeRowsError, PixelFormat};
+use j2k_native::CpuDecodeParallelism;
 
 use super::output::{resolve_u8_color_space, write_plane_rows_u16, write_plane_rows_u8};
 
@@ -33,7 +34,11 @@ pub(crate) enum InjectedFailure {
 /// Whole-image streaming needs full-width tiles so rows arrive complete and in
 /// order. Check tile headers last because planning parses them. On a planning
 /// error, use stripe decoding to report the original error.
-pub(crate) fn rows_stream_whole(image: &Image<'_>, resolution_levels: u8) -> bool {
+pub(crate) fn rows_stream_whole(
+    image: &Image<'_>,
+    resolution_levels: u8,
+    parallelism: CpuDecodeParallelism,
+) -> bool {
     resolution_levels > 1
         && image.region_decode_streams_rows()
         && (image.tile_count() == 1
@@ -42,7 +47,7 @@ pub(crate) fn rows_stream_whole(image: &Image<'_>, resolution_levels: u8) -> boo
                     .iter()
                     .all(|&(x, _, width, _)| x == 0 && width == image.width())
             }))
-        && matches!(image.full_decode_planes_floor(0), Ok(Some(_)))
+        && matches!(image.full_decode_planes_floor(0, parallelism), Ok(Some(_)))
 }
 
 pub(crate) enum StreamedRowsError<E: core::error::Error + 'static> {

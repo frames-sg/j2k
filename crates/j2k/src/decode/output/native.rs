@@ -34,12 +34,16 @@ fn region_pack_floor(image: &Image<'_>, roi: Rect, bytes_per_sample: usize) -> u
 /// Stream native rows when the planes route or its simultaneous pack would
 /// exceed the budget. Rows must preserve native precision. Leave planning
 /// errors to the planes route so it reports the original error.
-pub(crate) fn native_components_route(image: &Image<'_>, planes_budget: usize) -> NativeRoute {
+pub(crate) fn native_components_route(
+    image: &Image<'_>,
+    planes_budget: usize,
+    parallelism: j2k_native::CpuDecodeParallelism,
+) -> NativeRoute {
     let Some(precision) = image.streamed_rows_native_precision() else {
         return NativeRoute::Planes;
     };
     let pack_floor = planes_pack_floor(image, usize::from(precision).div_ceil(8));
-    match image.full_decode_planes_floor(planes_budget) {
+    match image.full_decode_planes_floor(planes_budget, parallelism) {
         Ok(Some(floor)) if floor.max(pack_floor) > planes_budget => NativeRoute::Rows,
         _ => NativeRoute::Planes,
     }

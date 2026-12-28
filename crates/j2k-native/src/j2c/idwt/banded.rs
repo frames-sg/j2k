@@ -91,23 +91,19 @@ pub(crate) fn banded_scratch_elements_for_execution(
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Plans for parallel execution because the decoder may use the Rayon pool.
-pub(crate) fn planned_band_scratch_elements(width: usize, height: usize) -> Result<usize> {
-    banded_scratch_elements_for_execution(width, height, true)
-}
-
 pub(crate) fn planned_pair_band_scratch_elements(
     inner: Rect,
     outer: Rect,
     transform: Transformation,
+    parallel: bool,
 ) -> Result<Option<usize>> {
     #[cfg(feature = "parallel")]
     {
-        if !pair_runs_on_pool(inner, outer, true) {
+        if !pair_runs_on_pool(inner, outer, parallel) {
             return Ok(None);
         }
         let (width, height) = (outer.width() as usize, outer.height() as usize);
-        let Some(layout) = parallel_strip_layout(width, height, true)? else {
+        let Some(layout) = parallel_strip_layout(width, height, parallel)? else {
             return Ok(None);
         };
         let steps = lifting_steps(transform);
@@ -115,7 +111,7 @@ pub(crate) fn planned_pair_band_scratch_elements(
     }
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (inner, outer, transform);
+        let _ = (inner, outer, transform, parallel);
         Ok(None)
     }
 }
@@ -369,7 +365,7 @@ pub(super) fn filter_2d_banded(
         decomposition.combined_area.width() as usize,
         decomposition.combined_area.height() as usize,
     )?;
-    try_grow_level_buffer(target, required_len)?;
+    try_grow_level_buffer(target, required_len, parallel)?;
     filter_2d_banded_from_bands_with_shift(
         decomposition.combined_area,
         [input.samples, band(0), band(1), band(2)],
@@ -494,7 +490,7 @@ fn stream_level_banded<const INTEGER: bool>(
     let target = &mut target[..required_len];
     let Some(parallel_layout) = parallel_strip_layout(width, height, parallel)? else {
         let scratch_len = horizontal_scratch_elements(width)?;
-        try_grow_level_buffer(band_scratch, scratch_len)?;
+        try_grow_level_buffer(band_scratch, scratch_len, parallel)?;
         dispatch!(Level::new(), simd => {
             stream_level::<_, INTEGER>(
                 simd,
@@ -515,7 +511,7 @@ fn stream_level_banded<const INTEGER: bool>(
         let scratch_len = per_worker
             .checked_mul(parallel_layout.concurrent_strips)
             .ok_or(ValidationError::ImageTooLarge)?;
-        try_grow_level_buffer(band_scratch, scratch_len)?;
+        try_grow_level_buffer(band_scratch, scratch_len, parallel)?;
         dispatch!(Level::new(), simd => run_strips(
             simd,
             level.width,
@@ -722,7 +718,7 @@ fn stream_levels_pair<const INTEGER: bool>(
     };
     let steps = lifting_steps(outer_level.transform);
     let scratch = PairScratch::new(inner_level.width, width, layout, steps)?;
-    try_grow_level_buffer(band_scratch, scratch.len)?;
+    try_grow_level_buffer(band_scratch, scratch.len, true)?;
     dispatch!(Level::new(), simd => run_strips(
         simd,
         outer_level.width,
@@ -2737,7 +2733,7 @@ mod tests {
                             crate::j2c::mct::SampleShift::Copy,
                         )
                         .expect("level pair");
-                        planned_pair_band_scratch_elements(inner_rect, outer_rect, transform)
+                        planned_pair_band_scratch_elements(inner_rect, outer_rect, transform, true)
                             .expect("planned scratch")
                     });
                     assert_eq!(Some(scratch.len()), charged, "{label}");

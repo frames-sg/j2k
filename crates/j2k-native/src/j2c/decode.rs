@@ -378,6 +378,7 @@ fn decode_parsed_tiles<'a>(
         structural_workspace_bytes,
         reused_baseline,
     )?;
+    let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
     let stream_rows = ctx.tile_decode_context.stream_rows;
     // The row-streamed IDWT writes rows straight into the planes, so they
     // need no padding.
@@ -396,7 +397,7 @@ fn decode_parsed_tiles<'a>(
         first_tile,
         structural_workspace_bytes,
         reused_baseline.channel_capacity,
-        ht_decoder.is_some(),
+        (ht_decoder.is_some(), parallel),
         last_idwt_level_padding,
     )?;
     let retained_decode_base_without_scratch = retained_decode_baseline
@@ -406,7 +407,7 @@ fn decode_parsed_tiles<'a>(
 
     // On any worker failure the loop below decodes every tile again, in order.
     #[cfg(feature = "parallel")]
-    let decoded_by_workers = cpu_decode_parallelism == CpuDecodeParallelism::Auto
+    let decoded_by_workers = parallel
         && ht_decoder.is_none()
         && !profile_enabled
         && tile_workers::decode(
@@ -467,7 +468,6 @@ fn decode_parsed_tiles<'a>(
         && !native_rgb_pack
     {
         let stage_start = profile::profile_now(profile_enabled);
-        let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
         apply_inverse_mct(tile_ctx, main_header, tiles, ht_decoder, parallel)?;
         profile_timings.mct_us += profile::elapsed_us(stage_start);
     }
@@ -939,6 +939,7 @@ fn decode_tile<'a>(
     if records.decodes_integers {
         validate_exact_integer_decode_tile(tile)?;
     }
+    records.parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
     records.defer_coefficient_zeroing =
         defers_coefficient_zeroing(cpu_decode_parallelism, workspace);
 
@@ -1301,7 +1302,7 @@ fn decode_components<'a>(
         .flatten();
     let fused = workspace.fused_last_level.is_some();
     if !fused {
-        workspace.prepare_deferred_plane()?;
+        workspace.prepare_deferred_plane(cpu_decode_parallelism == CpuDecodeParallelism::Auto)?;
     }
     // A tile-part COD or COC can give the tile its own coding style.
     for (idx, component_parameters) in tile.components.iter().enumerate() {

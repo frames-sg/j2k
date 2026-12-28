@@ -2009,7 +2009,7 @@ mod tests {
                             &tiles[0],
                             tiles.structural_workspace_bytes(),
                             0,
-                            false,
+                            (false, true),
                             None,
                         )
                         .expect("prepare output planes");
@@ -2278,7 +2278,7 @@ mod tests {
                 &tiles[0],
                 tiles.structural_workspace_bytes(),
                 0,
-                false,
+                (false, true),
                 None,
             )
             .expect("prepare output planes");
@@ -2611,7 +2611,7 @@ mod tests {
                 &tiles[0],
                 tiles.structural_workspace_bytes(),
                 0,
-                false,
+                (false, true),
                 None,
             )
             .expect("prepare output planes");
@@ -2869,7 +2869,7 @@ mod tests {
                 &tiles[0],
                 tiles.structural_workspace_bytes(),
                 0,
-                false,
+                (false, true),
                 None,
             )
             .expect("prepare output planes");

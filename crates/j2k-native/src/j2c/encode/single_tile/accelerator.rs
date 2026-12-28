@@ -414,7 +414,7 @@ fn try_prepare_gray_dwt_component(
         .try_reserve_exact(scratch_count)
         .map_err(|_| host_allocation_failed("packed DWT line scratch", scratch_bytes))?;
     line_scratch.resize(scratch_count, 0.0);
-    let mut coefficients = if crate::fresh_decode_buffers_come_zeroed() {
+    let mut coefficients = if crate::fresh_decode_buffers_come_zeroed(true) {
         bytemuck::allocation::try_zeroed_vec::<f32>(samples)
             .map_err(|()| host_allocation_failed("transform component planes", component_bytes))?
     } else {

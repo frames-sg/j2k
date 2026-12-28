@@ -447,7 +447,12 @@ fn one_tile_walk_for_route_and_full_decode() {
     let start = image.retained_allocation_bytes().unwrap();
     let mut operation = image.tile_operation();
     let floor = operation
-        .plan_full_decode(0, 0, &crate::DecodeOperationControl::default())
+        .plan_full_decode(
+            0,
+            0,
+            CpuDecodeParallelism::Auto,
+            &crate::DecodeOperationControl::default(),
+        )
         .unwrap();
     assert!(operation.retained_allocation_bytes().unwrap() > start);
     assert!(floor.is_some());

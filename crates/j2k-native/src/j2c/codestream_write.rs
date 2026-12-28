@@ -190,7 +190,7 @@ pub(crate) fn write_codestream_tiles_accounted_with_peak_check(
     if tiles.len() == 1
         && tiles[0].data.len() >= (4 << 20)
         && rayon::current_num_threads() > 1
-        && crate::fresh_decode_buffers_come_zeroed()
+        && crate::fresh_decode_buffers_come_zeroed(true)
     {
         return write_single_tile_codestream_parallel(
             header_values,

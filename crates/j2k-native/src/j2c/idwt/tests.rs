@@ -750,8 +750,15 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 };
 
                 let mut plain = Vec::new();
-                filter_2d(input, &mut plain, &decomposition, transform, &storage)
-                    .expect("plain level");
+                filter_2d(
+                    input,
+                    &mut plain,
+                    &decomposition,
+                    transform,
+                    &storage,
+                    false,
+                )
+                .expect("plain level");
                 let label = format!(
                     "{transform:?} integral={integral} origin=({x0},{y0}) size={width}x{height}"
                 );

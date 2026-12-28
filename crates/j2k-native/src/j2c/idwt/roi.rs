@@ -543,7 +543,7 @@ impl ComponentLines {
         let mut ring = core::mem::take(&mut workspace.idwt_line_rings);
         let ring_len = plan.ring_len()?;
         if ring.len() < ring_len {
-            try_zero_fill_decode_elements(&mut ring, ring_len)?;
+            try_zero_fill_decode_elements(&mut ring, ring_len, records.parallel)?;
         }
         workspace.idwt_line_rings = ring;
         record_workspace_now(workspace, records)?;

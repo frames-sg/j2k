@@ -195,6 +195,7 @@ fn resize_planned_coefficients(
         try_zero_fill_decode_elements(
             &mut records.coefficients_f32,
             plan.coefficient_storage_len(),
+            records.parallel,
         )?;
     }
     if records.decodes_integers {

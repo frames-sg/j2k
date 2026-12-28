@@ -143,7 +143,7 @@ impl Image<'_> {
             let capacity = checked_decode_byte_len2(sample_count, bytes_per_sample)?;
             let data = if final_level.is_some() && components.len() == 3 {
                 let mut bytes = Vec::new();
-                crate::try_zero_fill_decode_elements(&mut bytes, capacity)?;
+                crate::try_zero_fill_decode_elements(&mut bytes, capacity, parallel)?;
                 budget.include_capacity_overage::<u8>(capacity, bytes.capacity())?;
                 bytes
             } else {
@@ -217,7 +217,7 @@ impl Image<'_> {
     ) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         if let Some(fused) = fused_gray {
-            crate::try_zero_fill_decode_elements(&mut data, capacity)?;
+            crate::try_zero_fill_decode_elements(&mut data, capacity, parallel)?;
             budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
             pack_gray_native(
                 GrayNativeLevel::Packed {
@@ -243,11 +243,11 @@ impl Image<'_> {
         let zeroed_parallel = crate::j2c::idwt::native_pack_uses_pool(sample_count, parallel)
             && component.samples_i64.is_none()
             && (1..=16).contains(&component.sample_format.bits)
-            && crate::fresh_decode_buffers_come_zeroed();
+            && crate::fresh_decode_buffers_come_zeroed(parallel);
         #[cfg(not(feature = "parallel"))]
         let zeroed_parallel = false;
         if zeroed_parallel {
-            crate::try_zero_fill_decode_elements(&mut data, capacity)?;
+            crate::try_zero_fill_decode_elements(&mut data, capacity, parallel)?;
         } else {
             try_reserve_decode_elements(&mut data, capacity)?;
         }
