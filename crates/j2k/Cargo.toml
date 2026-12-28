@@ -19,9 +19,13 @@ targets = []
 name = "j2k"
 path = "src/lib.rs"
 
+[features]
+default = ["simd"]
+simd = ["j2k-native/simd"]
+
 [dependencies]
 j2k-core = { path = "../j2k-core", version = "=0.15.1", features = ["batch-runtime"] }
-j2k-native = { path = "../j2k-native", version = "=0.15.1" }
+j2k-native = { path = "../j2k-native", version = "=0.15.1", default-features = false, features = ["std", "parallel", "profile"] }
 j2k-types = { path = "../j2k-types", version = "=0.15.1" }
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 moxcms = { workspace = true }
