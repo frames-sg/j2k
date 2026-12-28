@@ -127,6 +127,7 @@ fn extract_reversible_53_coefficients_inner<'a>(
 
     ctx.tile_decode_context.component_planes.clear();
     ctx.storage.reset_for_next_tile();
+    ctx.storage.parallel = ctx.cpu_decode_parallelism() == crate::CpuDecodeParallelism::Auto;
     ctx.storage.structure_work = StructureWork::for_decode(main_header, &tiles);
 
     build::build(

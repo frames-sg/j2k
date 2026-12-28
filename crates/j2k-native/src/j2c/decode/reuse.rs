@@ -169,7 +169,7 @@ impl DecoderContext<'_> {
         initial_tile: &TileToDecode<'_>,
         retained_baseline_bytes: usize,
         retained_channel_bytes: usize,
-        store_backend: bool,
+        (store_backend, parallel): (bool, bool),
         last_idwt_level_padding: Option<(u32, u32)>,
     ) -> Result<usize> {
         let retained_decode_baseline = self.tile_decode_context.reset(
@@ -177,7 +177,7 @@ impl DecoderContext<'_> {
             initial_tile,
             retained_baseline_bytes,
             retained_channel_bytes,
-            store_backend,
+            (store_backend, parallel),
             last_idwt_level_padding,
         )?;
         self.storage.reset_for_next_tile();
@@ -231,7 +231,7 @@ impl TileWorkspace {
         initial_tile: &TileToDecode<'_>,
         retained_baseline_bytes: usize,
         retained_channel_bytes: usize,
-        store_backend: bool,
+        (store_backend, parallel): (bool, bool),
         last_idwt_level_padding: Option<(u32, u32)>,
     ) -> Result<usize> {
         self.debug_counters = super::DecodeDebugCounters::default();
@@ -298,7 +298,7 @@ impl TileWorkspace {
             &initial_tile.components,
             (sample_count, capacity_samples),
             exact_integer_decode,
-            (store_overwrites_planes, defer_last_plane),
+            (store_overwrites_planes, defer_last_plane, parallel),
             &mut budget,
         );
         let (deferred, bytes) = match reused {
@@ -311,7 +311,7 @@ impl TileWorkspace {
                     &initial_tile.components,
                     (sample_count, capacity_samples),
                     exact_integer_decode,
-                    (store_overwrites_planes, defer_last_plane),
+                    (store_overwrites_planes, defer_last_plane, parallel),
                     &mut fresh_budget,
                 )?;
                 (deferred, fresh_budget.bytes())
@@ -323,7 +323,7 @@ impl TileWorkspace {
     }
 
     /// `reset` already charged these bytes.
-    pub(super) fn prepare_deferred_plane(&mut self) -> Result<()> {
+    pub(super) fn prepare_deferred_plane(&mut self, parallel: bool) -> Result<()> {
         let Some(samples) = self.deferred_plane.take() else {
             return Ok(());
         };
@@ -331,7 +331,7 @@ impl TileWorkspace {
             .component_planes
             .last_mut()
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        component.samples_f32 = PaddedSamples::try_zeros_with_capacity(samples, samples)
+        component.samples_f32 = PaddedSamples::try_zeros_with_capacity(samples, samples, parallel)
             .map_err(|_| DecodingError::HostAllocationFailed)?;
         Ok(())
     }
@@ -361,7 +361,7 @@ fn reset_channel_data(
     component_list: &[super::ComponentParameters],
     (sample_count, capacity_samples): (usize, usize),
     exact_integer_decode: bool,
-    (store_overwrites_planes, defer_last_plane): (bool, bool),
+    (store_overwrites_planes, defer_last_plane, parallel): (bool, bool, bool),
     budget: &mut ContextCapacityBudget,
 ) -> Result<bool> {
     let component_count = component_list.len();
@@ -416,6 +416,7 @@ fn reset_channel_data(
             capacity_samples,
             store_overwrites_planes,
             defer_last_plane && idx == last,
+            parallel,
             budget,
         )?;
         if exact_integer_decode {
@@ -433,6 +434,7 @@ fn reset_simd_samples(
     capacity_samples: usize,
     store_overwrites_planes: bool,
     defer: bool,
+    parallel: bool,
     budget: &mut ContextCapacityBudget,
 ) -> Result<bool> {
     let planned_capacity =
@@ -455,7 +457,7 @@ fn reset_simd_samples(
     if defer {
         return Ok(true);
     }
-    let prepared = PaddedSamples::try_zeros_with_capacity(sample_count, capacity_samples)
+    let prepared = PaddedSamples::try_zeros_with_capacity(sample_count, capacity_samples, parallel)
         .map_err(|_| DecodingError::HostAllocationFailed)?;
     budget.include_capacity_overage::<f32>(planned_capacity, prepared.capacity())?;
     component.samples_f32 = prepared;
@@ -816,7 +818,7 @@ mod tests {
         let mut budget = ContextCapacityBudget::with_cap(owner_bytes, owner_bytes)
             .expect("existing owners fit exact test cap");
 
-        reset_simd_samples(&mut component, 3, 3, false, false, &mut budget)
+        reset_simd_samples(&mut component, 3, 3, false, false, true, &mut budget)
             .expect("reuse SIMD owner");
         reset_integer_samples(&mut component, 3, &mut budget).expect("reuse integer owner");
 
@@ -835,7 +837,7 @@ mod tests {
             .as_mut()
             .expect("integer owner")
             .fill(29);
-        reset_simd_samples(&mut component, 17, 17, false, false, &mut budget)
+        reset_simd_samples(&mut component, 17, 17, false, false, true, &mut budget)
             .expect("regrow SIMD owner");
         reset_integer_samples(&mut component, 17, &mut budget).expect("regrow integer owner");
 

@@ -191,6 +191,10 @@ If you decode files from sources you don't trust, update: see
   when recovered file metadata exceeds the budget. Region planning no longer
   copies ICC metadata outside the limit.
 
+- A serial CPU decode no longer starts Rayon's global thread pool. It used to
+  ask for the pool's size when allocating working memory, which started threads
+  the decode never used.
+
 ### Batch decoding
 
 - Batch preparation accepts partial JP2 and JPH codestream boxes when partial

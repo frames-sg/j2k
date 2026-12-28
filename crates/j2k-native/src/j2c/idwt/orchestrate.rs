@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use super::super::build::{DecompositionLevelRecord, SubBandRecord};
 use super::super::codestream::Transformation;
 use super::super::decode::{TileRecords, TileWorkspace};
+use super::banded::{banded_scratch_elements_for_execution, planned_pair_band_scratch_elements};
 #[cfg(feature = "parallel")]
 use super::banded::{filter_2d_banded_pair, filter_2d_banded_pair_lanes, pair_runs_on_pool};
-use super::banded::{planned_band_scratch_elements, planned_pair_band_scratch_elements};
 use super::direct::{apply_level, apply_level_into, apply_level_lanes};
 use super::levels::synthesize_i64;
 use super::model::{
@@ -62,13 +62,16 @@ fn count_level(total: &mut usize, rect: Rect) -> Result<usize> {
 /// When fresh buffers come zeroed from the allocator, an empty one is
 /// allocated zeroed here, so that `try_grow_level_buffer` doesn't zero-fill it
 /// on this thread before parallel workers write it.
-fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: Rect) -> Result<()> {
+fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: Rect, parallel: bool) -> Result<()> {
     let (s_min, s_max) = level_buffer_sizes(rect)?;
     if buffer.len() >= s_min {
         return Ok(());
     }
-    if buffer.is_empty() && buffer.capacity() < s_max && crate::fresh_decode_buffers_come_zeroed() {
-        super::try_grow_level_buffer(buffer, s_max)
+    if buffer.is_empty()
+        && buffer.capacity() < s_max
+        && crate::fresh_decode_buffers_come_zeroed(parallel)
+    {
+        super::try_grow_level_buffer(buffer, s_max, parallel)
     } else {
         try_reserve_decode_elements(buffer, s_max)
     }
@@ -251,10 +254,14 @@ pub(crate) fn apply(
     let writes = decompositions.len() - usize::from(pair);
 
     if prefix.is_none() {
-        prepare_level_buffer(&mut output.samples_f32, finest.combined_area)?;
+        prepare_level_buffer(&mut output.samples_f32, finest.combined_area, parallel)?;
     }
     if writes > 1 {
-        prepare_level_buffer(scratch_buf, decompositions[writes - 2].combined_area)?;
+        prepare_level_buffer(
+            scratch_buf,
+            decompositions[writes - 2].combined_area,
+            parallel,
+        )?;
     }
 
     // Level buffers only grow, so the level before is the first `len` samples
@@ -295,7 +302,7 @@ pub(crate) fn apply(
             let target = match target {
                 LevelTarget::Plane(plane) => plane,
                 LevelTarget::Buffer(buffer) => {
-                    super::try_grow_level_buffer(buffer, len)?;
+                    super::try_grow_level_buffer(buffer, len, parallel)?;
                     &mut buffer[..]
                 }
             };
@@ -353,12 +360,13 @@ pub(crate) fn apply(
 
 /// Separate passes retain `second` as the intermediate level. Pairing the
 /// finest two retains `third` instead. Include the corresponding band scratch
-/// and finest output. Budget the larger peak because serial and hooked decodes
-/// still run separate passes.
+/// and finest output. Budget the larger peak because hooked decodes still run
+/// separate passes. Only a `parallel` plan asks for the pool, which starts it.
 pub(crate) fn planned_workspace_elements(
     highest: Rect,
     [second, third]: [Option<Rect>; 2],
     transform: Transformation,
+    parallel: bool,
 ) -> Result<usize> {
     let padded = |rect: Option<Rect>| {
         rect.map_or(Ok(0), |rect| {
@@ -372,11 +380,14 @@ pub(crate) fn planned_workspace_elements(
             .ok_or(ValidationError::ImageTooLarge)
     };
     let output = padded(Some(highest))?;
-    let band_scratch =
-        planned_band_scratch_elements(highest.width() as usize, highest.height() as usize)?;
+    let band_scratch = banded_scratch_elements_for_execution(
+        highest.width() as usize,
+        highest.height() as usize,
+        parallel,
+    )?;
     let levels = total([output, padded(second)?, band_scratch])?;
     let pair_band_scratch = match second {
-        Some(inner) => planned_pair_band_scratch_elements(inner, highest, transform)?,
+        Some(inner) => planned_pair_band_scratch_elements(inner, highest, transform, parallel)?,
         None => None,
     };
     match pair_band_scratch {
@@ -420,9 +431,13 @@ fn apply_lanes(
     let finest = decompositions
         .last()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    prepare_level_buffer(&mut output.samples_f32, finest.combined_area)?;
+    prepare_level_buffer(&mut output.samples_f32, finest.combined_area, parallel)?;
     if writes > 1 {
-        prepare_level_buffer(scratch_buf, decompositions[writes - 2].combined_area)?;
+        prepare_level_buffer(
+            scratch_buf,
+            decompositions[writes - 2].combined_area,
+            parallel,
+        )?;
     }
 
     let (mut rect, mut len) = (ll_sub_band.area, 0);
@@ -445,7 +460,7 @@ fn apply_lanes(
         if pair && index + 1 == writes {
             len = count_level(samples, decomposition.combined_area)
                 .and_then(|_| count_level(samples, finest.combined_area))?;
-            super::try_grow_level_buffer(target, len)?;
+            super::try_grow_level_buffer(target, len, parallel)?;
             rect = filter_2d_banded_pair_lanes(
                 input,
                 [decomposition, finest],

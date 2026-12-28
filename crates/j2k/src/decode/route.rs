@@ -65,6 +65,7 @@ pub(crate) fn full_image_route_beside(
     let floor = image.full_decode_planes_floor_with_operation_control(
         policy.limit(),
         retained_capacity,
+        request.parallelism,
         control,
     );
     policy.route(image, request, floor)
@@ -80,7 +81,12 @@ pub(crate) fn full_image_execution_route(
     let Some(policy) = PlanesPolicy::for_request(image, request) else {
         return FullImageRoute::Planes;
     };
-    let floor = image.plan_full_decode(policy.limit(), retained_capacity, control);
+    let floor = image.plan_full_decode(
+        policy.limit(),
+        retained_capacity,
+        request.parallelism,
+        control,
+    );
     policy.route(image, request, floor)
 }
 
@@ -155,7 +161,7 @@ pub(super) fn planes_fit(
         && pack_floor(image, request.fmt).is_some_and(|pack_floor| {
             !matches!(
                 image.full_decode_planes_floor_with_operation_control(
-                    budget, context.retained_allocation_bytes().unwrap_or(usize::MAX), context.operation_control(),
+                    budget, context.retained_allocation_bytes().unwrap_or(usize::MAX), request.parallelism, context.operation_control(),
                 ),
                 Ok(Some(floor)) if floor.max(pack_floor) > budget
             )

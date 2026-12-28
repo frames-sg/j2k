@@ -318,8 +318,13 @@ impl J2kDecoder<'_> {
     }
 
     fn rows_stream_whole(&self) -> bool {
-        self.cached_image()
-            .is_ok_and(|image| rows_stream_whole(image, self.info.resolution_levels))
+        self.cached_image().is_ok_and(|image| {
+            rows_stream_whole(
+                image,
+                self.info.resolution_levels,
+                self.native_context.cpu_decode_parallelism(),
+            )
+        })
     }
 
     fn decode_rows_streamed<E: core::error::Error + 'static>(

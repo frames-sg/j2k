@@ -689,10 +689,15 @@ impl<'a> Image<'a> {
     /// Returns the error parsing the tiles meets, which the planes decode
     /// meets as well.
     #[doc(hidden)]
-    pub fn full_decode_planes_floor(&self, budget: usize) -> Result<Option<usize>> {
+    pub fn full_decode_planes_floor(
+        &self,
+        budget: usize,
+        parallelism: CpuDecodeParallelism,
+    ) -> Result<Option<usize>> {
         self.full_decode_planes_floor_with_operation_control(
             budget,
             0,
+            parallelism,
             &crate::DecodeOperationControl::default(),
         )
     }
@@ -708,15 +713,17 @@ impl<'a> Image<'a> {
         &self,
         budget: usize,
         retained_capacity: usize,
+        parallelism: CpuDecodeParallelism,
         control: &crate::DecodeOperationControl,
     ) -> Result<Option<usize>> {
-        self.planes_floor(budget, retained_capacity, control, &mut None)
+        self.planes_floor(budget, retained_capacity, parallelism, control, &mut None)
     }
 
     pub(super) fn planes_floor(
         &self,
         budget: usize,
         retained_capacity: usize,
+        parallelism: CpuDecodeParallelism,
         control: &crate::DecodeOperationControl,
         save: &mut Option<j2c::ParsedTiles<'a>>,
     ) -> Result<Option<usize>> {
@@ -732,11 +739,13 @@ impl<'a> Image<'a> {
         let planning_extra = planning_bytes
             .checked_sub(image_bytes)
             .ok_or(ValidationError::ImageTooLarge)?;
+        // A cancellable decode runs serially.
+        let parallel = parallelism == CpuDecodeParallelism::Auto && !control.has_cancellation();
         j2c::full_decode_planes_floor(
             self.tile_part_bytes,
             &self.main_header,
             image_bytes,
-            budget,
+            (budget, parallel),
             planning_extra,
             control,
             save,

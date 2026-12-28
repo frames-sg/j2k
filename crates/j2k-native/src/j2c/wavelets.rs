@@ -82,6 +82,8 @@ fn extract_inner<'a>(
         validate_selection(tile, selection)?;
         context.storage.reset_for_next_tile();
         context.tile_decode_context.component_planes.clear();
+        let parallelism = context.cpu_decode_parallelism();
+        context.storage.parallel = parallelism == crate::CpuDecodeParallelism::Auto;
         // Allocate the integer slab whenever a selected reversible component
         // needs it, including low-bit-depth sources. Never round through F32.
         context.storage.decodes_integers = tile.components.iter().enumerate().any(|(i, c)| {
@@ -100,7 +102,6 @@ fn extract_inner<'a>(
             None,
         )?;
         segment::parse(tile, main_header, &mut context.storage)?;
-        let parallelism = context.cpu_decode_parallelism();
         decode_selected_wavelet_bands(
             tile,
             &mut context.tile_decode_context,

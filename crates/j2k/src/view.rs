@@ -471,7 +471,11 @@ impl<'a> J2kDecoder<'a> {
             PlanesBudget::Default => j2k_native::DEFAULT_MAX_DECODE_BYTES,
             PlanesBudget::Fixed(bytes) => bytes,
         };
-        let route = native_components_route(image, planes_budget);
+        let route = native_components_route(
+            image,
+            planes_budget,
+            native_context.cpu_decode_parallelism(),
+        );
         let decoded =
             decode_native_components_with_native_context(image, native_context, None, route);
         if route == NativeRoute::Rows {

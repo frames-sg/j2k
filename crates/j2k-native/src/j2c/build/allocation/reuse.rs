@@ -73,6 +73,7 @@ impl ReallocationBudget {
         &mut self,
         values: &mut Vec<T>,
         target_len: usize,
+        parallel: bool,
     ) -> Result<()> {
         values.clear();
         if target_len <= values.capacity() {
@@ -97,7 +98,7 @@ impl ReallocationBudget {
         {
             return Err(ValidationError::ImageTooLarge.into());
         }
-        crate::try_zero_fill_decode_elements(values, target_len)?;
+        crate::try_zero_fill_decode_elements(values, target_len, parallel)?;
         let new_live_bytes = values
             .capacity()
             .checked_mul(size_of::<T>())
@@ -189,12 +190,16 @@ pub(super) fn reserve_decomposition_storage(
     // only reserves them, unless a new allocation would come zeroed anyway.
     if records.defer_coefficient_zeroing
         && (records.coefficients_f32.capacity() >= coefficient_capacity
-            || !crate::fresh_decode_buffers_come_zeroed())
+            || !crate::fresh_decode_buffers_come_zeroed(records.parallel))
     {
         budget.reserve(&mut records.coefficients_f32, coefficient_capacity)?;
         records.unzeroed_coefficients = coefficients;
     } else {
-        budget.reserve_zeroed(&mut records.coefficients_f32, coefficient_capacity)?;
+        budget.reserve_zeroed(
+            &mut records.coefficients_f32,
+            coefficient_capacity,
+            records.parallel,
+        )?;
         records.coefficients_f32.truncate(coefficients);
     }
     if records.decodes_integers {

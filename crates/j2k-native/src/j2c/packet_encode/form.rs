@@ -583,7 +583,7 @@ where
     };
     #[cfg(feature = "parallel")]
     if let Some(deferred) = deferred.as_mut() {
-        if crate::fresh_decode_buffers_come_zeroed() {
+        if crate::fresh_decode_buffers_come_zeroed(true) {
             return assemble_tile_data_zeroed(
                 packets,
                 descriptors,

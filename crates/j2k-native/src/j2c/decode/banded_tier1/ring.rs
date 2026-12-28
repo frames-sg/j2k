@@ -102,7 +102,7 @@ pub(in crate::j2c::decode) fn take_line_buffer(
     );
     let mut buffer = core::mem::take(&mut workspace.idwt_line_rings);
     let resized = if buffer.len() < total {
-        try_zero_fill_decode_elements(&mut buffer, total)
+        try_zero_fill_decode_elements(&mut buffer, total, records.parallel)
     } else {
         Ok(())
     };

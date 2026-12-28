@@ -70,6 +70,8 @@ pub(crate) struct TileRecords<'a> {
     pub(crate) structure_work: StructureWork,
     pub(crate) region_plan: Option<RoiPlan>,
     pub(crate) decodes_integers: bool,
+    /// Whether this tile's decode may run on the worker pool.
+    pub(crate) parallel: bool,
     pub(crate) data_checked_integer_idwt_charged: bool,
     pub(crate) coefficient_layout: build::CoefficientLayout,
     /// Tier-1 must zero what it does not decode before the IDWT reads it.
@@ -153,6 +155,7 @@ impl TileRecords<'_> {
         self.tile_components.clear();
         self.region_plan = None;
         self.decodes_integers = false;
+        self.parallel = false;
         self.data_checked_integer_idwt_charged = false;
         self.coefficient_layout = build::CoefficientLayout::Tile;
         self.stale_coefficients = false;

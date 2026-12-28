@@ -1905,15 +1905,23 @@ impl<'a> TileOperation<'_, 'a> {
         &mut self,
         budget: usize,
         retained: usize,
+        parallelism: CpuDecodeParallelism,
         control: &crate::DecodeOperationControl,
     ) -> Result<Option<usize>> {
         #[cfg(feature = "std")]
         if self.packet_cache.retained_bytes() != 0 {
             // A directory supplies per-packet state to the decoder's own graph.
-            return self.full_decode_planes_floor_with_operation_control(budget, retained, control);
+            return self.full_decode_planes_floor_with_operation_control(
+                budget,
+                retained,
+                parallelism,
+                control,
+            );
         }
         let mut owner = None;
-        let floor = self.0.planes_floor(budget, retained, control, &mut owner)?;
+        let floor = self
+            .0
+            .planes_floor(budget, retained, parallelism, control, &mut owner)?;
         if let Some(tiles) = owner {
             // Storing the graph is optional. The small outer owner must
             // also fit beside the buffers the operation already holds.

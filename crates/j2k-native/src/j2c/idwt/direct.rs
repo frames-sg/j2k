@@ -81,7 +81,7 @@ pub(super) fn apply_level(
         ))
     } else {
         Ok((
-            filter_2d(input, target, decomposition, transform, records)?,
+            filter_2d(input, target, decomposition, transform, records, parallel)?,
             false,
         ))
     }
@@ -100,7 +100,7 @@ pub(super) fn apply_level_lanes(
     let rect = decomposition.combined_area;
     let (width, height) = (rect.width() as usize, rect.height() as usize);
     let len = checked_decode_usize_product2(width, height)?;
-    super::try_grow_level_buffer(target, len)?;
+    super::try_grow_level_buffer(target, len, parallel)?;
     let band = |index: usize| {
         &records.coefficients_f32[records.sub_bands[decomposition.sub_bands[index]]
             .coefficients
@@ -196,13 +196,11 @@ pub(crate) fn gray_pyramid_pair_scratch_elements(
     outer: J2kRect,
     parallel: bool,
 ) -> Result<Option<usize>> {
-    if !parallel {
-        return Ok(None);
-    }
     super::banded::planned_pair_band_scratch_elements(
         inner.try_into()?,
         outer.try_into()?,
         Transformation::Reversible53,
+        parallel,
     )
 }
 
@@ -236,10 +234,10 @@ pub(super) enum PyramidTarget<'a> {
 }
 
 impl PyramidTarget<'_> {
-    fn writable(&mut self, len: usize) -> Result<&mut [f32]> {
+    fn writable(&mut self, len: usize, parallel: bool) -> Result<&mut [f32]> {
         match self {
             Self::Vector(v) => {
-                super::try_grow_level_buffer(v, len)?;
+                super::try_grow_level_buffer(v, len, parallel)?;
                 Ok(&mut v[..len])
             }
             Self::Prefix(slice) => slice
@@ -273,7 +271,7 @@ pub(super) fn reconstruct_pyramid(
     let Some((last, prior)) = levels.split_last() else {
         let count = band_area(initial_ll.rect)?;
         output
-            .writable(count)?
+            .writable(count, parallel)?
             .copy_from_slice(&initial_ll.coefficients[..count]);
         output.finish(count);
         return Ok((initial_ll.rect, count));
@@ -310,13 +308,24 @@ pub(super) fn reconstruct_pyramid(
         #[cfg(feature = "parallel")]
         if pair && index + 1 == writes {
             count = band_area(last.rect)?;
-            apply_pyramid_pair(ll, [*level, *last], dest.writable(count)?, band_scratch)?;
+            apply_pyramid_pair(
+                ll,
+                [*level, *last],
+                dest.writable(count, parallel)?,
+                band_scratch,
+            )?;
             dest.finish(count);
             return Ok((last.rect, written.saturating_add(count)));
         }
         rect = level.rect;
         count = band_area(rect)?;
-        apply_pyramid_level(*level, ll, dest.writable(count)?, band_scratch, parallel)?;
+        apply_pyramid_level(
+            *level,
+            ll,
+            dest.writable(count, parallel)?,
+            band_scratch,
+            parallel,
+        )?;
         written = written.saturating_add(count);
         (dest, previous) = (previous, dest);
     }
@@ -405,7 +414,7 @@ fn apply_single_decomposition_idwt_job_with_normalization(
     let rect = validated_job_rect(&job)?;
     let mut band_scratch = Vec::new();
     let count = band_area(job.rect)?;
-    super::try_grow_level_buffer(target, count)?;
+    super::try_grow_level_buffer(target, count, parallel)?;
     apply_single_decomposition_idwt_job_with_scratch(
         job,
         rect,
@@ -538,10 +547,11 @@ pub(super) fn filter_2d(
     decomposition: &DecompositionLevelRecord,
     transform: Transformation,
     records: &TileRecords<'_>,
+    parallel: bool,
 ) -> Result<ReconstructedLevel> {
     let rect = decomposition.combined_area;
     let len = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
-    super::try_grow_level_buffer(coefficients, len)?;
+    super::try_grow_level_buffer(coefficients, len, parallel)?;
     synthesize_stored(
         input,
         decomposition,
