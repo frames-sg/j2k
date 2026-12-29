@@ -38,6 +38,8 @@ struct DecodedForU8<'ctx, 'boxes> {
     image: DecodedImage<'ctx, 'boxes>,
     retained_bytes: usize,
     mct: Option<DeferredMct>,
+    /// Only parallel decodes defer it.
+    #[cfg(feature = "parallel")]
     gray: Option<(j2c::idwt::LastLevel, j2c::mct::SampleShift)>,
     first_ll: &'ctx [f32],
     scratch: [&'ctx mut [f32]; 2],
@@ -48,6 +50,7 @@ impl DecodedForU8<'_, '_> {
         let Self {
             image,
             mct,
+            #[cfg(feature = "parallel")]
             gray,
             first_ll,
             scratch,
@@ -56,6 +59,7 @@ impl DecodedForU8<'_, '_> {
         let [coarse, bands] = scratch;
         let scratch = [&mut **coarse, &mut **bands];
         validate_interleaved_output_buffer(image, output)?;
+        #[cfg(feature = "parallel")]
         if let Some((level, shift)) = gray.take() {
             let plane = image.decoded_components[0].samples_f32.without_padding();
             return native::pack_last_level_gray_native(
@@ -1362,6 +1366,7 @@ impl<'a> Image<'a> {
             retained_bytes,
             workspace.straight_alpha_output,
         )?;
+        #[cfg(feature = "parallel")]
         let gray = match workspace.deferred_native_last_level.take() {
             Some((level, j2c::mct::NativePackTransform::Gray(shift))) => Some((level, shift)),
             Some((_, j2c::mct::NativePackTransform::Rgb { .. })) => {
@@ -1373,6 +1378,7 @@ impl<'a> Image<'a> {
             image,
             retained_bytes,
             mct: workspace.deferred_mct.take(),
+            #[cfg(feature = "parallel")]
             gray,
             first_ll: &workspace.reconstructed.samples_f32,
             scratch: [
