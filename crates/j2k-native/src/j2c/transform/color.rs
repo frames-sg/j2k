@@ -26,7 +26,7 @@ pub(crate) struct ForwardIct {
 }
 
 /// Inverse RCT (G.2.2), then level shift (G.1.2).
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_rct<S: Simd, T: Sample>(
     simd: S,
     components: [&mut [T]; 3],
@@ -39,7 +39,7 @@ pub(crate) fn inverse_rct<S: Simd, T: Sample>(
         simd,
         [c0, c1, c2],
         [],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[y, cb, cr], []| {
             let g = y.sub(cr.add(cb).quarter());
             [
@@ -53,7 +53,7 @@ pub(crate) fn inverse_rct<S: Simd, T: Sample>(
 }
 
 /// Forward RCT (G.2.1) of three components in place.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn forward_rct<S: Simd, T: Sample>(
     simd: S,
     components: [&mut [T]; 3],
@@ -64,7 +64,7 @@ pub(crate) fn forward_rct<S: Simd, T: Sample>(
         simd,
         [c0, c1, c2],
         [],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[r, g, b], []| {
             // Doubling is exact, so `g + g` is `2 * g`.
             [r.add(g.add(g)).add(b).quarter(), b.sub(g), r.sub(g)]
@@ -74,7 +74,7 @@ pub(crate) fn forward_rct<S: Simd, T: Sample>(
 }
 
 /// Inverse ICT (G.3.2), then level shift (G.1.2).
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_ict<S: Simd>(
     simd: S,
     components: [&mut [f32]; 3],
@@ -98,7 +98,7 @@ pub(crate) fn inverse_ict<S: Simd>(
         simd,
         [c0, c1, c2],
         [],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[y, cb, cr], []| {
             let r = cr.mul_add(red_from_cr, y);
             let g = cr.mul_add(green_from_cr, cb.mul_add(green_from_cb, y));
@@ -110,7 +110,7 @@ pub(crate) fn inverse_ict<S: Simd>(
 }
 
 /// Forward ICT (G.3.1) of three components in place.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn forward_ict<S: Simd>(
     simd: S,
     components: [&mut [f32]; 3],
@@ -125,7 +125,7 @@ pub(crate) fn forward_ict<S: Simd>(
         simd,
         [c0, c1, c2],
         [],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |rgb, []| {
             [
                 weighted_sum(y, rgb),
@@ -139,12 +139,12 @@ pub(crate) fn forward_ict<S: Simd>(
 
 /// The second product is rounded, then the first and the third are added with one
 /// rounding each.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn weighted_sum<L: Real>([of_r, of_g, of_b]: [L; 3], [r, g, b]: [L; 3]) -> L {
     of_b.mul_add(b, of_r.mul_add(r, of_g.mul(g)))
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn splat_all<L: Lanes, const N: usize>(token: L::Token, values: [L::Sample; N]) -> [L; N] {
     let mut vectors = [L::splat(token, L::Sample::default()); N];
     for (vector, value) in vectors.iter_mut().zip(values) {

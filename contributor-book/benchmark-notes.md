@@ -60,6 +60,24 @@ On M5 Max, staging entropy across images took 14.4 ms at 18 threads,
 compared with 3.0 ms for independent plans. On one thread the same
 comparison was 38.8 vs 28.7 ms.
 
+### Wavelet inlining on wasm32
+
+A browser decoder built on `j2k-native` with `std` and `simd`, for
+`wasm32-unknown-unknown` with `simd128`, `opt-level = 3`, fat LTO and
+`wasm-opt -O3`. Times are the best of eight 1024 × 1024 region decodes in Node
+on an Apple Silicon Mac, over two runs.
+
+| | `inline-wavelet` on | off |
+| --- | ---: | ---: |
+| Module | 1,451 KB | 903 KB |
+| Module, gzip | 402 KB | 321 KB |
+| JPEG 2000, 9/7 | 55.1–58.2 ms | 58.1–59.4 ms |
+| HTJ2K, 9/7 | 31.3–32.5 ms | 33.6–33.7 ms |
+| HTJ2K, lossless | 13.8–14.2 ms | 14.9 ms |
+
+The wavelet kernels account for about 90% of what relaxing every
+`#[inline(always)]` in the decoder would save.
+
 ### Peak memory
 
 A streamed 5661 × 8287 RGB8 scan peaked at 95 MiB with the default thread

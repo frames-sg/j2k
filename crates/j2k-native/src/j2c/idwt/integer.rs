@@ -47,7 +47,7 @@ impl Load for Values {
         clippy::inline_always,
         reason = "inlined into the dispatched lifting loops"
     )]
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn block<S: Simd>(simd: S, samples: &[f32]) -> i32x8<S> {
         i32x8::from_values(simd, samples)
     }
@@ -57,7 +57,7 @@ impl Load for Values {
         clippy::cast_possible_truncation,
         reason = "inlined into the dispatched lifting loops; the coefficients are integers of at most 2^24"
     )]
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn sample(sample: f32) -> i32 {
         sample as i32
     }
@@ -71,7 +71,7 @@ impl Load for Bits {
         clippy::inline_always,
         reason = "inlined into the dispatched lifting loops"
     )]
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn block<S: Simd>(simd: S, samples: &[f32]) -> i32x8<S> {
         i32x8::from_bits(simd, samples)
     }
@@ -80,7 +80,7 @@ impl Load for Bits {
         clippy::inline_always,
         reason = "inlined into the dispatched lifting loops"
     )]
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn sample(sample: f32) -> i32 {
         bits(sample)
     }
@@ -90,7 +90,7 @@ impl Load for Bits {
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn bits(slot: f32) -> i32 {
     slot.to_bits().cast_signed()
 }
@@ -99,7 +99,7 @@ pub(super) fn bits(slot: f32) -> i32 {
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn slot(value: i32) -> f32 {
     f32::from_bits(value.cast_unsigned())
 }
@@ -109,7 +109,7 @@ pub(super) fn slot(value: i32) -> f32 {
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn low_step(s: i32, left: i32, right: i32) -> i32 {
     s.wrapping_sub(left.wrapping_add(right).wrapping_add(2) >> 2)
 }
@@ -119,7 +119,7 @@ pub(super) fn low_step(s: i32, left: i32, right: i32) -> i32 {
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn high_step(s: i32, left: i32, right: i32) -> i32 {
     s.wrapping_add(left.wrapping_add(right) >> 1)
 }
@@ -128,7 +128,7 @@ pub(super) fn high_step(s: i32, left: i32, right: i32) -> i32 {
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn low_lanes<S: Simd>(simd: S, s: i32x8<S>, left: i32x8<S>, right: i32x8<S>) -> i32x8<S> {
     s - (left + right + i32x8::splat(simd, 2)).shr::<2>()
 }
@@ -137,7 +137,7 @@ fn low_lanes<S: Simd>(simd: S, s: i32x8<S>, left: i32x8<S>, right: i32x8<S>) -> 
     clippy::inline_always,
     reason = "inlined into the dispatched lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn high_lanes<S: Simd>(s: i32x8<S>, left: i32x8<S>, right: i32x8<S>) -> i32x8<S> {
     s + (left + right).shr::<1>()
 }
@@ -157,7 +157,7 @@ fn window_pairs(high_len: usize) -> usize {
     clippy::inline_always,
     reason = "specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn synthesize_row<S: Simd, L: Load>(
     simd: S,
     x0: usize,
@@ -200,7 +200,7 @@ pub(super) fn synthesize_row<S: Simd, L: Load>(
         low,
         high,
         low_reads,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |s, a, b| low_lanes(simd, s, a, b),
         low_step,
     );
@@ -274,7 +274,7 @@ pub(super) fn synthesize_level(rect: Rect, bands: [&[f32]; 4], ll_bits: bool, ta
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_level_at<S: Simd, L: Load>(
     simd: S,
     rect: Rect,
@@ -333,7 +333,7 @@ fn synthesize_level_at<S: Simd, L: Load>(
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn interleave_pairs<S: Simd, L: Load>(
     simd: S,
     low_first: bool,
@@ -392,7 +392,7 @@ fn filter_step_horizontal(row: &mut [f32], first: usize, step: impl Fn(i32, i32,
     clippy::inline_always,
     reason = "inlined into the dispatched row synthesis"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn load_ghosted<S: Simd, L: Load>(simd: S, buffer: &mut [f32], source: &[f32]) {
     buffer[0] = 0.0;
     let (blocks, rest) = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
@@ -414,7 +414,7 @@ fn load_ghosted<S: Simd, L: Load>(simd: S, buffer: &mut [f32], source: &[f32]) {
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_band<S: Simd>(
     simd: S,
     target: &mut [f32],
@@ -450,7 +450,7 @@ fn lift_band<S: Simd>(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_high_to_row<S: Simd>(
     simd: S,
     high: &mut [f32],
@@ -510,7 +510,7 @@ fn lift_high_to_row<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row_window<S: Simd, L: Load>(simd: S, low: &[f32], high: &[f32], row: &mut [f32]) {
     let two = i32x8::splat(simd, 2);
     // Low sample `k` lies between high samples `k - 1` and `k`; high sample
@@ -544,7 +544,7 @@ fn lift_row_window<S: Simd, L: Load>(simd: S, low: &[f32], high: &[f32], row: &m
     clippy::inline_always,
     reason = "the vertical lifting step is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn lift_rows<S: Simd>(
     simd: S,
     high: bool,
@@ -585,7 +585,7 @@ pub(super) fn lift_rows<S: Simd>(
     clippy::needless_range_loop,
     reason = "constant-index loops over the window unroll into registers; iterator adaptors keep it in memory"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn lift_window<S: Simd, const ROWS: usize>(simd: S, rows: &mut [&mut [f32]; ROWS]) {
     const STEPS: usize = 2;
     let wavefronts = (ROWS - STEPS) / 2;
@@ -640,7 +640,7 @@ pub(super) fn lift_window<S: Simd, const ROWS: usize>(simd: S, rows: &mut [&mut 
     clippy::inline_always,
     reason = "the vertical lifting is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn filter_columns<S: Simd>(simd: S, samples: &mut [f32], width: usize, y0: usize) {
     let height = samples.len().checked_div(width).unwrap_or(0);
     if height == 1 {
@@ -670,7 +670,7 @@ pub(crate) fn values_from_bits(samples: &mut [f32], addend: f32) {
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn values_from_bits_at<S: Simd>(simd: S, samples: &mut [f32], addend: f32) {
     let shift = f32x8::splat(simd, addend);
     let (blocks, rest) = samples.as_chunks_mut::<SIMD_WIDTH>();

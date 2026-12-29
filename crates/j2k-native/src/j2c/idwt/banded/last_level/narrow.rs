@@ -79,7 +79,7 @@ struct Extremes {
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn pack_narrow_at<S: Simd>(
     simd: S,
     levels: &[Level2d<'_>; 3],
@@ -141,7 +141,7 @@ fn pack_narrow_at<S: Simd>(
     clippy::inline_always,
     reason = "the row loops are vectorized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_row(
     level: &Level2d<'_>,
     row: usize,
@@ -205,7 +205,7 @@ fn synthesize_row(
     clippy::inline_always,
     reason = "the cast saturates, and a saturated sample is past the limit; vectorized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn convert(source: &[f32], target: &mut [i16], extremes: &mut Extremes) {
     let (mut min, mut max) = (extremes.min, extremes.max);
     for (target, &source) in target.iter_mut().zip(source) {
@@ -220,7 +220,7 @@ fn convert(source: &[f32], target: &mut [i16], extremes: &mut Extremes) {
 /// Equation (F-5): a low-pass sample from its two high-pass neighbors,
 /// `floor((left + right + 2) / 4)` off it.
 #[expect(clippy::inline_always, reason = "per-sample lifting step")]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn update(sample: i16, left: i16, right: i16) -> i16 {
     sample.wrapping_sub(left.wrapping_add(right).wrapping_add(2) >> 2)
 }
@@ -228,7 +228,7 @@ fn update(sample: i16, left: i16, right: i16) -> i16 {
 /// Equation (F-6): a high-pass sample from its two low-pass neighbors,
 /// `floor((left + right) / 2)` onto it.
 #[expect(clippy::inline_always, reason = "per-sample lifting step")]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn predict(sample: i16, left: i16, right: i16) -> i16 {
     sample.wrapping_add(left.wrapping_add(right) >> 1)
 }
@@ -237,7 +237,7 @@ fn predict(sample: i16, left: i16, right: i16) -> i16 {
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift<const UPDATE: bool>(ring: &mut [i16], width: usize, height: usize, row: usize) {
     let above = if row == 0 { 1 } else { row - 1 };
     let below = if row + 1 < height { row + 1 } else { row - 1 };
@@ -262,7 +262,7 @@ fn lift<const UPDATE: bool>(ring: &mut [i16], width: usize, height: usize, row: 
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn pack_row(
     rings: &[&mut [i16]; 3],
     width: usize,
@@ -290,7 +290,7 @@ fn pack_row(
     clippy::inline_always,
     reason = "the clamped sample is not negative; per-sample pack"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn saturate_u8(sample: i16) -> u8 {
     sample.clamp(0, 255) as u8
 }

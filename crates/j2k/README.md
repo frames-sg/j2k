@@ -51,8 +51,11 @@ lossy rate and quality targets, and lenient decoding.
 
 ## Feature flags
 
-`j2k` has no optional features. GPU support is in the `j2k-cuda` and
-`j2k-metal` crates.
+- `simd` (default): SIMD code paths, through `fearless_simd`.
+- `inline-wavelet` (default): faster wavelet code on wasm32. Turn it off for a
+  smaller module. Other targets ignore it.
+
+GPU support is in the `j2k-cuda` and `j2k-metal` crates.
 
 <!-- j2k-crate-footer -->
 

@@ -20,7 +20,8 @@ name = "j2k"
 path = "src/lib.rs"
 
 [features]
-default = ["simd"]
+default = ["simd", "inline-wavelet"]
+inline-wavelet = ["j2k-native/inline-wavelet"]
 simd = ["j2k-native/simd"]
 
 [dependencies]

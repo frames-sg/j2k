@@ -157,6 +157,12 @@ If you decode files from sources you don't trust, update: see
   kernels. Parallel decoding stays enabled.
   ([#504](https://github.com/frames-sg/j2k/pull/504))
 
+- WebAssembly builds can trade a little speed for size. `j2k` and `j2k-native`
+  have a new `inline-wavelet` feature, on by default. Without it, a browser
+  decoder built on `j2k-native` was 20% smaller after gzip (321 KB instead of
+  402 KB). If you already set `default-features = false`, add `inline-wavelet`
+  to keep the current speed on wasm32. Other targets don't change.
+
 - Images with up to 255 quality layers now open. The limit was 32, which
   rejected DICOM frames written by JJ2000 with 33 layers.
 
