@@ -161,6 +161,7 @@ impl BatchDecodeOptions {
         self.workers
     }
 
+    #[cfg(feature = "parallel")]
     pub(crate) fn worker_limit(self, requested: usize) -> usize {
         let claims = self.max_working_memory_bytes.map_or(usize::MAX, |limit| {
             (limit.get() / crate::batch::allocation::GENERIC_WORKER_CLAIM_BYTES).max(1)

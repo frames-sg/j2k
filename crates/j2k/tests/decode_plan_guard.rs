@@ -8,6 +8,11 @@
 //! spread plus 64 KiB and 1/64 of the accepted peak. Review and explain changes
 //! before replacing `decode_plan_guard/baseline-<arch>-<os>.txt` with the
 //! release test's `decode_plan_guard/table.txt`.
+//!
+//! The guard cases decode inside Rayon pools, so they run only with the
+//! `parallel` feature. The report tests do not need a pool.
+
+#![cfg_attr(not(feature = "parallel"), allow(dead_code, unused_imports))]
 
 #[path = "decode_plan_guard/decode.rs"]
 mod decode;
@@ -26,6 +31,7 @@ use decode::{
 use fixtures::{Extent, Fixture};
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kScratchPool};
 use j2k_core::{Downscale, PixelFormat, Rect};
+#[cfg(feature = "parallel")]
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use report::{compare_with_baseline, table, write_report, Findings, Report, Row};
 
@@ -308,10 +314,12 @@ fn crop_native(planes: &[NativePlane], rect: Rect) -> Vec<NativePlane> {
         .collect()
 }
 
+#[cfg(feature = "parallel")]
 struct Pools {
     pools: Vec<(usize, ThreadPool)>,
 }
 
+#[cfg(feature = "parallel")]
 impl Pools {
     fn new() -> Self {
         let pools = [1, POOL_THREADS, WIDE_POOL_THREADS]
@@ -338,6 +346,7 @@ impl Pools {
     }
 }
 
+#[cfg(feature = "parallel")]
 fn run(case: &Case, fixtures: &[Fixture], pools: &Pools) -> Measured {
     let fixture = &fixtures[case.fixture];
     let decode = Decode {
@@ -356,6 +365,7 @@ fn run(case: &Case, fixtures: &[Fixture], pools: &Pools) -> Measured {
     pools.get(case.threads).install(|| decode.run())
 }
 
+#[cfg(feature = "parallel")]
 fn measure(
     case: &Case,
     fixtures: &[Fixture],
@@ -390,6 +400,7 @@ fn measure(
     (measured, spread)
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn every_route_writes_the_planes_bytes_and_records_its_peak_heap() {
     let started = Instant::now();

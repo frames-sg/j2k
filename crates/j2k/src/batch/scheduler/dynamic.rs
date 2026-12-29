@@ -8,15 +8,17 @@
 //! Rayon therefore decode serially per worker on independent threads. Pool
 //! workers use non-stealable broadcast jobs.
 
-use alloc::vec::Vec;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+#[cfg(feature = "parallel")]
+use alloc::vec::Vec;
+#[cfg(feature = "parallel")]
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) use j2k_core::DynamicBatchClaim as Claim;
-use j2k_core::{
-    BatchInfrastructureError, DynamicBatchJobs as DynamicJobs, RetainedBatchPoolLease as PoolLease,
-    RetainedBatchPools as BatchPools,
-};
+use j2k_core::{BatchInfrastructureError, DynamicBatchJobs as DynamicJobs};
+#[cfg(feature = "parallel")]
+use j2k_core::{RetainedBatchPoolLease as PoolLease, RetainedBatchPools as BatchPools};
 
 use crate::CpuDecodeParallelism;
 
@@ -48,6 +50,8 @@ fn run_claims_on_worker<'a, W, J, R>(
 pub(crate) enum WorkerThreads {
     Caller,
     Pool,
+    // Only the pool-backed scheduler spawns threads.
+    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     Spawned,
 }
 
@@ -55,17 +59,27 @@ pub(crate) enum WorkerThreads {
 /// thread.
 pub(crate) struct BatchThreads {
     threads: WorkerThreads,
+    #[cfg(feature = "parallel")]
     pool: Option<PoolLease>,
+    #[cfg(feature = "parallel")]
     shared: Option<Arc<rayon::ThreadPool>>,
 }
 
 impl BatchThreads {
     /// If all batch pools are busy, use spawned threads with serial decodes. A
     /// lone worker may borrow the shared pool for inner parallelism.
+    #[cfg(feature = "parallel")]
     pub(crate) fn for_batch(worker_count: usize, planned: CpuDecodeParallelism) -> Self {
         Self::for_batch_from(&BATCH_POOLS, worker_count, planned)
     }
 
+    /// Without `parallel` every batch runs on the caller's thread.
+    #[cfg(not(feature = "parallel"))]
+    pub(crate) fn for_batch(_worker_count: usize, _planned: CpuDecodeParallelism) -> Self {
+        Self::serial(WorkerThreads::Caller)
+    }
+
+    #[cfg(feature = "parallel")]
     fn for_batch_from(
         pools: &'static BatchPools,
         worker_count: usize,
@@ -100,6 +114,7 @@ impl BatchThreads {
     /// When they may parallelize, each takes its admission claim on its own
     /// thread and then runs the decode on the shared pool (see
     /// [`Self::inner_pool`]); from a Rayon worker they decode serially.
+    #[cfg(feature = "parallel")]
     pub(crate) fn spawned(planned: CpuDecodeParallelism) -> Self {
         Self {
             threads: WorkerThreads::Spawned,
@@ -108,15 +123,24 @@ impl BatchThreads {
         }
     }
 
+    /// Without `parallel`, memory admission still leaves the decode on the
+    /// caller's thread.
+    #[cfg(not(feature = "parallel"))]
+    pub(crate) fn spawned(_planned: CpuDecodeParallelism) -> Self {
+        Self::serial(WorkerThreads::Caller)
+    }
+
     const fn serial(threads: WorkerThreads) -> Self {
         Self {
             threads,
+            #[cfg(feature = "parallel")]
             pool: None,
+            #[cfg(feature = "parallel")]
             shared: None,
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(feature = "parallel", test))]
     pub(crate) fn on_pool(pool: rayon::ThreadPool) -> Self {
         Self {
             threads: WorkerThreads::Pool,
@@ -129,10 +153,19 @@ impl BatchThreads {
         self.threads
     }
 
+    #[cfg(feature = "parallel")]
     pub(crate) const fn inner_parallel(&self) -> bool {
         self.pool.is_some() || self.shared.is_some()
     }
 
+    /// Without a pool there is nothing to lend an inner decode.
+    #[cfg(not(feature = "parallel"))]
+    pub(crate) const fn inner_parallel(&self) -> bool {
+        let _ = self;
+        false
+    }
+
+    #[cfg(feature = "parallel")]
     pub(crate) fn inner_pool(&self) -> Option<Arc<rayon::ThreadPool>> {
         match self.threads {
             WorkerThreads::Spawned => self.shared.clone(),
@@ -142,6 +175,7 @@ impl BatchThreads {
 
     // A Rayon worker waiting on a pool would run other jobs meanwhile, so
     // only other threads enter one.
+    #[cfg(feature = "parallel")]
     fn leased_pool(&self) -> Option<&rayon::ThreadPool> {
         self.pool
             .as_ref()
@@ -149,11 +183,13 @@ impl BatchThreads {
             .filter(|_| !on_rayon_worker())
     }
 
+    #[cfg(feature = "parallel")]
     fn shared_pool(&self) -> Option<&rayon::ThreadPool> {
         self.shared.as_deref().filter(|_| !on_rayon_worker())
     }
 }
 
+#[cfg(feature = "parallel")]
 fn shared_pool_for(planned: CpuDecodeParallelism) -> Option<Arc<rayon::ThreadPool>> {
     if planned == CpuDecodeParallelism::Auto && !on_rayon_worker() {
         SHARED_POOL.get()
@@ -162,6 +198,7 @@ fn shared_pool_for(planned: CpuDecodeParallelism) -> Option<Arc<rayon::ThreadPoo
     }
 }
 
+#[cfg(feature = "parallel")]
 pub(crate) fn on_rayon_worker() -> bool {
     rayon::current_thread_index().is_some()
 }
@@ -212,24 +249,36 @@ where
     let shared = DynamicJobs::new(jobs, results, worker_count)?;
     let run_worker =
         |index, state: &mut W| run_claims_on_worker(&shared, index, state, on_panic, &decode);
-    match (threads.threads, threads.leased_pool()) {
-        (WorkerThreads::Pool, Some(pool)) if worker_count > 1 => {
-            run_broadcast(pool, states, &run_worker)?;
-        }
-        (WorkerThreads::Caller, _) if worker_count == 1 => {
-            let state = &mut states[0];
-            match threads.shared_pool() {
-                Some(pool) => pool.install(|| run_worker(0, state)),
-                None => run_worker(0, state),
+    #[cfg(feature = "parallel")]
+    {
+        match (threads.threads, threads.leased_pool()) {
+            (WorkerThreads::Pool, Some(pool)) if worker_count > 1 => {
+                run_broadcast(pool, states, &run_worker)?;
             }
+            (WorkerThreads::Caller, _) if worker_count == 1 => {
+                let state = &mut states[0];
+                match threads.shared_pool() {
+                    Some(pool) => pool.install(|| run_worker(0, state)),
+                    None => run_worker(0, state),
+                }
+            }
+            _ => run_spawned(states, &shared, &run_worker)?,
         }
-        _ => run_spawned(states, &shared, &run_worker)?,
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        // Without `parallel` the scheduler picked the caller thread and one
+        // worker: run every claim inline on it.
+        debug_assert_eq!(threads.kind(), WorkerThreads::Caller);
+        run_worker(0, &mut states[0]);
+        serial_inline::record();
     }
     shared.finish()
 }
 
 /// Broadcast keeps each job on its own thread. A worker waiting inside a decode
 /// cannot start another worker from the same batch.
+#[cfg(feature = "parallel")]
 fn run_broadcast<W: Send>(
     pool: &rayon::ThreadPool,
     states: &mut [W],
@@ -260,6 +309,7 @@ fn run_broadcast<W: Send>(
     Ok(())
 }
 
+#[cfg(feature = "parallel")]
 fn run_spawned<W, J, R>(
     states: &mut [W],
     shared: &DynamicJobs<'_, J, R>,
@@ -299,23 +349,66 @@ where
     Ok(())
 }
 
+#[cfg(feature = "parallel")]
 const MAX_BATCH_POOLS: usize = 4;
+#[cfg(feature = "parallel")]
 static BATCH_POOLS: BatchPools = BatchPools::new("j2k-batch", MAX_BATCH_POOLS);
 
 pub(crate) fn batch_pool_threads() -> usize {
-    j2k_core::batch_pool_threads()
+    #[cfg(feature = "parallel")]
+    {
+        j2k_core::batch_pool_threads()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        1
+    }
+}
+
+/// Serial fallback evidence: how many batches ran inline on the caller's
+/// thread and which thread ran the most recent one. The in-crate
+/// `serial_tests` module asserts both, so a `parallel`-off build is provably
+/// caller-thread and pool-free.
+#[cfg(not(feature = "parallel"))]
+mod serial_inline {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    static CALLER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+
+    pub(super) fn record() {
+        RUNS.fetch_add(1, Ordering::Relaxed);
+        *CALLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current().id());
+    }
+
+    #[cfg(test)]
+    pub(super) fn snapshot() -> (u64, Option<std::thread::ThreadId>) {
+        (
+            RUNS.load(Ordering::Relaxed),
+            *CALLER.lock().unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+}
+
+#[cfg(all(test, not(feature = "parallel")))]
+pub(crate) fn serial_inline_snapshot() -> (u64, Option<std::thread::ThreadId>) {
+    serial_inline::snapshot()
 }
 
 /// Concurrent decodes can share this pool because jobs wait only on their own
 /// parallel work. Keep locks and memory admission outside it.
+#[cfg(feature = "parallel")]
 static SHARED_POOL: SharedPool = SharedPool::new();
 
 /// The shared pool and the process that built it, which a child of a
 /// supported idle-parent fork replaces as it does batch pools.
+#[cfg(feature = "parallel")]
 struct SharedPool {
     pool: Mutex<Option<(u32, Arc<rayon::ThreadPool>)>>,
 }
 
+#[cfg(feature = "parallel")]
 impl SharedPool {
     const fn new() -> Self {
         Self {
@@ -352,5 +445,5 @@ impl SharedPool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parallel"))]
 mod tests;

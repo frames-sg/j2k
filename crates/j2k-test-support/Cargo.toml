@@ -19,12 +19,15 @@ j2k-reference = ["dep:j2k", "j2k-native-fixtures"]
 jpeg-reference = ["dep:j2k-jpeg"]
 
 [dependencies]
-j2k = { path = "../j2k", version = "=0.15.1", optional = true }
+# Reference helpers must not turn on j2k's or j2k-native's default features:
+# the crates under test asked for a feature set, and a dev dependency that
+# pulls defaults here would silently re-enable `parallel` and `simd`.
+j2k = { path = "../j2k", version = "=0.15.1", optional = true, default-features = false }
 j2k-jpeg = { path = "../j2k-jpeg", version = "=0.15.1", optional = true }
 j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.1" }
 j2k-types = { path = "../j2k-types", version = "=0.15.1" }
 j2k-core = { path = "../j2k-core", version = "=0.15.1" }
-j2k-native = { path = "../j2k-native", version = "=0.15.1", optional = true }
+j2k-native = { path = "../j2k-native", version = "=0.15.1", optional = true, default-features = false, features = ["std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

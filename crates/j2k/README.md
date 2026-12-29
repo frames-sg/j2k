@@ -51,8 +51,15 @@ lossy rate and quality targets, and lenient decoding.
 
 ## Feature flags
 
-`j2k` has no optional features. GPU support is in the `j2k-cuda` and
-`j2k-metal` crates.
+The default features are `simd` and `parallel`:
+
+- `simd` uses the `fearless_simd` kernels. Turn it off to build only the
+  portable kernels.
+- `parallel` uses `rayon` for batch and in-image parallelism. With `parallel`
+  off, decoding runs serially on the thread that called it, and the build does
+  not depend on `rayon`.
+
+GPU support is in the `j2k-cuda` and `j2k-metal` crates.
 
 <!-- j2k-crate-footer -->
 

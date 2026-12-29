@@ -20,6 +20,8 @@ pub(crate) fn retained_inner_parallelism(
     Ok(plan_batch(job_count, options)?.inner_parallelism)
 }
 
+/// Pool-free builds plan one worker, so no caller needs the count.
+#[cfg(feature = "parallel")]
 pub(crate) fn retained_worker_count(
     job_count: usize,
     options: TileBatchOptions,
@@ -147,6 +149,7 @@ where
             decode_chunk(worker, claim.jobs, claim.results)
         },
     );
+    #[cfg(feature = "parallel")]
     drop(threads);
     result
 }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use alloc::{format, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use super::BatchInfrastructureError;
 
@@ -21,145 +20,191 @@ pub fn batch_pool_threads() -> usize {
     })
 }
 
-/// One codec's process-local set of retained Rayon pools.
-#[doc(hidden)]
-pub struct RetainedBatchPools {
-    state: Mutex<PoolState>,
-    thread_prefix: &'static str,
-    maximum: usize,
-}
+#[cfg(feature = "parallel")]
+mod retained_pools {
+    use alloc::{format, vec::Vec};
+    use std::sync::MutexGuard;
 
-struct PoolState {
-    pid: u32,
-    idle: Vec<rayon::ThreadPool>,
-    live: usize,
-}
+    use super::{batch_pool_threads, Mutex, PoisonError};
 
-impl RetainedBatchPools {
-    /// Define a distinct retained pool set for one codec.
+    /// One codec's process-local set of retained Rayon pools.
     #[doc(hidden)]
-    #[must_use]
-    pub const fn new(thread_prefix: &'static str, maximum: usize) -> Self {
-        Self {
-            state: Mutex::new(PoolState {
-                pid: 0,
-                idle: Vec::new(),
-                live: 0,
-            }),
-            thread_prefix,
-            maximum,
-        }
+    pub struct RetainedBatchPools {
+        state: Mutex<PoolState>,
+        thread_prefix: &'static str,
+        maximum: usize,
     }
 
-    fn lock_for(&self, pid: u32) -> MutexGuard<'_, PoolState> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pid != pid {
-            // An idle parent's Rayon threads do not exist in the child.
-            for pool in core::mem::take(&mut state.idle) {
-                core::mem::forget(pool);
+    struct PoolState {
+        pid: u32,
+        idle: Vec<rayon::ThreadPool>,
+        live: usize,
+    }
+
+    impl RetainedBatchPools {
+        /// Define a distinct retained pool set for one codec.
+        #[doc(hidden)]
+        #[must_use]
+        pub const fn new(thread_prefix: &'static str, maximum: usize) -> Self {
+            Self {
+                state: Mutex::new(PoolState {
+                    pid: 0,
+                    idle: Vec::new(),
+                    live: 0,
+                }),
+                thread_prefix,
+                maximum,
             }
-            state.pid = pid;
-            state.live = 0;
         }
-        state
-    }
 
-    /// Lease an idle pool or build one up to this set's limit.
-    #[doc(hidden)]
-    pub fn checkout(&'static self) -> Option<RetainedBatchPoolLease> {
-        self.checkout_for(std::process::id())
-    }
+        fn lock_for(&self, pid: u32) -> MutexGuard<'_, PoolState> {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.pid != pid {
+                // An idle parent's Rayon threads do not exist in the child.
+                for pool in core::mem::take(&mut state.idle) {
+                    core::mem::forget(pool);
+                }
+                state.pid = pid;
+                state.live = 0;
+            }
+            state
+        }
 
-    fn checkout_for(&'static self, pid: u32) -> Option<RetainedBatchPoolLease> {
-        let mut state = self.lock_for(pid);
-        if let Some(pool) = state.idle.pop() {
-            return Some(RetainedBatchPoolLease {
+        /// Lease an idle pool or build one up to this set's limit.
+        #[doc(hidden)]
+        pub fn checkout(&'static self) -> Option<RetainedBatchPoolLease> {
+            self.checkout_for(std::process::id())
+        }
+
+        pub(super) fn checkout_for(&'static self, pid: u32) -> Option<RetainedBatchPoolLease> {
+            let mut state = self.lock_for(pid);
+            if let Some(pool) = state.idle.pop() {
+                return Some(RetainedBatchPoolLease {
+                    pool: Some(pool),
+                    pid,
+                    pools: Some(self),
+                });
+            }
+            if state.live >= self.maximum {
+                return None;
+            }
+            state.live += 1;
+            drop(state);
+            let prefix = self.thread_prefix;
+            let Ok(pool) = rayon::ThreadPoolBuilder::new()
+                .num_threads(batch_pool_threads())
+                .thread_name(move |index| format!("{prefix}-{index}"))
+                .build()
+            else {
+                let mut state = self.lock_for(pid);
+                state.live = state.live.saturating_sub(1);
+                drop(state);
+                return None;
+            };
+            Some(RetainedBatchPoolLease {
                 pool: Some(pool),
                 pid,
                 pools: Some(self),
-            });
+            })
         }
-        if state.live >= self.maximum {
-            return None;
-        }
-        state.live += 1;
-        drop(state);
-        let prefix = self.thread_prefix;
-        let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(batch_pool_threads())
-            .thread_name(move |index| format!("{prefix}-{index}"))
-            .build()
-        else {
-            let mut state = self.lock_for(pid);
+
+        fn checkin(&self, pool: rayon::ThreadPool, pid: u32) {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.pid != pid {
+                drop(state);
+                core::mem::forget(pool);
+                return;
+            }
+            if state.idle.try_reserve(1).is_ok() {
+                state.idle.push(pool);
+                return;
+            }
             state.live = state.live.saturating_sub(1);
-            drop(state);
-            return None;
-        };
-        Some(RetainedBatchPoolLease {
-            pool: Some(pool),
-            pid,
-            pools: Some(self),
-        })
-    }
-
-    fn checkin(&self, pool: rayon::ThreadPool, pid: u32) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pid != pid {
-            drop(state);
-            core::mem::forget(pool);
-            return;
         }
-        if state.idle.try_reserve(1).is_ok() {
-            state.idle.push(pool);
-            return;
+
+        #[cfg(test)]
+        pub(super) fn live(&self) -> usize {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .live
         }
-        state.live = state.live.saturating_sub(1);
     }
 
-    #[cfg(test)]
-    fn live(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .live
-    }
-}
-
-/// A retained pool returned to its owning set on drop.
-#[doc(hidden)]
-pub struct RetainedBatchPoolLease {
-    pool: Option<rayon::ThreadPool>,
-    pid: u32,
-    pools: Option<&'static RetainedBatchPools>,
-}
-
-impl RetainedBatchPoolLease {
-    /// Wrap a caller-created pool without retaining it after this lease.
+    /// A retained pool returned to its owning set on drop.
     #[doc(hidden)]
-    #[must_use]
-    pub fn from_pool(pool: rayon::ThreadPool) -> Self {
-        Self {
-            pool: Some(pool),
-            pid: std::process::id(),
-            pools: None,
+    pub struct RetainedBatchPoolLease {
+        pool: Option<rayon::ThreadPool>,
+        pid: u32,
+        pools: Option<&'static RetainedBatchPools>,
+    }
+
+    impl RetainedBatchPoolLease {
+        /// Wrap a caller-created pool without retaining it after this lease.
+        #[doc(hidden)]
+        #[must_use]
+        pub fn from_pool(pool: rayon::ThreadPool) -> Self {
+            Self {
+                pool: Some(pool),
+                pid: std::process::id(),
+                pools: None,
+            }
+        }
+
+        /// The leased pool.
+        #[doc(hidden)]
+        #[must_use]
+        pub fn pool(&self) -> Option<&rayon::ThreadPool> {
+            self.pool.as_ref()
         }
     }
 
-    /// The leased pool.
+    impl Drop for RetainedBatchPoolLease {
+        fn drop(&mut self) {
+            if let (Some(pool), Some(pools)) = (self.pool.take(), self.pools) {
+                pools.checkin(pool, self.pid);
+            }
+        }
+    }
+}
+#[cfg(feature = "parallel")]
+pub use retained_pools::{RetainedBatchPoolLease, RetainedBatchPools};
+
+/// Without the `parallel` feature there are no retained pools: checkout always
+/// reports none, so callers run batch jobs inline on their own thread.
+#[cfg(not(feature = "parallel"))]
+mod retained_pools {
+    /// Placeholder for a codec's retained pool set.
     #[doc(hidden)]
-    #[must_use]
-    pub fn pool(&self) -> Option<&rayon::ThreadPool> {
-        self.pool.as_ref()
+    pub struct RetainedBatchPools {
+        _thread_prefix: &'static str,
+        _maximum: usize,
     }
-}
 
-impl Drop for RetainedBatchPoolLease {
-    fn drop(&mut self) {
-        if let (Some(pool), Some(pools)) = (self.pool.take(), self.pools) {
-            pools.checkin(pool, self.pid);
+    impl RetainedBatchPools {
+        /// Define a distinct retained pool set for one codec.
+        #[doc(hidden)]
+        #[must_use]
+        pub const fn new(thread_prefix: &'static str, maximum: usize) -> Self {
+            Self {
+                _thread_prefix: thread_prefix,
+                _maximum: maximum,
+            }
+        }
+
+        /// No pool exists without `parallel`, so nothing is ever leased.
+        #[doc(hidden)]
+        pub fn checkout(&'static self) -> Option<RetainedBatchPoolLease> {
+            None
         }
     }
+
+    /// Placeholder for a leased pool; no lease ever holds a pool.
+    #[doc(hidden)]
+    pub struct RetainedBatchPoolLease;
 }
+#[cfg(not(feature = "parallel"))]
+pub use retained_pools::{RetainedBatchPoolLease, RetainedBatchPools};
 
 /// One consecutive claim from a dynamic batch queue.
 #[doc(hidden)]
@@ -300,9 +345,10 @@ impl<'a, J, R> DynamicBatchJobs<'a, J, R> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parallel"))]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
     use std::boxed::Box;
 
     fn pools() -> &'static RetainedBatchPools {

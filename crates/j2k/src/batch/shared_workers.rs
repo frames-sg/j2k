@@ -252,5 +252,5 @@ fn worker_workspace_bytes(worker: &BatchWorker) -> usize {
         .saturating_add(worker.retained_row_scratch_bytes())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parallel"))]
 mod tests;

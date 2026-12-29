@@ -1146,6 +1146,7 @@ fn decode_writes_the_last_row_of_a_buffer_without_trailing_padding() {
     let rgb12 = encode_image(small, 3, 12, None);
     let rgba8_jp2 = wrap_jp2_rgba_codestream(&encode_image(small, 4, 8, None), 45, 31, 8);
     // Six tiles, which a two-thread pool streams three at a time.
+    #[cfg(feature = "parallel")]
     let rgb8_tiled = encode_image((768, 512), 3, 8, Some((256, 256)));
     let gray_formats = [PixelFormat::Gray8, PixelFormat::Gray16];
     let color_formats = [
@@ -1183,16 +1184,19 @@ fn decode_writes_the_last_row_of_a_buffer_without_trailing_padding() {
             }
         }
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .expect("pool");
-    pool.install(|| {
-        for fmt in color_formats {
-            let settings = (CpuDecodeParallelism::Auto, Some(0));
-            compare("rgb8 tiled", &rgb8_tiled, settings, StridedRoute::Full, fmt);
-        }
-    });
+    #[cfg(feature = "parallel")]
+    {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("pool");
+        pool.install(|| {
+            for fmt in color_formats {
+                let settings = (CpuDecodeParallelism::Auto, Some(0));
+                compare("rgb8 tiled", &rgb8_tiled, settings, StridedRoute::Full, fmt);
+            }
+        });
+    }
     assert!(
         failures.is_empty(),
         "a buffer that ends after the last row's pixels must hold the padded decode's \

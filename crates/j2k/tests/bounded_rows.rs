@@ -9,7 +9,22 @@ use j2k::{CpuDecodeParallelism, DecodeRowsError, J2kDecoder, J2kRowDecodeOptions
 use j2k_core::PixelFormat;
 use j2k_native::{encode, EncodeOptions};
 use j2k_test_support::wrap_jp2_rgba_codestream;
-use rayon::ThreadPoolBuilder;
+
+/// Runs `work` on a pool of `threads` threads, or on this thread when the
+/// build has no `parallel` feature and so no pool.
+#[cfg(feature = "parallel")]
+fn on_pool<R: Send>(threads: usize, work: impl FnOnce() -> R + Send) -> R {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .expect("pool")
+        .install(work)
+}
+
+#[cfg(not(feature = "parallel"))]
+fn on_pool<R>(_threads: usize, work: impl FnOnce() -> R) -> R {
+    work()
+}
 
 const WIDTH: u32 = 203;
 const HEIGHT: u32 = 157;
@@ -300,13 +315,12 @@ fn parallelisms() -> [(&'static str, CpuDecodeParallelism, usize); 4] {
 fn bounded_rows_match_full_decode_at_every_stripe_height_pool_and_depth() {
     let fixtures = fixtures();
     for (pool_name, parallelism, threads) in parallelisms() {
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("pool");
-        pool.install(|| {
+        on_pool(threads, || {
             for fixture in &fixtures {
-                for wide in [false, true].into_iter().filter(|&wide| !wide || fixture.wide) {
+                for wide in [false, true]
+                    .into_iter()
+                    .filter(|&wide| !wide || fixture.wide)
+                {
                     let fmt = fmt_for(fixture.components, wide);
                     let expected = decode_into(&fixture.bytes, parallelism, fmt);
                     // One-row stripes of a stripe-at-a-time decode take a
@@ -344,13 +358,12 @@ fn bounded_rows_match_full_decode_at_every_stripe_height_pool_and_depth() {
 fn a_refused_row_stops_the_rows_and_is_reported_as_the_sinks_error() {
     let fixtures = fixtures();
     for (pool_name, parallelism, threads) in parallelisms() {
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("pool");
-        pool.install(|| {
+        on_pool(threads, || {
             for fixture in &fixtures {
-                for wide in [false, true].into_iter().filter(|&wide| !wide || fixture.wide) {
+                for wide in [false, true]
+                    .into_iter()
+                    .filter(|&wide| !wide || fixture.wide)
+                {
                     let fmt = fmt_for(fixture.components, wide);
                     let expected = decode_into(&fixture.bytes, parallelism, fmt);
                     let row_bytes = WIDTH as usize * fmt.bytes_per_pixel();
@@ -406,11 +419,7 @@ fn a_codestream_that_fails_before_its_rows_hands_over_none_and_reports_the_decod
     assert_eq!(bytes.pop(), Some(0xd9));
     assert_eq!(bytes.pop(), Some(0xff));
     for (pool_name, parallelism, threads) in parallelisms() {
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("pool");
-        pool.install(|| {
+        on_pool(threads, || {
             for wide in [false, true] {
                 let mut sink = Rows::default();
                 let result = decode_rows(&bytes, parallelism, wide, 7, &mut sink);

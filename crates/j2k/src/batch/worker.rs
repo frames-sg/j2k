@@ -33,6 +33,7 @@ pub(crate) struct BatchWorker {
     owned_inner_parallelism: CpuDecodeParallelism,
     inner_parallel_allowed: bool,
     tail_claim: bool,
+    #[cfg(feature = "parallel")]
     inner_pool: Option<Arc<rayon::ThreadPool>>,
     #[cfg(test)]
     parallel_plan_decode_calls: u64,
@@ -61,6 +62,7 @@ impl BatchWorker {
             owned_inner_parallelism: CpuDecodeParallelism::Serial,
             inner_parallel_allowed: true,
             tail_claim: false,
+            #[cfg(feature = "parallel")]
             inner_pool: None,
             #[cfg(test)]
             parallel_plan_decode_calls: 0,
@@ -154,10 +156,13 @@ impl BatchWorker {
                         };
                         // Keep the admission claim on this thread while the
                         // shared pool runs the decode.
+                        #[cfg(feature = "parallel")]
                         let outcome = match &self.inner_pool {
                             Some(inner) => inner.install(decode),
                             None => decode(),
                         };
+                        #[cfg(not(feature = "parallel"))]
+                        let outcome = decode();
                         // Generic row scratch can retain allocator capacity. End
                         // that ownership before releasing the full admission lease.
                         self.pool = J2kScratchPool::new();

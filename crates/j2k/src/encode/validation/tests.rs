@@ -3,6 +3,7 @@
 use super::first_native_sample_mismatch;
 
 mod errors;
+#[cfg(feature = "parallel")]
 mod retained;
 
 #[test]

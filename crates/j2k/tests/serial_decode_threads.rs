@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Rayon's global pool is built once per process, so this file holds a single
-//! test.
+//! test. It only makes sense where the crate links Rayon.
+
+#![cfg(feature = "parallel")]
 
 use core::convert::Infallible;
 

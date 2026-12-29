@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(feature = "parallel")]
+use super::NonZeroUsize;
 use super::{
     decode_cpu_group, fmt, prepare_batch_from_images_for, prepare_batch_with_workers,
     BatchDecodeOptions, BatchDecoder, BatchGroupInfo, BatchInfrastructureError, BatchWorker,
     CpuBatchWorkspaceStats, CpuGroupState, CpuOperationCache, CpuPreparedImage, CpuStreamPool,
-    EncodedImage, IndexedBatchError, J2kDecodeWarning, Mutex, NativeSampleType, NonZeroUsize,
-    PrepareFor, PreparedBatch, PreparedBatchGroup, PreparedBatchGroupRef, PreparedImage, Rect, Vec,
+    EncodedImage, IndexedBatchError, J2kDecodeWarning, Mutex, NativeSampleType, PrepareFor,
+    PreparedBatch, PreparedBatchGroup, PreparedBatchGroupRef, PreparedImage, Rect, Vec,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 use crate::batch::scheduler::decode_retained_tiles;
@@ -180,9 +182,13 @@ impl CpuBatchDecoder {
     /// Create a persistent CPU batch decoder.
     #[must_use]
     pub fn new(options: BatchDecodeOptions) -> Self {
+        #[cfg(feature = "parallel")]
         let available = crate::batch::scheduler::batch_pool_threads();
+        #[cfg(feature = "parallel")]
         let worker_count =
             options.worker_limit(options.workers.map_or(available, NonZeroUsize::get));
+        #[cfg(not(feature = "parallel"))]
+        let worker_count = 1;
         let workers = (0..worker_count)
             .map(|_| BatchWorker::new_owned(worker_count.max(2)))
             .collect();
@@ -201,7 +207,7 @@ impl CpuBatchDecoder {
         self.options
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "parallel"))]
     pub(super) fn stream_pool_threads(&mut self) -> Option<usize> {
         self.stream_pool
             .get_mut()

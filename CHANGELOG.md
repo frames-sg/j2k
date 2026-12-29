@@ -152,9 +152,14 @@ If you decode files from sources you don't trust, update: see
 
 ### JPEG 2000 and HTJ2K decoding
 
+- The `j2k` crate adds a `parallel` feature, enabled by default. With
+  `parallel` off, decoding runs serially on the caller's thread and the build
+  no longer pulls in rayon.
+  ([#503](https://github.com/frames-sg/j2k/issues/503))
+
 - The `j2k` crate enables its new `simd` feature by default. Set
-  `default-features = false` on the `j2k` dependency to use the portable
-  kernels. Parallel decoding stays enabled.
+  `default-features = false, features = ["parallel"]` on the `j2k` dependency
+  to use the portable kernels. Parallel decoding stays enabled.
   ([#504](https://github.com/frames-sg/j2k/pull/504))
 
 - Images with up to 255 quality layers now open. The limit was 32, which
