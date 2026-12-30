@@ -1,11 +1,11 @@
 # Metal HTJ2K batch measurements
 
-These measurements used a 40-core M5 Max and synthetic images. We did not
-measure pathology slides or other patient images. Paired comparisons
-alternated the two builds in the `gpu-quick` profile. Unless noted, images
-had three decomposition levels, two guard bits and 64 × 64 code blocks, and
-decoded to tightly packed NHWC output. For image `i` and channel `c`, both
-zero-based, the patterns were:
+These measurements used a 40-core M5 Max. [Real images](#real-images)
+covers H&E slides and photographs. The other sections used synthetic images.
+Paired comparisons alternated the two builds in the `gpu-quick` profile.
+Unless noted, images had three decomposition levels, two guard bits and
+64 × 64 code blocks, and decoded to tightly packed NHWC output. For image `i`
+and channel `c`, both zero-based, the synthetic patterns were:
 
 - Textured: `(7x + 9y + 43c + i + noise) mod 256`. The noise was the low six
   bits of xorshift32 (13, 17, 5), seeded with `0xABCDEF01 + i` and advanced
@@ -14,6 +14,57 @@ zero-based, the patterns were:
 - Flat: `110 + 18c + i`.
 - Mixed: textured with a flat 384 × 384 upper-left corner.
 - Mostly flat: textured only in the bottom-right 256² region.
+
+## Real images
+
+All the changes on this page together, against the decoder without them. Each
+cell gives median ms per batch of 16 RGB8 images, **before / after**, from
+in-memory codestreams to completed Metal output. Slide tiles are 512² unless
+noted.
+
+| Input | Queued | Sync | CPU | Queued, five levels |
+| --- | ---: | ---: | ---: | ---: |
+| GT450, tissue | 1.044 / 0.715 | 1.691 / 1.546 | 2.476 | 1.111 / 0.814 |
+| AT2, tissue | 1.010 / 0.755 | 1.699 / 1.366 | 2.472 | 1.075 / 0.813 |
+| S360, tissue | 1.152 / 0.693 | 1.875 / 1.542 | 2.458 | 1.263 / 0.812 |
+| Philips, tissue | 1.019 / 0.747 | 1.640 / 1.410 | 2.487 | 1.099 / 0.817 |
+| CPTAC, tissue | 1.108 / 0.695 | 1.850 / 1.489 | 2.512 | 1.188 / 0.816 |
+| CMU-1, tissue | 1.229 / 0.694 | 2.128 / 1.641 | 2.446 | 1.321 / 0.840 |
+| GT450, region | 0.901 / 0.729 | 1.521 / 1.370 | 2.376 | 0.952 / 0.818 |
+| AT2, region | 0.932 / 0.676 | 1.560 / 1.085 | 2.477 | 0.991 / 0.776 |
+| S360, region | 1.046 / 0.729 | 1.687 / 1.415 | 2.487 | 1.109 / 0.814 |
+| Philips, region | 0.805 / 0.595 | 1.380 / 1.043 | 2.340 | 0.846 / 0.669 |
+| CPTAC, region | 1.044 / 0.706 | 1.726 / 1.463 | 2.494 | 1.102 / 0.788 |
+| CMU-1, region | 0.894 / 0.734 | 1.490 / 1.301 | 2.419 | 0.928 / 0.796 |
+| GT450, tissue 1024² | 2.898 / 1.716 | 4.422 / 2.801 | 8.358 | 2.960 / 1.842 |
+| S360, tissue 1024² | 3.149 / 1.616 | 4.912 / 2.682 | 8.412 | 3.215 / 1.772 |
+| CMU-1, tissue 1024² | 3.173 / 1.821 | 4.852 / 2.987 | 8.302 | 3.317 / 1.906 |
+| Kodak 512² crops | 1.078 / 0.705 | 1.803 / 1.383 | 2.492 | 1.143 / 0.813 |
+| Kodak 768 × 512 | 1.022 / 0.683 | 1.353 / 1.013 | 3.452 | 1.042 / 0.694 |
+
+Queued batches of tissue tiles took 25% to 44% less time at 512² and 41% to
+49% less at 1024². Slide regions took 18% to 32% less and Kodak images 33% to
+35% less. Files with five levels keep intermediate planes in float and
+usually saved a few points less. At three levels, queued Metal decoding was
+3.3 to 5.2 times as fast as the CPU after the changes.
+
+- **Tissue** sets are 192 random tiles that are mostly tissue. **Region** sets
+  are 12 runs of 16 neighboring tiles, 8% to 36% tissue, so they include
+  blank background. The slides are four from PLISM, one from CPTAC and
+  OpenSlide's CMU-1. We cut level-0 pixels and encoded them as lossless HTJ2K.
+- **Kodak** sets use the 24 images and their flips, with portrait images
+  rotated. The 96 full images fit the plan cache; the other sets don't.
+- Queued runs submitted two batches before waiting for the oldest. Sync runs
+  waited for each batch. The CPU column uses `CpuBatchDecoder` with 18 workers.
+- We took medians over four alternating processes per build, each reporting
+  the median of repeated passes. In every set, each queued run after the
+  changes beat every run before them. Sync times varied more, and the two
+  builds overlapped for GT450 tissue.
+
+Real tissue is easier to compress than our textured pattern: 9 to 16 bits per
+pixel against 25. The pattern therefore overstates the savings. In the same
+run it took 53% less time at 512² and 56% less at 1024². Every decoded pixel
+matched the source in both builds.
 
 ## Metal RGB8 batches
 
