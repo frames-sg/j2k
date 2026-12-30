@@ -51,8 +51,11 @@ const CASES: [LossyCase; 5] = [
 ];
 
 fn lossy_fixture(case: LossyCase) -> Vec<u8> {
+    seeded_lossy_fixture(case, 0x1234_5678, 4.0)
+}
+
+fn seeded_lossy_fixture(case: LossyCase, mut state: u32, scale: f32) -> Vec<u8> {
     let components = u32::from(case.components);
-    let mut state = 0x1234_5678_u32;
     let pixels: Vec<u8> = (0..SIZE * SIZE * components)
         .map(|index| {
             state ^= state << 13;
@@ -67,7 +70,7 @@ fn lossy_fixture(case: LossyCase) -> Vec<u8> {
     let options = EncodeOptions {
         reversible: false,
         use_mct: case.use_mct,
-        irreversible_quantization_scale: 4.0,
+        irreversible_quantization_scale: scale,
         ..EncodeOptions::default()
     };
     if case.ht {
@@ -366,6 +369,33 @@ fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
     assert_eq!(bytes[transform], 0, "the fixture codes 9/7");
     bytes[transform] = 1;
     bytes
+}
+
+#[test]
+fn distinct_scalar_quantized_53_images_round_before_rgb8_level_shift() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let case = LossyCase {
+        components: 3,
+        ht: true,
+        use_mct: true,
+    };
+    let sources = [1, 2, 3].map(|seed| {
+        let bytes = relabelled_53(seeded_lossy_fixture(case, seed, 1.0));
+        assert!(
+            shifted_tie_count(&bytes) > 0,
+            "seed {seed} has no shifted ties"
+        );
+        Arc::from(bytes)
+    });
+    let (actual, expected) = super::external_batch::decode_external_rgb_group(
+        &sources,
+        &[2, 0, 1],
+        BatchLayout::Nhwc,
+        PixelFormat::Rgb8,
+    );
+    assert_eq!(actual, expected);
 }
 
 /// T.800 F.3.8.1 floors sums of fractional coefficients. Round samples before

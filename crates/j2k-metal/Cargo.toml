@@ -39,7 +39,8 @@ thiserror = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
-objc2-metal = { workspace = true }
+objc2-metal = { workspace = true, features = ["block2"] }
+block2 = { workspace = true }
 
 [dev-dependencies]
 moxcms = { workspace = true }

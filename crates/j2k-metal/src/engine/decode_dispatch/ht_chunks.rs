@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 mod execution;
+mod mapped;
 mod prepared;
 
 #[cfg(test)]
@@ -14,10 +15,19 @@ use j2k_core::{
 };
 use j2k_native::HtCodeBlockPayloadRanges;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::{Error, J2kHtCleanupBatchJob};
 use crate::engine::{PreparedHtExecutionOwner, PreparedHtPayloadSource};
+
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct HtOutput<'a> {
+    pub(in crate::engine) buffer: &'a crate::metal_types::Buffer,
+    pub(in crate::engine) words: usize,
+    /// Zero for f32, a width for the final details only, or `u32::MAX`
+    /// for all bands and intermediate 5/3 planes stored as signed pairs.
+    pub(in crate::engine) packed_detail_width: u32,
+}
 
 pub(in crate::engine) use execution::{
     encode_metal_ht_batches_in_encoder, encode_metal_ht_batches_with_zero_layouts_in_encoder,
@@ -71,18 +81,10 @@ impl PreparedHtPayloadSource {
 #[derive(Clone, Copy)]
 struct FlattenedHtJob<'a> {
     source_index: usize,
-    payload: FlattenedHtPayload<'a>,
-    job: J2kHtCleanupBatchJob,
+    cleanup_tail: &'a [u8],
+    refinement: &'a [u8],
+    job: &'a J2kHtCleanupBatchJob,
     output_base: usize,
-}
-
-#[derive(Clone, Copy)]
-enum FlattenedHtPayload<'a> {
-    Contiguous(&'a [u8]),
-    Referenced {
-        input: &'a [u8],
-        ranges: HtCodeBlockPayloadRanges,
-    },
 }
 
 pub(in crate::engine) struct MetalHtChunkPlan<'a> {
@@ -196,26 +198,41 @@ pub(in crate::engine) fn plan_metal_ht_chunks<'a>(
                 payload_bytes,
                 size_of::<J2kHtCleanupBatchJob>(),
             ));
-            let payload = match batch.payload {
+            let (cleanup_tail, refinement) = match batch.payload {
                 HtPayloadSource::Contiguous(coded_data) => {
-                    FlattenedHtPayload::Contiguous(coded_data)
+                    let start = job.coded_offset as usize;
+                    let end =
+                        start
+                            .checked_add(payload_bytes)
+                            .ok_or_else(|| Error::MetalKernel {
+                                message: format!(
+                                    "HTJ2K Metal source {} coded payload range overflow",
+                                    batch.source_index
+                                ),
+                            })?;
+                    coded_data
+                        .get(start..end)
+                        .ok_or_else(|| Error::MetalKernel {
+                            message: format!(
+                                "HTJ2K Metal source {} coded payload range exceeds its input arena",
+                                batch.source_index
+                            ),
+                        })?;
+                    (&coded_data[start..], &[][..])
                 }
                 HtPayloadSource::Referenced { input, ranges } => {
                     let ranges = *ranges.get(job_index).ok_or(Error::MetalStateInvariant {
                         state: "HTJ2K Metal referenced batch input",
                         reason: "payload range index is outside the retained table",
                     })?;
-                    validate_referenced_ht_payload(batch.source_index, input, ranges, job)?;
-                    FlattenedHtPayload::Referenced {
-                        input: input.as_ref(),
-                        ranges,
-                    }
+                    referenced_ht_payload(batch.source_index, input, ranges, job)?
                 }
             };
             jobs.push(FlattenedHtJob {
                 source_index: batch.source_index,
-                payload,
-                job: *job,
+                cleanup_tail,
+                refinement,
+                job,
                 output_base: batch.output_base,
             });
         }
@@ -226,30 +243,38 @@ pub(in crate::engine) fn plan_metal_ht_chunks<'a>(
 }
 
 impl MetalHtChunkPlan<'_> {
+    fn chunk(
+        &self,
+        index: usize,
+    ) -> Result<(j2k_core::HtGpuJobChunk, &[j2k_core::HtGpuJobChunkEntry]), Error> {
+        let chunk = self
+            .plan
+            .chunks()
+            .get(index)
+            .copied()
+            .ok_or(Error::MetalStateInvariant {
+                state: "HTJ2K Metal chunk plan",
+                reason: "requested chunk index is outside the planned range",
+            })?;
+        let entries = self
+            .plan
+            .chunk_entries(index)
+            .ok_or(Error::MetalStateInvariant {
+                state: "HTJ2K Metal chunk plan",
+                reason: "chunk entry range is outside the flattened job table",
+            })?;
+        Ok((chunk, entries))
+    }
+
     #[cfg(target_os = "macos")]
     pub(in crate::engine) fn pack_chunk_into_buffer(
         &self,
         chunk_index: usize,
         inputs: crate::engine::HtInputAllocator<'_>,
     ) -> Result<(PackedMetalHtChunkJobs, super::Buffer), Error> {
-        let chunk =
-            self.plan
-                .chunks()
-                .get(chunk_index)
-                .copied()
-                .ok_or(Error::MetalStateInvariant {
-                    state: "HTJ2K Metal chunk plan",
-                    reason: "requested chunk index is outside the planned range",
-                })?;
-        let entries = self
-            .plan
-            .chunk_entries(chunk_index)
-            .ok_or(Error::MetalStateInvariant {
-                state: "HTJ2K Metal chunk plan",
-                reason: "chunk entry range is outside the flattened job table",
-            })?;
+        let (chunk, entries) = self.chunk(chunk_index)?;
         let PackedMetalHtChunkOwners {
-            jobs: mut packed_jobs,
+            mut jobs,
             mut source_indices,
             ..
         } = allocate_packed_metal_ht_chunk(
@@ -258,39 +283,22 @@ impl MetalHtChunkPlan<'_> {
             crate::batch_allocation::BatchMetadataBudget::new("HTJ2K Metal packed chunk metadata"),
         )?;
         let buffer = inputs.shared_buffer(chunk.payload_bytes().max(1))?;
-        let mut sink = SharedBufferPayloadSink {
-            buffer: &buffer,
-            len: 0,
-        };
-        for entry in entries {
-            let flattened =
-                self.jobs
-                    .get(entry.original_job_index())
-                    .ok_or(Error::MetalStateInvariant {
-                        state: "HTJ2K Metal chunk plan",
-                        reason: "planned job index is outside the flattened job table",
-                    })?;
-            if flattened.source_index != entry.source_index() {
-                return Err(Error::MetalStateInvariant {
-                    state: "HTJ2K Metal chunk plan",
-                    reason: "planned source identity does not match the flattened job",
-                });
-            }
-            append_packed_ht_job(flattened, &mut sink, &mut packed_jobs, &mut source_indices)?;
+        // SAFETY: This fresh buffer has no other owner or GPU binding until packing returns.
+        unsafe {
+            j2k_metal_support::with_checked_buffer_slice_mut::<u8, _>(
+                &buffer,
+                0,
+                chunk.payload_bytes(),
+                |payload| self.pack_entries(entries, payload, &mut jobs, &mut source_indices),
+            )
         }
-        if sink.packed_len() != chunk.payload_bytes()
-            || packed_jobs.len() != chunk.job_count()
-            || source_indices.len() != chunk.job_count()
-        {
-            return Err(Error::MetalStateInvariant {
-                state: "HTJ2K Metal packed chunk",
-                reason: "packed arena lengths do not match the shared chunk plan",
-            });
-        }
+        .map_err(|error| Error::MetalKernel {
+            message: format!("HTJ2K Metal packed payload write: {error}"),
+        })??;
         Ok((
             PackedMetalHtChunkJobs {
                 bucket: chunk.bucket(),
-                jobs: packed_jobs,
+                jobs,
                 source_indices,
             },
             buffer,
@@ -310,22 +318,7 @@ impl MetalHtChunkPlan<'_> {
         &self,
         chunk_index: usize,
     ) -> Result<PackedMetalHtChunk, Error> {
-        let chunk =
-            self.plan
-                .chunks()
-                .get(chunk_index)
-                .copied()
-                .ok_or(Error::MetalStateInvariant {
-                    state: "HTJ2K Metal chunk plan",
-                    reason: "requested chunk index is outside the planned range",
-                })?;
-        let entries = self
-            .plan
-            .chunk_entries(chunk_index)
-            .ok_or(Error::MetalStateInvariant {
-                state: "HTJ2K Metal chunk plan",
-                reason: "chunk entry range is outside the flattened job table",
-            })?;
+        let (chunk, entries) = self.chunk(chunk_index)?;
         let PackedMetalHtChunkOwners {
             mut coded_data,
             mut jobs,
@@ -335,33 +328,8 @@ impl MetalHtChunkPlan<'_> {
             chunk.job_count(),
             crate::batch_allocation::BatchMetadataBudget::new("HTJ2K Metal packed chunk metadata"),
         )?;
-
-        for entry in entries {
-            let flattened =
-                self.jobs
-                    .get(entry.original_job_index())
-                    .ok_or(Error::MetalStateInvariant {
-                        state: "HTJ2K Metal chunk plan",
-                        reason: "planned job index is outside the flattened job table",
-                    })?;
-            if flattened.source_index != entry.source_index() {
-                return Err(Error::MetalStateInvariant {
-                    state: "HTJ2K Metal chunk plan",
-                    reason: "planned source identity does not match the flattened job",
-                });
-            }
-            append_packed_ht_job(flattened, &mut coded_data, &mut jobs, &mut source_indices)?;
-        }
-
-        if coded_data.len() != chunk.payload_bytes()
-            || jobs.len() != chunk.job_count()
-            || source_indices.len() != chunk.job_count()
-        {
-            return Err(Error::MetalStateInvariant {
-                state: "HTJ2K Metal packed chunk",
-                reason: "packed arena lengths do not match the shared chunk plan",
-            });
-        }
+        coded_data.resize(chunk.payload_bytes(), 0);
+        self.pack_entries(entries, &mut coded_data, &mut jobs, &mut source_indices)?;
         Ok(PackedMetalHtChunk {
             bucket: chunk.bucket(),
             coded_data,
@@ -369,63 +337,150 @@ impl MetalHtChunkPlan<'_> {
             source_indices,
         })
     }
-}
 
-pub(in crate::engine) trait PackedPayloadSink {
-    fn packed_len(&self) -> usize;
-    fn append(&mut self, bytes: &[u8]) -> Result<(), Error>;
-}
-
-impl PackedPayloadSink for Vec<u8> {
-    fn packed_len(&self) -> usize {
-        self.len()
+    fn pack_entries(
+        &self,
+        entries: &[j2k_core::HtGpuJobChunkEntry],
+        payload: &mut [u8],
+        jobs: &mut Vec<J2kHtCleanupBatchJob>,
+        source_indices: &mut Vec<usize>,
+    ) -> Result<(), Error> {
+        let mut len = 0;
+        for entry in entries {
+            let flattened = self.job(*entry)?;
+            let adjusted = adjusted_job(flattened, len)?;
+            len = len
+                .checked_add(adjusted.coded_len as usize)
+                .ok_or(PAYLOAD_MISMATCH)?;
+            jobs.push(adjusted);
+            source_indices.push(flattened.source_index);
+        }
+        if len != payload.len()
+            || jobs.len() != entries.len()
+            || source_indices.len() != entries.len()
+        {
+            return Err(PAYLOAD_MISMATCH);
+        }
+        // WHY: Packing holds the cache lock. Shared Rayon workers may be blocked on it.
+        if payload.len() >= PARALLEL_PAYLOAD_BYTES
+            && jobs.len() > 1
+            && rayon::current_thread_index().is_none()
+        {
+            static COPIERS: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+                OnceLock::new();
+            let pool = COPIERS
+                .get_or_init(|| {
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(rayon::current_num_threads().min(8))
+                        .build()
+                })
+                .as_ref()
+                .map_err(|error| Error::MetalKernel {
+                    message: format!("HTJ2K Metal payload workers: {error}"),
+                })?;
+            return pool.install(|| self.write_payload(entries, jobs, payload));
+        }
+        self.copy_entries(entries, payload)
     }
 
-    fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.extend_from_slice(bytes);
+    fn job(&self, entry: j2k_core::HtGpuJobChunkEntry) -> Result<&FlattenedHtJob<'_>, Error> {
+        let job = self
+            .jobs
+            .get(entry.original_job_index())
+            .ok_or(Error::MetalStateInvariant {
+                state: "HTJ2K Metal chunk plan",
+                reason: "planned job index is outside the flattened job table",
+            })?;
+        if job.source_index != entry.source_index() {
+            return Err(Error::MetalStateInvariant {
+                state: "HTJ2K Metal chunk plan",
+                reason: "planned source identity does not match the flattened job",
+            });
+        }
+        Ok(job)
+    }
+
+    fn write_payload(
+        &self,
+        entries: &[j2k_core::HtGpuJobChunkEntry],
+        jobs: &[J2kHtCleanupBatchJob],
+        payload: &mut [u8],
+    ) -> Result<(), Error> {
+        if payload.len() >= PARALLEL_PAYLOAD_BYTES && jobs.len() > 1 {
+            let mid = jobs.len() / 2;
+            let split = jobs[mid]
+                .coded_offset
+                .checked_sub(jobs[0].coded_offset)
+                .ok_or(PAYLOAD_MISMATCH)? as usize;
+            let (a, b) = payload
+                .split_at_mut_checked(split)
+                .ok_or(PAYLOAD_MISMATCH)?;
+            let (left, right) = rayon::join(
+                || self.write_payload(&entries[..mid], &jobs[..mid], a),
+                || self.write_payload(&entries[mid..], &jobs[mid..], b),
+            );
+            return left.and(right);
+        }
+        self.copy_entries(entries, payload)
+    }
+
+    fn copy_entries(
+        &self,
+        entries: &[j2k_core::HtGpuJobChunkEntry],
+        mut payload: &mut [u8],
+    ) -> Result<(), Error> {
+        let mut entries = entries.iter().peekable();
+        while let Some(&entry) = entries.next() {
+            let job = self.job(entry)?;
+            let mut len = (job.job.coded_len as usize)
+                .checked_sub(job.refinement.len())
+                .ok_or(PAYLOAD_MISMATCH)?;
+            if job.refinement.is_empty() {
+                while let Some(&&next) = entries.peek() {
+                    let next = self.job(next)?;
+                    // WHY: Matching the whole suffix keeps a run inside one
+                    // input even when two allocations are adjacent.
+                    let tail = job.cleanup_tail.get(len..).ok_or(PAYLOAD_MISMATCH)?;
+                    if !next.refinement.is_empty() || !std::ptr::eq(tail, next.cleanup_tail) {
+                        break;
+                    }
+                    len = len
+                        .checked_add(next.job.coded_len as usize)
+                        .ok_or(PAYLOAD_MISMATCH)?;
+                    entries.next();
+                }
+            }
+            let cleanup = job.cleanup_tail.get(..len).ok_or(PAYLOAD_MISMATCH)?;
+            for bytes in [cleanup, job.refinement] {
+                let (target, rest) = payload
+                    .split_at_mut_checked(bytes.len())
+                    .ok_or(PAYLOAD_MISMATCH)?;
+                target.copy_from_slice(bytes);
+                payload = rest;
+            }
+        }
+        if !payload.is_empty() {
+            return Err(PAYLOAD_MISMATCH);
+        }
         Ok(())
     }
 }
 
-/// Appends payload bytes into a newly allocated shared buffer that nothing
-/// else references until packing finishes.
-#[cfg(target_os = "macos")]
-pub(in crate::engine) struct SharedBufferPayloadSink<'a> {
-    buffer: &'a super::Buffer,
-    len: usize,
-}
+const PARALLEL_PAYLOAD_BYTES: usize = 4 << 20;
 
-#[cfg(target_os = "macos")]
-impl PackedPayloadSink for SharedBufferPayloadSink<'_> {
-    fn packed_len(&self) -> usize {
-        self.len
-    }
+const PAYLOAD_MISMATCH: Error = Error::MetalStateInvariant {
+    state: "HTJ2K Metal packed chunk",
+    reason: "packed arena lengths do not match the shared chunk plan",
+};
 
-    fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        // SAFETY: the sink's buffer was allocated for this packing pass and is
-        // neither bound to an encoder nor shared until packing returns, so
-        // this CPU write has exclusive access; the write is range-checked.
-        unsafe { j2k_metal_support::checked_buffer_write(self.buffer, self.len, bytes) }.map_err(
-            |error| Error::MetalKernel {
-                message: format!("HTJ2K Metal packed payload write: {error}"),
-            },
-        )?;
-        self.len += bytes.len();
-        Ok(())
-    }
-}
-
-fn append_packed_ht_job(
+fn adjusted_job(
     flattened: &FlattenedHtJob<'_>,
-    coded_data: &mut impl PackedPayloadSink,
-    jobs: &mut Vec<J2kHtCleanupBatchJob>,
-    source_indices: &mut Vec<usize>,
-) -> Result<(), Error> {
-    let mut adjusted = flattened.job;
-    adjusted.coded_offset =
-        u32::try_from(coded_data.packed_len()).map_err(|_| Error::MetalKernel {
-            message: "HTJ2K Metal packed chunk payload exceeds u32".to_string(),
-        })?;
+    offset: usize,
+) -> Result<J2kHtCleanupBatchJob, Error> {
+    let mut adjusted = *flattened.job;
+    adjusted.coded_offset = u32::try_from(offset).map_err(|_| Error::MetalKernel {
+        message: "HTJ2K Metal packed chunk payload exceeds u32".to_string(),
+    })?;
     let output_base = u32::try_from(flattened.output_base).map_err(|_| Error::MetalKernel {
         message: format!(
             "HTJ2K Metal source {} output base exceeds u32",
@@ -441,72 +496,21 @@ fn append_packed_ht_job(
                 flattened.source_index
             ),
         })?;
-    match flattened.payload {
-        FlattenedHtPayload::Contiguous(input) => {
-            let coded_start =
-                usize::try_from(flattened.job.coded_offset).map_err(|_| Error::MetalKernel {
-                    message: format!(
-                        "HTJ2K Metal source {} coded offset exceeds usize",
-                        flattened.source_index
-                    ),
-                })?;
-            let coded_len =
-                usize::try_from(flattened.job.coded_len).map_err(|_| Error::MetalKernel {
-                    message: format!(
-                        "HTJ2K Metal source {} coded length exceeds usize",
-                        flattened.source_index
-                    ),
-                })?;
-            let coded_end =
-                coded_start
-                    .checked_add(coded_len)
-                    .ok_or_else(|| Error::MetalKernel {
-                        message: format!(
-                            "HTJ2K Metal source {} coded payload range overflow",
-                            flattened.source_index
-                        ),
-                    })?;
-            let payload = input
-                .get(coded_start..coded_end)
-                .ok_or_else(|| Error::MetalKernel {
-                    message: format!(
-                        "HTJ2K Metal source {} coded payload range exceeds its input arena",
-                        flattened.source_index
-                    ),
-                })?;
-            coded_data.append(payload)?;
-        }
-        FlattenedHtPayload::Referenced { input, ranges } => {
-            coded_data.append(referenced_payload_slice(
-                flattened.source_index,
-                input,
-                ranges.cleanup,
-            )?)?;
-            if let Some(refinement) = ranges.refinement {
-                coded_data.append(referenced_payload_slice(
-                    flattened.source_index,
-                    input,
-                    refinement,
-                )?)?;
-            }
-        }
-    }
-    jobs.push(adjusted);
-    source_indices.push(flattened.source_index);
-    Ok(())
+    Ok(adjusted)
 }
 
-fn validate_referenced_ht_payload(
+fn referenced_ht_payload<'a>(
     source_index: usize,
-    input: &[u8],
+    input: &'a [u8],
     ranges: HtCodeBlockPayloadRanges,
     job: &J2kHtCleanupBatchJob,
-) -> Result<(), Error> {
+) -> Result<(&'a [u8], &'a [u8]), Error> {
     referenced_payload_slice(source_index, input, ranges.cleanup)?;
-    if let Some(refinement) = ranges.refinement {
-        referenced_payload_slice(source_index, input, refinement)?;
-    }
-    let refinement_len = ranges.refinement.map_or(0, |range| range.length);
+    let refinement = match ranges.refinement {
+        Some(range) => referenced_payload_slice(source_index, input, range)?,
+        None => &[],
+    };
+    let refinement_len = refinement.len();
     let coded_len = ranges
         .cleanup
         .length
@@ -526,7 +530,7 @@ fn validate_referenced_ht_payload(
             ),
         });
     }
-    Ok(())
+    Ok((&input[ranges.cleanup.offset..], refinement))
 }
 
 fn referenced_payload_slice(

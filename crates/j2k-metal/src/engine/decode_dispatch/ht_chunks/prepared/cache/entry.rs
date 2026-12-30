@@ -229,6 +229,18 @@ impl PreparedMetalHtChunk {
                     .checked_mul(size_of::<usize>())
                     .and_then(|indices| bytes.checked_add(indices))
             })
+            .and_then(|bytes| {
+                bytes.checked_add(
+                    self.pages
+                        .capacity()
+                        .checked_mul(size_of::<super::super::MappedInput>())?,
+                )
+            })
+            .and_then(|bytes| {
+                self.pages
+                    .iter()
+                    .try_fold(bytes, |n, page| n.checked_add(page.owner_bytes))
+            })
             .ok_or(Error::MetalStateInvariant {
                 state: "J2K Metal prepared HT execution cache",
                 reason: "chunk host byte count overflow",
@@ -239,6 +251,11 @@ impl PreparedMetalHtChunk {
         self.coded_buffer
             .length()
             .checked_add(self.jobs_buffer.length())
+            .and_then(|bytes| {
+                self.pages
+                    .iter()
+                    .try_fold(bytes, |n, page| n.checked_add(page.buffer.length()))
+            })
             .ok_or(Error::MetalStateInvariant {
                 state: "J2K Metal prepared HT execution cache",
                 reason: "chunk device byte count overflow",

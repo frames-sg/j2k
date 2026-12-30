@@ -42,6 +42,9 @@ pub(super) fn append_uncovered_rects(
         blocks.push((x, y, job.width, job.height));
     }
 
+    if covers_in_order(&blocks, width, height) {
+        return Ok(());
+    }
     let xs = grid_lines(
         &mut budget,
         width,
@@ -77,6 +80,28 @@ pub(super) fn append_uncovered_rects(
         }
     }
     Ok(())
+}
+
+fn covers_in_order(blocks: &[(u32, u32, u32, u32)], width: u32, height: u32) -> bool {
+    let mut next_y = 0;
+    for row in blocks.chunk_by(|a, b| a.1 == b.1) {
+        let (_, y, _, h) = row[0];
+        if y != next_y {
+            return false;
+        }
+        let mut next_x = 0;
+        for &(x, _, w, block_height) in row {
+            if x != next_x || block_height != h {
+                return false;
+            }
+            next_x = x + w;
+        }
+        if next_x != width {
+            return false;
+        }
+        next_y = y + h;
+    }
+    next_y == height
 }
 
 /// The cell map `J2kSparseBands` reads in `idwt.metal`.
@@ -357,6 +382,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn overlapping_blocks_cannot_hide_a_gap_of_equal_area() {
+        let jobs = [job(0, 8, 0, 0, 4, 2), job(0, 8, 3, 0, 4, 2)];
+        let mut rects = Vec::new();
+        append_uncovered_rects(0, 8, 2, &jobs, &mut rects).unwrap();
+        let expected: Vec<_> = (0..16).map(|i| i % 8 == 7).collect();
+        assert_eq!(coverage(16, &rects), expected);
     }
 
     #[test]

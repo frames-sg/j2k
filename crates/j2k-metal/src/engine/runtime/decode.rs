@@ -33,6 +33,8 @@ pub(in crate::engine) struct DecodeKernels {
     pub(in crate::engine) idwt_reversible53_vertical_fused: ComputePipelineState,
     pub(in crate::engine) idwt_reversible53_fused_2d: ComputePipelineState,
     pub(in crate::engine) idwt_irreversible97_fused_2d: ComputePipelineState,
+    pub(in crate::engine) idwt53_stacked_mct_rgb8: ComputePipelineState,
+    pub(in crate::engine) idwt53_stacked_mct_rgb8_i16: ComputePipelineState,
     /// Last-level 5/3 and 9/7 tile kernels for three components writing MCT
     /// RGB8, for dense high-pass sub-bands and for sub-bands with cell maps.
     pub(in crate::engine) idwt53_mct_rgb8: [ComputePipelineState; 2],
@@ -90,8 +92,10 @@ pub(in crate::engine) struct DecodeKernels {
     pub(in crate::engine) ht_cleanup_repeated_batched_sigprop: ComputePipelineState,
     pub(in crate::engine) ht_cleanup_repeated_batched_magref: ComputePipelineState,
     pub(in crate::engine) ht_cleanup_vlc_batched: ComputePipelineState,
+    pub(in crate::engine) ht_cleanup_vlc_batched_i16: ComputePipelineState,
     pub(in crate::engine) ht_cleanup_vlc_repeated_batched: ComputePipelineState,
     pub(in crate::engine) ht_cleanup_magsgn_batched: ComputePipelineState,
+    pub(in crate::engine) ht_cleanup_magsgn_batched_i16: ComputePipelineState,
     pub(in crate::engine) ht_cleanup_magsgn_repeated_batched: ComputePipelineState,
     pub(in crate::engine) ht_vlc_table0: Buffer,
     pub(in crate::engine) ht_vlc_table1: Buffer,
@@ -145,6 +149,8 @@ impl DecodeKernels {
                 .pipeline("j2k_idwt_reversible53_vertical_fused")?,
             idwt_reversible53_fused_2d: loader.pipeline("j2k_idwt_reversible53_fused_2d")?,
             idwt_irreversible97_fused_2d: loader.pipeline("j2k_idwt_irreversible97_fused_2d")?,
+            idwt53_stacked_mct_rgb8: loader.pipeline("j2k_idwt53_stacked_mct_rgb8")?,
+            idwt53_stacked_mct_rgb8_i16: loader.pipeline("j2k_idwt53_stacked_mct_rgb8_i16")?,
             idwt53_mct_rgb8: [
                 loader.pipeline("j2k_idwt_reversible53_fused_2d_mct_rgb8")?,
                 loader.pipeline("j2k_idwt_reversible53_fused_2d_mct_rgb8_sparse")?,
@@ -241,9 +247,12 @@ impl DecodeKernels {
             ht_cleanup_repeated_batched_magref: loader
                 .pipeline("j2k_decode_ht_cleanup_repeated_batched_magref")?,
             ht_cleanup_vlc_batched: loader.pipeline("j2k_decode_ht_cleanup_vlc_batched")?,
+            ht_cleanup_vlc_batched_i16: loader.pipeline("j2k_decode_ht_cleanup_vlc_batched_i16")?,
             ht_cleanup_vlc_repeated_batched: loader
                 .pipeline("j2k_decode_ht_cleanup_vlc_repeated_batched")?,
             ht_cleanup_magsgn_batched: loader.pipeline("j2k_decode_ht_cleanup_magsgn_batched")?,
+            ht_cleanup_magsgn_batched_i16: loader
+                .pipeline("j2k_decode_ht_cleanup_magsgn_batched_i16")?,
             ht_cleanup_magsgn_repeated_batched: loader
                 .pipeline("j2k_decode_ht_cleanup_magsgn_repeated_batched")?,
             ht_vlc_table0: checked_shared_buffer_with_slice(device, ht_vlc_table0())?,

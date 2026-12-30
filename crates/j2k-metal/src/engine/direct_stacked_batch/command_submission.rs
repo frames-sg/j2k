@@ -18,7 +18,7 @@ use super::super::{
 };
 use super::resources::StackedComponentResources;
 use super::validation::StackedComponentBatchPlan;
-use super::{StackedDirectComponentPlaneBatchRequest, StackedGrayOutput};
+use super::{StackedDirectComponentPlaneBatchRequest, StackedStore};
 
 mod classic_tier1;
 mod final_store;
@@ -40,9 +40,9 @@ struct SubmissionContext<'a, 'p, 'r> {
     scratch_buffers: &'a mut Vec<DirectScratchBuffer>,
     count: usize,
     broadcast_tier1_inputs: bool,
+    packed_detail_width: u32,
     profile_stages: bool,
     round_centered_store: bool,
-    gray_output: Option<StackedGrayOutput<'a>>,
     resources: &'r mut StackedComponentResources,
 }
 
@@ -149,13 +149,160 @@ fn try_collect_submission_items<T>(
     Ok(values)
 }
 
+fn supports_packed_job(job: &crate::engine::abi::J2kHtCleanupBatchJob, max_bitplanes: u32) -> bool {
+    job.width == 64
+        && job.height == 64
+        && job.output_offset.is_multiple_of(2)
+        && (1..=max_bitplanes).contains(&job.num_bitplanes)
+        && job.roi_shift == 0
+        && job.irreversible_midpoint == 0
+        && job.dequantization_step.to_bits() == 1.0_f32.to_bits()
+}
+
+// WHY: With at most two stored 5/3 levels, the native reversible_range
+// bound (LL + HL + LH + HH + 6 per level) is at most 7 * 4095 + 12.
+// The last level goes straight to RGB and is never narrowed.
+fn packs_all_coefficients(plan: &PreparedDirectGrayscalePlan) -> bool {
+    let Some(group) = plan.ht_group_starting_at(0) else {
+        return false;
+    };
+    let [levels @ .., PreparedDirectGrayscaleStep::Store(_)] = &plan.steps[group.end_step..] else {
+        return false;
+    };
+    if !(2..=3).contains(&levels.len()) {
+        return false;
+    }
+    let mut side = plan.dimensions.0 >> levels.len();
+    if side < 64 || group.total_coefficients != (plan.dimensions.0 as usize).pow(2) {
+        return false;
+    }
+    for level in levels {
+        let PreparedDirectGrayscaleStep::Idwt(idwt) = level else {
+            return false;
+        };
+        let step = &idwt.step;
+        if step.transform != crate::engine::J2kWaveletTransform::Reversible53
+            || [step.ll, step.hl, step.lh, step.hh]
+                .iter()
+                .any(|r| (r.x0, r.y0, r.x1, r.y1) != (0, 0, side, side))
+            || (step.rect.x0, step.rect.y0, step.rect.x1, step.rect.y1)
+                != (0, 0, side * 2, side * 2)
+            || idwt.output_window != j2k_native::J2kRequiredBandRegion::full(side * 2, side * 2)
+        {
+            return false;
+        }
+        side *= 2;
+    }
+    group.members.iter().all(|member| {
+        let w = member.window.width();
+        w.is_power_of_two()
+            && w >= 64
+            && member.window == j2k_native::J2kRequiredBandRegion::full(w, w)
+            && member.offset_elements.is_multiple_of((w as usize).pow(2))
+    }) && group.jobs.iter().all(|job| supports_packed_job(job, 12))
+}
+
+const PACK_ALL: u32 = u32::MAX;
+
+fn packed_detail_geometry(
+    plans: &[&PreparedDirectGrayscalePlan],
+    target: Option<&StackedStore<'_>>,
+) -> Option<(u32, usize)> {
+    use crate::engine::direct_grayscale_execute::final_identity_stored_level;
+
+    let Some(StackedStore::Rgb8 { pack, .. }) = target else {
+        return None;
+    };
+    let width = pack.width;
+    let side = width / 2;
+    // WHY: Small batches do not recover the cost of packing. Within an
+    // aligned square band the shader uses a mask to find the local offset.
+    let span = side.checked_mul(side)?;
+    let pixels = (plans.len() / 3)
+        .checked_mul(width as usize)?
+        .checked_mul(width as usize)?;
+    if width != pack.height || !width.is_power_of_two() || side < 64 || pixels < 4 * 1024 * 1024 {
+        return None;
+    }
+    for plan in plans {
+        let group = plan.ht_group_starting_at(0)?;
+        let level = &final_identity_stored_level(plan, plan.dimensions)?.step;
+        if !group.zero_rects.is_empty() || !group.total_coefficients.is_multiple_of(span as usize) {
+            return None;
+        }
+        // WHY: The two cleanup passes use stride to identify the three
+        // detail bands. No other band in the group may share that stride.
+        let mut found = [false; 3];
+        let ids = [level.hl_band_id, level.lh_band_id, level.hh_band_id];
+        for band in &group.members {
+            let Some(index) = ids.iter().position(|&id| id == band.band_id) else {
+                if band.window.width() == side {
+                    return None;
+                }
+                continue;
+            };
+            if band.window != j2k_native::J2kRequiredBandRegion::full(side, side)
+                || !band.offset_elements.is_multiple_of(span as usize)
+            {
+                return None;
+            }
+            found[index] = true;
+        }
+        // WHY: With no ROI or scaling, the magnitude shift leaves at most
+        // 15 bits and every signed coefficient round-trips through i16.
+        if !found.into_iter().all(|present| present)
+            || !group.jobs.iter().all(|job| {
+                job.number_of_coding_passes == 1
+                    && job.refinement_length == 0
+                    && (job.output_stride != side || supports_packed_job(job, 15))
+            })
+        {
+            return None;
+        }
+    }
+    Some((side, pixels))
+}
+
+fn coefficient_packing(
+    runtime: &MetalRuntime,
+    plans: &[&PreparedDirectGrayscalePlan],
+    target: Option<&StackedStore<'_>>,
+) -> Result<u32, Error> {
+    use crate::engine::decode_dispatch::supports_fused_2d_idwt;
+
+    let Some((side, pixels)) = packed_detail_geometry(plans, target) else {
+        return Ok(0);
+    };
+    let kernels = runtime.decode()?;
+    if !crate::engine::resident_codestream::supports_packed_ht_details(kernels)
+        || !supports_fused_2d_idwt(
+            kernels,
+            &kernels.idwt53_stacked_mct_rgb8_i16,
+            side * 2,
+            side * 2,
+        )
+    {
+        return Ok(0);
+    }
+    if supports_fused_2d_idwt(
+        kernels,
+        &kernels.idwt_reversible53_fused_2d_batched,
+        side,
+        side,
+    ) && plans.iter().all(|plan| packs_all_coefficients(plan))
+    {
+        return Ok(PACK_ALL);
+    }
+    Ok(if pixels >= 16 * 1024 * 1024 { side } else { 0 })
+}
+
 pub(super) fn submit_stacked_component_commands<'a, 'p>(
     request: StackedDirectComponentPlaneBatchRequest<'a, 'p>,
     shared_classic_tier1: Option<&'a mut SharedClassicTier1Group>,
-    gray_output: Option<StackedGrayOutput<'a>>,
+    target: Option<&StackedStore<'_>>,
     plan: &StackedComponentBatchPlan<'p>,
     resources: &mut StackedComponentResources,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let StackedDirectComponentPlaneBatchRequest {
         runtime,
         command_buffers,
@@ -170,6 +317,11 @@ pub(super) fn submit_stacked_component_commands<'a, 'p>(
         scratch_buffers,
     } = request;
     let profile_stages = tier1_mode == DirectTier1Mode::CpuUpload && metal_profile_stages_enabled();
+    let packed_detail_width = if tier1_mode == DirectTier1Mode::Metal {
+        coefficient_packing(runtime, plans, target)?
+    } else {
+        0
+    };
     let mut context = SubmissionContext {
         runtime,
         command_buffers,
@@ -185,9 +337,9 @@ pub(super) fn submit_stacked_component_commands<'a, 'p>(
         scratch_buffers,
         count: plan.count,
         broadcast_tier1_inputs: plan.broadcast_tier1_inputs,
+        packed_detail_width,
         profile_stages,
         round_centered_store: plan.first.round_centered_store,
-        gray_output,
         resources,
     };
 
@@ -213,14 +365,20 @@ pub(super) fn submit_stacked_component_commands<'a, 'p>(
                 context.submit_ht_sub_band(first, step_idx, sub_band)?;
             }
             PreparedDirectGrayscaleStep::Idwt(idwt) => {
-                if let Some(PreparedDirectGrayscaleStep::Store(store)) =
-                    first.steps.get(step_idx + 1)
-                {
-                    if step_idx + 2 == first.steps.len()
-                        && context.submit_idwt_into_gray_output(step_idx, idwt, store)?
-                    {
-                        step_idx += 2;
-                        continue;
+                if let [PreparedDirectGrayscaleStep::Store(store)] = &first.steps[step_idx + 1..] {
+                    match target {
+                        Some(StackedStore::Gray(output)) => {
+                            if context
+                                .submit_idwt_into_gray_output(step_idx, idwt, store, *output)?
+                            {
+                                return Ok(true);
+                            }
+                        }
+                        Some(StackedStore::Rgb8 { destination, pack }) => {
+                            context.submit_idwt_into_rgb8(step_idx, idwt, destination, pack)?;
+                            return Ok(true);
+                        }
+                        None => {}
                     }
                 }
                 context.submit_idwt(step_idx, idwt)?;
@@ -232,5 +390,5 @@ pub(super) fn submit_stacked_component_commands<'a, 'p>(
         step_idx += 1;
     }
 
-    Ok(())
+    Ok(false)
 }

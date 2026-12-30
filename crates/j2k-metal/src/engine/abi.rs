@@ -253,6 +253,7 @@ pub(crate) struct J2kRepeatedIdwtSingleDecompositionParams {
     pub(crate) lh_instance_stride: u32,
     pub(crate) hh_instance_stride: u32,
     pub(crate) batch_count: u32,
+    pub(crate) packed_coefficients: u32,
 }
 
 #[cfg(target_os = "macos")]
@@ -263,7 +264,7 @@ const _: () = {
         offset_of!(J2kRepeatedIdwtSingleDecompositionParams, ll_instance_stride)
             == size_of::<J2kIdwtSingleDecompositionParams>()
     );
-    assert!(size_of::<J2kRepeatedIdwtSingleDecompositionParams>() == 27 * size_of::<u32>());
+    assert!(size_of::<J2kRepeatedIdwtSingleDecompositionParams>() == 28 * size_of::<u32>());
 };
 
 /// The full-grid reference in the parity tests uses separate 9/7 lifting
@@ -645,6 +646,7 @@ pub(crate) struct J2kStackedGrayStoreParams {
 pub(crate) struct J2kHtVlcDispatchParams {
     pub(crate) job_count: u32,
     pub(crate) lanes_per_simd: u32,
+    pub(crate) mapped: u32,
 }
 
 #[cfg(target_os = "macos")]

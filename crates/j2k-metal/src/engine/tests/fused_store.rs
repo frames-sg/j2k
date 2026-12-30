@@ -164,6 +164,118 @@ fn cpu_samples_bytes(samples: &j2k::CpuBatchSamples) -> Vec<u8> {
 }
 
 #[test]
+fn queued_ht_batch_keeps_compressed_inputs_alive_after_decoder_drop() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let pixels = |seed: u32| {
+        let mut state = seed;
+        (0..512 * 512 * 3)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state.to_le_bytes()[0]
+            })
+            .collect::<Vec<_>>()
+    };
+    for small_tail in [false, true] {
+        let (warm, pending) = {
+            let mut options = j2k::BatchDecodeOptions::default();
+            options.layout = j2k::BatchLayout::Nhwc;
+            let mut decoder = crate::MetalBatchDecoder::system_default_with_options(options)
+                .expect("Metal batch decoder");
+            let settings = EncodeOptions {
+                reversible: true,
+                use_mct: true,
+                num_decomposition_levels: 3,
+                ..EncodeOptions::default()
+            };
+            let mut inputs: Vec<_> = (1..=8)
+                .map(|seed| {
+                    let stream = encode_htj2k(&pixels(seed), 512, 512, 3, 8, false, &settings)
+                        .expect("encode RGB8");
+                    j2k::EncodedImage::full(stream.into())
+                })
+                .collect();
+            inputs.push(inputs[2].clone());
+            if small_tail {
+                let flat = vec![128; 512 * 512 * 3];
+                let stream =
+                    encode_htj2k(&flat, 512, 512, 3, 8, false, &settings).expect("flat RGB8");
+                assert!(stream.len() < 4096);
+                inputs.push(j2k::EncodedImage::full(stream.into()));
+            }
+            let warm = decoder
+                .submit_batch(vec![inputs[0].clone(), inputs[1].clone()])
+                .expect("first submission");
+            (warm, decoder.submit_batch(inputs).expect("submit batch"))
+        };
+        let first = warm.wait().expect("complete first submission");
+        assert!(first.errors().is_empty() && first.group_errors().is_empty());
+        let result = pending.wait().expect("complete batch");
+        assert!(result.errors().is_empty() && result.group_errors().is_empty());
+        assert_eq!(result.groups().len(), 1);
+        let surfaces = result.groups()[0].surfaces();
+        assert_eq!(surfaces.len(), 9 + usize::from(small_tail));
+        for (surface, seed) in surfaces.iter().zip((1..=8).chain([3])) {
+            assert_eq!(surface.as_bytes().unwrap().as_ref(), pixels(seed));
+        }
+        if small_tail {
+            assert!(surfaces[9]
+                .as_bytes()
+                .unwrap()
+                .iter()
+                .all(|&value| value == 128));
+        }
+    }
+}
+
+#[test]
+fn large_rgb_batches_preserve_pixels_when_one_block_grid_changes() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let mut options = j2k::BatchDecodeOptions::default();
+    options.layout = j2k::BatchLayout::Nhwc;
+    let mut decoder = crate::MetalBatchDecoder::system_default_with_options(options)
+        .expect("Metal batch decoder");
+    let mut pixels = j2k_test_support::gpu_bench_rgb8(1024, 1024);
+    let mut encode = |index: u8, block_exp, guard_bits| {
+        pixels[0] = index;
+        let settings = EncodeOptions {
+            reversible: true,
+            use_mct: true,
+            guard_bits,
+            num_decomposition_levels: 3,
+            code_block_width_exp: block_exp,
+            code_block_height_exp: block_exp,
+            ..EncodeOptions::default()
+        };
+        let bytes = encode_htj2k(&pixels, 1024, 1024, 3, 8, false, &settings).expect("encode RGB8");
+        j2k::EncodedImage::full(bytes.into())
+    };
+    let mut images: Vec<_> = (0..16).map(|i| encode(i, 4, 2)).collect();
+    let smaller_blocks = encode(15, 3, 2);
+    let wider_coefficients = encode(15, 4, 4);
+    for last in [images[15].clone(), smaller_blocks, wider_coefficients] {
+        images[15] = last;
+        let result = decoder.decode_batch(images.clone()).expect("Metal decode");
+        assert!(result.errors().is_empty() && result.group_errors().is_empty());
+        assert_eq!(result.groups().len(), 1);
+        let surfaces = result.groups()[0].surfaces();
+        assert_eq!(surfaces.len(), images.len());
+        for (index, surface) in surfaces.iter().enumerate() {
+            pixels[0] = u8::try_from(index).unwrap();
+            assert!(
+                surface.as_bytes().expect("RGB8 pixels").as_ref() == pixels,
+                "image {index}"
+            );
+        }
+    }
+}
+
+#[test]
 fn stacked_batches_store_their_last_level_directly_and_match_the_cpu() {
     if !should_run_metal_runtime() {
         return;

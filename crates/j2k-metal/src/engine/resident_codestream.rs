@@ -95,8 +95,8 @@ use self::classic_labels::{
 pub(super) use self::ht_cleanup::{
     dispatch_ht_cleanup, dispatch_ht_cleanup_batched,
     dispatch_ht_cleanup_batched_in_encoder_with_status_offset,
-    dispatch_ht_cleanup_repeated_batched_in_encoder_with_status_offset, HtCleanupBatchDispatch,
-    HtCleanupRepeatedBatchDispatch,
+    dispatch_ht_cleanup_repeated_batched_in_encoder_with_status_offset, supports_packed_ht_details,
+    HtCleanupBatchDispatch, HtCleanupRepeatedBatchDispatch,
 };
 
 mod classic_packet;

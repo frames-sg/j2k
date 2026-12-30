@@ -99,6 +99,14 @@ fn fixtures() -> Vec<Fixture> {
             options: lossless(2, 3, 3),
         },
         Fixture {
+            name: "noise_129x65_128x32",
+            width: 129,
+            height: 65,
+            bit_depth: 8,
+            samples: noise(129 * 65, 0xa218_7013),
+            options: lossless(1, 5, 3),
+        },
+        Fixture {
             name: "noise_512x32_wide_256x16",
             width: 512,
             height: 32,
@@ -299,7 +307,7 @@ fn cleanup_workloads() -> Vec<CleanupWorkload> {
 #[derive(Clone, Copy)]
 enum CleanupRoute {
     Legacy,
-    Production,
+    Production { packed_detail_width: u32 },
 }
 
 fn decode_with(
@@ -342,12 +350,16 @@ fn decode_with(
                 j2k_metal_support::mtl_size(32.min(jobs.len()) as u64, 1, 1),
             );
         }
-        CleanupRoute::Production => {
+        CleanupRoute::Production {
+            packed_detail_width,
+        } => {
             dispatch_ht_cleanup_batched_in_encoder_with_status_offset(
                 kernels,
                 &encoder,
                 MetalHtPipelineKind::CleanupOnly,
+                packed_detail_width,
                 HtCleanupBatchDispatch {
+                    mapped: false,
                     coded_data: &coded,
                     jobs: &jobs_buffer,
                     job_count: jobs.len(),
@@ -410,8 +422,14 @@ fn cooperative_cleanup_matches_cpu_and_legacy_kernel_bit_for_bit() {
             // One replica runs one block per SIMD group; larger batches pack
             // 8 and then 32 blocks into each VLC SIMD group.
             for replicas in [1, 12, 96] {
-                let (cooperative, _) =
-                    decode_with(runtime, CleanupRoute::Production, workload, replicas);
+                let (cooperative, _) = decode_with(
+                    runtime,
+                    CleanupRoute::Production {
+                        packed_detail_width: 0,
+                    },
+                    workload,
+                    replicas,
+                );
                 for (replica, words) in cooperative.chunks(workload.output_words).enumerate() {
                     assert!(
                         words == expected.as_slice(),
@@ -424,4 +442,64 @@ fn cooperative_cleanup_matches_cpu_and_legacy_kernel_bit_for_bit() {
         Ok(())
     })
     .expect("cooperative cleanup parity");
+}
+
+#[test]
+fn packed_detail_bands_preserve_signed_extremes_and_block_offsets() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let mut workload = CleanupWorkload {
+        name: "packed_128x128",
+        coded_data: Vec::new(),
+        jobs: Vec::new(),
+        output_words: 128 * 128,
+        expected: vec![0.0; 128 * 128],
+    };
+    for block in 0..4 {
+        let offset = (block / 2) * 64 * 128 + (block % 2) * 64;
+        let mut samples = Vec::with_capacity(64 * 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let value = [32767_i16, -32767, 0, 1, -1, 1234, -5678][(x + 3 * y + block) % 7];
+                samples.push(i32::from(value));
+                workload.expected[offset + y * 128 + x] = f32::from(value);
+            }
+        }
+        let encoded = j2k_native::encode_ht_code_block_scalar(&samples, 64, 64, 15)
+            .expect("encode signed coefficients");
+        workload.jobs.push(J2kHtCleanupBatchJob {
+            coded_offset: u32::try_from(workload.coded_data.len()).unwrap(),
+            width: 64,
+            height: 64,
+            coded_len: u32::try_from(encoded.data.len()).unwrap(),
+            cleanup_length: encoded.cleanup_length,
+            refinement_length: 0,
+            missing_msbs: u32::from(encoded.num_zero_bitplanes),
+            num_bitplanes: 15,
+            roi_shift: 0,
+            number_of_coding_passes: 1,
+            output_stride: 128,
+            output_offset: u32::try_from(offset).unwrap(),
+            dequantization_step: 1.0,
+            stripe_causal: 0,
+            irreversible_midpoint: 0,
+        });
+        workload.coded_data.extend_from_slice(&encoded.data);
+    }
+    with_runtime(|runtime| {
+        let route = CleanupRoute::Production {
+            packed_detail_width: 128,
+        };
+        let (output, _) = decode_with(runtime, route, &workload, 3);
+        for band in output.chunks_exact(workload.output_words) {
+            let values = band[..workload.output_words / 2].iter().flat_map(|word| {
+                let [a, b, c, d] = word.to_le_bytes();
+                [i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d])].map(f32::from)
+            });
+            assert!(values.eq(workload.expected.iter().copied()));
+        }
+        Ok(())
+    })
+    .expect("packed HT cleanup");
 }

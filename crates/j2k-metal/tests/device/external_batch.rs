@@ -99,6 +99,32 @@ fn distinct_classic_gray16_dense_tail_preserves_external_batch_order() {
 }
 
 #[test]
+fn distinct_lossless_rgb8_images_keep_their_channels_and_external_offsets() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let (width, height) = (131, 77);
+    let options = EncodeOptions {
+        reversible: true,
+        use_mct: true,
+        num_decomposition_levels: 3,
+        ..EncodeOptions::default()
+    };
+    let sources = [0, 1, 2].map(|channel| {
+        let mut pixels = j2k_test_support::patterned_rgb8(width, height);
+        for pixel in pixels.as_chunks_mut::<3>().0 {
+            pixel[channel] = 0;
+        }
+        Arc::from(encode_htj2k(&pixels, width, height, 3, 8, false, &options).expect("encode RGB8"))
+    });
+    for order in [&[2, 0, 1][..], &[2, 0, 2, 1]] {
+        let (actual, expected) =
+            decode_external_rgb_group(&sources, order, BatchLayout::Nhwc, PixelFormat::Rgb8);
+        assert_eq!(actual, expected, "{order:?}");
+    }
+}
+
+#[test]
 fn repeated_and_partial_duplicate_ht_rgb_groups_preserve_external_batch_order() {
     if !should_run_metal_runtime() {
         return;
@@ -118,7 +144,7 @@ fn repeated_and_partial_duplicate_ht_rgb_groups_preserve_external_batch_order() 
     }
 }
 
-fn decode_external_rgb_group(
+pub(super) fn decode_external_rgb_group(
     sources: &[Arc<[u8]>; 3],
     input_indices: &[usize],
     batch_layout: BatchLayout,
@@ -134,23 +160,19 @@ fn decode_external_rgb_group(
         .map(|&index| EncodedImage::full(Arc::clone(&sources[index])))
         .collect::<Vec<_>>();
     let mut cpu = CpuBatchDecoder::new(options);
-    let cpu_output = cpu
-        .decode(inputs.clone())
-        .expect("CPU repeated/partial-duplicate RGB oracle");
+    let cpu_output = cpu.decode(inputs.clone()).expect("CPU external RGB oracle");
     let expected = match (format, cpu_output.groups()[0].samples()) {
         (PixelFormat::Rgb8, CpuBatchSamples::U8(samples)) => samples.clone(),
         (PixelFormat::Rgb16, CpuBatchSamples::U16(samples)) => samples
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
             .collect(),
-        _ => panic!("six-bit RGB must use U8 batch storage and twelve-bit RGB U16"),
+        _ => panic!("unexpected CPU batch storage for {format:?}"),
     };
 
     let mut decoder =
         MetalBatchDecoder::system_default_with_options(options).expect("persistent Metal decoder");
-    let prepared = decoder
-        .prepare(inputs)
-        .expect("prepare repeated/partial-duplicate RGB group");
+    let prepared = decoder.prepare(inputs).expect("prepare external RGB group");
     assert_eq!(prepared.errors(), []);
     assert_eq!(prepared.groups().len(), 1);
     let group = &prepared.groups()[0];
@@ -162,7 +184,7 @@ fn decode_external_rgb_group(
         decoder.backend_session().device(),
         expected.len() + 8,
     )
-    .expect("repeated/partial-duplicate RGB destination buffer");
+    .expect("external RGB destination buffer");
     let destination_layout = MetalImageLayout::new_batch(
         4,
         (width, height),
@@ -171,23 +193,23 @@ fn decode_external_rgb_group(
         group.images().len(),
         image_len,
     )
-    .expect("repeated/partial-duplicate RGB destination layout");
+    .expect("external RGB destination layout");
     // SAFETY: the fresh allocation stays exclusively retained until the
     // submitted group has completed.
     let destination = unsafe {
         MetalImageDestination::from_exclusive_buffer(buffer.clone(), destination_layout)
-            .expect("repeated/partial-duplicate RGB destination")
+            .expect("external RGB destination")
     };
     decoder
         .submit_prepared_group_into(group, destination)
-        .expect("submit repeated/partial-duplicate RGB group")
+        .expect("submit external RGB group")
         .wait()
-        .expect("complete repeated/partial-duplicate RGB group");
+        .expect("complete external RGB group");
 
     // SAFETY: completion released the exclusive destination owner.
     let actual =
         unsafe { j2k_metal_support::checked_buffer_read_vec::<u8>(&buffer, 4, expected.len()) }
-            .expect("repeated/partial-duplicate RGB destination bytes");
+            .expect("external RGB destination bytes");
     (actual, expected)
 }
 

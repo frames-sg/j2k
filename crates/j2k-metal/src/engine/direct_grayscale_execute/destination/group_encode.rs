@@ -11,8 +11,8 @@ use super::super::{
     j2k_scalar_pack_params, supports_stacked_direct_component_plane_batch,
     DirectColorBatchCommandBuffers, DirectExecutionMetadata,
     DirectGrayscaleDestinationExecutionRequest, DirectHybridStageTimings, DirectTier1Mode, Error,
-    MetalRuntime, PixelFormat, PreparedDirectGrayscalePlan,
-    StackedDirectComponentPlaneBatchRequest, StackedGrayBatch, StackedGrayOutput,
+    MetalRuntime, PixelFormat, PreparedDirectGrayscalePlan, StackedBatch,
+    StackedDirectComponentPlaneBatchRequest, StackedGrayOutput,
 };
 use crate::engine::abi::J2kRepeatedGrayStoreParams;
 use crate::engine::decode_dispatch::store::GrayStoreKind;
@@ -96,7 +96,7 @@ impl GrayscaleGroupEncoder<'_> {
         // Distinct images may be stored by the last wavelet level directly;
         // a broadcast plan decodes once and is stored into every image range.
         let stacked = if broadcast {
-            StackedGrayBatch::Plane(encode_stacked_direct_component_plane_batch(request)?)
+            StackedBatch::Plane(encode_stacked_direct_component_plane_batch(request)?)
         } else {
             let target = stacked_destination_target(
                 self.runtime,
@@ -123,7 +123,7 @@ impl GrayscaleGroupEncoder<'_> {
             )?
         };
         let store_count = if broadcast { self.plans.len() } else { 1 };
-        if let StackedGrayBatch::Plane(stacked) = stacked {
+        if let StackedBatch::Plane(stacked) = stacked {
             if stacked.dimensions != first.dimensions || stacked.count != execution_plans.len() {
                 return Err(Error::MetalStateInvariant {
                     state: "J2K Metal stacked grayscale destination",

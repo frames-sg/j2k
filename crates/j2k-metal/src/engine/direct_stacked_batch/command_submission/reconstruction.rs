@@ -71,7 +71,7 @@ impl SubmissionContext<'_, '_, '_> {
                 (step.step.hh_band_id, step.step.hh)
             }),
         )?;
-        let params = repeated_idwt_params(
+        let mut params = repeated_idwt_params(
             idwt,
             idwt_input_windows_from_slices(&ll, &hl, &lh, &hh),
             PreparedIdwtInputStrides {
@@ -83,6 +83,7 @@ impl SubmissionContext<'_, '_, '_> {
             self.count,
             "color",
         )?;
+        params.packed_coefficients = u32::from(self.packed_detail_width == super::PACK_ALL);
         Ok(([ll, hl, lh, hh], params))
     }
 
@@ -92,8 +93,9 @@ impl SubmissionContext<'_, '_, '_> {
         step_idx: usize,
         idwt: &PreparedDirectIdwt,
         store: &j2k_native::J2kDirectStoreStep,
+        output: super::super::StackedGrayOutput<'_>,
     ) -> Result<bool, Error> {
-        let (Some(output), Some(encoder)) = (self.gray_output, self.compute_encoder) else {
+        let Some(encoder) = self.compute_encoder else {
             return Ok(false);
         };
         #[cfg(test)]
@@ -173,11 +175,35 @@ impl SubmissionContext<'_, '_, '_> {
         );
         #[cfg(test)]
         crate::engine::test_counters::record_fused_idwt_store();
-        self.resources.gray_output_written = true;
-        for bands in &mut self.resources.band_sets {
-            bands.clear();
-        }
         Ok(true)
+    }
+
+    pub(super) fn submit_idwt_into_rgb8(
+        &self,
+        step_idx: usize,
+        idwt: &PreparedDirectIdwt,
+        destination: &j2k_metal_support::MetalImageDestination,
+        pack: &crate::engine::abi::J2kMctRgb8PackParams,
+    ) -> Result<(), Error> {
+        let encoder = self
+            .compute_encoder
+            .ok_or_else(|| direct_preflight_invariant("missing stacked RGB encoder"))?;
+        let ([ll, hl, lh, hh], params) = self.stacked_idwt_inputs(step_idx, idwt)?;
+        let kernels = self.runtime.decode()?;
+        let pipeline = if self.packed_detail_width == 0 {
+            &kernels.idwt53_stacked_mct_rgb8
+        } else {
+            &kernels.idwt53_stacked_mct_rgb8_i16
+        };
+        crate::engine::decode_dispatch::idwt::dispatch_stacked_rgb8(
+            encoder,
+            pipeline,
+            IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
+            params,
+            destination,
+            pack,
+        );
+        Ok(())
     }
 
     fn encode_stacked_idwt(

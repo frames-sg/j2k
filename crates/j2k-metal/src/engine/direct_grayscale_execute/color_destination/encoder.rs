@@ -4,12 +4,19 @@
 use super::{
     encode_exact_native_color_batch_store_in_encoder,
     encode_prepared_direct_component_plane_in_encoder, encode_stacked_direct_component_plane_batch,
-    encode_stacked_direct_component_plane_batch_with_shared_tier1,
     supports_stacked_direct_component_plane_batch, Arc, BatchLayout, Buffer,
     DirectColorBatchCommandBuffers, DirectComponentPlaneRequest, DirectExecutionMetadata,
     DirectHybridStageTimings, DirectTier1Mode, Error, MetalImageDestination, MetalRuntime,
     PixelFormat, PreparedDirectColorPlan, StackedDirectComponentPlaneBatchRequest,
 };
+
+use crate::engine::direct_stacked_batch::{encode_stacked_component, StackedBatch, StackedStore};
+
+enum ColorOutput {
+    Separate,
+    Stacked,
+    Stored,
+}
 
 pub(super) fn color_component_plan_refs(
     plans: &[Arc<PreparedDirectColorPlan>],
@@ -99,32 +106,35 @@ impl ColorGroupEncoder<'_> {
             component_plan_refs.len(),
             "J2K Metal stacked exact color output planes",
         )?;
-        let stacked_rgb = if broadcast {
+        let output = if broadcast {
             self.encode_repeated_planes(&mut planes)?
         } else {
             self.encode_distinct_planes(component_plan_refs, self.plans.len(), &mut planes)?
         };
-        let source_plane_count = if broadcast { 1 } else { self.plans.len() };
-        encode_exact_native_color_batch_store_in_encoder(
-            self.runtime,
-            self.compute_encoder,
-            &planes,
-            &self.plans[0],
-            super::store::NativeColorStoreConfig {
-                format: self.fmt,
-                layout: self.layout,
-                image_count: self.plans.len(),
-                broadcast_planes: broadcast,
-                destination_image_index: 0,
-                source_image_index: 0,
-                source_plane_base_indices: if stacked_rgb {
-                    [0, source_plane_count, 2 * source_plane_count, 0]
-                } else {
-                    [0; 4]
+        let stacked_rgb = !matches!(output, ColorOutput::Separate);
+        if !matches!(output, ColorOutput::Stored) {
+            let source_plane_count = if broadcast { 1 } else { self.plans.len() };
+            encode_exact_native_color_batch_store_in_encoder(
+                self.runtime,
+                self.compute_encoder,
+                &planes,
+                &self.plans[0],
+                super::store::NativeColorStoreConfig {
+                    format: self.fmt,
+                    layout: self.layout,
+                    image_count: self.plans.len(),
+                    broadcast_planes: broadcast,
+                    destination_image_index: 0,
+                    source_image_index: 0,
+                    source_plane_base_indices: if stacked_rgb {
+                        [0, source_plane_count, 2 * source_plane_count, 0]
+                    } else {
+                        [0; 4]
+                    },
                 },
-            },
-            self.destination,
-        )?;
+                self.destination,
+            )?;
+        }
         self.remap_coalesced_status(status_start, broadcast, stacked_rgb)?;
         let report_component_count = if stacked_rgb {
             1
@@ -190,8 +200,10 @@ impl ColorGroupEncoder<'_> {
             component_plan_refs.len(),
             "J2K Metal partially repeated exact color output planes",
         )?;
-        let stacked_rgb =
-            self.encode_distinct_planes(&component_plan_refs, unique_plans.len(), &mut planes)?;
+        let stacked_rgb = matches!(
+            self.encode_distinct_planes(&component_plan_refs, unique_plans.len(), &mut planes)?,
+            ColorOutput::Stacked
+        );
         for (destination_image_index, source_image_index) in
             output_to_unique.into_iter().enumerate()
         {
@@ -265,13 +277,13 @@ impl ColorGroupEncoder<'_> {
             .saturating_add(self.plans.len());
     }
 
-    fn encode_repeated_planes(&mut self, planes: &mut Vec<Buffer>) -> Result<bool, Error> {
+    fn encode_repeated_planes(&mut self, planes: &mut Vec<Buffer>) -> Result<ColorOutput, Error> {
         // Identical prepared inputs share one immutable plan. Decode each
         // component once and broadcast those planes in the group final-store.
         let plan = self.plans[0].clone();
         if let Some(component_plans) = stackable_rgb_component_plans(&plan, self.fmt.channels()) {
             planes.extend(self.encode_stacked_rgb_planes(&plan, &component_plans)?);
-            return Ok(true);
+            return Ok(ColorOutput::Stacked);
         }
         for (index, component) in plan.component_plans.iter().enumerate() {
             let plane = encode_prepared_direct_component_plane_in_encoder(
@@ -290,7 +302,7 @@ impl ColorGroupEncoder<'_> {
             )?;
             planes.push(self.expand_sampled_component(&plan, index, plane, 1)?);
         }
-        Ok(false)
+        Ok(ColorOutput::Separate)
     }
 
     fn encode_distinct_planes(
@@ -298,7 +310,7 @@ impl ColorGroupEncoder<'_> {
         component_plan_refs: &[Vec<&super::PreparedDirectGrayscalePlan>],
         expected_count: usize,
         planes: &mut Vec<Buffer>,
-    ) -> Result<bool, Error> {
+    ) -> Result<ColorOutput, Error> {
         if self.cpu_cache.is_none() && self.fmt.channels() == 3 && component_plan_refs.len() == 3 {
             let count = expected_count
                 .checked_mul(3)
@@ -317,9 +329,24 @@ impl ColorGroupEncoder<'_> {
                     .all(|component| component.tier1_prepare_mode == DirectTier1Mode::Metal)
                 && supports_stacked_direct_component_plane_batch(&combined)
             {
+                if expected_count == self.plans.len() {
+                    if let Some(pack) = self.stacked_rgb8_pack(&combined)? {
+                        let store = StackedStore::Rgb8 {
+                            destination: self.destination,
+                            pack,
+                        };
+                        return match self.encode_stacked_rgb(&combined, Some(&store))? {
+                            StackedBatch::Stored => Ok(ColorOutput::Stored),
+                            StackedBatch::Plane(_) => Err(Error::MetalStateInvariant {
+                                state: "stacked RGB8 output",
+                                reason: "expected final wavelet level to write the destination",
+                            }),
+                        };
+                    }
+                }
                 let plan = self.plans[0].clone();
                 planes.extend(self.encode_stacked_rgb_planes(&plan, &combined)?);
-                return Ok(true);
+                return Ok(ColorOutput::Stacked);
             }
         }
         for (component_index, refs) in component_plan_refs.iter().enumerate() {
@@ -358,7 +385,66 @@ impl ColorGroupEncoder<'_> {
                 expected_count,
             )?);
         }
-        Ok(false)
+        Ok(ColorOutput::Separate)
+    }
+
+    fn stacked_rgb8_pack(
+        &self,
+        combined: &[&super::PreparedDirectGrayscalePlan],
+    ) -> Result<Option<crate::engine::abi::J2kMctRgb8PackParams>, Error> {
+        use crate::engine::direct_grayscale_execute::final_identity_stored_level;
+        use j2k_native::J2kWaveletTransform::Reversible53;
+        #[cfg(test)]
+        if !crate::engine::test_counters::decode_stage_enabled(
+            crate::engine::test_counters::DecodeStageLimit::Full,
+        ) {
+            return Ok(None);
+        }
+        // WHY: The surface packer scales to eight bits and uses tight image strides.
+        // Only this native output layout has identical samples and addresses.
+        let first = &self.plans[0];
+        let (width, height) = first.dimensions;
+        let layout = self.destination.layout();
+        if self.fmt != PixelFormat::Rgb8
+            || self.layout != BatchLayout::Nhwc
+            || first.bit_depths != [8; 3]
+            || first.signed
+            || layout.pitch_bytes() != width as usize * 3
+            || layout.image_stride_bytes() != layout.pitch_bytes() * height as usize
+            || !self
+                .plans
+                .iter()
+                .all(|p| p.mct && p.transform == Reversible53)
+            || !combined.iter().all(|component| {
+                final_identity_stored_level(component, first.dimensions)
+                    .is_some_and(|level| level.step.transform == Reversible53)
+            })
+        {
+            return Ok(None);
+        }
+        let kernels = self.runtime.decode()?;
+        if !crate::engine::decode_dispatch::supports_fused_2d_idwt(
+            kernels,
+            &kernels.idwt53_stacked_mct_rgb8,
+            width,
+            height,
+        ) {
+            return Ok(None);
+        }
+        super::super::destination_index_validation::validate_stacked_color_destination_indices(
+            first.dimensions,
+            3,
+            self.layout,
+            self.plans.len(),
+            false,
+        )?;
+        let (pack, _) = crate::engine::direct_plane_pack::mct_rgb8_pack_params(
+            first.dimensions,
+            first.bit_depths,
+            first.signed,
+            first.transform,
+        )?;
+        Ok(Some(pack))
     }
 
     fn expand_sampled_component(
@@ -552,6 +638,27 @@ impl ColorGroupEncoder<'_> {
         plan: &PreparedDirectColorPlan,
         component_plans: &[&super::PreparedDirectGrayscalePlan],
     ) -> Result<[Buffer; 3], Error> {
+        let stacked = self
+            .encode_stacked_rgb(component_plans, None)?
+            .into_plane()?;
+        if stacked.dimensions != plan.dimensions || stacked.count != component_plans.len() {
+            return Err(Error::MetalStateInvariant {
+                state: "J2K Metal stacked exact RGB destination",
+                reason: "stacked component output does not match prepared image",
+            });
+        }
+        Ok([
+            stacked.buffer.clone(),
+            stacked.buffer.clone(),
+            stacked.buffer,
+        ])
+    }
+
+    fn encode_stacked_rgb(
+        &mut self,
+        component_plans: &[&super::PreparedDirectGrayscalePlan],
+        store: Option<&StackedStore<'_>>,
+    ) -> Result<StackedBatch, Error> {
         let request = StackedDirectComponentPlaneBatchRequest {
             runtime: self.runtime,
             command_buffers: DirectColorBatchCommandBuffers::single(self.command_buffer),
@@ -565,22 +672,6 @@ impl ColorGroupEncoder<'_> {
             status_checks: &mut self.metadata.status_checks,
             scratch_buffers: &mut self.metadata.scratch_buffers,
         };
-        let stacked = match self.shared_tier1.as_mut() {
-            Some(shared) => {
-                encode_stacked_direct_component_plane_batch_with_shared_tier1(request, shared)?
-            }
-            None => encode_stacked_direct_component_plane_batch(request)?,
-        };
-        if stacked.dimensions != plan.dimensions || stacked.count != component_plans.len() {
-            return Err(Error::MetalStateInvariant {
-                state: "J2K Metal stacked exact RGB destination",
-                reason: "stacked component output does not match prepared image",
-            });
-        }
-        Ok([
-            stacked.buffer.clone(),
-            stacked.buffer.clone(),
-            stacked.buffer,
-        ])
+        encode_stacked_component(request, self.shared_tier1.as_mut(), store)
     }
 }

@@ -6,8 +6,8 @@ use crate::metal_types::Buffer;
 use j2k_core::HtGpuJobChunkLimits;
 
 use super::{
-    execution::validate_pass_homogeneous_jobs, HtBatchInput, J2kHtCleanupBatchJob,
-    PackedMetalHtChunkJobs,
+    execution::validate_pass_homogeneous_jobs, mapped::MappedInput, HtBatchInput,
+    J2kHtCleanupBatchJob, PackedMetalHtChunkJobs,
 };
 use crate::engine::Error;
 
@@ -21,6 +21,7 @@ pub(in crate::engine) struct PreparedMetalHtChunk {
     jobs: Vec<J2kHtCleanupBatchJob>,
     pub(in crate::engine) source_indices: Vec<usize>,
     pub(in crate::engine) coded_buffer: Buffer,
+    pub(super) pages: Vec<MappedInput>,
     pub(in crate::engine) jobs_buffer: Buffer,
 }
 
@@ -51,14 +52,25 @@ impl PreparedMetalHtExecution {
                 source,
             })?;
         for chunk_index in 0..plan.chunk_count() {
-            let (packed, coded_buffer) = plan.pack_chunk_into_buffer(chunk_index, inputs)?;
+            let (packed, coded_buffer, pages) =
+                if let Some(mapped) = plan.mapped(batches, inputs)? {
+                    (mapped.packed, mapped.coded, mapped.pages)
+                } else {
+                    let (packed, coded) = plan.pack_chunk_into_buffer(chunk_index, inputs)?;
+                    (packed, coded, Vec::new())
+                };
             validate_pass_homogeneous_jobs(packed.bucket, &packed.jobs)?;
             #[cfg(test)]
             crate::engine::test_counters::record_ht_immutable_payload_upload();
             #[cfg(test)]
             crate::engine::test_counters::record_ht_immutable_job_upload();
             let jobs_buffer = inputs.copied_slice(&packed.jobs)?;
-            chunks.push(PreparedMetalHtChunk::new(packed, coded_buffer, jobs_buffer));
+            chunks.push(PreparedMetalHtChunk::new(
+                packed,
+                coded_buffer,
+                jobs_buffer,
+                pages,
+            ));
         }
         Ok(Self {
             chunks,
@@ -76,13 +88,19 @@ impl PreparedMetalHtExecution {
 }
 
 impl PreparedMetalHtChunk {
-    fn new(packed: PackedMetalHtChunkJobs, coded_buffer: Buffer, jobs_buffer: Buffer) -> Self {
+    fn new(
+        packed: PackedMetalHtChunkJobs,
+        coded_buffer: Buffer,
+        jobs_buffer: Buffer,
+        pages: Vec<MappedInput>,
+    ) -> Self {
         Self {
             bucket: packed.bucket,
             jobs: packed.jobs,
             source_indices: packed.source_indices,
             coded_buffer,
             jobs_buffer,
+            pages,
         }
     }
 

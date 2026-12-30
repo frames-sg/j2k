@@ -123,8 +123,11 @@ pub(in crate::engine) fn encode_prepared_ht_sub_band_group_to_buffer_in_encoder(
             extent: group.total_coefficients,
             uncovered: zero_rects,
         }]),
-        output,
-        group.total_coefficients,
+        super::HtOutput {
+            buffer: output,
+            words: group.total_coefficients,
+            packed_detail_width: 0,
+        },
         default_metal_ht_chunk_limits(),
     )
 }

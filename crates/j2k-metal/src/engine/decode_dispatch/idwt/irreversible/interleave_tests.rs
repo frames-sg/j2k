@@ -27,6 +27,7 @@ fn repeated_params(
         hl_instance_stride: p.hl_width * p.hl_height + 5,
         lh_instance_stride: p.lh_width * p.lh_height + 7,
         hh_instance_stride: p.hh_width * p.hh_height + 9,
+        packed_coefficients: 0,
         batch_count: batch,
     }
 }

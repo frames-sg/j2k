@@ -95,11 +95,6 @@ fn pack_narrow_at<S: Simd>(
     let (second, third) = rest.split_at_mut(RING_ROWS * width);
     let mut rings = [first, second, third];
     let mut extremes = Extremes { min: 0, max: 0 };
-    let mut pack = |rings: &[&mut [i16]; 3], rows: core::ops::RangeInclusive<usize>| {
-        for row in rows {
-            pack_row(rings, width, row, addends, output);
-        }
-    };
     for row in 0..height {
         for (level, ring) in levels.iter().zip(rings.iter_mut()) {
             let slot = &mut ring[row % RING_ROWS * width..][..width];
@@ -112,26 +107,23 @@ fn pack_narrow_at<S: Simd>(
         if row % 2 == 1 {
             let even = row - 1;
             for ring in &mut rings {
-                lift::<true>(ring, width, height, even);
-                if even >= 2 {
-                    lift::<false>(ring, width, height, even - 1);
-                }
+                update_row(ring, width, height, even);
             }
-            pack(&rings, even.saturating_sub(1)..=even);
+            if even >= 2 {
+                pack_predicted_row(&rings, width, height, even - 1, addends, output);
+            }
+            pack_row(&rings, width, even, addends, output);
         }
     }
     if height % 2 == 1 {
         let even = height - 1;
         for ring in &mut rings {
-            lift::<true>(ring, width, height, even);
-            lift::<false>(ring, width, height, even - 1);
+            update_row(ring, width, height, even);
         }
-        pack(&rings, even - 1..=even);
+        pack_predicted_row(&rings, width, height, even - 1, addends, output);
+        pack_row(&rings, width, even, addends, output);
     } else {
-        for ring in &mut rings {
-            lift::<false>(ring, width, height, height - 1);
-        }
-        pack(&rings, height - 1..=height - 1);
+        pack_predicted_row(&rings, width, height, height - 1, addends, output);
     }
     -INPUT_LIMIT <= extremes.min && extremes.max <= INPUT_LIMIT
 }
@@ -238,7 +230,7 @@ fn predict(sample: i16, left: i16, right: i16) -> i16 {
     reason = "the row loop is vectorized inside each SIMD dispatch target"
 )]
 #[inline(always)]
-fn lift<const UPDATE: bool>(ring: &mut [i16], width: usize, height: usize, row: usize) {
+fn update_row(ring: &mut [i16], width: usize, height: usize, row: usize) {
     let above = if row == 0 { 1 } else { row - 1 };
     let below = if row + 1 < height { row + 1 } else { row - 1 };
     let (current, above, below) = three_rows(
@@ -249,15 +241,22 @@ fn lift<const UPDATE: bool>(ring: &mut [i16], width: usize, height: usize, row: 
         below % RING_ROWS,
     );
     for ((sample, &above), &below) in current.iter_mut().zip(above).zip(below) {
-        *sample = if UPDATE {
-            update(*sample, above, below)
-        } else {
-            predict(*sample, above, below)
-        };
+        *sample = update(*sample, above, below);
     }
 }
 
 /// Inverse RCT (T.800 G.2), level shift and RGB8 pack.
+macro_rules! pack_pixel {
+    ($luma:expr, $cb:expr, $cr:expr, $red_shift:expr, $green_shift:expr, $blue_shift:expr) => {{
+        let green = $luma.wrapping_sub($cb.wrapping_add($cr) >> 2);
+        [
+            saturate_u8($cr.wrapping_add(green).wrapping_add($red_shift)),
+            saturate_u8(green.wrapping_add($green_shift)),
+            saturate_u8($cb.wrapping_add(green).wrapping_add($blue_shift)),
+        ]
+    }};
+}
+
 #[expect(
     clippy::inline_always,
     reason = "the row loop is vectorized inside each SIMD dispatch target"
@@ -276,12 +275,42 @@ fn pack_row(
         .as_chunks_mut::<3>()
         .0;
     for (pixel, ((&luma, &cb), &cr)) in pixels.iter_mut().zip(luma.iter().zip(cb).zip(cr)) {
-        let green = luma.wrapping_sub(cb.wrapping_add(cr) >> 2);
-        *pixel = [
-            saturate_u8(cr.wrapping_add(green).wrapping_add(red_shift)),
-            saturate_u8(green.wrapping_add(green_shift)),
-            saturate_u8(cb.wrapping_add(green).wrapping_add(blue_shift)),
-        ];
+        *pixel = pack_pixel!(luma, cb, cr, red_shift, green_shift, blue_shift);
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "the row loop is vectorized inside each SIMD dispatch target"
+)]
+#[inline(always)]
+fn pack_predicted_row(
+    rings: &[&mut [i16]; 3],
+    width: usize,
+    height: usize,
+    row: usize,
+    [red_shift, green_shift, blue_shift]: [i16; 3],
+    output: &mut [u8],
+) {
+    let above = row - 1;
+    let below = if row + 1 < height { row + 1 } else { row - 1 };
+    let samples = rings.each_ref().map(|ring| {
+        let current = &ring[row % RING_ROWS * width..][..width];
+        let above = &ring[above % RING_ROWS * width..][..width];
+        let below = &ring[below % RING_ROWS * width..][..width];
+        (current, above, below)
+    });
+    let [luma, cb, cr] = samples.map(|(row, above, below)| {
+        row.iter()
+            .zip(above)
+            .zip(below)
+            .map(|((&sample, &above), &below)| predict(sample, above, below))
+    });
+    let pixels = output[3 * width * row..][..3 * width]
+        .as_chunks_mut::<3>()
+        .0;
+    for (pixel, ((luma, cb), cr)) in pixels.iter_mut().zip(luma.zip(cb).zip(cr)) {
+        *pixel = pack_pixel!(luma, cb, cr, red_shift, green_shift, blue_shift);
     }
 }
 
