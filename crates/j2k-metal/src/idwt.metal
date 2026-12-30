@@ -35,6 +35,7 @@ struct J2kRepeatedIdwtSingleDecompositionParams {
     uint lh_instance_stride;
     uint hh_instance_stride;
     uint batch_count;
+    uint packed_coefficients;
 };
 
 #undef J2K_IDWT_GEOMETRY_FIELDS
@@ -66,11 +67,13 @@ inline uint right_neighbor(uint index, uint offset, uint length) {
     return last - absdiff(last - index, offset);
 }
 
-inline float reversible53_predict(float s, float left, float right) {
+template<typename T>
+inline T reversible53_predict(T s, T left, T right) {
     return s - floor((left + right) * 0.25f + 0.5f);
 }
 
-inline float reversible53_update(float s, float left, float right) {
+template<typename T>
+inline T reversible53_update(T s, T left, T right) {
     return s + floor((left + right) * 0.5f);
 }
 
@@ -749,6 +752,10 @@ inline float idwt53_band_sample(
 }
 
 struct J2kDenseBands {
+    float at(uint, device const float *band, uint offset) const {
+        return band[offset];
+    }
+
     float sample(uint, device const float *band, uint width, uint height, uint x, uint y) const {
         return idwt53_band_sample(band, width, height, x, y);
     }
@@ -777,6 +784,33 @@ struct J2kSparseBands {
         return cells[b.offset + (y >> b.shift) * b.row_cells + (x >> b.shift)] != 0u
             ? band[y * width + x]
             : 0.0f;
+    }
+};
+
+struct J2kI16Bands {
+    bool packed_ll;
+
+    float sample(uint index, device const float *band, uint width, uint height, uint x, uint y) const {
+        if (x >= width || y >= height) {
+            return 0.0f;
+        }
+        return at(index, band, y * width + x);
+    }
+
+    float at(uint index, device const float *band, uint offset) const {
+        if (index == 3u && !packed_ll) {
+            return band[offset];
+        }
+        return float(reinterpret_cast<device const short *>(band)[offset]);
+    }
+};
+
+struct J2kIdwtI16PlaneWriter {
+    device short *out;
+    uint width;
+
+    void write(uint x, uint y, float value) const {
+        out[ulong(y) * width + x] = short(value);
     }
 };
 
@@ -932,7 +966,100 @@ inline J2kIdwtTile idwt53_fused_2d_tile(
     return J2kIdwtTile{true, tx0, ty0, tx1, ty1, lx0, ly0};
 }
 
-template<typename Params, typename Writer>
+template<typename Params>
+inline bool idwt53_full_even_grid(constant Params &p) {
+    const uint2 size = uint2(p.width, p.height) / 2u;
+    return all(size > 0u) && ((p.x0 | p.y0 | p.width | p.height) & 1u) == 0u
+        && (p.output_x | p.output_y | p.ll_x | p.ll_y | p.hl_x | p.hl_y |
+            p.lh_x | p.lh_y | p.hh_x | p.hh_y) == 0u
+        && all(size == uint2(p.ll_width, p.ll_height))
+        && all(size == uint2(p.hl_width, p.hl_height))
+        && all(size == uint2(p.lh_width, p.lh_height))
+        && all(size == uint2(p.hh_width, p.hh_height));
+}
+
+struct J2k53Boundary {
+    packed_float2 first_low;
+    packed_float2 first_high;
+    packed_float2 last_high;
+};
+
+constant uint J2K_IDWT53_EDGES = (J2K_IDWT53_2D_ROWS - 1u) * J2K_IDWT53_2D_LANES;
+
+static_assert(3u * J2K_IDWT53_EDGES * sizeof(J2k53Boundary) <=
+    J2K_IDWT53_2D_STRIDE * J2K_IDWT53_2D_LOAD_ROWS * J2K_IDWT53_2D_ROWS * sizeof(float),
+    "three channels of strip boundaries must fit the shared tile");
+
+struct J2k53Strip {
+    float4 rows[4];
+};
+
+inline int2 idwt53_strip_origin(uint2 group, uint2 local) {
+    return int2(group * uint2(J2K_IDWT53_2D_TILE_W, J2K_IDWT53_2D_TILE_H) / 2u
+        + local * uint2(1u, 4u)) - 1;
+}
+
+inline bool idwt53_strip_owns(uint2 local, uint row, int2 pos, uint2 size) {
+    const uint pair = 4u * local.y + row;
+    return local.x > 0u && local.x <= J2K_IDWT53_2D_TILE_W / 2u
+        && pair > 0u && pair <= J2K_IDWT53_2D_TILE_H / 2u
+        && uint(pos.x) < size.x && uint(pos.y + int(row)) < size.y;
+}
+
+// WHY: The outer lanes and rows supply the two-sample halo. Only three
+// horizontal pairs per lane cross each strip boundary.
+template<typename Bands>
+inline J2k53Strip idwt53_horizontal_strip(
+    device const float *ll, device const float *hl, device const float *lh, device const float *hh,
+    uint2 size, int2 pos, uint2 local, threadgroup J2k53Boundary *edges, Bands bands
+) {
+    J2k53Strip strip;
+    const uint x = uint(clamp(pos.x, 0, int(size.x) - 1));
+    for (int j = 0; j < 4; ++j) {
+        const uint y = uint(clamp(pos.y + j, 0, int(size.y) - 1));
+        const uint offset = y * size.x + x;
+        float2 low(bands.at(3u, ll, offset), bands.at(1u, lh, offset));
+        float2 high(bands.at(0u, hl, offset), bands.at(2u, hh, offset));
+        low = reversible53_predict(low, simd_shuffle_up(high, 1u), high);
+        const float2 right = simd_shuffle_down(low, 1u);
+        high = reversible53_update(high, low, x + 1u == size.x ? low : right);
+        strip.rows[j] = float4(low.x, high.x, low.y, high.y);
+    }
+    const uint i = local.y * J2K_IDWT53_2D_LANES + local.x;
+    if (local.y > 0u) {
+        edges[i - J2K_IDWT53_2D_LANES].first_low = strip.rows[0].xy;
+        edges[i - J2K_IDWT53_2D_LANES].first_high = strip.rows[0].zw;
+    }
+    if (local.y + 1u < J2K_IDWT53_2D_ROWS) {
+        edges[i].last_high = strip.rows[3].zw;
+    }
+    return strip;
+}
+
+inline void idwt53_vertical_strip(
+    thread J2k53Strip &strip, uint height, int y, uint2 local, threadgroup const J2k53Boundary *edges
+) {
+    const uint i = local.y * J2K_IDWT53_2D_LANES + local.x;
+    float2 previous = local.y == 0u
+        ? float2(0.0f) : float2(edges[i - J2K_IDWT53_2D_LANES].last_high);
+    float2 low[5];
+    for (uint j = 0u; j < 4u; ++j) {
+        const float2 high = strip.rows[j].zw;
+        low[j] = reversible53_predict(strip.rows[j].xy, previous, high);
+        previous = high;
+    }
+    low[4] = 0.0f;
+    if (local.y + 1u < J2K_IDWT53_2D_ROWS) {
+        low[4] = reversible53_predict(
+            float2(edges[i].first_low), previous, float2(edges[i].first_high));
+    }
+    for (int j = 0; j < 4; ++j) {
+        const float2 next = uint(y + j + 1) == height ? low[j] : low[j + 1];
+        strip.rows[j] = float4(low[j], reversible53_update(strip.rows[j].zw, low[j], next));
+    }
+}
+
+template<typename Params, typename Writer, typename Bands = J2kDenseBands>
 inline void idwt53_fused_2d_core(
     device const float *ll,
     device const float *hl,
@@ -942,8 +1069,29 @@ inline void idwt53_fused_2d_core(
     constant Params &params,
     uint2 group,
     uint2 local,
-    threadgroup float *tile
+    threadgroup float *tile,
+    Bands bands = Bands()
 ) {
+    if (idwt53_full_even_grid(params)) {
+        auto edges = reinterpret_cast<threadgroup J2k53Boundary *>(tile);
+        const uint2 size = uint2(params.width, params.height) / 2u;
+        const int2 pos = idwt53_strip_origin(group, local);
+        J2k53Strip strip = idwt53_horizontal_strip(
+            ll, hl, lh, hh, size, pos, local, edges, bands);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        idwt53_vertical_strip(strip, size.y, pos.y, local, edges);
+        for (uint j = 0u; j < 4u; ++j) {
+            if (idwt53_strip_owns(local, j, pos, size)) {
+                const uint x = 2u * uint(pos.x);
+                const uint y = 2u * uint(pos.y + int(j));
+                writer.write(x, y, strip.rows[j].x);
+                writer.write(x + 1u, y, strip.rows[j].y);
+                writer.write(x, y + 1u, strip.rows[j].z);
+                writer.write(x + 1u, y + 1u, strip.rows[j].w);
+            }
+        }
+        return;
+    }
     const J2kIdwtTile t = idwt53_fused_2d_tile(ll, hl, lh, hh, params, group, local, tile);
     if (!t.valid) {
         return;
@@ -986,17 +1134,20 @@ kernel void j2k_idwt_reversible53_fused_2d_batched(
     if (group.z >= params.batch_count) {
         return;
     }
-    idwt53_fused_2d_core(
-        ll + group.z * params.ll_instance_stride,
-        hl + group.z * params.hl_instance_stride,
-        lh + group.z * params.lh_instance_stride,
-        hh + group.z * params.hh_instance_stride,
-        J2kIdwtPlaneWriter{out + ulong(group.z) * params.width * params.height, params.width},
-        params,
-        group.xy,
-        local.xy,
-        tile
-    );
+    ll += group.z * params.ll_instance_stride;
+    hl += group.z * params.hl_instance_stride;
+    lh += group.z * params.lh_instance_stride;
+    hh += group.z * params.hh_instance_stride;
+    out += ulong(group.z) * params.width * params.height;
+    if (params.packed_coefficients != 0u) {
+        idwt53_fused_2d_core(
+            ll, hl, lh, hh,
+            J2kIdwtI16PlaneWriter{reinterpret_cast<device short *>(out), params.width},
+            params, group.xy, local.xy, tile, J2kI16Bands{true});
+    } else {
+        idwt53_fused_2d_core(
+            ll, hl, lh, hh, J2kIdwtPlaneWriter{out, params.width}, params, group.xy, local.xy, tile);
+    }
 }
 
 constant uint J2K_IDWT53_COLS_PER_GROUP = 16u;

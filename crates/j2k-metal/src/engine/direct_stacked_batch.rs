@@ -515,73 +515,77 @@ pub(super) struct StackedGrayOutput<'a> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) enum StackedGrayBatch {
+pub(super) enum StackedStore<'a> {
+    Gray(StackedGrayOutput<'a>),
+    Rgb8 {
+        destination: &'a j2k_metal_support::MetalImageDestination,
+        pack: super::abi::J2kMctRgb8PackParams,
+    },
+}
+
+#[cfg(target_os = "macos")]
+pub(super) enum StackedBatch {
     Plane(StackedDirectComponentPlane),
     Stored,
+}
+
+#[cfg(target_os = "macos")]
+impl StackedBatch {
+    pub(super) fn into_plane(self) -> Result<StackedDirectComponentPlane, Error> {
+        match self {
+            Self::Plane(plane) => Ok(plane),
+            Self::Stored => Err(Error::MetalStateInvariant {
+                state: "J2K Metal stacked component batch",
+                reason: "a batch without a destination stored one",
+            }),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn encode_stacked_direct_component_plane_batch(
     request: StackedDirectComponentPlaneBatchRequest<'_, '_>,
 ) -> Result<StackedDirectComponentPlane, Error> {
-    encode_stacked_component_plane(request, None)
+    encode_stacked_component(request, None, None)?.into_plane()
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn encode_stacked_direct_gray_batch(
     request: StackedDirectComponentPlaneBatchRequest<'_, '_>,
     output: StackedGrayOutput<'_>,
-) -> Result<StackedGrayBatch, Error> {
-    encode_stacked_component(request, None, Some(output))
+) -> Result<StackedBatch, Error> {
+    encode_stacked_component(request, None, Some(&StackedStore::Gray(output)))
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn encode_stacked_direct_component_plane_batch_with_shared_tier1(
+pub(super) fn encode_stacked_component(
     request: StackedDirectComponentPlaneBatchRequest<'_, '_>,
-    shared_tier1: &mut SharedClassicTier1Group,
-) -> Result<StackedDirectComponentPlane, Error> {
-    if request.tier1_mode != DirectTier1Mode::Metal || request.flattened_cpu_tier1_cache.is_some() {
+    shared_tier1: Option<&mut SharedClassicTier1Group>,
+    store: Option<&StackedStore<'_>>,
+) -> Result<StackedBatch, Error> {
+    if shared_tier1.is_some()
+        && (request.tier1_mode != DirectTier1Mode::Metal
+            || request.flattened_cpu_tier1_cache.is_some())
+    {
         return Err(Error::MetalStateInvariant {
             state: "J2K Metal shared classic Tier-1",
             reason: "shared coefficients replace a Metal Tier-1 dispatch only",
         });
     }
-    encode_stacked_component_plane(request, Some(shared_tier1))
-}
-
-#[cfg(target_os = "macos")]
-fn encode_stacked_component_plane(
-    request: StackedDirectComponentPlaneBatchRequest<'_, '_>,
-    shared_tier1: Option<&mut SharedClassicTier1Group>,
-) -> Result<StackedDirectComponentPlane, Error> {
-    match encode_stacked_component(request, shared_tier1, None)? {
-        StackedGrayBatch::Plane(plane) => Ok(plane),
-        StackedGrayBatch::Stored => Err(Error::MetalStateInvariant {
-            state: "J2K MetalDirect stacked component batch",
-            reason: "a batch without a grayscale output stored one",
-        }),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn encode_stacked_component(
-    request: StackedDirectComponentPlaneBatchRequest<'_, '_>,
-    shared_tier1: Option<&mut SharedClassicTier1Group>,
-    gray_output: Option<StackedGrayOutput<'_>>,
-) -> Result<StackedGrayBatch, Error> {
     let tier1_mode = request.tier1_mode;
     let plan = plan_stacked_component_batch(request.plans, tier1_mode)?;
     let mut resources = prepare_stacked_component_resources(plan.count, plan.first.steps.len())?;
-    submit_stacked_component_commands(request, shared_tier1, gray_output, &plan, &mut resources)?;
+    let stored =
+        submit_stacked_component_commands(request, shared_tier1, store, &plan, &mut resources)?;
     record_stacked_component_batch();
     record_hybrid_stacked_component_batch(tier1_mode);
-    if resources.gray_output_written {
-        return Ok(StackedGrayBatch::Stored);
+    if stored {
+        return Ok(StackedBatch::Stored);
     }
     let final_plane = resources.final_plane.ok_or_else(|| Error::MetalKernel {
         message: "J2K MetalDirect color component batch did not produce a final plane".to_string(),
     })?;
-    Ok(StackedGrayBatch::Plane(StackedDirectComponentPlane {
+    Ok(StackedBatch::Plane(StackedDirectComponentPlane {
         buffer: final_plane.buffer,
         dimensions: plan.first.dimensions,
         count: plan.count,

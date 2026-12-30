@@ -230,7 +230,7 @@ pub(super) fn encode_plane_stage_to_surface_in_command_buffer(
 }
 
 #[cfg(target_os = "macos")]
-fn mct_rgb8_pack_params(
+pub(super) fn mct_rgb8_pack_params(
     dims: (u32, u32),
     bit_depths: [u8; 3],
     signed: bool,

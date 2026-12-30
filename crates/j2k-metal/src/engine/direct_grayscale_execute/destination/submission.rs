@@ -166,6 +166,9 @@ impl SubmittedDirectDestination {
                 });
         };
         let result = self.retire(&command_buffer);
+        self.runtime
+            .pending_destinations
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         self.scrub.fail_closed(&self.runtime, result)
     }
 
@@ -344,6 +347,9 @@ pub(in crate::engine::direct_grayscale_execute) fn commit_direct_destination(
             Some(DirectDestinationCompletionDependency::Known { _event: event })
         }
     };
+    runtime
+        .pending_destinations
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(SubmittedDirectDestination {
         runtime,
         command_buffer: Some(command_buffer),

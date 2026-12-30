@@ -122,3 +122,75 @@ fn referenced_payload_pack_preserves_job_order_and_rebases_offsets() {
     assert_eq!(packed.jobs[1].output_offset, 20);
     assert_eq!(packed.source_indices, [3, 3]);
 }
+
+#[test]
+fn adjacent_cleanup_blocks_skip_packet_headers_and_stop_at_chunk_boundaries() {
+    let input = Arc::from([10, 11, 12, 13, 0xff, 20, 21, 22, 23]);
+    let ranges = [0, 2, 5, 7].map(|offset| HtCodeBlockPayloadRanges {
+        cleanup: J2kCodestreamRange { offset, length: 2 },
+        refinement: None,
+    });
+    let jobs = [0, 1, 2, 3].map(|i| job(2, 2, 0, i));
+    let owner = Arc::new(PreparedHtExecutionOwner);
+    let batch = HtBatchInput {
+        source_index: 0,
+        payload: HtPayloadSource::Referenced {
+            input: &input,
+            ranges: &ranges,
+        },
+        jobs: &jobs,
+        output_base: 0,
+        execution_owner: &owner,
+    };
+    let plan = plan_metal_ht_chunks(&[batch], limits(3, 6)).unwrap();
+    let first = plan.pack_chunk(0).unwrap();
+    assert_eq!(first.coded_data, [10, 11, 12, 13, 20, 21]);
+    assert_eq!(first.jobs[2].coded_offset, 4);
+    let second = plan.pack_chunk(1).unwrap();
+    assert_eq!(second.coded_data, [22, 23]);
+    assert_eq!(second.jobs[0].coded_offset, 0);
+}
+
+#[test]
+fn large_referenced_chunk_joins_separate_refinement_packets_in_order() {
+    let mut bytes = Vec::new();
+    let mut expected = Vec::new();
+    let mut ranges = Vec::new();
+    let mut jobs = Vec::new();
+    for i in 0..513_u32 {
+        let length = 16_384 + i;
+        let cleanup = J2kCodestreamRange {
+            offset: bytes.len(),
+            length: length as usize,
+        };
+        bytes.resize(bytes.len() + cleanup.length, i.to_le_bytes()[0]);
+        expected.extend_from_slice(&bytes[cleanup.offset..]);
+        bytes.push(0xff);
+        let refinement = J2kCodestreamRange {
+            offset: bytes.len(),
+            length: 4,
+        };
+        bytes.extend_from_slice(&i.to_le_bytes());
+        expected.extend_from_slice(&i.to_le_bytes());
+        ranges.push(HtCodeBlockPayloadRanges {
+            cleanup,
+            refinement: Some(refinement),
+        });
+        jobs.push(job(length + 4, length, 4, i));
+    }
+    let input = Arc::from(bytes);
+    let owner = Arc::new(PreparedHtExecutionOwner);
+    let batch = HtBatchInput {
+        source_index: 0,
+        payload: HtPayloadSource::Referenced {
+            input: &input,
+            ranges: &ranges,
+        },
+        jobs: &jobs,
+        output_base: 0,
+        execution_owner: &owner,
+    };
+    let plan = plan_metal_ht_chunks(&[batch], limits(jobs.len(), expected.len())).unwrap();
+    let packed = plan.pack_chunk(0).unwrap();
+    assert_eq!(packed.coded_data, expected);
+}

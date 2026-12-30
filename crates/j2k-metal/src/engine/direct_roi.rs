@@ -376,6 +376,7 @@ pub(super) fn repeated_idwt_params(
         hl_instance_stride: strides.hl,
         lh_instance_stride: strides.lh,
         hh_instance_stride: strides.hh,
+        packed_coefficients: 0,
         batch_count: u32::try_from(batch_count).map_err(|_| Error::MetalKernel {
             message: format!("J2K MetalDirect {context} IDWT batch count exceeds u32"),
         })?,

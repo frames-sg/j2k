@@ -33,6 +33,11 @@ impl SubmissionContext<'_, '_, '_> {
                     self.compute_encoder,
                     bands,
                     &output.buffer,
+                    if step == 0 {
+                        self.packed_detail_width
+                    } else {
+                        0
+                    },
                     labels.0,
                 )?;
                 self.retain_metal_tier1_output(output, buffers, status)

@@ -8,6 +8,7 @@
 - [Testing](testing.md)
 - [Benchmarks](benchmarks.md)
   - [Codec tuning measurements](benchmark-notes.md)
+  - [Metal HTJ2K batch measurements](metal-htj2k-measurements.md)
 - [CI and GPU validation](ci.md)
 - [Public API changes](public-api.md)
 - [Releasing](releasing.md)

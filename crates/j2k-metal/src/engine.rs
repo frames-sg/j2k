@@ -337,13 +337,12 @@ mod direct_stacked_batch;
 use self::direct_stacked_batch::{
     encode_prepared_direct_color_plan_in_command_buffer,
     encode_repeated_direct_grayscale_plan_in_command_buffer,
-    encode_stacked_direct_component_plane_batch,
-    encode_stacked_direct_component_plane_batch_with_shared_tier1,
-    encode_stacked_direct_gray_batch, lookup_direct_band_slice, lookup_direct_band_slice_entry,
-    mct_level_shifts, push_member_band_slices, supports_stacked_direct_component_plane_batch,
+    encode_stacked_direct_component_plane_batch, encode_stacked_direct_gray_batch,
+    lookup_direct_band_slice, lookup_direct_band_slice_entry, mct_level_shifts,
+    push_member_band_slices, supports_stacked_direct_component_plane_batch,
     try_encode_stacked_mct_rgb8_direct_color_batch, DirectBandSlice, DirectColorPlanRequest,
-    RepeatedDirectGrayscalePlanRequest, StackedDirectColorBatchRequest,
-    StackedDirectComponentPlaneBatchRequest, StackedGrayBatch, StackedGrayOutput,
+    RepeatedDirectGrayscalePlanRequest, StackedBatch, StackedDirectColorBatchRequest,
+    StackedDirectComponentPlaneBatchRequest, StackedGrayOutput,
 };
 #[cfg(target_os = "macos")]
 mod direct_surface_pack;

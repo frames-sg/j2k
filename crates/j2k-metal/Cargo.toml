@@ -25,7 +25,7 @@ path = "src/lib.rs"
 
 [dependencies]
 j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.1" }
-j2k-core = { path = "../j2k-core", version = "=0.15.1" }
+j2k-core = { path = "../j2k-core", version = "=0.15.1", features = ["batch-runtime"] }
 j2k = { path = "../j2k", version = "=0.15.1" }
 j2k-native = { path = "../j2k-native", version = "=0.15.1" }
 j2k-metal-support = { path = "../j2k-metal-support", version = "=0.15.1" }
@@ -39,7 +39,8 @@ thiserror = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
-objc2-metal = { workspace = true }
+objc2-metal = { workspace = true, features = ["block2"] }
+block2 = { workspace = true }
 
 [dev-dependencies]
 moxcms = { workspace = true }

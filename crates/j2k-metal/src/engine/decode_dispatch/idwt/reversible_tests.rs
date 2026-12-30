@@ -58,6 +58,7 @@ fn repeated_params(window: Dwt53Window, batch: usize) -> J2kRepeatedIdwtSingleDe
         hl_instance_stride: strides[1],
         lh_instance_stride: strides[2],
         hh_instance_stride: strides[3],
+        packed_coefficients: 0,
         batch_count: u32::try_from(batch).expect("batch count"),
     }
 }
@@ -74,6 +75,7 @@ fn buffer_of(runtime: &MetalRuntime, values: &[f32]) -> Buffer {
 #[derive(Clone, Copy, Debug)]
 enum Route {
     Production,
+    Packed,
     InterleaveHorizontalFused,
     VerticalFused,
 }
@@ -81,7 +83,7 @@ enum Route {
 impl Route {
     const fn axes(self) -> (bool, bool) {
         match self {
-            Self::Production => (true, true),
+            Self::Production | Self::Packed => (true, true),
             Self::InterleaveHorizontalFused => (true, false),
             Self::VerticalFused => (false, true),
         }
@@ -130,6 +132,16 @@ fn run(
 ) -> Vec<f32> {
     let kernels = runtime.decode().expect("decode kernels");
     let band_buffers: [Buffer; 4] = std::array::from_fn(|band| {
+        if matches!(route, Route::Packed) {
+            let stride = items[0][band].len() * 2;
+            let mut values = vec![0i16; stride * items.len()];
+            for (slot, bands) in values.chunks_exact_mut(stride).zip(items) {
+                for (target, &value) in slot.iter_mut().zip(&bands[band]) {
+                    *target = i16::try_from(value).expect("bounded 5/3 input");
+                }
+            }
+            return copied_slice_buffer(&runtime.device, &values).expect("packed coefficients");
+        }
         let samples = items.iter().flat_map(|bands| bands[band].clone());
         buffer_of(runtime, &dwt53_samples_f32(&samples.collect::<Vec<_>>()))
     });
@@ -162,7 +174,10 @@ fn run(
     let repeated = RepeatedIdwtDispatch {
         kernels,
         sub_bands,
-        params: repeated_params(window, items.len()),
+        params: J2kRepeatedIdwtSingleDecompositionParams {
+            packed_coefficients: u32::from(matches!(route, Route::Packed)),
+            ..repeated_params(window, items.len())
+        },
         decoded: &decoded,
     };
 
@@ -174,7 +189,7 @@ fn run(
                 &encoder, single,
             );
         }
-        (Route::Production, _) => {
+        (Route::Production | Route::Packed, _) => {
             dispatch_reversible53_repeated_buffers_in_encoder_with_offsets(&encoder, repeated);
         }
         (Route::InterleaveHorizontalFused, 1) => {
@@ -189,6 +204,13 @@ fn run(
     }
     encoder.endEncoding();
     commit_and_wait_metal(&command).expect("completed IDWT");
+    if matches!(route, Route::Packed) {
+        return checked_buffer_slice::<i16>(&decoded, 2 * plane_len * items.len(), "packed IDWT")
+            .expect("read packed planes")
+            .chunks_exact(2 * plane_len)
+            .flat_map(|plane| plane[..plane_len].iter().copied().map(f32::from))
+            .collect();
+    }
     checked_buffer_slice::<f32>(&decoded, plane_len * items.len(), "IDWT output")
         .expect("IDWT readback")
 }
@@ -216,6 +238,59 @@ fn mismatches(runtime: &MetalRuntime, window: Dwt53Window, route: Route) -> Vec<
         }
     }
     found
+}
+
+#[test]
+fn two_packed_levels_match_integer_lifting_at_twelve_bit_extremes() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    with_runtime(|runtime| {
+        let mut lows = [vec![4095_i32; 64 * 64], vec![-4095; 64 * 64]];
+        for side in [128, 256] {
+            let window = Dwt53Window::new(side, side, 0, 0);
+            let items = lows.map(|low| {
+                let n = low.len();
+                let sign = low[0].signum();
+                [
+                    low,
+                    vec![-4095 * sign; n],
+                    vec![-4095 * sign; n],
+                    vec![4095 * sign; n],
+                ]
+            });
+            let actual = run(runtime, window, &items, Route::Packed);
+            lows = items.map(|bands| {
+                let mut plane = dwt53_interleave(window, &bands);
+                inverse_dwt53(window, &mut plane, true, true);
+                plane
+            });
+            let expected = lows.iter().flat_map(|plane| dwt53_samples_f32(plane));
+            assert!(actual.into_iter().eq(expected), "{side}x{side}");
+        }
+        Ok(())
+    })
+    .expect("Metal runtime");
+}
+
+#[test]
+fn even_grids_preserve_edges_and_partial_tiles() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    with_runtime(|runtime| {
+        for window in [
+            Dwt53Window::new(2, 2, 0, 0),
+            Dwt53Window::new(62, 118, 2, 4),
+            Dwt53Window::new(120, 60, 0, 0),
+            Dwt53Window::new(62, 118, 1, 3),
+        ] {
+            let found = mismatches(runtime, window, Route::Production);
+            assert!(found.is_empty(), "{}", found.join("\n"));
+        }
+        Ok(())
+    })
+    .expect("Metal runtime");
 }
 
 #[test]

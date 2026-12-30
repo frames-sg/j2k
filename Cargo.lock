@@ -2717,6 +2717,7 @@ dependencies = [
 name = "j2k-metal"
 version = "0.15.1"
 dependencies = [
+ "block2",
  "cc",
  "criterion",
  "j2k",

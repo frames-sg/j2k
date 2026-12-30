@@ -60,8 +60,8 @@ pub(in crate::engine) use self::classic_subband::{
 pub(in crate::engine) use self::ht_chunks::{
     default_metal_ht_chunk_limits, encode_metal_ht_batches_in_encoder,
     encode_metal_ht_batches_with_zero_layouts_in_encoder,
-    encode_repeated_metal_ht_batch_in_command_buffer, HtBatchInput, HtPayloadSource, HtZeroLayout,
-    MetalHtPipelineKind, PreparedMetalHtExecutionCache,
+    encode_repeated_metal_ht_batch_in_command_buffer, HtBatchInput, HtOutput, HtPayloadSource,
+    HtZeroLayout, MetalHtPipelineKind, PreparedMetalHtExecutionCache,
 };
 pub(in crate::engine) use self::ht_distinct::{encode_stacked_ht_bands, StackedHtBand};
 pub(in crate::engine) use self::ht_subband::{

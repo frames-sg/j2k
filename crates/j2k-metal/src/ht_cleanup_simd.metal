@@ -23,7 +23,19 @@ constant uint J2K_HT_SIMD_REFILL_BYTES = J2K_HT_SIMD_LANES * 4u;
 struct J2kHtVlcDispatchParams {
     uint job_count;
     uint lanes_per_simd;
+    uint mapped;
 };
+
+struct HtJobData {
+    device const uchar *bytes;
+};
+static_assert(sizeof(HtJobData) == sizeof(ulong), "one GPU address per job");
+
+inline device const uchar *ht_job_data(device const uchar *base, uint offset, uint index, uint mapped) {
+    return mapped != 0u
+        ? reinterpret_cast<device const HtJobData *>(base)[index].bytes
+        : base + offset;
+}
 
 inline bool ht_vlc_job_index(
     J2kHtVlcDispatchParams dispatch,
@@ -103,7 +115,22 @@ inline uint ht_simd_window_read32(threadgroup const uint *window, uint bit) {
     return (lo >> shift) | (hi << (32u - shift));
 }
 
-template<bool Narrow>
+// WHY: The host packs only square power-of-two bands that start at a multiple
+// of their size, so the mask yields the offset inside the band. Packed column
+// pairs fill the first half of the f32 span.
+inline J2kHtCleanupParams ht_packed_params(J2kHtCleanupParams params) {
+    const uint mask = params.output_stride * params.output_stride - 1u;
+    params.output_offset -= (params.output_offset & mask) / 2u;
+    params.output_stride /= 2u;
+    return params;
+}
+
+inline short ht_packed_sample(uint word, HtScale scale) {
+    const int magnitude = int((word & 0x7FFFFFFFu) >> scale.fraction);
+    return short((word & 0x80000000u) != 0u ? -magnitude : magnitude);
+}
+
+template<bool Narrow, bool FullRow = false, bool Packed = false>
 inline void decode_ht_cleanup_magsgn_impl(
     device const uchar *coded_data,
     device uint *decoded_data,
@@ -120,10 +147,10 @@ inline void decode_ht_cleanup_magsgn_impl(
         return;
     }
 
-    const uint width = params.width;
+    const uint width = FullRow ? 2u * J2K_HT_SIMD_LANES : params.width;
     const uint height = params.height;
     const uint stride = params.output_stride;
-    const uint quads = geometry.quads;
+    const uint quads = FullRow ? J2K_HT_SIMD_LANES : geometry.quads;
     const uint p = 30u - params.missing_msbs;
     const uint uq_limit = params.missing_msbs + 2u;
     const uint magsgn_len = params.cleanup_length - geometry.scup;
@@ -225,17 +252,24 @@ inline void decode_ht_cleanup_magsgn_impl(
                 v_n1 = (v1 | 1u) & sig1;
                 v_n3 = (v3 | 1u) & sig3;
                 device uint *out = row_out + q * 2u;
-                const uint2 top = uint2(ht_sample_bits(value0, scale), ht_sample_bits(value2, scale));
-                const uint2 bottom = uint2(ht_sample_bits(value1, scale), ht_sample_bits(value3, scale));
-                if (has_right) {
-                    *(device packed_uint2 *)out = top;
-                    if (second_row_present) {
-                        *(device packed_uint2 *)(out + stride) = bottom;
-                    }
+                if (Packed) {
+                    row_out[q] = as_type<uint>(short2(
+                        ht_packed_sample(value0, scale), ht_packed_sample(value2, scale)));
+                    row_out[stride + q] = as_type<uint>(short2(
+                        ht_packed_sample(value1, scale), ht_packed_sample(value3, scale)));
                 } else {
-                    out[0] = top.x;
-                    if (second_row_present) {
-                        out[stride] = bottom.x;
+                    const uint2 top = uint2(ht_sample_bits(value0, scale), ht_sample_bits(value2, scale));
+                    const uint2 bottom = uint2(ht_sample_bits(value1, scale), ht_sample_bits(value3, scale));
+                    if (has_right) {
+                        *(device packed_uint2 *)out = top;
+                        if (second_row_present) {
+                            *(device packed_uint2 *)(out + stride) = bottom;
+                        }
+                    } else {
+                        out[0] = top.x;
+                        if (second_row_present) {
+                            out[stride] = bottom.x;
+                        }
                     }
                 }
             }
@@ -276,7 +310,13 @@ inline void decode_ht_cleanup_magsgn(
     threadgroup uint *window,
     uint lane
 ) {
-    if (params.width <= 64u) {
+    // WHY: A 64-column block gives every lane two columns. Constant bounds
+    // let the compiler remove the partial-column checks and the chunk loop.
+    if (params.width == 2u * J2K_HT_SIMD_LANES) {
+        decode_ht_cleanup_magsgn_impl<true, true>(
+            coded_data, decoded_data, params, status, v_n, window, lane
+        );
+    } else if (params.width < 2u * J2K_HT_SIMD_LANES) {
         decode_ht_cleanup_magsgn_impl<true>(
             coded_data, decoded_data, params, status, v_n, window, lane
         );
@@ -331,7 +371,33 @@ kernel void j2k_decode_ht_cleanup_vlc_batched(
     const constant J2kHtCleanupBatchJob &job = jobs[job_index];
     const J2kHtCleanupParams params = ht_cleanup_params_from_job(job, 1u, job.output_offset);
     decode_ht_cleanup_vlc(
-        coded_data + job.coded_offset, decoded_data, params,
+        ht_job_data(coded_data, job.coded_offset, job_index, dispatch.mapped), decoded_data, params,
+        vlc_table0, vlc_table1, status + job_index
+    );
+}
+
+kernel void j2k_decode_ht_cleanup_vlc_batched_i16(
+    device const uchar *coded_data [[buffer(0)]],
+    device uint *decoded_data [[buffer(1)]],
+    constant J2kHtCleanupBatchJob *jobs [[buffer(2)]],
+    constant ushort *vlc_table0 [[buffer(3)]],
+    constant ushort *vlc_table1 [[buffer(4)]],
+    device J2kHtStatus *status [[buffer(7)]],
+    constant J2kHtVlcDispatchParams &dispatch [[buffer(9)]],
+    constant uint &packed_width [[buffer(10)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    uint job_index = 0u;
+    if (!ht_vlc_job_index(dispatch, gid, job_index)) {
+        return;
+    }
+    const constant J2kHtCleanupBatchJob &job = jobs[job_index];
+    J2kHtCleanupParams params = ht_cleanup_params_from_job(job, 1u, job.output_offset);
+    if (packed_width == 0xFFFFFFFFu || job.output_stride == packed_width) {
+        params = ht_packed_params(params);
+    }
+    decode_ht_cleanup_vlc(
+        ht_job_data(coded_data, job.coded_offset, job_index, dispatch.mapped), decoded_data, params,
         vlc_table0, vlc_table1, status + job_index
     );
 }
@@ -368,6 +434,7 @@ kernel void j2k_decode_ht_cleanup_magsgn_batched(
     device uint *decoded_data [[buffer(1)]],
     constant J2kHtCleanupBatchJob *jobs [[buffer(2)]],
     device J2kHtStatus *status [[buffer(7)]],
+    constant J2kHtVlcDispatchParams &dispatch [[buffer(9)]],
     uint gid [[thread_position_in_grid]],
     uint simd_index [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
@@ -379,7 +446,37 @@ kernel void j2k_decode_ht_cleanup_magsgn_batched(
     const constant J2kHtCleanupBatchJob &job = jobs[job_index];
     const J2kHtCleanupParams params = ht_cleanup_params_from_job(job, 1u, job.output_offset);
     decode_ht_cleanup_magsgn(
-        coded_data + job.coded_offset, decoded_data, params, status + job_index,
+        ht_job_data(coded_data, job.coded_offset, job_index, dispatch.mapped), decoded_data, params, status + job_index,
+        v_n[simd_index], window[simd_index], lane
+    );
+}
+
+kernel void j2k_decode_ht_cleanup_magsgn_batched_i16(
+    device const uchar *coded_data [[buffer(0)]],
+    device uint *decoded_data [[buffer(1)]],
+    constant J2kHtCleanupBatchJob *jobs [[buffer(2)]],
+    device J2kHtStatus *status [[buffer(7)]],
+    constant uint &packed_width [[buffer(10)]],
+    constant J2kHtVlcDispatchParams &dispatch [[buffer(9)]],
+    uint gid [[thread_position_in_grid]],
+    uint simd_index [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup uint v_n[J2K_HT_SIMD_BLOCKS_PER_GROUP][J2K_HT_MAX_VN];
+    threadgroup uint window[J2K_HT_SIMD_BLOCKS_PER_GROUP][J2K_HT_SIMD_WINDOW_WORDS];
+
+    const uint job_index = gid / J2K_HT_SIMD_LANES;
+    const constant J2kHtCleanupBatchJob &job = jobs[job_index];
+    const J2kHtCleanupParams params = ht_cleanup_params_from_job(job, 1u, job.output_offset);
+    if (packed_width == 0xFFFFFFFFu || job.output_stride == packed_width) {
+        decode_ht_cleanup_magsgn_impl<true, true, true>(
+            ht_job_data(coded_data, job.coded_offset, job_index, dispatch.mapped), decoded_data, ht_packed_params(params), status + job_index,
+            v_n[simd_index], window[simd_index], lane
+        );
+        return;
+    }
+    decode_ht_cleanup_magsgn(
+        ht_job_data(coded_data, job.coded_offset, job_index, dispatch.mapped), decoded_data, params, status + job_index,
         v_n[simd_index], window[simd_index], lane
     );
 }

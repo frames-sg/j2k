@@ -145,3 +145,42 @@ fn rgb_last_level_reads_blocks_without_jobs_as_zero() {
         }
     }
 }
+
+#[test]
+fn sparse_rgb_interpolates_across_a_detail_block_boundary() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    // WHY: Row 1920 starts both a 60-row synthesis tile and a 64-row
+    // subband block. A single high-pass row at 1921 changes row 1919
+    // through the second sample of the preceding tile's halo.
+    let (width, height) = (129, 1927);
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        let delta = match y {
+            1919 | 1923 => -2,
+            1920 | 1922 => -4,
+            1921 => 12,
+            _ => 0,
+        };
+        for x in 0..width {
+            let value = 32 + i32::try_from(x).unwrap() + delta;
+            pixels.extend_from_slice(&[u8::try_from(value).unwrap(); 3]);
+        }
+    }
+    let options = EncodeOptions {
+        num_decomposition_levels: 1,
+        reversible: true,
+        use_mct: true,
+        ..EncodeOptions::default()
+    };
+    let bytes = encode_htj2k(&pixels, width, height, 3, 8, false, &options).expect("encode RGB");
+    let surface = J2kDecoder::new(&bytes)
+        .expect("decoder")
+        .decode_request_to_device(MetalDecodeRequest::full(
+            PixelFormat::Rgb8,
+            BackendRequest::Metal,
+        ))
+        .expect("Metal decode");
+    assert_eq!(surface.as_bytes().expect("RGB bytes").as_ref(), pixels);
+}

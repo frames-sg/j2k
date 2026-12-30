@@ -232,17 +232,20 @@ pub(in crate::engine) fn prepared_metal_ht_execution(
     batches: &[HtBatchInput<'_>],
     limits: HtGpuJobChunkLimits,
 ) -> Result<Arc<PreparedMetalHtExecution>, Error> {
+    let mut inputs = HtInputAllocator::new(&runtime.device, &runtime.ht_input_heap);
+    // WHY: Registering input pages can cost more than copying them unless it
+    // overlaps a pending submission.
+    inputs.map_inputs = runtime
+        .pending_destinations
+        .load(std::sync::atomic::Ordering::Relaxed)
+        != 0;
     runtime
         .prepared_ht_execution_cache
         .lock()
         .map_err(|_| Error::MetalStatePoisoned {
             state: "J2K Metal prepared HT execution cache",
         })?
-        .get_or_prepare_with(
-            HtInputAllocator::new(&runtime.device, &runtime.ht_input_heap),
-            batches,
-            limits,
-        )
+        .get_or_prepare_with(inputs, batches, limits)
 }
 
 #[cfg(test)]

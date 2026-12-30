@@ -20,6 +20,7 @@ use crate::engine::decode_dispatch::MetalHtPipelineKind;
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct HtCleanupBatchDispatch<'a> {
+    pub(in crate::engine) mapped: bool,
     pub(in crate::engine) coded_data: &'a Buffer,
     pub(in crate::engine) jobs: &'a Buffer,
     pub(in crate::engine) job_count: usize,
@@ -103,6 +104,7 @@ impl<'a> CooperativeHtCleanup<'a> {
         batch_count: u32,
         decoded: &Buffer,
         status: &Buffer,
+        mapped: bool,
     ) -> Result<(), Error> {
         let total_jobs =
             job_count
@@ -112,6 +114,7 @@ impl<'a> CooperativeHtCleanup<'a> {
                 })?;
         let lanes_per_simd = ht_vlc_lanes_per_simd(total_jobs);
         let dispatch = J2kHtVlcDispatchParams {
+            mapped: u32::from(mapped),
             job_count: u32::try_from(job_count).map_err(|_| Error::MetalKernel {
                 message: "HTJ2K Metal cooperative cleanup job count exceeds u32".to_string(),
             })?,
@@ -254,7 +257,7 @@ pub(in crate::engine) fn dispatch_ht_cleanup_batched(
     encoder.set_buffer(6, Some(&kernels.ht_uvlc_table1), 0);
     encoder.set_buffer(7, Some(&status_buffer), 0);
     if let Some(cooperative) = cooperative {
-        cooperative.encode(&encoder, jobs.len(), 1, decoded, &status_buffer)?;
+        cooperative.encode(&encoder, jobs.len(), 1, decoded, &status_buffer, false)?;
     } else {
         let width = pipeline.threadExecutionWidth().max(1).min(jobs.len());
         encoder.dispatch_threads(
@@ -279,21 +282,47 @@ pub(in crate::engine) fn dispatch_ht_cleanup_batched(
 }
 
 #[cfg(target_os = "macos")]
+pub(in crate::engine) fn supports_packed_ht_details(
+    kernels: &crate::engine::runtime::DecodeKernels,
+) -> bool {
+    CooperativeHtCleanup::new(
+        &kernels.ht_cleanup_vlc_batched_i16,
+        &kernels.ht_cleanup_magsgn_batched_i16,
+        1,
+    )
+    .is_some()
+}
+
+#[cfg(target_os = "macos")]
 pub(in crate::engine) fn dispatch_ht_cleanup_batched_in_encoder_with_status_offset(
     kernels: &crate::engine::runtime::DecodeKernels,
     encoder: &ComputeCommandEncoderRef,
     pipeline_kind: MetalHtPipelineKind,
+    packed_detail_width: u32,
     dispatch: HtCleanupBatchDispatch<'_>,
 ) -> Result<(), Error> {
-    let cooperative = (pipeline_kind == MetalHtPipelineKind::CleanupOnly)
-        .then(|| {
-            CooperativeHtCleanup::new(
-                &kernels.ht_cleanup_vlc_batched,
-                &kernels.ht_cleanup_magsgn_batched,
-                dispatch.job_count,
-            )
-        })
-        .flatten();
+    let cooperative = if pipeline_kind != MetalHtPipelineKind::CleanupOnly {
+        None
+    } else if packed_detail_width != 0 {
+        encoder.set_bytes::<u32>(10, &packed_detail_width);
+        CooperativeHtCleanup::new(
+            &kernels.ht_cleanup_vlc_batched_i16,
+            &kernels.ht_cleanup_magsgn_batched_i16,
+            dispatch.job_count,
+        )
+    } else {
+        CooperativeHtCleanup::new(
+            &kernels.ht_cleanup_vlc_batched,
+            &kernels.ht_cleanup_magsgn_batched,
+            dispatch.job_count,
+        )
+    };
+    if (packed_detail_width != 0 || dispatch.mapped) && cooperative.is_none() {
+        return Err(Error::MetalStateInvariant {
+            state: "cooperative HT cleanup",
+            reason: "packed coefficients and mapped inputs require cooperative cleanup",
+        });
+    }
     let pipeline = match (pipeline_kind, cooperative) {
         (MetalHtPipelineKind::CleanupOnly, Some(cooperative)) => cooperative.vlc,
         (MetalHtPipelineKind::CleanupOnly, None) => &kernels.ht_cleanup_batched_cleanup_only,
@@ -320,6 +349,7 @@ pub(in crate::engine) fn dispatch_ht_cleanup_batched_in_encoder_with_status_offs
             1,
             dispatch.decoded,
             dispatch.status_buffer,
+            dispatch.mapped,
         );
     }
     let width = pipeline
@@ -378,6 +408,7 @@ pub(in crate::engine) fn dispatch_ht_cleanup_repeated_batched_in_encoder_with_st
             dispatch.repeated.batch_count,
             dispatch.decoded,
             dispatch.status_buffer,
+            false,
         );
     }
     let width = pipeline

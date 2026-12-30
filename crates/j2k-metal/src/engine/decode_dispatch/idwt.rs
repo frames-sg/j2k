@@ -937,6 +937,32 @@ fn bind_fused_idwt97_lift_steps(
 }
 
 #[cfg(target_os = "macos")]
+pub(in crate::engine) fn dispatch_stacked_rgb8(
+    encoder: &ComputeCommandEncoderRef,
+    pipeline: &ComputePipelineState,
+    bands: IdwtSubBandBuffers<'_>,
+    params: J2kRepeatedIdwtSingleDecompositionParams,
+    destination: &j2k_metal_support::MetalImageDestination,
+    pack: &crate::engine::abi::J2kMctRgb8PackParams,
+) {
+    encoder.setComputePipelineState(pipeline);
+    bands.bind(encoder, 0);
+    // SAFETY: The caller validated the dense layout and image count. The
+    // destination stays exclusive until this submission completes, and only
+    // this kernel writes through the handle.
+    let output = unsafe { destination.raw_buffer() };
+    encoder.set_buffer(4, Some(output), destination.layout().byte_offset() as u64);
+    encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);
+    encoder.set_bytes::<crate::engine::abi::J2kMctRgb8PackParams>(6, pack);
+    dispatch_fused_idwt_grid(
+        encoder,
+        super::J2kWaveletTransform::Reversible53,
+        &params.geometry,
+        params.batch_count / 3,
+    );
+}
+
+#[cfg(target_os = "macos")]
 fn dispatch_fused_idwt_grid(
     encoder: &ComputeCommandEncoderRef,
     transform: super::J2kWaveletTransform,

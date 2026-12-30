@@ -677,8 +677,11 @@ pub(in crate::engine) fn encode_merged_final_level_ht_groups(
         encoder,
         &inputs,
         Some(&layouts),
-        &output.buffer,
-        total,
+        crate::engine::decode_dispatch::HtOutput {
+            buffer: &output.buffer,
+            words: total,
+            packed_detail_width: 0,
+        },
         default_metal_ht_chunk_limits(),
     )?;
     extend_preallocated_retained_buffers(retained_buffers, buffers)?;

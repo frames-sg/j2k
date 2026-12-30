@@ -22,6 +22,7 @@ pub(in crate::engine) fn encode_stacked_ht_bands<'a>(
     encoder: Option<&crate::metal_types::ComputeCommandEncoderRef>,
     bands: impl ExactSizeIterator<Item = StackedHtBand<'a>> + Clone,
     output: &Buffer,
+    packed_detail_width: u32,
     length_error: &'static str,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
     let encode = |encoder: &crate::metal_types::ComputeCommandEncoderRef| {
@@ -56,7 +57,12 @@ pub(in crate::engine) fn encode_stacked_ht_bands<'a>(
             zero_layout: band.zero_layout,
         });
         encode_distinct_ht_batches_to_buffer_in_encoder(
-            runtime, encoder, batches, output, word_count,
+            runtime,
+            encoder,
+            batches,
+            output,
+            word_count,
+            packed_detail_width,
         )
     };
     if let Some(encoder) = encoder {
@@ -86,6 +92,7 @@ fn encode_distinct_ht_batches_to_buffer_in_encoder<'a>(
     batches: impl Iterator<Item = DistinctHtBatch<'a>> + Clone,
     output: &Buffer,
     output_word_count: usize,
+    packed_detail_width: u32,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
     let batch_count = batches.clone().count();
     let mut budget = crate::batch_allocation::BatchMetadataBudget::new(
@@ -139,8 +146,11 @@ fn encode_distinct_ht_batches_to_buffer_in_encoder<'a>(
         encoder,
         &inputs,
         (zero_layouts.len() == inputs.len()).then_some(zero_layouts.as_slice()),
-        output,
-        output_word_count,
+        super::ht_chunks::HtOutput {
+            buffer: output,
+            words: output_word_count,
+            packed_detail_width,
+        },
         default_metal_ht_chunk_limits(),
     )
 }

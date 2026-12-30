@@ -41,7 +41,7 @@ impl ReusableHeap {
         device: &Device,
         bytes: usize,
     ) -> Result<Buffer, Error> {
-        self.allocate_with_room(device, bytes, 2)
+        self.allocate_with_room(device, bytes, 2, false)
     }
 
     /// As [`Self::allocate`], but a heap it grows has room for only one such
@@ -51,7 +51,7 @@ impl ReusableHeap {
         device: &Device,
         bytes: usize,
     ) -> Result<Buffer, Error> {
-        self.allocate_with_room(device, bytes, 1)
+        self.allocate_with_room(device, bytes, 1, false)
     }
 
     fn allocate_with_room(
@@ -59,12 +59,13 @@ impl ReusableHeap {
         device: &Device,
         bytes: usize,
         copies: usize,
+        cached_inputs: bool,
     ) -> Result<Buffer, Error> {
         let bytes = bytes.max(1);
         let mut heap = self.heap.lock().map_err(|_| Error::MetalStatePoisoned {
             state: "J2K Metal reusable heap",
         })?;
-        let Some(size) = self.heap_size_for(device, bytes, copies) else {
+        let Some(mut size) = self.heap_size_for(device, bytes, copies) else {
             return new_shared_buffer(device, bytes);
         };
         if let Some(current) = heap.as_ref() {
@@ -72,7 +73,15 @@ impl ReusableHeap {
                 return Ok(buffer);
             }
             if current.size() >= size {
-                return new_shared_buffer(device, bytes);
+                // WHY: Doubling keeps all live HT heaps below twice the per-heap cap.
+                let previous = current.size();
+                let Some(next) = previous
+                    .checked_mul(2)
+                    .filter(|&n| cached_inputs && n <= self.limit(device))
+                else {
+                    return new_shared_buffer(device, bytes);
+                };
+                size = next;
             }
         }
         let grown = checked_shared_heap(device, size).map_err(|source| {
@@ -87,11 +96,14 @@ impl ReusableHeap {
         }
     }
 
-    fn heap_size_for(&self, device: &Device, bytes: usize, copies: usize) -> Option<usize> {
-        let limit = self
-            .max_bytes
+    fn limit(&self, device: &Device) -> usize {
+        self.max_bytes
             .min(device.maxBufferLength())
-            .min(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES);
+            .min(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES)
+    }
+
+    fn heap_size_for(&self, device: &Device, bytes: usize, copies: usize) -> Option<usize> {
+        let limit = self.limit(device);
         [bytes.checked_mul(copies), Some(bytes)]
             .into_iter()
             .flatten()
@@ -110,6 +122,7 @@ fn heap_buffer(heap: &ProtocolObject<dyn MTLHeap>, bytes: usize) -> Result<Optio
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct HtInputAllocator<'a> {
     device: &'a Device,
+    pub(in crate::engine) map_inputs: bool,
     heap: Option<&'a ReusableHeap>,
 }
 
@@ -118,17 +131,26 @@ impl<'a> HtInputAllocator<'a> {
         Self {
             device,
             heap: Some(heap),
+            map_inputs: false,
         }
     }
 
     #[cfg(test)]
     pub(in crate::engine) const fn plain(device: &'a Device) -> Self {
-        Self { device, heap: None }
+        Self {
+            device,
+            heap: None,
+            map_inputs: false,
+        }
+    }
+
+    pub(in crate::engine) fn mapping_device(self) -> Option<&'a Device> {
+        self.map_inputs.then_some(self.device)
     }
 
     pub(in crate::engine) fn shared_buffer(self, bytes: usize) -> Result<Buffer, Error> {
         match self.heap {
-            Some(heap) => heap.allocate(self.device, bytes),
+            Some(heap) => heap.allocate_with_room(self.device, bytes, 2, true),
             None => new_shared_buffer(self.device, bytes),
         }
     }
@@ -147,7 +169,7 @@ impl<'a> HtInputAllocator<'a> {
 #[cfg(test)]
 mod tests {
     use objc2::rc::Retained;
-    use objc2_metal::{MTLBuffer as _, MTLResource as _};
+    use objc2_metal::{MTLBuffer as _, MTLHeap as _, MTLResource as _};
 
     use super::{HtInputAllocator, ReusableHeap};
 
@@ -202,6 +224,37 @@ mod tests {
             "requests over the cap never use a heap"
         );
         drop(live);
+    }
+
+    #[test]
+    fn live_cached_inputs_bound_heap_growth_and_preserve_earlier_buffers() {
+        if !j2k_test_support::metal_runtime_gate(module_path!()) {
+            return;
+        }
+        let device = j2k_metal_support::system_default_device().expect("required Metal device");
+        let cap = 4 * MIN_HEAP_BYTES;
+        let heap = ReusableHeap::new(MIN_HEAP_BYTES, cap);
+        let inputs = HtInputAllocator::new(&device, &heap);
+        let block = vec![0x53_u8; MIN_HEAP_BYTES / 2];
+        let first = inputs.copied_slice(&block).expect("first cached input");
+        let mut retained = std::collections::BTreeMap::new();
+        let mut live = vec![first];
+        loop {
+            let next = inputs.shared_buffer(block.len()).expect("cached input");
+            let Some(id) = heap_of(&next) else {
+                break;
+            };
+            retained.insert(id, next.heap().expect("input heap").size());
+            live.push(next);
+            assert!(live.len() * block.len() < 2 * cap);
+        }
+        assert_eq!(retained.values().max(), Some(&cap));
+        assert!(retained.values().sum::<usize>() < 2 * cap);
+        // SAFETY: No command buffer has referenced these immutable inputs.
+        let read =
+            unsafe { j2k_metal_support::checked_buffer_read_vec::<u8>(&live[0], 0, block.len()) }
+                .expect("read first input");
+        assert_eq!(read, block);
     }
 
     #[test]

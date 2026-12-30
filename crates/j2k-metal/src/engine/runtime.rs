@@ -6,7 +6,7 @@ use crate::metal_types::prelude::*;
 use std::{
     cell::RefCell,
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -54,6 +54,7 @@ pub(crate) struct MetalRuntime {
 
     pub(super) device: Device,
     pub(crate) queue: CommandQueue,
+    pub(super) pending_destinations: AtomicUsize,
     pub(super) tier1_dummy_buffer: Buffer,
     pub(super) buffer_pools: MetalBufferPools,
     pub(in crate::engine) prepared_ht_execution_cache:
@@ -110,6 +111,7 @@ impl MetalRuntime {
             device: device.clone(),
             queue,
             kernels,
+            pending_destinations: AtomicUsize::new(0),
             tier1_dummy_buffer: checked_shared_buffer(device, 1)?,
             buffer_pools: MetalBufferPools::new(device),
             prepared_ht_execution_cache: Mutex::new(

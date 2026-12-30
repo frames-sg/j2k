@@ -143,6 +143,7 @@ fn interleave_timing_fixture(
             hl_instance_stride: horizontal_detail_stride,
             lh_instance_stride: vertical_detail_stride,
             hh_instance_stride: diagonal_detail_stride,
+            packed_coefficients: 0,
             batch_count,
         },
         single_params,

@@ -36,8 +36,11 @@ pub(in crate::engine) fn encode_metal_ht_batches_in_encoder(
         encoder,
         batches,
         None,
-        decoded,
-        output_word_count,
+        super::HtOutput {
+            buffer: decoded,
+            words: output_word_count,
+            packed_detail_width: 0,
+        },
         limits,
     )
 }
@@ -51,10 +54,14 @@ pub(in crate::engine) fn encode_metal_ht_batches_with_zero_layouts_in_encoder(
     encoder: &ComputeCommandEncoderRef,
     batches: &[HtBatchInput<'_>],
     zero_layouts: Option<&[HtZeroLayout<'_>]>,
-    decoded: &Buffer,
-    output_word_count: usize,
+    output: super::HtOutput<'_>,
     limits: HtGpuJobChunkLimits,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
+    let super::HtOutput {
+        buffer: decoded,
+        words: output_word_count,
+        packed_detail_width,
+    } = output;
     let output_bytes = output_word_count
         .checked_mul(abi_size_of::<u32>())
         .ok_or_else(|| Error::MetalKernel {
@@ -107,7 +114,10 @@ pub(in crate::engine) fn encode_metal_ht_batches_with_zero_layouts_in_encoder(
     let mut budget =
         crate::batch_allocation::BatchMetadataBudget::new("HTJ2K Metal chunk submission owners");
     let mut retained_buffers = budget.try_vec(
-        prepared.chunks().len().saturating_mul(2).saturating_add(1),
+        prepared
+            .chunks()
+            .iter()
+            .fold(1usize, |n, chunk| n.saturating_add(2 + chunk.pages.len())),
         "HTJ2K Metal chunk retained buffers",
     )?;
     retained_buffers.extend(zero_rects_buffer);
@@ -121,11 +131,17 @@ pub(in crate::engine) fn encode_metal_ht_batches_with_zero_layouts_in_encoder(
         let status_offset = u64::try_from(status_offset_bytes).map_err(|_| Error::MetalKernel {
             message: "HTJ2K Metal chunk status offset exceeds u64".to_string(),
         })?;
+        for page in &chunk.pages {
+            encoder.useResource_usage(page.buffer.as_ref(), objc2_metal::MTLResourceUsage::Read);
+            retained_buffers.push(page.buffer.clone());
+        }
         dispatch_ht_cleanup_batched_in_encoder_with_status_offset(
             runtime.decode()?,
             encoder,
             metal_ht_pipeline_kind_for_bucket(chunk.bucket),
+            packed_detail_width,
             HtCleanupBatchDispatch {
+                mapped: !chunk.pages.is_empty(),
                 coded_data: &chunk.coded_buffer,
                 jobs: &chunk.jobs_buffer,
                 job_count: chunk.job_count(),
