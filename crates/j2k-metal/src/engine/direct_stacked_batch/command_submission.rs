@@ -159,9 +159,10 @@ fn supports_packed_job(job: &crate::engine::abi::J2kHtCleanupBatchJob, max_bitpl
         && job.dequantization_step.to_bits() == 1.0_f32.to_bits()
 }
 
-// WHY: With at most two stored 5/3 levels, the native reversible_range
-// bound (LL + HL + LH + HH + 6 per level) is at most 7 * 4095 + 12.
-// The last level goes straight to RGB and is never narrowed.
+// WHY: Stored planes must fit i16. Each 5/3 level adds at most
+// HL + LH + HH + 6 to LL (`reversible_range::sample_bound` in j2k-native), so
+// 12-bit coefficients stay within 7 * 4095 + 12 after two levels. The last
+// level goes straight to RGB and is never narrowed.
 fn packs_all_coefficients(plan: &PreparedDirectGrayscalePlan) -> bool {
     let Some(group) = plan.ht_group_starting_at(0) else {
         return false;
@@ -215,8 +216,9 @@ fn packed_detail_geometry(
     };
     let width = pack.width;
     let side = width / 2;
-    // WHY: Small batches do not recover the cost of packing. Within an
-    // aligned square band the shader uses a mask to find the local offset.
+    // WHY: `ht_packed_params` recovers block offsets with a mask, so packed
+    // bands must be square powers of two that start at multiples of `span`.
+    // Small batches do not recover the cost of packing.
     let span = side.checked_mul(side)?;
     let pixels = (plans.len() / 3)
         .checked_mul(width as usize)?
@@ -322,6 +324,8 @@ pub(super) fn submit_stacked_component_commands<'a, 'p>(
     } else {
         0
     };
+    #[cfg(test)]
+    crate::engine::test_counters::record_ht_coefficient_packing(packed_detail_width);
     let mut context = SubmissionContext {
         runtime,
         command_buffers,

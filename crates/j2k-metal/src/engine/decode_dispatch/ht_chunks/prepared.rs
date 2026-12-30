@@ -27,14 +27,18 @@ pub(in crate::engine) struct PreparedMetalHtChunk {
 
 #[expect(
     clippy::non_send_fields_in_send_ty,
-    reason = "the retained coded/job MTLBuffers are read-only after construction, as the SAFETY comment states"
+    reason = "the retained MTLBuffers are read-only after construction, as the SAFETY comment states"
 )]
 // SAFETY: A prepared execution is immutable after construction. Its host
-// arenas are read-only, and its retained coded/job Metal buffers are bound only
-// for shader reads while each submission owns separate writable outputs.
+// arenas are read-only, and shaders only read its Metal buffers. The coded and
+// job buffers are bound. The input pages are reached by GPU address and
+// declared read-only with `useResource`. Each submission owns separate
+// writable outputs. The page deallocator owns only an Arc<[u8]>, so the last
+// reference may drop on any thread.
 unsafe impl Send for PreparedMetalHtExecution {}
-// SAFETY: Concurrent readers cannot mutate the host arenas or retained input
-// buffers through this type; all GPU writes target per-submission storage.
+// SAFETY: Concurrent readers cannot mutate the host arenas or retained buffers
+// through this type. The input pages alias caller-shared bytes that stay
+// immutable behind their Arc. All GPU writes target per-submission storage.
 unsafe impl Sync for PreparedMetalHtExecution {}
 
 impl PreparedMetalHtExecution {

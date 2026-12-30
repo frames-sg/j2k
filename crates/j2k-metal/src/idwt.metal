@@ -1006,8 +1006,8 @@ inline bool idwt53_strip_owns(uint2 local, uint row, int2 pos, uint2 size) {
         && uint(pos.x) < size.x && uint(pos.y + int(row)) < size.y;
 }
 
-// WHY: The outer lanes and rows supply the two-sample halo. A SIMD group
-// needs just three horizontal pairs per column across each strip boundary.
+// WHY: The outer lanes and rows supply the two-sample halo. Only three
+// horizontal pairs per lane cross each strip boundary.
 template<typename Bands>
 inline J2k53Strip idwt53_horizontal_strip(
     device const float *ll, device const float *hl, device const float *lh, device const float *hh,

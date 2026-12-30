@@ -53,8 +53,9 @@ impl<'a> Region<'a> {
     }
 
     fn include(&mut self, ranges: &[j2k_native::HtCodeBlockPayloadRanges]) -> Result<bool, Error> {
-        // WHY: Keep blocks crossing a page boundary contiguous. Include any
-        // intervening headers so each end can be copied in a single operation.
+        // WHY: The kernels need contiguous blocks, so a block crossing either
+        // end of the mapped pages is copied whole. Copying the headers in
+        // between keeps each end a single range.
         for range in ranges {
             if range.refinement.is_some() {
                 return Ok(false);
@@ -87,10 +88,10 @@ impl<'a> Region<'a> {
         let release = block2::RcBlock::new(move |_: NonNull<c_void>, _: usize| {
             let _ = &owner;
         });
-        // SAFETY: Only whole pages of this single region are exposed. The
-        // block is sendable because it captures only Arc<[u8]>. It keeps the
-        // input alive until the last Metal reference drops.
-        // The encoder declares only read access and both kernels use const data.
+        // SAFETY: `pages` holds whole pages inside a single VM region. The
+        // deallocator captures only an Arc<[u8]>, so it is sendable and keeps
+        // the immutable input alive until the last Metal reference drops. The
+        // encoder declares read access and the cleanup kernels take const data.
         let buffer = unsafe {
             device.newBufferWithBytesNoCopy_length_options_deallocator(
                 NonNull::from(bytes).cast(),
@@ -136,8 +137,9 @@ impl MetalHtChunkPlan<'_> {
         batches: &[HtBatchInput<'_>],
         inputs: HtInputAllocator<'_>,
     ) -> Result<Option<MappedChunk>, Error> {
-        // WHY: Only distinct cooperative cleanup uses the indirect shader ABI.
-        // Bound the per-submission resource list and identity comparisons.
+        // WHY: A lone input may take the repeated kernels, which cannot read
+        // per-job addresses. The upper bound limits the resource list and the
+        // identity comparisons.
         if !(2..=96).contains(&batches.len()) || self.chunk_count() != 1 {
             return Ok(None);
         }

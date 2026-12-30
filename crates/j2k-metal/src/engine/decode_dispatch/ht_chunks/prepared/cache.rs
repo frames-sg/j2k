@@ -233,8 +233,8 @@ pub(in crate::engine) fn prepared_metal_ht_execution(
     limits: HtGpuJobChunkLimits,
 ) -> Result<Arc<PreparedMetalHtExecution>, Error> {
     let mut inputs = HtInputAllocator::new(&runtime.device, &runtime.ht_input_heap);
-    // WHY: Overlap first-use page registration with pending work. A cache
-    // hit already owns its input and needs neither registration nor a copy.
+    // WHY: Registering input pages can cost more than copying them unless it
+    // overlaps a pending submission.
     inputs.map_inputs = runtime
         .pending_destinations
         .load(std::sync::atomic::Ordering::Relaxed)

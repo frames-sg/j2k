@@ -24,8 +24,8 @@ use crate::engine::{PreparedHtExecutionOwner, PreparedHtPayloadSource};
 pub(in crate::engine) struct HtOutput<'a> {
     pub(in crate::engine) buffer: &'a crate::metal_types::Buffer,
     pub(in crate::engine) words: usize,
-    /// Zero for f32, a width for the final details only, or `u32::MAX`
-    /// for all bands and intermediate 5/3 planes stored as signed pairs.
+    /// Zero stores f32. `u32::MAX` packs every band and intermediate 5/3 plane
+    /// as i16 pairs. Any other value packs only bands with that stride.
     pub(in crate::engine) packed_detail_width: u32,
 }
 
@@ -366,19 +366,16 @@ impl MetalHtChunkPlan<'_> {
             && jobs.len() > 1
             && rayon::current_thread_index().is_none()
         {
-            static COPIERS: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
-                OnceLock::new();
-            let pool = COPIERS
-                .get_or_init(|| {
-                    rayon::ThreadPoolBuilder::new()
-                        .num_threads(rayon::current_num_threads().min(8))
-                        .build()
-                })
-                .as_ref()
-                .map_err(|error| Error::MetalKernel {
-                    message: format!("HTJ2K Metal payload workers: {error}"),
-                })?;
-            return pool.install(|| self.write_payload(entries, jobs, payload));
+            static COPIERS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+            let copiers = COPIERS.get_or_init(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(rayon::current_num_threads().min(8))
+                    .build()
+                    .ok()
+            });
+            if let Some(pool) = copiers {
+                return pool.install(|| self.write_payload(entries, jobs, payload));
+            }
         }
         self.copy_entries(entries, payload)
     }

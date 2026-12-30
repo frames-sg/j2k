@@ -947,7 +947,9 @@ pub(in crate::engine) fn dispatch_stacked_rgb8(
 ) {
     encoder.setComputePipelineState(pipeline);
     bands.bind(encoder, 0);
-    // SAFETY: The validated destination is exclusive until this submission completes.
+    // SAFETY: The caller validated the dense layout and image count. The
+    // destination stays exclusive until this submission completes, and only
+    // this kernel writes through the handle.
     let output = unsafe { destination.raw_buffer() };
     encoder.set_buffer(4, Some(output), destination.layout().byte_offset() as u64);
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);

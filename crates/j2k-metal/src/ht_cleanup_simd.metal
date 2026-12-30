@@ -115,8 +115,9 @@ inline uint ht_simd_window_read32(threadgroup const uint *window, uint bit) {
     return (lo >> shift) | (hi << (32u - shift));
 }
 
-// WHY: The packed route reserves the same aligned band span. Both stages
-// address pairs of consecutive columns in the first half of that span.
+// WHY: The host packs only square power-of-two bands that start at a multiple
+// of their size, so the mask yields the offset inside the band. Packed column
+// pairs fill the first half of the f32 span.
 inline J2kHtCleanupParams ht_packed_params(J2kHtCleanupParams params) {
     const uint mask = params.output_stride * params.output_stride - 1u;
     params.output_offset -= (params.output_offset & mask) / 2u;

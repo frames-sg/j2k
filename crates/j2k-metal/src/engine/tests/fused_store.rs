@@ -4,7 +4,10 @@ use j2k_core::{BackendRequest, PixelFormat};
 use j2k_native::{encode_htj2k, EncodeOptions};
 
 use super::runtime::should_run_metal_runtime;
-use crate::engine::test_counters::{fused_idwt_stores_for_test, reset_fused_idwt_stores_for_test};
+use crate::engine::test_counters::{
+    fused_idwt_stores_for_test, reset_fused_idwt_stores_for_test,
+    take_ht_coefficient_packing_for_test,
+};
 use crate::{J2kDecoder, MetalDecodeRequest};
 
 fn image(width: u32, height: u32, bit_depth: u8, signed: bool, reversible: bool) -> Vec<u8> {
@@ -163,6 +166,13 @@ fn cpu_samples_bytes(samples: &j2k::CpuBatchSamples) -> Vec<u8> {
     }
 }
 
+fn has_apple7_gpu() -> bool {
+    use objc2_metal::{MTLDevice, MTLGPUFamily};
+    j2k_metal_support::system_default_device()
+        .expect("Metal device")
+        .supportsFamily(MTLGPUFamily::Apple7)
+}
+
 #[test]
 fn queued_ht_batch_keeps_compressed_inputs_alive_after_decoder_drop() {
     if !should_run_metal_runtime() {
@@ -180,7 +190,7 @@ fn queued_ht_batch_keeps_compressed_inputs_alive_after_decoder_drop() {
             .collect::<Vec<_>>()
     };
     for small_tail in [false, true] {
-        let (warm, pending) = {
+        let (warm, pending, owners) = {
             let mut options = j2k::BatchDecodeOptions::default();
             options.layout = j2k::BatchLayout::Nhwc;
             let mut decoder = crate::MetalBatchDecoder::system_default_with_options(options)
@@ -198,6 +208,10 @@ fn queued_ht_batch_keeps_compressed_inputs_alive_after_decoder_drop() {
                     j2k::EncodedImage::full(stream.into())
                 })
                 .collect();
+            let owners: Vec<_> = inputs
+                .iter()
+                .map(|input| std::sync::Arc::downgrade(&input.bytes))
+                .collect();
             inputs.push(inputs[2].clone());
             if small_tail {
                 let flat = vec![128; 512 * 512 * 3];
@@ -209,8 +223,15 @@ fn queued_ht_batch_keeps_compressed_inputs_alive_after_decoder_drop() {
             let warm = decoder
                 .submit_batch(vec![inputs[0].clone(), inputs[1].clone()])
                 .expect("first submission");
-            (warm, decoder.submit_batch(inputs).expect("submit batch"))
+            let pending = decoder.submit_batch(inputs).expect("submit batch");
+            (warm, pending, owners)
         };
+        // WHY: Freed pages often keep their old bytes, so matching pixels alone
+        // can't show that the submission still owns its inputs. The small tail
+        // has no whole page to map, so that batch reads a copy.
+        if !small_tail && has_apple7_gpu() {
+            assert!(owners.iter().all(|owner| owner.strong_count() > 0));
+        }
         let first = warm.wait().expect("complete first submission");
         assert!(first.errors().is_empty() && first.group_errors().is_empty());
         let result = pending.wait().expect("complete batch");
@@ -258,9 +279,17 @@ fn large_rgb_batches_preserve_pixels_when_one_block_grid_changes() {
     let mut images: Vec<_> = (0..16).map(|i| encode(i, 4, 2)).collect();
     let smaller_blocks = encode(15, 3, 2);
     let wider_coefficients = encode(15, 4, 4);
-    for last in [images[15].clone(), smaller_blocks, wider_coefficients] {
+    for (last, packing) in [
+        (images[15].clone(), u32::MAX),
+        (smaller_blocks, 0),
+        (wider_coefficients, 512),
+    ] {
         images[15] = last;
         let result = decoder.decode_batch(images.clone()).expect("Metal decode");
+        let chosen = take_ht_coefficient_packing_for_test();
+        if has_apple7_gpu() {
+            assert_eq!(chosen, Some(packing));
+        }
         assert!(result.errors().is_empty() && result.group_errors().is_empty());
         assert_eq!(result.groups().len(), 1);
         let surfaces = result.groups()[0].surfaces();
