@@ -51,7 +51,9 @@ pub fn encode_j2k_lossless_resident_with_accelerator(
 
     let before = accelerator.dispatch_report();
     let required_stages = required_resident_encode_stages(input, *options, accelerated_backend);
-    let codestream = encode_resident_with_native_accelerator(input, *options, accelerator)?;
+    let codestream = super::with_cpu_policy(|| {
+        encode_resident_with_native_accelerator(input, *options, accelerator)
+    })?;
     let dispatch = accelerator.dispatch_report().saturating_delta(before);
     let backend = resolve_accelerated_encode_backend(
         EncodeBackendPreference::RequireDevice,

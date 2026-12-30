@@ -39,8 +39,12 @@ pub(super) fn check_own_output(
         image_bytes,
         "HTJ2K self-validation retained output and metadata",
     )?;
+    let mut context = DecoderContext::default();
+    if !super::parallel_encoding() {
+        context.set_cpu_decode_parallelism(crate::CpuDecodeParallelism::Serial);
+    }
     let decoded = image
-        .decode_native_with_context_and_retained_baseline(&mut DecoderContext::default(), baseline)
+        .decode_native_with_context_and_retained_baseline(&mut context, baseline)
         .map_err(map_self_validation_decode_error)?;
 
     let same_shape = decoded.width == expected.width

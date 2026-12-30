@@ -4,6 +4,11 @@ Encode interleaved samples on the CPU or pass a [GPU accelerator](gpu.md).
 The result is a raw codestream. See [Containers](#containers) for JP2 and
 JPH files or [Transcoding](transcoding.md) for JPEG input.
 
+The default `parallel` feature lets CPU encodes use Rayon. Disable it on
+`j2k` to keep encoding and round-trip validation on the calling thread, even
+if another dependency enables `j2k-native/parallel`. Accelerators manage their
+own threads.
+
 ## Lossless
 
 ```rust

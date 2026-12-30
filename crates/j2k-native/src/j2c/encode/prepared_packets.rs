@@ -66,7 +66,7 @@ pub(super) fn encode_component_resolution_packets<A: J2kEncodeStageAccelerator, 
         component_resolution_packets.iter().flatten(),
         num_levels,
         options.reversible,
-        accelerator.prefer_parallel_cpu_code_block_fallback(),
+        crate::j2c::encode::parallel_cpu_stages(accelerator),
     )?;
     let component_resolution_packets = split_component_resolution_packets_by_precinct_for_session(
         component_resolution_packets,

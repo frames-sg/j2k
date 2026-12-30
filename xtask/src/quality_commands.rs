@@ -302,7 +302,7 @@ fn test_workspace_without_benches(
         "--",
         "--exact",
     ])?;
-    test_serial_decode()?;
+    test_serial_codec()?;
     test_facade_cuda_stub()?;
 
     let mut doc_args = vec!["test", "--workspace", "--all-features", "--doc"];
@@ -314,7 +314,7 @@ fn test_alloc_probe() -> Result<(), String> {
     run_cargo(&["test", "-p", "j2k-alloc-probe"])
 }
 
-fn test_serial_decode() -> Result<(), String> {
+fn test_serial_codec() -> Result<(), String> {
     let dependencies = command_output_os(
         crate::process::cargo(),
         &[
@@ -357,6 +357,8 @@ fn test_serial_decode() -> Result<(), String> {
         "simd,j2k-native/parallel",
         "--test",
         "serial_decode_threads",
+        "--test",
+        "serial_encode_threads",
     ])
 }
 

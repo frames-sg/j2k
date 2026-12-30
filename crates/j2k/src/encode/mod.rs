@@ -39,6 +39,15 @@ pub(crate) use self::high_bit::htj2k_lossless_refuses_dwt;
 #[doc(hidden)]
 pub use self::resident::encode_j2k_lossless_resident_with_accelerator;
 
+// WHY: Cargo can enable j2k-native/parallel through another dependency.
+fn with_cpu_policy<R>(work: impl FnOnce() -> R) -> R {
+    if cfg!(feature = "parallel") {
+        work()
+    } else {
+        j2k_native::with_serial_encoding(work)
+    }
+}
+
 #[cfg(test)]
 use self::cpu::native_lossless_options;
 #[cfg(test)]

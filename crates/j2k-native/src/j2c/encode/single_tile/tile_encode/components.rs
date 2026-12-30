@@ -510,7 +510,7 @@ fn prepare_band_with_reversible_exponent(
         Err(error) => return Err(error),
     };
     if can_bump && subband.preencoded_ht_code_blocks.is_none() {
-        let parallel = accelerator.prefer_parallel_cpu_code_block_fallback();
+        let parallel = crate::j2c::encode::parallel_cpu_stages(accelerator);
         let max_abs = prepared_subband_max_abs(&subband, parallel);
         let required_bits = crate::math::bit_width_u64(max_abs);
         if required_bits > subband.total_bitplanes {

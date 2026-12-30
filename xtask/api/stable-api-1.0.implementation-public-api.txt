@@ -2920,6 +2920,7 @@ pub fn j2k_native::window_referenced_classic_plan_to_stores(&j2k_types::decode_p
 pub fn j2k_native::window_referenced_classic_plan_to_stores_with_retained_baseline(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, usize) -> j2k_native::Result<core::option::Option<j2k_types::decode_plan::referenced::J2kReferencedClassicPlan>>
 pub fn j2k_native::window_referenced_htj2k_plan_to_stores(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan) -> j2k_native::Result<core::option::Option<j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan>>
 pub fn j2k_native::window_referenced_htj2k_plan_to_stores_with_retained_baseline(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, usize) -> j2k_native::Result<core::option::Option<j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan>>
+pub fn j2k_native::with_serial_encoding<R>(impl core::ops::function::FnOnce() -> R) -> R
 pub fn j2k_types::decode_plan::J2kRect::from(j2k_native::J2kRequiredBandRegion) -> Self
 pub j2k_native::ComponentPlaneParts::bit_depth: u8
 pub j2k_native::ComponentPlaneParts::dimensions: (u32, u32)
