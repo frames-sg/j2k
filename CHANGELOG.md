@@ -70,6 +70,11 @@ If you decode files from sources you don't trust, update: see
 
 ### Security
 
+- **Output change:** the CPU decoder now fills subsampled components correctly
+  near the largest JPEG 2000 grid coordinates. It could skip samples in
+  release builds or panic with overflow checks enabled.
+  ([#505](https://github.com/frames-sg/j2k/issues/505))
+
 - A small file can no longer keep the CPU decoder busy by declaring a huge
   number of blocks or packets. A 130-byte file took 47 seconds to decode as a
   thumbnail and now takes 40 milliseconds. A file that declares far more than
@@ -165,7 +170,26 @@ If you decode files from sources you don't trust, update: see
   decoder keeps at most four rendered block rows per component. Pixels are
   unchanged.
 
+- `j2k-native` builds without the `parallel` feature leave out a grayscale
+  packer that only parallel decodes use. A WebAssembly decoder got 14 KB smaller
+  after gzip (388 KB instead of 402 KB).
+
 ### JPEG 2000 and HTJ2K decoding
+
+- The `j2k` crate adds a `parallel` feature, enabled by default. Disable it
+  to run CPU decoding and batch preparation on the calling thread.
+  ([#509](https://github.com/frames-sg/j2k/pull/509))
+
+- The `j2k` crate enables its new `simd` feature by default. Set
+  `default-features = false, features = ["parallel"]` on the `j2k` dependency
+  to use the portable kernels. Parallel decoding stays enabled.
+  ([#504](https://github.com/frames-sg/j2k/pull/504))
+
+- WebAssembly builds can trade a little speed for size. `j2k` and `j2k-native`
+  have a new `inline-wavelet` feature, on by default. Without it, a browser
+  decoder built on `j2k-native` was 20% smaller after gzip (321 KB instead of
+  402 KB). If you already set `default-features = false`, add `inline-wavelet`
+  to keep the current speed on wasm32. Other targets don't change.
 
 - Images with up to 255 quality layers now open. The limit was 32, which
   rejected DICOM frames written by JJ2000 with 33 layers.
@@ -200,6 +224,10 @@ If you decode files from sources you don't trust, update: see
 - `J2kView::parse_with_control` reports a working-memory limit in lenient mode
   when recovered file metadata exceeds the budget. Region planning no longer
   copies ICC metadata outside the limit.
+
+- A serial CPU decode no longer starts Rayon's global thread pool. It used to
+  ask for the pool's size when allocating working memory, which started threads
+  the decode never used.
 
 ### Batch decoding
 
@@ -254,6 +282,10 @@ If you decode files from sources you don't trust, update: see
   rejects.
 
 ### Encoding
+
+- With `j2k/parallel` off, CPU encoding and round-trip validation stay on
+  the calling thread even if another dependency enables `j2k-native/parallel`.
+  ([#512](https://github.com/frames-sg/j2k/issues/512))
 
 - PPT segments always end with a whole packet header. When a tile's packet
   headers needed more than one segment, the encoder used to write a file that

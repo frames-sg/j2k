@@ -37,14 +37,14 @@ pub(crate) struct Merge<'a, T> {
     pub(crate) line: &'a mut [T],
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn load_line<L: Lanes>(token: L::Token, from: &[L::Sample]) -> Pair<L> {
     let (one, two) = from.split_at(L::LEN);
     let (a, b) = L::load(token, one).separate(L::load(token, two));
     Pair(a, b)
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn store_line<L: Lanes>(Pair(a, b): Pair<L>, to: &mut [L::Sample]) {
     let (one, two) = to.split_at_mut(L::LEN);
     let (first, second) = a.alternate(b);
@@ -52,29 +52,29 @@ pub(crate) fn store_line<L: Lanes>(Pair(a, b): Pair<L>, to: &mut [L::Sample]) {
     second.store(two);
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn load_rows<L: Lanes>(token: L::Token, a: &[L::Sample], b: &[L::Sample]) -> Pair<L> {
     Pair(L::load(token, a), L::load(token, b))
 }
 
 impl<L: Lanes> Track<L> for InPlace<'_, L::Sample> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn sample(&self, i: usize) -> L::Sample {
         self.0[i]
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn set_sample(&mut self, i: usize, value: L::Sample) {
         self.0[i] = value;
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn read(&self, token: L::Token, k: usize) -> Pair<L> {
         load_line(token, &self.0[2 * L::LEN * k..][..2 * L::LEN])
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn write(&mut self, k: usize, pair: Pair<L>) {
         store_line(pair, &mut self.0[2 * L::LEN * k..][..2 * L::LEN]);
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn stream(
         &mut self,
         token: L::Token,
@@ -102,7 +102,7 @@ impl<L: Lanes> Track<L> for InPlace<'_, L::Sample> {
 }
 
 impl<L: Lanes> Track<L> for Merge<'_, L::Sample> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn sample(&self, i: usize) -> L::Sample {
         if i.is_multiple_of(2) {
             self.a[i / 2]
@@ -110,20 +110,20 @@ impl<L: Lanes> Track<L> for Merge<'_, L::Sample> {
             self.b[i / 2]
         }
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn set_sample(&mut self, i: usize, value: L::Sample) {
         self.line[i] = value;
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn read(&self, token: L::Token, k: usize) -> Pair<L> {
         let at = L::LEN * k;
         load_rows(token, &self.a[at..][..L::LEN], &self.b[at..][..L::LEN])
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn write(&mut self, k: usize, pair: Pair<L>) {
         store_line(pair, &mut self.line[2 * L::LEN * k..][..2 * L::LEN]);
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn stream(
         &mut self,
         token: L::Token,
@@ -161,7 +161,7 @@ fn mirrored(i: usize, len: usize) -> usize {
 
 /// What follows the last full pair: the samples that do not fill a pair, then the
 /// mirrored ones after the end of the line. Whatever comes later does not reach the line.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn ends<L: Lanes>(token: L::Token, track: &impl Track<L>, len: usize) -> [Pair<L>; 2] {
     let width = 2 * L::LEN;
     let full = len / width;
@@ -195,7 +195,7 @@ fn ends<L: Lanes>(token: L::Token, track: &impl Track<L>, len: usize) -> [Pair<L
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn write_rest<L: Lanes>(track: &mut impl Track<L>, full: usize, rest: usize, pair: Pair<L>) {
     let width = 2 * L::LEN;
     let mut buffer = [L::Sample::default(); 2 * MAX_LANES];
@@ -205,7 +205,7 @@ fn write_rest<L: Lanes>(track: &mut impl Track<L>, full: usize, rest: usize, pai
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn pair<L: Lanes>(
     token: L::Token,
     track: &impl Track<L>,
@@ -224,7 +224,7 @@ fn pair<L: Lanes>(
 /// `len` must be at least 2.
 // Without optimization every intermediate vector has its own place on the stack, and
 // inlining this everywhere would need hundreds of kilobytes.
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(all(inline_wavelet, not(debug_assertions)), inline(always))]
 pub(crate) fn run<L: Lanes, F: Filter<L>>(
     token: L::Token,
     filter: F,
@@ -251,7 +251,7 @@ pub(crate) fn run<L: Lanes, F: Filter<L>>(
             F::DELAY + 1,
             full,
             F::DELAY,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |pair| filter.push(&mut state, pair),
         );
         done = full - F::DELAY;

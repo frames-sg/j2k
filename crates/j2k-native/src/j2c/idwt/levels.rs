@@ -15,7 +15,7 @@ use crate::tiles::Rect;
     clippy::inline_always,
     reason = "runs once per row or edge sample of the lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn mirrored_neighbors(index: usize, len: usize) -> (usize, usize) {
     debug_assert!(index < len && len >= 2);
     let before = if index == 0 { 1 } else { index - 1 };
@@ -29,7 +29,7 @@ pub(super) fn mirrored_neighbors(index: usize, len: usize) -> (usize, usize) {
     clippy::inline_always,
     reason = "runs once per row of the lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn fits(result: core::result::Result<(), transform::Error>) {
     debug_assert!(result.is_ok(), "rows of one level have one length");
 }
@@ -89,7 +89,7 @@ pub(super) fn synthesize_i64(rect: Rect, bands: [&[i64]; 4], target: &mut [i64])
     clippy::inline_always,
     reason = "compiled into the caller's SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn filter_row_at<S: Simd>(
     simd: S,
     row: &mut [f32],
@@ -133,7 +133,7 @@ pub(super) fn filter_window(
     clippy::inline_always,
     reason = "compiled into the caller's SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn filter_columns<S: Simd>(
     simd: S,
     samples: &mut [f32],
@@ -217,7 +217,7 @@ pub(super) fn filter_window_i64(samples: &mut [i64], rect: Rect) {
     clippy::inline_always,
     reason = "inlined into the scalar 5-3 lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn reversible_53_predict(s: f32, left: f32, right: f32) -> f32 {
     s - crate::math::floor_f32((left + right + 2.0) * 0.25)
 }
@@ -227,7 +227,7 @@ pub(super) fn reversible_53_predict(s: f32, left: f32, right: f32) -> f32 {
     clippy::inline_always,
     reason = "inlined into the scalar 5-3 lifting loops"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn reversible_53_update(s: f32, left: f32, right: f32) -> f32 {
     s + crate::math::floor_half_sum_f32(left, right)
 }

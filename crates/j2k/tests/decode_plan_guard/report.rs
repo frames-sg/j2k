@@ -329,7 +329,12 @@ fn estimates(fixtures: &[Fixture], rows: &[Row], cases: &[Case]) -> String {
     for (index, fixture) in fixtures.iter().enumerate() {
         let floor = j2k_native::Image::new(&fixture.bytes, &j2k_native::DecodeSettings::default())
             .ok()
-            .and_then(|image| image.full_decode_planes_floor(0).ok().flatten());
+            .and_then(|image| {
+                image
+                    .full_decode_planes_floor(0, j2k_native::CpuDecodeParallelism::Auto)
+                    .ok()
+                    .flatten()
+            });
         let peak = |threads, budget| {
             cases
                 .iter()

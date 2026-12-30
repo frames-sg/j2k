@@ -338,7 +338,7 @@ fn pack_rgb_levels<P: Send, I: Iterator<Item = P> + Send>(
 }
 
 #[cfg(feature = "parallel")]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 #[expect(
     clippy::too_many_arguments,
     reason = "the strip driver keeps geometry and reused scratch explicit"
@@ -382,7 +382,7 @@ fn run_strips<S: Simd, P: Send>(
         // Re-enter the caller's target-feature scope, as `super::run_strips`.
         #[cfg(feature = "simd")]
         simd.vectorize(
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             || {
                 while let Some((strip, mut output)) = next() {
                     let first_row = strip * strip_rows;
@@ -429,7 +429,7 @@ fn run_strips<S: Simd, P: Send>(
     clippy::too_many_arguments,
     reason = "the row stream keeps its geometry, batch, strip choice, and reused scratch explicit"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn stream_rows<S: Simd, P>(
     simd: S,
     levels: &[Level2d<'_>; 3],
@@ -760,7 +760,7 @@ fn run_strips_gray<S: Simd, E: GrayRowEmitter>(
         };
         #[cfg(feature = "simd")]
         simd.vectorize(
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             || {
                 while let Some((strip, output)) = next() {
                     let first_row = strip * strip_bytes / row_bytes;
@@ -802,7 +802,7 @@ fn run_strips_gray<S: Simd, E: GrayRowEmitter>(
     clippy::too_many_arguments,
     reason = "the single-component row stream is specialized at the SIMD dispatch boundary"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn stream_rows_gray<S: Simd, E: GrayRowEmitter>(
     simd: S,
     level: Level2d<'_>,

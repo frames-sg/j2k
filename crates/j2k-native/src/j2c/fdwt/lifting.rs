@@ -71,7 +71,7 @@ const MIN_PARALLEL_SAMPLES: usize = 256 * 256;
     clippy::inline_always,
     reason = "the level transform is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn transform_level<S: Simd>(
     simd: S,
     plane: &mut [f32],
@@ -126,7 +126,7 @@ const HALO_ROWS: usize = 2;
     clippy::inline_always,
     reason = "the level transform is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn transform_level_into<S: Simd>(
     simd: S,
     input: &[f32],
@@ -158,7 +158,7 @@ pub(super) fn transform_level_into<S: Simd>(
     clippy::inline_always,
     reason = "the level transform is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn transform_planes_from<S, R, const N: usize>(
     simd: S,
     read_rows: &R,
@@ -222,7 +222,7 @@ where
     clippy::too_many_arguments,
     reason = "the parallel band driver is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn transform_planes_from_parallel<S, R, const N: usize>(
     simd: S,
     read_rows: &R,
@@ -273,7 +273,7 @@ where
         .for_each(|((chunk_first_row, planes), scratch)| {
             in_simd_scope(
                 simd,
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 || {
                     let mut plane_bands = planes.map(|(low_rows, high_rows)| {
                         (
@@ -314,7 +314,7 @@ type PlaneBand<'a, const N: usize> = [(&'a mut [f32], &'a mut [f32]); N];
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn transform_band<S, R, const N: usize>(
     simd: S,
     read_rows: &R,
@@ -403,7 +403,7 @@ fn transform_level_parallel<S: Simd>(
             let mut segments = Vec::new();
             in_simd_scope(
                 simd,
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 || {
                     while let Some(columns) = next_strip(&remaining, strip, &mut segments) {
                         let block = &mut block[..level.height * columns];
@@ -424,7 +424,7 @@ fn transform_level_parallel<S: Simd>(
             let line = &mut line[..level.width];
             in_simd_scope(
                 simd,
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 || {
                     for row in row_chunk.chunks_mut(level.stride) {
                         lift_row(simd, &mut row[..level.width], line, level, reversible);
@@ -459,7 +459,7 @@ fn next_strip<'p>(
     clippy::inline_always,
     reason = "the worker body must inline into the SIMD target-feature scope"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn in_simd_scope<S: Simd>(simd: S, work: impl FnOnce()) {
     #[cfg(feature = "simd")]
     simd.vectorize(work);
@@ -474,7 +474,7 @@ fn in_simd_scope<S: Simd>(simd: S, work: impl FnOnce()) {
     clippy::inline_always,
     reason = "strip copies are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn gather_strip<'a, S: Simd>(
     simd: S,
     block: &mut [f32],
@@ -496,7 +496,7 @@ fn gather_strip<'a, S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_strip<S: Simd>(
     simd: S,
     block: &mut [f32],
@@ -520,7 +520,7 @@ fn lift_strip<S: Simd>(
     clippy::inline_always,
     reason = "strip copies are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn scatter_strip<'a, S: Simd>(
     simd: S,
     block: &[f32],
@@ -541,7 +541,7 @@ fn scatter_strip<'a, S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row<S: Simd>(
     simd: S,
     row: &mut [f32],
@@ -579,7 +579,7 @@ fn lift_row<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn split_pairs(line: &[f32], low: &mut [f32], high: &mut [f32], odd_origin: bool) {
     let (even, odd) = if odd_origin { (high, low) } else { (low, high) };
     let (pairs, tail) = line.as_chunks::<2>();
@@ -606,7 +606,7 @@ fn fused_pairs(width: usize) -> usize {
 /// the start of `row`, behind the samples still to be read, and high samples
 /// in `high`. Each sample sees the operations of [`lift`].
 // Clippy skips `inline_always` on a body that opens with items.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row_97<S: Simd>(simd: S, row: &mut [f32], high: &mut [f32]) {
     // Functions rather than closures: called several times, a closure is
     // outlined, and an outlined closure lacks the dispatch's target features.
@@ -614,7 +614,7 @@ fn lift_row_97<S: Simd>(simd: S, row: &mut [f32], high: &mut [f32]) {
         clippy::inline_always,
         reason = "inlined into each SIMD dispatch target"
     )]
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn split<S: Simd>(simd: S, row: &[f32], block: usize) -> (f32x8<S>, f32x8<S>) {
         let samples = &row[2 * SIMD_WIDTH * block..][..2 * SIMD_WIDTH];
         let (first, second) = samples.split_at(SIMD_WIDTH);
@@ -652,7 +652,7 @@ fn lift_row_97<S: Simd>(simd: S, row: &mut [f32], high: &mut [f32]) {
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift<S: Simd>(
     simd: S,
     low: &mut [f32],
@@ -673,18 +673,18 @@ fn lift<S: Simd>(
             (high, low),
             columns,
             !odd_origin,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |rows, above, below| forward_high_row_53(simd, rows, above, below),
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |s, a| s - floor_half_sum_f32(a, a),
         );
         step(
             (low, high),
             columns,
             odd_origin,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |rows, above, below| forward_low_row_53(simd, rows, above, below),
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |s, a| s + floor_f32((a + a) * 0.25 + 0.5),
         );
         return;
@@ -701,9 +701,9 @@ fn lift<S: Simd>(
             bands,
             columns,
             predict != odd_origin,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |rows, above, below| transform::lift_row_97(simd, rows, above, below, coefficient),
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             move |s, a| mul_add(coefficient, a + a, s),
         );
     }
@@ -720,7 +720,7 @@ fn lift<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn step(
     (target, source): (&mut [f32], &[f32]),
     columns: usize,
@@ -751,7 +751,7 @@ fn step(
     clippy::inline_always,
     reason = "strip row copies are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn copy_row<S: Simd>(simd: S, destination: &mut [f32], source: &[f32]) {
     let vectors = destination.len() / SIMD_WIDTH * SIMD_WIDTH;
     for index in (0..vectors).step_by(SIMD_WIDTH) {

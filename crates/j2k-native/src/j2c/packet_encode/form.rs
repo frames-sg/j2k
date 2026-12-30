@@ -358,6 +358,7 @@ where
 {
     #[cfg(feature = "parallel")]
     let pool = descriptors.len() > 1
+        && crate::j2c::encode::parallel_encoding()
         && rayon::current_num_threads() > 1
         && packets
             .iter()
@@ -583,7 +584,7 @@ where
     };
     #[cfg(feature = "parallel")]
     if let Some(deferred) = deferred.as_mut() {
-        if crate::fresh_decode_buffers_come_zeroed() {
+        if crate::fresh_decode_buffers_come_zeroed(true) {
             return assemble_tile_data_zeroed(
                 packets,
                 descriptors,

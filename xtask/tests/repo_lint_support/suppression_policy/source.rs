@@ -34,6 +34,10 @@ const REVIEWED_ALLOWS: &[(&str, &str)] = &[
         "clippy::disallowed_macros",
     ),
     (
+        "crates/j2k-native/src/lib.rs",
+        "unfulfilled_lint_expectations",
+    ),
+    (
         "crates/j2k-transcode/src/pipeline_map.rs",
         "clippy::disallowed_macros",
     ),

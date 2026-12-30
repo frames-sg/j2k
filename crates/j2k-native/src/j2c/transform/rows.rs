@@ -28,19 +28,19 @@ macro_rules! zip_rows {
         zip_rows!(@ $blocks $all ($zipped.zip($next.$blocks().0)) (($pattern, $next)) $($more)*)
     };
     (@ $blocks:ident [$($all:ident)*] ($zipped:expr) ($pattern:pat)) => {
-        $zipped.map(#[inline(always)] |$pattern| [$($all),*])
+        $zipped.map(#[cfg_attr(inline_wavelet, inline(always))] |$pattern| [$($all),*])
     };
 }
 
 macro_rules! zip {
     ($($n:literal: $($row:ident)*;)*) => {
         $(impl Zip<$n> for Count<$n> {
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             fn blocks<T>(rows: [&[T]; $n]) -> impl Iterator<Item = [&Block<T>; $n]> {
                 let [$($row),*] = rows;
                 zip_rows!(as_chunks [$($row)*] $($row)*)
             }
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             fn blocks_mut<T>(
                 rows: [&mut [T]; $n],
             ) -> impl Iterator<Item = [&mut Block<T>; $n]> {
@@ -60,14 +60,14 @@ zip! {
 }
 
 impl Zip<0> for Count<0> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn blocks<T>(_: [&[T]; 0]) -> impl Iterator<Item = [&Block<T>; 0]> {
         core::iter::repeat([])
     }
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn blocks_mut<T>(_: [&mut [T]; 0]) -> impl Iterator<Item = [&mut Block<T>; 0]> {
         core::iter::repeat_with(
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             || [],
         )
     }
@@ -76,7 +76,7 @@ impl Zip<0> for Count<0> {
 /// The caller has checked that all rows have the same length.
 // Without optimization every intermediate vector has its own place on the stack, and
 // inlining this everywhere would need hundreds of kilobytes.
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(all(inline_wavelet, not(debug_assertions)), inline(always))]
 pub(crate) fn for_each<L: Lanes, const W: usize, const R: usize>(
     token: L::Token,
     mut changed: [&mut [L::Sample]; W],
@@ -115,7 +115,7 @@ pub(crate) fn for_each<L: Lanes, const W: usize, const R: usize>(
     }
     // Blocks of a fixed size, so that the loop over the vectors of a block is unrolled.
     let blocks = Count::<W>::blocks_mut(changed.each_mut().map(
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |row| &mut **row,
     ));
     for (mut changed, read) in blocks.zip(Count::<R>::blocks(read)) {
@@ -135,7 +135,7 @@ pub(crate) fn for_each<L: Lanes, const W: usize, const R: usize>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn load<L: Lanes, Row: AsRef<[L::Sample]>, const N: usize>(
     token: L::Token,
     rows: &[Row; N],
@@ -148,7 +148,7 @@ fn load<L: Lanes, Row: AsRef<[L::Sample]>, const N: usize>(
     vectors
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn store<L: Lanes, Row: AsMut<[L::Sample]>, const N: usize>(
     rows: &mut [Row; N],
     at: usize,
@@ -159,7 +159,7 @@ fn store<L: Lanes, Row: AsMut<[L::Sample]>, const N: usize>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn one_step<L: Lanes>(
     token: L::Token,
     step: impl Step<L>,
@@ -171,12 +171,12 @@ pub(crate) fn one_step<L: Lanes>(
         token,
         [row],
         [above, below],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[row], [above, below]| [step.apply(row, above.add(below))],
     );
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn two_steps<L: Lanes>(
     token: L::Token,
     x: impl Step<L>,
@@ -189,7 +189,7 @@ pub(crate) fn two_steps<L: Lanes>(
         token,
         rows,
         [above, below],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[upper, lower], [above, below]| {
             let lower = x.apply(lower, upper.add(below));
             [y.apply(upper, above.add(lower)), lower]
@@ -197,7 +197,7 @@ pub(crate) fn two_steps<L: Lanes>(
     );
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn four_steps<L: Lanes>(
     token: L::Token,
     steps: [impl Step<L>; 4],
@@ -209,7 +209,7 @@ pub(crate) fn four_steps<L: Lanes>(
         token,
         rows,
         [above, below],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[a, b, c, d], [above, below]| {
             let d = steps[0].apply(d, c.add(below));
             let c = steps[1].apply(c, b.add(d));
@@ -219,7 +219,7 @@ pub(crate) fn four_steps<L: Lanes>(
     );
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn four_steps_twice<L: Lanes>(
     token: L::Token,
     steps: [impl Step<L>; 4],
@@ -231,7 +231,7 @@ pub(crate) fn four_steps_twice<L: Lanes>(
         token,
         rows,
         [above, below],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[a, b, c, d, e, f], [above, below]| {
             let d = steps[0].apply(d, c.add(e));
             let c = steps[1].apply(c, b.add(d));
@@ -246,7 +246,7 @@ pub(crate) fn four_steps_twice<L: Lanes>(
 }
 
 /// Equation (F-5). `above` and `below` are high-pass rows.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_low_row_53<S: Simd, T: Sample>(
     simd: S,
     row: &mut [T],
@@ -259,7 +259,7 @@ pub(crate) fn inverse_low_row_53<S: Simd, T: Sample>(
 }
 
 /// Equation (F-6). `above` and `below` are finished low-pass rows.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_high_row_53<S: Simd, T: Sample>(
     simd: S,
     row: &mut [T],
@@ -272,7 +272,7 @@ pub(crate) fn inverse_high_row_53<S: Simd, T: Sample>(
 }
 
 /// Equation (F-9). `above` and `below` are even rows.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn forward_high_row_53<S: Simd, T: Sample>(
     simd: S,
     row: &mut [T],
@@ -285,7 +285,7 @@ pub(crate) fn forward_high_row_53<S: Simd, T: Sample>(
 }
 
 /// Equation (F-10). `above` and `below` are finished high-pass rows.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn forward_low_row_53<S: Simd, T: Sample>(
     simd: S,
     row: &mut [T],
@@ -299,7 +299,7 @@ pub(crate) fn forward_low_row_53<S: Simd, T: Sample>(
 
 /// `row + factor * (above + below)`, steps 3 to 6 of Equation (F-7) or 1 to 4
 /// of Equation (F-11).
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn lift_row_97<S: Simd>(
     simd: S,
     row: &mut [f32],
@@ -313,14 +313,14 @@ pub(crate) fn lift_row_97<S: Simd>(
 }
 
 /// Steps 1 and 2 of Equation (F-7), or 5 and 6 of (F-11).
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn scale_row<S: Simd>(simd: S, row: &mut [f32], factor: f32) {
     let factor = F32s::<S>::splat(simd, factor);
     for_each::<F32s<S>, 1, 0>(
         simd,
         [row],
         [],
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |[x], []| [x.mul(factor)],
     );
 }

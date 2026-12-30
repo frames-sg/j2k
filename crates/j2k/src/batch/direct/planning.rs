@@ -46,7 +46,7 @@ pub(super) fn build_direct_color_region_plan(
     );
     validate_region(output_region, (image.width(), image.height()))?;
 
-    let mut native_context = j2k_native::DecoderContext::default();
+    let mut native_context = crate::CpuDecodeParallelism::Auto.native_context();
     match image.build_direct_color_plan_region_with_context(
         &mut native_context,
         (

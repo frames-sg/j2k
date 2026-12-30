@@ -2717,8 +2717,8 @@ pub fn j2k_native::Image<'a>::decode_region_rows_for_integer_output_with_retaine
 pub fn j2k_native::Image<'a>::decode_region_with_context_and_retained_capacity(&self, (u32, u32, u32, u32), &mut j2k_native::DecoderContext<'a>, usize) -> j2k_native::Result<j2k_native::Bitmap>
 pub fn j2k_native::Image<'a>::decode_reversible_53_coefficients(&self) -> j2k_native::Result<j2k_native::Reversible53CoefficientImage>
 pub fn j2k_native::Image<'a>::decode_reversible_53_coefficients_with_context(&self, &mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<j2k_native::Reversible53CoefficientImage>
-pub fn j2k_native::Image<'a>::full_decode_planes_floor(&self, usize) -> j2k_native::Result<core::option::Option<usize>>
-pub fn j2k_native::Image<'a>::full_decode_planes_floor_with_operation_control(&self, usize, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<usize>>
+pub fn j2k_native::Image<'a>::full_decode_planes_floor(&self, usize, j2k_native::CpuDecodeParallelism) -> j2k_native::Result<core::option::Option<usize>>
+pub fn j2k_native::Image<'a>::full_decode_planes_floor_with_operation_control(&self, usize, usize, j2k_native::CpuDecodeParallelism, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<usize>>
 pub fn j2k_native::Image<'a>::image_area_size(&self) -> (u32, u32)
 pub fn j2k_native::Image<'a>::image_origin(&self) -> (u32, u32)
 pub fn j2k_native::Image<'a>::keep_ignored_components(&mut self)
@@ -2787,7 +2787,7 @@ pub fn j2k_native::ResidentHtj2kEncodeError::source(&self) -> core::option::Opti
 pub fn j2k_native::Reversible53CoefficientImage::encode_htj2k(&self, &j2k_native::EncodeOptions) -> j2k_native::EncodeResult<alloc::vec::Vec<u8>>
 pub fn j2k_native::TileOperation<'_, '_>::drop(&mut self)
 pub fn j2k_native::TileOperation<'_, 'a>::deref(&self) -> &Self::Target
-pub fn j2k_native::TileOperation<'_, 'a>::plan_full_decode(&mut self, usize, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<usize>>
+pub fn j2k_native::TileOperation<'_, 'a>::plan_full_decode(&mut self, usize, usize, j2k_native::CpuDecodeParallelism, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<usize>>
 pub fn j2k_native::TileOperation<'_, 'a>::prepare_groups(&mut self, &mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<()>
 pub fn j2k_native::at_simd_level<R>(impl core::ops::function::FnOnce() -> R) -> R
 pub fn j2k_native::collect_ht_cleanup_encode_distribution(&[i32], u32, u32, u8) -> j2k_native::EncodeResult<j2k_native::HtCleanupEncodeDistribution>
@@ -2920,6 +2920,7 @@ pub fn j2k_native::window_referenced_classic_plan_to_stores(&j2k_types::decode_p
 pub fn j2k_native::window_referenced_classic_plan_to_stores_with_retained_baseline(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, usize) -> j2k_native::Result<core::option::Option<j2k_types::decode_plan::referenced::J2kReferencedClassicPlan>>
 pub fn j2k_native::window_referenced_htj2k_plan_to_stores(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan) -> j2k_native::Result<core::option::Option<j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan>>
 pub fn j2k_native::window_referenced_htj2k_plan_to_stores_with_retained_baseline(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, usize) -> j2k_native::Result<core::option::Option<j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan>>
+pub fn j2k_native::with_serial_encoding<R>(impl core::ops::function::FnOnce() -> R) -> R
 pub fn j2k_types::decode_plan::J2kRect::from(j2k_native::J2kRequiredBandRegion) -> Self
 pub j2k_native::ComponentPlaneParts::bit_depth: u8
 pub j2k_native::ComponentPlaneParts::dimensions: (u32, u32)

@@ -24,7 +24,7 @@ pub(crate) fn full_decode_planes_floor<'a>(
     data: &'a [u8],
     main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
-    budget: usize,
+    (budget, parallel): (usize, bool),
     planning_extra_bytes: usize,
     control: &crate::DecodeOperationControl,
     save: &mut Option<tile::ParsedTiles<'a>>,
@@ -55,7 +55,7 @@ pub(crate) fn full_decode_planes_floor<'a>(
         if !tile_streams_rows(tile, main_header.components.len()) {
             return Ok(None);
         }
-        tile_floor = tile_floor.max(tile_workspace_floor(tile, skipped));
+        tile_floor = tile_floor.max(tile_workspace_floor(tile, skipped, parallel));
     }
     Ok(Some(
         retained_image_bytes
@@ -141,7 +141,7 @@ fn tile_streams_rows(tile: &TileToDecode<'_>, components: usize) -> bool {
 /// Lower bound on what `build` charges beside the planes. Coefficients count
 /// at full resolution even at a reduction (see the module docs). A component
 /// without valid geometry adds nothing because `build` refuses it.
-fn tile_workspace_floor(tile: &TileToDecode<'_>, skipped: u8) -> usize {
+fn tile_workspace_floor(tile: &TileToDecode<'_>, skipped: u8, parallel: bool) -> usize {
     let mut records = RecordCounts::default();
     let mut coefficients = 0_usize;
     let mut idwt = 0_usize;
@@ -154,8 +154,11 @@ fn tile_workspace_floor(tile: &TileToDecode<'_>, skipped: u8) -> usize {
                 .decomposition_levels()
                 .saturating_sub(skipped),
         );
-        let mut idwt_tracker =
-            IdwtWorkspaceTracker::new(Some(active), component_tile.parameters.transformation());
+        let mut idwt_tracker = IdwtWorkspaceTracker::new(
+            Some(active),
+            component_tile.parameters.transformation(),
+            parallel,
+        );
         let mut ll_rect = Rect::default();
         for resolution_tile in component_tile.resolution_tiles() {
             if resolution_tile.number == 0 {

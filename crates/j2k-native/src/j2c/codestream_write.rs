@@ -189,8 +189,9 @@ pub(crate) fn write_codestream_tiles_accounted_with_peak_check(
     #[cfg(feature = "parallel")]
     if tiles.len() == 1
         && tiles[0].data.len() >= (4 << 20)
+        && crate::j2c::encode::parallel_encoding()
         && rayon::current_num_threads() > 1
-        && crate::fresh_decode_buffers_come_zeroed()
+        && crate::fresh_decode_buffers_come_zeroed(true)
     {
         return write_single_tile_codestream_parallel(
             header_values,

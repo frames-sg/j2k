@@ -14,7 +14,7 @@ use crate::tiles::Rect;
 pub(super) fn build_allocation_plan(
     tile: &TileToDecode<'_>,
     retained_baseline_bytes: usize,
-    exact_integer_decode: bool,
+    (exact_integer_decode, parallel): (bool, bool),
     include_roi_workspace: bool,
     workspace: BuildWorkspace,
     selection: Option<&PrecinctSelection>,
@@ -73,6 +73,7 @@ pub(super) fn build_allocation_plan(
         let mut idwt_tracker = IdwtWorkspaceTracker::new(
             active_decomposition_count,
             component_tile.parameters.transformation(),
+            parallel,
         );
         let mut observed_decomposition_count = 0usize;
         for resolution_tile in resolution_tiles {
@@ -398,6 +399,7 @@ fn checked_rect_elements(rect: Rect) -> Result<usize> {
 pub(in crate::j2c) struct IdwtWorkspaceTracker {
     active_decomposition_count: Option<usize>,
     transform: Transformation,
+    parallel: bool,
     observed_count: usize,
     third_highest_active_rect: Option<Rect>,
     second_highest_active_rect: Option<Rect>,
@@ -408,10 +410,12 @@ impl IdwtWorkspaceTracker {
     pub(in crate::j2c) fn new(
         active_decomposition_count: Option<usize>,
         transform: Transformation,
+        parallel: bool,
     ) -> Self {
         Self {
             active_decomposition_count,
             transform,
+            parallel,
             observed_count: 0,
             third_highest_active_rect: None,
             second_highest_active_rect: None,
@@ -443,6 +447,7 @@ impl IdwtWorkspaceTracker {
                     self.third_highest_active_rect,
                 ],
                 self.transform,
+                self.parallel,
             )?,
             None => checked_rect_elements(ll_rect)?,
         };

@@ -371,7 +371,7 @@ pub(super) fn prepare_decomposition_storage(
     let (mut plan, idwt_workspace_elements) = plan::build_allocation_plan(
         tile,
         retained_baseline_bytes,
-        records.decodes_integers,
+        (records.decodes_integers, records.parallel),
         include_roi_workspace,
         workspace,
         selection,
@@ -454,11 +454,27 @@ pub(crate) fn allocate_deferred_coefficients(
             .unwrap_or(0)
     };
     let mut budget = reuse::ReallocationBudget::from_live_bytes(live_bytes)?;
-    budget.reserve_zeroed(&mut records.coefficients_f32, coefficient_count)?;
-    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, coefficient_count)?;
+    budget.reserve_zeroed(
+        &mut records.coefficients_f32,
+        coefficient_count,
+        records.parallel,
+    )?;
+    crate::try_zero_fill_decode_elements(
+        &mut records.coefficients_f32,
+        coefficient_count,
+        records.parallel,
+    )?;
     if records.decodes_integers {
-        budget.reserve_zeroed(&mut records.coefficients_i64, coefficient_count)?;
-        crate::try_zero_fill_decode_elements(&mut records.coefficients_i64, coefficient_count)?;
+        budget.reserve_zeroed(
+            &mut records.coefficients_i64,
+            coefficient_count,
+            records.parallel,
+        )?;
+        crate::try_zero_fill_decode_elements(
+            &mut records.coefficients_i64,
+            coefficient_count,
+            records.parallel,
+        )?;
     }
     records.structural_workspace_bytes = budget.live_bytes();
     Ok(())
@@ -611,8 +627,16 @@ pub(crate) fn lay_out_whole_region_coefficients(records: &mut TileRecords<'_>) -
     let coefficient_count = lay_out_region_coefficients(records, true, 0)?;
     let mut budget =
         reuse::ReallocationBudget::from_live_bytes(records.structural_workspace_bytes)?;
-    budget.reserve_zeroed(&mut records.coefficients_f32, coefficient_count)?;
-    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, coefficient_count)?;
+    budget.reserve_zeroed(
+        &mut records.coefficients_f32,
+        coefficient_count,
+        records.parallel,
+    )?;
+    crate::try_zero_fill_decode_elements(
+        &mut records.coefficients_f32,
+        coefficient_count,
+        records.parallel,
+    )?;
     records.structural_workspace_bytes = budget.live_bytes();
     Ok(())
 }
@@ -623,7 +647,7 @@ pub(crate) fn convert_coefficients_to_integers(records: &mut TileRecords<'_>) ->
     let length = records.coefficients_f32.len();
     let mut budget =
         reuse::ReallocationBudget::from_live_bytes(records.structural_workspace_bytes)?;
-    budget.reserve_zeroed(&mut records.coefficients_i64, length)?;
+    budget.reserve_zeroed(&mut records.coefficients_i64, length, records.parallel)?;
     records.structural_workspace_bytes = budget.live_bytes();
     records.coefficients_i64.clear();
     #[expect(

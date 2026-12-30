@@ -14,8 +14,9 @@ the variable takes effect whenever set.
 
 ## Batch decoding
 
-Set `RAYON_NUM_THREADS` before the first batch to override the default of
-one thread per logical CPU in each [worker pool](decoding.md).
+With `j2k/parallel` enabled, set `RAYON_NUM_THREADS` before the first batch
+to override the default of one thread per logical CPU in each
+[worker pool](decoding.md#tiles).
 
 ## Profiling
 

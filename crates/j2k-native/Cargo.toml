@@ -13,7 +13,9 @@ all-features = true
 targets = []
 
 [features]
-default = ["std", "simd", "parallel", "profile"]
+default = ["std", "simd", "parallel", "profile", "inline-wavelet"]
+# Forces the wavelet kernels inline on wasm32. Every other target always does (see build.rs).
+inline-wavelet = []
 logging = ["dep:log"]
 parallel = ["dep:rayon", "std"]
 # Stage profiling rows (`J2K_PROFILE_STAGES`). Without it, profiling compiles to no-ops.

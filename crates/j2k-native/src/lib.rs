@@ -43,6 +43,13 @@ serial paths, at the cost of worse performance.
 The crate is `no_std` compatible but requires an allocator to be available.
 */
 
+#![cfg_attr(
+    not(inline_wavelet),
+    allow(
+        unfulfilled_lint_expectations,
+        reason = "the wavelet modules expect `clippy::inline_always`, which can't fire without the cfg"
+    )
+)]
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 #![forbid(unsafe_code)]
 #![forbid(missing_docs)]
@@ -234,6 +241,8 @@ pub use error::{
     ColorError, DecodeError, DecodeErrorClass, DecodingError, DirectPlanUnsupportedReason,
     EncodeError, EncodeResult, FormatError, MarkerError, Result, TileError, ValidationError,
 };
+#[doc(hidden)]
+pub use j2c::encode::with_serial_encoding;
 #[cfg(test)]
 pub(crate) use j2c::encode::NativeEncodeRetainedInput;
 pub use j2c::encode::{
@@ -379,8 +388,8 @@ pub(crate) fn try_resize_decode_elements<T: Clone>(
     Ok(())
 }
 
-/// [`try_resize_decode_elements`] to zeros. On a pool of at most
-/// [`MAX_POOL_THREADS_FOR_ZEROED_BUFFERS`] threads, an empty buffer whose
+/// [`try_resize_decode_elements`] to zeros. In a serial decode, or on a pool of
+/// at most [`MAX_POOL_THREADS_FOR_ZEROED_BUFFERS`] threads, an empty buffer whose
 /// capacity is short of `target_len` is replaced by a zeroed allocation
 /// instead of being zeroed here: memory fresh from the system is already
 /// zero, so the threads that fill the buffer take its page faults, instead
@@ -388,15 +397,21 @@ pub(crate) fn try_resize_decode_elements<T: Clone>(
 pub(crate) fn try_zero_fill_decode_elements<T: Copy + Default + bytemuck::Zeroable>(
     values: &mut Vec<T>,
     target_len: usize,
+    parallel: bool,
 ) -> Result<()> {
-    zero_fill_decode_elements(values, target_len, fresh_decode_buffers_come_zeroed())
+    zero_fill_decode_elements(
+        values,
+        target_len,
+        fresh_decode_buffers_come_zeroed(parallel),
+    )
 }
 
 /// First-touch faults from too many threads contend in the kernel.
 const MAX_POOL_THREADS_FOR_ZEROED_BUFFERS: usize = 10;
 
-pub(crate) fn fresh_decode_buffers_come_zeroed() -> bool {
-    cpu_decode_pool_threads() <= MAX_POOL_THREADS_FOR_ZEROED_BUFFERS
+/// Only `parallel` work asks for the pool's size, which starts the pool.
+pub(crate) fn fresh_decode_buffers_come_zeroed(parallel: bool) -> bool {
+    !parallel || cpu_decode_pool_threads() <= MAX_POOL_THREADS_FOR_ZEROED_BUFFERS
 }
 
 /// An empty buffer short of capacity holds nothing that is read, so it is

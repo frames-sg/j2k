@@ -256,12 +256,13 @@ impl<const N: usize> PaddedSamples<N> {
     pub(crate) fn try_zeros_with_capacity(
         original_len: usize,
         capacity_len: usize,
+        parallel: bool,
     ) -> core::result::Result<Self, SimdBufferAllocationError> {
         let padded_len = Self::padded_len(original_len).ok_or(SimdBufferAllocationError)?;
         let capacity =
             Self::padded_len(capacity_len.max(original_len)).ok_or(SimdBufferAllocationError)?;
         let mut data = Vec::new();
-        crate::try_zero_fill_decode_elements(&mut data, capacity)
+        crate::try_zero_fill_decode_elements(&mut data, capacity, parallel)
             .map_err(|_| SimdBufferAllocationError)?;
         data.truncate(padded_len);
         Ok(Self {
@@ -418,7 +419,7 @@ mod simd_buffer_padding_tests {
     #[test]
     fn a_window_written_into_padding_compacts_to_the_logical_samples() {
         let mut buffer =
-            PaddedSamples::<SIMD_WIDTH>::try_zeros_with_capacity(6, 20).expect("alloc");
+            PaddedSamples::<SIMD_WIDTH>::try_zeros_with_capacity(6, 20, true).expect("alloc");
         let capacity = buffer.capacity();
         let window = buffer.padded_scratch(20).expect("room for the window");
         for (sample, index) in window.iter_mut().zip(0_u8..) {

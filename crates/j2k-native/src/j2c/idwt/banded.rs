@@ -91,23 +91,19 @@ pub(crate) fn banded_scratch_elements_for_execution(
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
-/// Plans for parallel execution because the decoder may use the Rayon pool.
-pub(crate) fn planned_band_scratch_elements(width: usize, height: usize) -> Result<usize> {
-    banded_scratch_elements_for_execution(width, height, true)
-}
-
 pub(crate) fn planned_pair_band_scratch_elements(
     inner: Rect,
     outer: Rect,
     transform: Transformation,
+    parallel: bool,
 ) -> Result<Option<usize>> {
     #[cfg(feature = "parallel")]
     {
-        if !pair_runs_on_pool(inner, outer, true) {
+        if !pair_runs_on_pool(inner, outer, parallel) {
             return Ok(None);
         }
         let (width, height) = (outer.width() as usize, outer.height() as usize);
-        let Some(layout) = parallel_strip_layout(width, height, true)? else {
+        let Some(layout) = parallel_strip_layout(width, height, parallel)? else {
             return Ok(None);
         };
         let steps = lifting_steps(transform);
@@ -115,7 +111,7 @@ pub(crate) fn planned_pair_band_scratch_elements(
     }
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (inner, outer, transform);
+        let _ = (inner, outer, transform, parallel);
         Ok(None)
     }
 }
@@ -369,7 +365,7 @@ pub(super) fn filter_2d_banded(
         decomposition.combined_area.width() as usize,
         decomposition.combined_area.height() as usize,
     )?;
-    try_grow_level_buffer(target, required_len)?;
+    try_grow_level_buffer(target, required_len, parallel)?;
     filter_2d_banded_from_bands_with_shift(
         decomposition.combined_area,
         [input.samples, band(0), band(1), band(2)],
@@ -494,7 +490,7 @@ fn stream_level_banded<const INTEGER: bool>(
     let target = &mut target[..required_len];
     let Some(parallel_layout) = parallel_strip_layout(width, height, parallel)? else {
         let scratch_len = horizontal_scratch_elements(width)?;
-        try_grow_level_buffer(band_scratch, scratch_len)?;
+        try_grow_level_buffer(band_scratch, scratch_len, parallel)?;
         dispatch!(Level::new(), simd => {
             stream_level::<_, INTEGER>(
                 simd,
@@ -515,7 +511,7 @@ fn stream_level_banded<const INTEGER: bool>(
         let scratch_len = per_worker
             .checked_mul(parallel_layout.concurrent_strips)
             .ok_or(ValidationError::ImageTooLarge)?;
-        try_grow_level_buffer(band_scratch, scratch_len)?;
+        try_grow_level_buffer(band_scratch, scratch_len, parallel)?;
         dispatch!(Level::new(), simd => run_strips(
             simd,
             level.width,
@@ -523,7 +519,7 @@ fn stream_level_banded<const INTEGER: bool>(
             parallel_layout.strip_len,
             &mut band_scratch[..scratch_len],
             per_worker,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |simd, first_row, output, worker_scratch| {
                 stream_strip::<_, INTEGER>(simd, level, first_row, output, worker_scratch);
                 final_shift.apply(output);
@@ -534,7 +530,7 @@ fn stream_level_banded<const INTEGER: bool>(
 }
 
 #[cfg(feature = "parallel")]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn run_strips<S: Simd>(
     simd: S,
     width: usize,
@@ -560,7 +556,7 @@ fn run_strips<S: Simd>(
             // instead of making an out-of-line call for each vector operation.
             #[cfg(feature = "simd")]
             simd.vectorize(
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 || {
                     while let Some((strip, output)) = next() {
                         let first_row = strip * strip_len / width;
@@ -722,7 +718,7 @@ fn stream_levels_pair<const INTEGER: bool>(
     };
     let steps = lifting_steps(outer_level.transform);
     let scratch = PairScratch::new(inner_level.width, width, layout, steps)?;
-    try_grow_level_buffer(band_scratch, scratch.len)?;
+    try_grow_level_buffer(band_scratch, scratch.len, true)?;
     dispatch!(Level::new(), simd => run_strips(
         simd,
         outer_level.width,
@@ -730,7 +726,7 @@ fn stream_levels_pair<const INTEGER: bool>(
         layout.strip_len,
         &mut band_scratch[..scratch.len],
         scratch.per_worker,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |simd, first_row, output, worker_scratch| {
             pair_strip::<_, INTEGER>(
                 simd,
@@ -797,7 +793,7 @@ const fn pair_ll_rows(strip_rows: usize, count: usize) -> usize {
     clippy::inline_always,
     reason = "the strip kernel is specialized at the architecture dispatch boundary"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn pair_strip<S: Simd, const INTEGER: bool>(
     simd: S,
     [inner, outer]: [Level2d<'_>; 2],
@@ -877,7 +873,7 @@ const fn lifting_steps(transform: Transformation) -> usize {
     clippy::inline_always,
     reason = "specialized with the streaming kernels"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_level_row<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
@@ -893,7 +889,7 @@ fn synthesize_level_row<S: Simd, const INTEGER: bool>(
     clippy::inline_always,
     reason = "specialized with the streaming kernels"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_level_columns<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
@@ -956,7 +952,7 @@ fn synthesize_level_columns<S: Simd, const INTEGER: bool>(
     clippy::inline_always,
     reason = "the streaming kernel is specialized at the architecture dispatch boundary"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn stream_level<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
@@ -997,7 +993,7 @@ fn stream_level<S: Simd, const INTEGER: bool>(
     clippy::inline_always,
     reason = "the strip kernel is specialized at the architecture dispatch boundary"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn stream_strip<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
@@ -1262,7 +1258,7 @@ const SWEEP_WAVEFRONTS: usize = 2;
     clippy::inline_always,
     reason = "the vertical schedule is specialized with the streaming kernels"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_arrivals<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Lifting,
@@ -1317,7 +1313,7 @@ fn lift_arrivals<S: Simd, const INTEGER: bool>(
     clippy::inline_always,
     reason = "the vertical schedule is specialized with the streaming kernels"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_arrival<S: Simd, const INTEGER: bool>(
     simd: S,
     steps: &[(usize, VerticalStep)],
@@ -1350,7 +1346,7 @@ fn lift_arrival<S: Simd, const INTEGER: bool>(
     clippy::inline_always,
     reason = "the lifting kernel is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_wavefronts<S: Simd, const STEPS: usize, const ROWS: usize>(
     simd: S,
     rows: &mut impl LevelRows,
@@ -1363,7 +1359,7 @@ fn lift_wavefronts<S: Simd, const STEPS: usize, const ROWS: usize>(
         lift_window::<S, STEPS, ROWS>(
             simd,
             &mut window,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |step, current, above, below| {
                 if step == 0 {
                     lift_53_low_simd(current, above, below)
@@ -1371,7 +1367,7 @@ fn lift_wavefronts<S: Simd, const STEPS: usize, const ROWS: usize>(
                     lift_53_high_simd(current, above, below)
                 }
             },
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |step, current, above, below| {
                 if step == 0 {
                     reversible_53_predict(current, above, below)
@@ -1398,11 +1394,11 @@ fn lift_wavefronts<S: Simd, const STEPS: usize, const ROWS: usize>(
         lift_window::<S, STEPS, ROWS>(
             simd,
             &mut window,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |step, current, above, below| {
                 lift_97_simd(current, above, below, coefficients_simd[step])
             },
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |step, current, above, below| lift_97(current, above, below, coefficients[step]),
         );
     }
@@ -1417,7 +1413,7 @@ fn lift_wavefronts<S: Simd, const STEPS: usize, const ROWS: usize>(
     clippy::inline_always,
     reason = "inlined into the out-of-line function it re-enters the SIMD level for"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn at_level<S: Simd, R>(simd: S, kernel: impl FnOnce() -> R) -> R {
     #[cfg(feature = "simd")]
     return simd.vectorize(kernel);
@@ -1437,7 +1433,7 @@ fn lift_integer_wavefronts<S: Simd>(
 ) -> bool {
     at_level(
         simd,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         || {
             if wavefronts == 1 {
                 lift_integer_window::<S, 4>(simd, rows, first)
@@ -1452,7 +1448,7 @@ fn lift_integer_wavefronts<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernel is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_integer_window<S: Simd, const ROWS: usize>(
     simd: S,
     rows: &mut impl LevelRows,
@@ -1475,7 +1471,7 @@ fn lift_integer_rows<S: Simd>(
 ) {
     at_level(
         simd,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         || integer::lift_rows(simd, high, current, above, below),
     );
 }
@@ -1496,7 +1492,7 @@ fn synthesize_integer_row<S: Simd>(
     };
     at_level(
         simd,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         || {
             if low_bits {
                 integer::synthesize_row::<S, integer::Bits>(
@@ -1533,7 +1529,7 @@ fn synthesize_integer_row<S: Simd>(
     clippy::needless_range_loop,
     reason = "constant-index loops over the window unroll into registers; iterator adaptors keep it in memory"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_window<S: Simd, const STEPS: usize, const ROWS: usize>(
     simd: S,
     rows: &mut [&mut [f32]; ROWS],
@@ -1624,7 +1620,7 @@ fn three_rows<T>(
     clippy::inline_always,
     reason = "the lifting step is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn apply_vertical_step<S: Simd, const INTEGER: bool>(
     simd: S,
     step: VerticalStep,
@@ -1656,7 +1652,7 @@ fn lift_edge_row<S: Simd>(
 ) {
     fits(at_level(
         simd,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         || match step {
             VerticalStep::Reversible53Low => {
                 transform::inverse_low_row_53(simd, current, above, below)
@@ -1676,7 +1672,7 @@ fn lift_edge_row<S: Simd>(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_53_low_simd<S: Simd>(s1: f32x8<S>, s2: f32x8<S>, s3: f32x8<S>) -> f32x8<S> {
     s1 - ((s2 + s3 + 2.0) * 0.25).floor()
 }
@@ -1686,7 +1682,7 @@ fn lift_53_low_simd<S: Simd>(s1: f32x8<S>, s2: f32x8<S>, s3: f32x8<S>) -> f32x8<
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_53_high_simd<S: Simd>(s1: f32x8<S>, s2: f32x8<S>, s3: f32x8<S>) -> f32x8<S> {
     s1 + ((s2 + s3) * 0.5).floor()
 }
@@ -1695,7 +1691,7 @@ fn lift_53_high_simd<S: Simd>(s1: f32x8<S>, s2: f32x8<S>, s3: f32x8<S>) -> f32x8
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_97_simd<S: Simd>(
     s1: f32x8<S>,
     s2: f32x8<S>,
@@ -1709,7 +1705,7 @@ fn lift_97_simd<S: Simd>(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_97(s1: f32, s2: f32, s3: f32, coefficient: f32) -> f32 {
     math::mul_add(s2 + s3, coefficient, s1)
 }
@@ -1766,7 +1762,7 @@ pub(super) fn synthesize_band_row(
     clippy::too_many_arguments,
     reason = "the row synthesis is specialized inside each SIMD dispatch target and keeps its geometry, two sources, output, and exact scratch explicit"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_row<S: Simd, const INTEGER: bool>(
     simd: S,
     level: RowGeometry,
@@ -1877,7 +1873,7 @@ fn synthesize_short_row<S: Simd>(
     };
     at_level(
         simd,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         || {
             fits(transform::interleave(
                 simd,
@@ -1898,7 +1894,7 @@ fn synthesize_short_row<S: Simd>(
     clippy::inline_always,
     reason = "the 5/3 tail is specialized with the row synthesis inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_53_tail<S: Simd>(
     simd: S,
     [low_source, high_source]: [&[f32]; 2],
@@ -1920,7 +1916,7 @@ fn synthesize_53_tail<S: Simd>(
         low,
         high,
         low_reads,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |s, a, b| s - (a + b).mul_add(quarter, half).floor(),
         reversible_53_predict,
     );
@@ -1932,7 +1928,7 @@ fn synthesize_53_tail<S: Simd>(
         low_first,
         tail,
         1.0,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |s, a, b| s + ((a + b) * 0.5).floor(),
         reversible_53_update,
     );
@@ -1946,7 +1942,7 @@ fn synthesize_53_tail<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row_53_window<S: Simd>(
     simd: S,
     low: &[f32],
@@ -1988,7 +1984,7 @@ fn lift_row_53_window<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn update_53<S: Simd>(
     previous: f32x8<S>,
     high: f32x8<S>,
@@ -2007,7 +2003,7 @@ fn update_53<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn predict_53<S: Simd>(low: f32x8<S>, next: f32x8<S>, high: f32x8<S>) -> f32x8<S> {
     high + ((low + low.slide::<1>(next)) * 0.5).floor()
 }
@@ -2016,7 +2012,7 @@ fn predict_53<S: Simd>(low: f32x8<S>, next: f32x8<S>, high: f32x8<S>) -> f32x8<S
     clippy::inline_always,
     reason = "the block load is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn band_block<S: Simd>(simd: S, band: &[f32], block: usize) -> f32x8<S> {
     f32x8::from_slice(simd, &band[block * SIMD_WIDTH..][..SIMD_WIDTH])
 }
@@ -2025,7 +2021,7 @@ fn band_block<S: Simd>(simd: S, band: &[f32], block: usize) -> f32x8<S> {
     clippy::too_many_arguments,
     reason = "the tail keeps its two sources, two scratch bands, reads and scales explicit"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_97_tail<S: Simd>(
     simd: S,
     [low_source, high_source]: [&[f32]; 2],
@@ -2060,9 +2056,9 @@ fn synthesize_97_tail<S: Simd>(
             target,
             source,
             reads,
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |s, a, b| (a + b).mul_add(coefficient_simd, s),
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |s, a, b| math::mul_add(a + b, coefficient, s),
         );
     }
@@ -2078,9 +2074,9 @@ fn synthesize_97_tail<S: Simd>(
         low_first,
         tail,
         row_scale,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |s, a, b| (a + b).mul_add(coefficient_simd, s),
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |s, a, b| math::mul_add(a + b, NEG_ALPHA, s),
     );
 }
@@ -2093,7 +2089,7 @@ fn synthesize_97_tail<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn synthesize_row_columns<S: Simd>(
     simd: S,
     level: Level2d<'_>,
@@ -2160,7 +2156,7 @@ fn synthesize_row_columns<S: Simd>(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row_window<S: Simd>(
     simd: S,
     level: Level2d<'_>,
@@ -2244,7 +2240,7 @@ fn window_pairs_97(high_len: usize) -> usize {
     clippy::inline_always,
     reason = "inlined into each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row_97_window<S: Simd>(
     simd: S,
     low: &[f32],
@@ -2311,7 +2307,7 @@ fn lift_row_97_window<S: Simd>(
     clippy::inline_always,
     reason = "the block load is specialized inside each SIMD dispatch target"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn scaled_blocks<S: Simd>(
     simd: S,
     (low, high): (&[f32], &[f32]),
@@ -2336,7 +2332,7 @@ fn load_ghosted(buffer: &mut [f32], source: &[f32]) {
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_row<S: Simd>(
     simd: S,
     target: &mut [f32],
@@ -2374,7 +2370,7 @@ fn interleave_scaled<S: Simd>(
 ) {
     at_level(
         simd,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         || {
             fits(transform::interleave(
                 simd,
@@ -2401,7 +2397,7 @@ fn interleave_scaled<S: Simd>(
     clippy::inline_always,
     reason = "the lifting step is specialized with its scalar and SIMD operations"
 )]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn lift_high_to_row<S: Simd, const SCALE: bool>(
     simd: S,
     high: &mut [f32],
@@ -2498,7 +2494,7 @@ fn lift_high_to_row<S: Simd, const SCALE: bool>(
 }
 
 #[expect(clippy::inline_always, reason = "specialized with the band kernel")]
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn scale_row<S: Simd>(simd: S, buffer: &mut [f32], scale: f32) {
     let len = buffer.len() - 2;
     let samples = &mut buffer[1..=len];
@@ -2737,7 +2733,7 @@ mod tests {
                             crate::j2c::mct::SampleShift::Copy,
                         )
                         .expect("level pair");
-                        planned_pair_band_scratch_elements(inner_rect, outer_rect, transform)
+                        planned_pair_band_scratch_elements(inner_rect, outer_rect, transform, true)
                             .expect("planned scratch")
                     });
                     assert_eq!(Some(scratch.len()), charged, "{label}");

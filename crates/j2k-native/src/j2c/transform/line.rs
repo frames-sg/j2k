@@ -19,7 +19,7 @@ use crate::math::Simd;
 pub(crate) const INVERSE_97: [f32; 4] = [-DELTA, -GAMMA, -BETA, -ALPHA];
 
 /// The filters along a line of two samples or more.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn run_inverse_53<S: Simd, T: Sample>(
     simd: S,
     first: Parity,
@@ -32,7 +32,7 @@ fn run_inverse_53<S: Simd, T: Sample>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn run_forward_53<S: Simd, T: Sample>(
     simd: S,
     first: Parity,
@@ -45,7 +45,7 @@ fn run_forward_53<S: Simd, T: Sample>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn run_inverse_97<S: Simd>(
     simd: S,
     first: Parity,
@@ -95,14 +95,14 @@ pub(crate) enum Lone {
     Double,
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn lone_53<S: Simd, T: Sample>(simd: S, first: Parity, row: &mut [T], lone: Lone) {
     if first == Parity::Odd {
         for_each::<T::Lanes<S>, 1, 0>(
             simd,
             [row],
             [],
-            #[inline(always)]
+            #[cfg_attr(inline_wavelet, inline(always))]
             |[x], []| match lone {
                 Lone::Double => [x.add(x)],
                 Lone::Halve => [x.half_of_integer()],
@@ -111,7 +111,7 @@ pub(crate) fn lone_53<S: Simd, T: Sample>(simd: S, first: Parity, row: &mut [T],
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn halve_lone_97(first: Parity, row: &mut [f32]) {
     if first == Parity::Odd {
         for x in row {
@@ -120,7 +120,7 @@ pub(crate) fn halve_lone_97(first: Parity, row: &mut [f32]) {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn in_turn<T>(first: Parity, low: T, high: T) -> (T, T) {
     match first {
         Parity::Even => (low, high),
@@ -128,7 +128,7 @@ fn in_turn<T>(first: Parity, low: T, high: T) -> (T, T) {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn check_split(first: Parity, low: usize, high: usize, len: usize) -> Result<(), Error> {
     let (a, b) = in_turn(first, low, high);
     same_length(a, &[len.div_ceil(2)])?;
@@ -137,7 +137,7 @@ fn check_split(first: Parity, low: usize, high: usize, len: usize) -> Result<(),
 
 /// Inverse 5-3 filter in place (F.3.8.1). `first` is the parity of the first
 /// coordinate.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: &mut [T]) {
     match line.len() {
         0 => {}
@@ -147,7 +147,7 @@ pub(crate) fn inverse_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: 
 }
 
 /// Forward 5-3 filter in place (F.4.8.1).
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn forward_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: &mut [T]) {
     match line.len() {
         0 => {}
@@ -158,7 +158,7 @@ pub(crate) fn forward_line_53<S: Simd, T: Sample>(simd: S, first: Parity, line: 
 
 /// Inverse 9-7 filter in place (F.3.8.2). Low-pass samples are first multiplied by
 /// [`KAPPA`] and high-pass samples by `high_gain`, which is 1 / K in the standard.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_line_97<S: Simd>(simd: S, first: Parity, line: &mut [f32], high_gain: f32) {
     match line.len() {
         0 => {}
@@ -168,7 +168,7 @@ pub(crate) fn inverse_line_97<S: Simd>(simd: S, first: Parity, line: &mut [f32],
 }
 
 /// One row of Figure F.8.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn interleave<S: Simd, T: Sample>(
     simd: S,
     first: Parity,
@@ -208,7 +208,7 @@ pub(crate) fn interleave<S: Simd, T: Sample>(
     Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_row_53<S: Simd, T: Sample>(
     simd: S,
     first: Parity,
@@ -231,7 +231,7 @@ pub(crate) fn inverse_row_53<S: Simd, T: Sample>(
 
 /// [`interleave`] and [`inverse_line_97`] in one pass. `row_gain` folds in the
 /// scaling step of the vertical filter, [`KAPPA`] or `high_gain`.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_row_97<S: Simd>(
     simd: S,
     first: Parity,

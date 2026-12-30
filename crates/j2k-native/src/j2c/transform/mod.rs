@@ -3,7 +3,7 @@
 //! T.800 Annexes F and G. Preserve scalar `f32` or `i64` evaluation order for
 //! bit-exact GPU parity. These kernels inherit target features from the
 //! dispatch closure in `crate::math`. Intervening functions and closures also
-//! need `#[inline(always)]`.
+//! need `#[cfg_attr(inline_wavelet, inline(always))]`; `build.rs` sets the cfg.
 
 #[expect(
     clippy::inline_always,

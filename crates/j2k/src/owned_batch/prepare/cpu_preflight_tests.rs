@@ -587,6 +587,7 @@ fn a_lone_gray8_image_decodes_its_plan_and_gray8_images_in_flight_stream() {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg(feature = "parallel")]
 enum Pattern {
     Copies(usize),
     Distinct,
@@ -594,6 +595,7 @@ enum Pattern {
     AroundOne,
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn groups_whose_images_stream_never_stage_and_others_stage_at_one_worker() {
     let _staged = crate::owned_batch::cpu_execute::StageEntropyForTest::hold();
@@ -681,6 +683,7 @@ fn groups_whose_images_stream_never_stage_and_others_stage_at_one_worker() {
     }
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn htj2k_groups_stream_with_one_or_two_workers() {
     let ht = fixture(96, 64, 3, 8, true);
@@ -711,6 +714,7 @@ fn htj2k_groups_stream_with_one_or_two_workers() {
     }
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn streamed_groups_from_a_locked_parallel_iterator_never_wait_on_the_stream_pool() {
     // A Rayon worker waiting in the stream pool's `install` runs its own
@@ -782,6 +786,7 @@ fn explicit_worker_counts_set_the_policy_of_images_decoded_one_at_a_time() {
     assert_eq!(image_policy(3, true, None), (false, None));
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn batch_images_share_the_stream_pool_only_when_they_fill_it() {
     use super::super::cpu_execute::shares_stream_pool;
@@ -890,6 +895,7 @@ fn plans_beyond_the_flattening_cap_decode_one_image_at_a_time() {
     }
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn planned_images_among_streamed_ones_keep_the_group_worker_policy() {
     let limit = crate::batch::allocation::generic_batch_worker_limit();
