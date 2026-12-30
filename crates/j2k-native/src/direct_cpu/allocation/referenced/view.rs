@@ -542,14 +542,24 @@ pub(super) fn referenced_entropy_temporary_workspace_bytes(
     Ok(classic.max(ht).max(ht_dispatch).max(classic_dispatch))
 }
 
+#[cfg(feature = "parallel")]
+fn dispatch_workers(parallel: bool) -> usize {
+    // WHY: Querying the Rayon worker count starts the global pool.
+    if parallel {
+        rayon::current_num_threads()
+    } else {
+        1
+    }
+}
+
 /// Classic blocks inside HTJ2K plans always decode serially.
 #[cfg(feature = "parallel")]
 fn referenced_parallel_classic_dispatch_bytes(
     plan: ReferencedPlanView<'_>,
     parallel: bool,
 ) -> Result<usize> {
-    let worker_count = rayon::current_num_threads();
-    if !matches!(plan, ReferencedPlanView::Classic(_)) || !parallel || worker_count <= 1 {
+    let worker_count = dispatch_workers(parallel);
+    if !matches!(plan, ReferencedPlanView::Classic(_)) || worker_count <= 1 {
         return Ok(0);
     }
     let mut maximum_jobs = 0usize;
@@ -589,8 +599,8 @@ fn referenced_parallel_ht_dispatch_bytes(
     plan: ReferencedPlanView<'_>,
     parallel: bool,
 ) -> Result<usize> {
-    let worker_count = rayon::current_num_threads();
-    if !parallel || worker_count <= 1 {
+    let worker_count = dispatch_workers(parallel);
+    if worker_count <= 1 {
         return Ok(0);
     }
     let mut maximum_jobs = 0usize;

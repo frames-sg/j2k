@@ -4,41 +4,18 @@
 //! blocked. The latter test needs an isolated process.
 
 use std::num::NonZeroUsize;
-#[cfg(feature = "parallel")]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
-#[cfg(feature = "parallel")]
-use std::sync::Mutex;
-use std::time::Duration;
-#[cfg(feature = "parallel")]
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use j2k::{
-    decode_tiles_into, BatchDecodeOptions, CpuBatchDecoder, CpuBatchSamples, CpuDecodeParallelism,
-    EncodedImage, J2kDecoder, PixelFormat, TileBatchOptions, TileDecodeJob,
+    decode_tiles_into, decode_tiles_region_scaled_into, BatchDecodeOptions, CpuBatchDecoder,
+    CpuBatchSamples, CpuDecodeParallelism, Downscale, EncodedImage, J2kDecoder, PixelFormat, Rect,
+    TileBatchOptions, TileDecodeJob, TileRegionScaledDecodeJob,
 };
-#[cfg(feature = "parallel")]
-use j2k::{decode_tiles_region_scaled_into, Downscale, Rect, TileRegionScaledDecodeJob};
 use j2k_native::{encode_htj2k, EncodeOptions};
-#[cfg(feature = "parallel")]
 use rayon::prelude::*;
-
-/// Runs `work` on a pool of `threads` threads, or on this thread when the
-/// build has no `parallel` feature and so no pool.
-#[cfg(feature = "parallel")]
-fn on_pool<R: Send>(threads: usize, work: impl FnOnce() -> R + Send) -> R {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .expect("pool")
-        .install(work)
-}
-
-#[cfg(not(feature = "parallel"))]
-fn on_pool<R>(_threads: usize, work: impl FnOnce() -> R) -> R {
-    work()
-}
 
 const SIDE: u32 = 48;
 const STRIDE: usize = SIDE as usize * 3;
@@ -75,14 +52,11 @@ fn tiles(count: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
-#[cfg(feature = "parallel")]
 const LARGE_SIDE: u32 = 384;
-#[cfg(feature = "parallel")]
 const LARGE_STRIDE: usize = LARGE_SIDE as usize * 3;
 
 /// Large enough that a parallel decode splits its code blocks and wavelet
 /// bands over several threads.
-#[cfg(feature = "parallel")]
 fn large_tile() -> Vec<u8> {
     let pixels = (0..LARGE_SIDE * LARGE_SIDE * 3)
         .map(|index| u8::try_from((index * 13 + index / 97) & 0xff).expect("masked"))
@@ -103,7 +77,6 @@ fn large_tile() -> Vec<u8> {
     .expect("encode large tile")
 }
 
-#[cfg(feature = "parallel")]
 fn decode_large(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     let mut outputs = vec![vec![0_u8; LARGE_STRIDE * LARGE_SIDE as usize]; count];
     let mut jobs = outputs
@@ -120,7 +93,6 @@ fn decode_large(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     outputs
 }
 
-#[cfg(feature = "parallel")]
 fn decode_large_shapes(tile: &[u8]) -> [Vec<Vec<u8>>; 5] {
     let mut owned = CpuBatchDecoder::new(BatchDecodeOptions::default());
     [
@@ -132,7 +104,6 @@ fn decode_large_shapes(tile: &[u8]) -> [Vec<Vec<u8>>; 5] {
     ]
 }
 
-#[cfg(feature = "parallel")]
 fn decode_regions(tile: &[u8], count: usize) -> Vec<Vec<u8>> {
     let roi = Rect {
         x: 40,
@@ -241,7 +212,6 @@ fn within<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'stat
     }
 }
 
-#[cfg(feature = "parallel")]
 fn private_pool(threads: usize) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -258,8 +228,9 @@ fn batches_inside_a_pool_larger_than_the_host_match_single_decodes() {
         .collect::<Vec<_>>();
     let mut outside = CpuBatchDecoder::new(BatchDecodeOptions::default());
     let owned_expected = owned_samples(&mut outside, &tiles);
+    let pool = private_pool(cores() * 2 + 1);
     let (free, session, owned) = within("batches in a large pool", move || {
-        on_pool(cores() * 2 + 1, || {
+        pool.install(|| {
             let mut decoder = CpuBatchDecoder::new(BatchDecodeOptions::default());
             (
                 decode_free(&tiles, None),
@@ -286,7 +257,6 @@ fn a_worker_count_far_above_the_jobs_decodes_them() {
     assert_eq!(outputs, expected);
 }
 
-#[cfg(feature = "parallel")]
 #[test]
 fn batches_from_parallel_iterators_sharing_one_decoder_finish() {
     // Rayon workers that wait inside Rayon run other queued items; one that
@@ -326,7 +296,6 @@ fn batches_from_parallel_iterators_sharing_one_decoder_finish() {
     }
 }
 
-#[cfg(feature = "parallel")]
 #[test]
 fn batches_finish_while_every_global_pool_thread_waits_for_them() {
     // Every global-pool thread waits for the producer's batches to finish,

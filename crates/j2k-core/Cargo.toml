@@ -19,8 +19,8 @@ name = "j2k_core"
 path = "src/lib.rs"
 
 [features]
-batch-runtime = []
-parallel = ["dep:rayon", "batch-runtime"]
+batch-queue = []
+batch-runtime = ["batch-queue", "dep:rayon"]
 
 [dependencies]
 thiserror = { workspace = true }

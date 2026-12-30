@@ -131,7 +131,10 @@ pub fn decode_tile_region_scaled_into_in_context(
 /// more workers reduces concurrency rather than weakening the per-operation
 /// bound.
 ///
-/// Workers take the next undecoded tiles as they finish earlier ones, so a
+/// Without the `parallel` feature, the calling thread decodes every tile
+/// regardless of `options.workers`.
+///
+/// With `parallel`, workers take the next tile as they finish each one, so a
 /// slow tile or a slow core does not hold back the rest of the batch. They
 /// run on a pool of threads the library keeps between calls, never on the
 /// global Rayon pool. When `options.workers` is unset there is one thread per
@@ -224,8 +227,7 @@ pub fn decode_tiles_region_scaled_into(
         )
         .map_err(|source| TileBatchError::Tile(j2k_core::TileBatchError { index: 0, source }))?;
     let allocation_budget = BatchAllocationBudget::with_baseline(shared_plan_bytes)?;
-    // Workers may wait for memory admission, so they run on threads of
-    // their own rather than on a pool other work needs.
+    // WHY: Workers waiting for memory admission must leave pool threads available.
     let results = scheduler::run_chunks_scoped(
         jobs,
         plan,

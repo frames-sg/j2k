@@ -128,8 +128,6 @@ pub(super) fn decode_cpu_group(
         && state.fast.prepare_group(group)?;
     let (pooled, image_parallelism) =
         image_policy(group.images.len(), streams_rows, workers_option);
-    // Without `parallel` there is no stream pool: streamed images decode
-    // inline on the caller's thread.
     #[cfg(not(feature = "parallel"))]
     let _ = (pooled, stream_pool);
     // A Rayon worker waiting in `install` on the stream pool would run its
@@ -333,8 +331,6 @@ pub(super) struct CpuStreamPool {
     pool: Option<(u32, rayon::ThreadPool)>,
 }
 
-/// Without `parallel` there is no stream pool; streamed images decode inline
-/// on the caller's thread.
 #[cfg(not(feature = "parallel"))]
 #[derive(Default)]
 pub(super) struct CpuStreamPool;

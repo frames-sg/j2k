@@ -302,6 +302,7 @@ fn test_workspace_without_benches(
         "--",
         "--exact",
     ])?;
+    test_serial_decode()?;
     test_facade_cuda_stub()?;
 
     let mut doc_args = vec!["test", "--workspace", "--all-features", "--doc"];
@@ -311,6 +312,52 @@ fn test_workspace_without_benches(
 
 fn test_alloc_probe() -> Result<(), String> {
     run_cargo(&["test", "-p", "j2k-alloc-probe"])
+}
+
+fn test_serial_decode() -> Result<(), String> {
+    let dependencies = command_output_os(
+        crate::process::cargo(),
+        &[
+            "tree",
+            "-p",
+            "j2k",
+            "--no-default-features",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+        ],
+    )?;
+    if dependencies.lines().any(|line| line.starts_with("rayon ")) {
+        return Err("j2k without default features pulls in Rayon".into());
+    }
+    run_cargo(&[
+        "check",
+        "-p",
+        "j2k",
+        "--no-default-features",
+        "--all-targets",
+    ])?;
+    run_cargo(&[
+        "test",
+        "-p",
+        "j2k",
+        "--no-default-features",
+        "--lib",
+        "--test",
+        "serial_decode_no_pool",
+    ])?;
+    // WHY: A second dependency can enable native parallelism independently of j2k.
+    run_cargo(&[
+        "test",
+        "-p",
+        "j2k",
+        "--no-default-features",
+        "--features",
+        "simd,j2k-native/parallel",
+        "--test",
+        "serial_decode_threads",
+    ])
 }
 
 fn test_facade_cuda_stub() -> Result<(), String> {

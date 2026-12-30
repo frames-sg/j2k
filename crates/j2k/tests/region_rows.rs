@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#[cfg(feature = "parallel")]
 use std::sync::{Mutex, Once};
 
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kError, J2kScratchPool};
@@ -245,13 +244,10 @@ fn region_of_tile_with_empty_coarse_levels_matches_full_decode() {
     );
 }
 
-#[cfg(feature = "parallel")]
 static TILE_WORKER_THREADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-#[cfg(feature = "parallel")]
 struct TileWorkerLog;
 
-#[cfg(feature = "parallel")]
 impl log::Log for TileWorkerLog {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         metadata.target().ends_with("::tile_workers")
@@ -272,7 +268,6 @@ impl log::Log for TileWorkerLog {
     fn flush(&self) {}
 }
 
-#[cfg(feature = "parallel")]
 fn watch_tile_workers() {
     static LOGGER: TileWorkerLog = TileWorkerLog;
     static INSTALL: Once = Once::new();
@@ -282,7 +277,6 @@ fn watch_tile_workers() {
     });
 }
 
-#[cfg(feature = "parallel")]
 fn tile_worker_reports(prefix: &str) -> usize {
     TILE_WORKER_THREADS
         .lock()
@@ -292,7 +286,6 @@ fn tile_worker_reports(prefix: &str) -> usize {
         .count()
 }
 
-#[cfg(feature = "parallel")]
 fn decode_tight(
     bytes: &[u8],
     pool: Option<&rayon::ThreadPool>,
@@ -330,7 +323,6 @@ fn decode_tight(
     }
 }
 
-#[cfg(feature = "parallel")]
 fn decode_scaled_tight(bytes: &[u8], fmt: PixelFormat, levels: u8) -> (Vec<u8>, usize) {
     let scale = match levels {
         0 => j2k_core::Downscale::None,
@@ -352,7 +344,6 @@ fn decode_scaled_tight(bytes: &[u8], fmt: PixelFormat, levels: u8) -> (Vec<u8>, 
 }
 
 /// Only tightly packed RGB8 regions can use parallel tile writes under `Auto`.
-#[cfg(feature = "parallel")]
 #[test]
 fn tight_regions_over_several_tiles_match_the_full_decode() {
     watch_tile_workers();
@@ -449,7 +440,9 @@ fn tight_regions_over_several_tiles_match_the_full_decode() {
                         // rows stream; at 1/8 resolution no IDWT level is
                         // left to stream them from.
                         let on_workers = tile_worker_reports(&pool_name(threads)) - reports;
-                        let expected = usize::from(fmt == PixelFormat::Rgb8 && levels < 3);
+                        let expected = usize::from(
+                            cfg!(feature = "parallel") && fmt == PixelFormat::Rgb8 && levels < 3,
+                        );
                         assert_eq!(on_workers, expected, "{case} on {threads}");
                     }
                 }

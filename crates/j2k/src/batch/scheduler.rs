@@ -115,7 +115,7 @@ pub(super) fn plan_batch(
     Ok(with_inner_parallelism(plan, job_count, options, available))
 }
 
-/// A lone job always may parallelize internally, whatever the worker count.
+/// A lone job with a pool may parallelize internally at any worker count.
 /// Otherwise, when the caller left the worker count to the codec and memory
 /// admission granted fewer workers than the host has threads, each worker
 /// spreads one decode's code blocks and wavelet bands over the shared pool so

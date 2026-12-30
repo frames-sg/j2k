@@ -15,22 +15,6 @@ use j2k_test_support::{
 };
 use streaming::{decode, Failure};
 
-/// Runs `work` on a pool of `threads` threads, or on this thread when the
-/// build has no `parallel` feature and so no pool.
-#[cfg(feature = "parallel")]
-fn on_pool<R: Send>(threads: usize, work: impl FnOnce() -> R + Send) -> R {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .expect("pool")
-        .install(work)
-}
-
-#[cfg(not(feature = "parallel"))]
-fn on_pool<R>(_threads: usize, work: impl FnOnce() -> R) -> R {
-    work()
-}
-
 const WIDTH: u32 = 203;
 const HEIGHT: u32 = 157;
 fn noisy_pixels(components: u32) -> Vec<u8> {
@@ -292,6 +276,12 @@ fn data_after_a_tiles_last_packet_decodes_as_without_it_on_every_route() {
             rgb_formats,
         ),
     ];
+    let pools = [1, 4].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool")
+    });
     for (label, clean, edited, formats) in &cases {
         for &fmt in *formats {
             for scale in [Downscale::None, Downscale::Half] {
@@ -304,9 +294,9 @@ fn data_after_a_tiles_last_packet_decodes_as_without_it_on_every_route() {
                     0,
                 )
                 .expect("clean fixture decodes");
-                for threads in [1, 4] {
+                for (pool, threads) in pools.iter().zip([1, 4]) {
                     for budget in [Some(usize::MAX), Some(0), None] {
-                        let decoded = on_pool(threads, || {
+                        let decoded = pool.install(|| {
                             decode(edited, budget, CpuDecodeParallelism::Auto, fmt, scale, 0)
                         });
                         assert!(
@@ -339,15 +329,20 @@ fn surplus_packet_length_before_a_later_tile_part_fails_on_every_route() {
             add_packet_length(part);
         }
     });
+    let pools = [1, 4].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool")
+    });
     for scale in [Downscale::None, Downscale::Half] {
         let fmt = PixelFormat::Gray8;
         assert!(decode(&split, None, CpuDecodeParallelism::Serial, fmt, scale, 0).is_ok());
         let mut failure = OneFailure::default();
-        for threads in [1, 4] {
+        for (pool, threads) in pools.iter().zip([1, 4]) {
             for budget in [Some(usize::MAX), Some(0), None] {
-                let decoded = on_pool(threads, || {
-                    decode(&edited, budget, CpuDecodeParallelism::Auto, fmt, scale, 0)
-                });
+                let decoded = pool
+                    .install(|| decode(&edited, budget, CpuDecodeParallelism::Auto, fmt, scale, 0));
                 failure.check(
                     &decoded,
                     &format!("{scale:?} {threads} threads, planes budget {budget:?}"),
@@ -391,8 +386,12 @@ fn last_packet_shorter_than_its_plt_length_fails_on_every_route() {
     assert!(clean.is_ok());
     let mut failure = OneFailure::default();
     for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool");
         for budget in [Some(usize::MAX), Some(0), None] {
-            let decoded = on_pool(threads, || {
+            let decoded = pool.install(|| {
                 decode(
                     &edited,
                     budget,
@@ -725,6 +724,12 @@ fn reduced_decodes_read_the_same_packets_on_every_route() {
     let cases = finest_damage_cases()
         .into_iter()
         .chain(other_damage_cases());
+    let pools = [1, 4].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool")
+    });
     for damage in cases {
         let (clean, edited) = damaged_codestream(&damage);
         let fmt = if damage.components == 1 {
@@ -742,13 +747,13 @@ fn reduced_decodes_read_the_same_packets_on_every_route() {
         )
         .expect("clean half-resolution decode");
         let (mut half_failure, mut full_failure) = (OneFailure::default(), OneFailure::default());
-        for threads in [1, 4] {
+        for (pool, threads) in pools.iter().zip([1, 4]) {
             for budget in [Some(usize::MAX), Some(0), None] {
                 let label = format!(
                     "{}, {threads} threads, planes budget {budget:?}",
                     damage.label
                 );
-                let half = on_pool(threads, || {
+                let half = pool.install(|| {
                     decode(
                         &edited,
                         budget,
@@ -763,7 +768,7 @@ fn reduced_decodes_read_the_same_packets_on_every_route() {
                 } else {
                     half_failure.check(&half, &format!("{label}: half resolution"));
                 }
-                let full = on_pool(threads, || {
+                let full = pool.install(|| {
                     decode(
                         &edited,
                         budget,
@@ -819,8 +824,12 @@ fn misplaced_plt_length_before_a_needed_packet_fails_on_every_route() {
     ] {
         let mut failure = OneFailure::default();
         for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("pool");
             for budget in [Some(usize::MAX), Some(0), None] {
-                let half = on_pool(threads, || {
+                let half = pool.install(|| {
                     decode(
                         &edited,
                         budget,
@@ -891,15 +900,20 @@ fn zero_plt_length_before_a_needed_packet_fails_on_every_route() {
         lengths[5] = total - lengths[..5].iter().sum::<usize>();
     });
     let fmt = PixelFormat::Rgb8;
+    let pools = [1, 4].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool")
+    });
     for scale in [Downscale::None, Downscale::Half] {
         assert!(decode(&clean, None, CpuDecodeParallelism::Serial, fmt, scale, 0).is_ok());
         assert!(direct_plan(&clean, scale).is_ok());
         let mut failure = OneFailure::default();
-        for threads in [1, 4] {
+        for (pool, threads) in pools.iter().zip([1, 4]) {
             for budget in [Some(usize::MAX), Some(0), None] {
-                let decoded = on_pool(threads, || {
-                    decode(&zero, budget, CpuDecodeParallelism::Auto, fmt, scale, 0)
-                });
+                let decoded = pool
+                    .install(|| decode(&zero, budget, CpuDecodeParallelism::Auto, fmt, scale, 0));
                 failure.check(
                     &decoded,
                     &format!("{scale:?} {threads} threads, planes budget {budget:?}"),
@@ -951,10 +965,13 @@ fn plt_lengths_shorter_than_an_eph_packet_fail_on_every_route() {
         assert!(direct_plan(&clean, scale).is_ok());
         let mut failure = OneFailure::default();
         for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("pool");
             for budget in [Some(usize::MAX), Some(0), None] {
-                let decoded = on_pool(threads, || {
-                    decode(&short, budget, CpuDecodeParallelism::Auto, fmt, scale, 0)
-                });
+                let decoded = pool
+                    .install(|| decode(&short, budget, CpuDecodeParallelism::Auto, fmt, scale, 0));
                 failure.check(
                     &decoded,
                     &format!("{scale:?} {threads} threads, planes budget {budget:?}"),
@@ -975,10 +992,13 @@ fn assert_same_on_every_route(
 ) {
     let mut failure = OneFailure::default();
     for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool");
         for budget in [Some(usize::MAX), Some(0), None] {
-            let decoded = on_pool(threads, || {
-                decode(bytes, budget, CpuDecodeParallelism::Auto, fmt, scale, 0)
-            });
+            let decoded =
+                pool.install(|| decode(bytes, budget, CpuDecodeParallelism::Auto, fmt, scale, 0));
             let label = format!("{case}, {scale:?}, {threads} threads, planes budget {budget:?}");
             match expected {
                 Some(expected) => assert!(decoded.as_deref() == Ok(expected), "{label}"),
@@ -1197,6 +1217,12 @@ fn packets_of_precincts_without_code_blocks_are_left_unread_on_every_route() {
     );
     damaged[eph + 1] = 0;
     let fmt = PixelFormat::Gray8;
+    let pools = [1, 4].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool")
+    });
     for scale in [Downscale::None, Downscale::Half] {
         let expected = decode(
             clean,
@@ -1207,9 +1233,9 @@ fn packets_of_precincts_without_code_blocks_are_left_unread_on_every_route() {
             0,
         )
         .expect("clean decode");
-        for threads in [1, 4] {
+        for (pool, threads) in pools.iter().zip([1, 4]) {
             for budget in [Some(usize::MAX), Some(0), None] {
-                let decoded = on_pool(threads, || {
+                let decoded = pool.install(|| {
                     decode(&damaged, budget, CpuDecodeParallelism::Auto, fmt, scale, 0)
                 });
                 assert!(

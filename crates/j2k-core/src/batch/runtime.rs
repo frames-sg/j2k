@@ -5,6 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::BatchInfrastructureError;
 
+#[cfg(feature = "batch-runtime")]
 /// Threads used by retained codec batch pools.
 #[doc(hidden)]
 pub fn batch_pool_threads() -> usize {
@@ -20,7 +21,7 @@ pub fn batch_pool_threads() -> usize {
     })
 }
 
-#[cfg(feature = "parallel")]
+#[cfg(feature = "batch-runtime")]
 mod retained_pools {
     use alloc::{format, vec::Vec};
     use std::sync::MutexGuard;
@@ -167,43 +168,7 @@ mod retained_pools {
         }
     }
 }
-#[cfg(feature = "parallel")]
-pub use retained_pools::{RetainedBatchPoolLease, RetainedBatchPools};
-
-/// Without the `parallel` feature there are no retained pools: checkout always
-/// reports none, so callers run batch jobs inline on their own thread.
-#[cfg(not(feature = "parallel"))]
-mod retained_pools {
-    /// Placeholder for a codec's retained pool set.
-    #[doc(hidden)]
-    pub struct RetainedBatchPools {
-        _thread_prefix: &'static str,
-        _maximum: usize,
-    }
-
-    impl RetainedBatchPools {
-        /// Define a distinct retained pool set for one codec.
-        #[doc(hidden)]
-        #[must_use]
-        pub const fn new(thread_prefix: &'static str, maximum: usize) -> Self {
-            Self {
-                _thread_prefix: thread_prefix,
-                _maximum: maximum,
-            }
-        }
-
-        /// No pool exists without `parallel`, so nothing is ever leased.
-        #[doc(hidden)]
-        pub fn checkout(&'static self) -> Option<RetainedBatchPoolLease> {
-            None
-        }
-    }
-
-    /// Placeholder for a leased pool; no lease ever holds a pool.
-    #[doc(hidden)]
-    pub struct RetainedBatchPoolLease;
-}
-#[cfg(not(feature = "parallel"))]
+#[cfg(feature = "batch-runtime")]
 pub use retained_pools::{RetainedBatchPoolLease, RetainedBatchPools};
 
 /// One consecutive claim from a dynamic batch queue.
@@ -345,7 +310,7 @@ impl<'a, J, R> DynamicBatchJobs<'a, J, R> {
     }
 }
 
-#[cfg(all(test, feature = "parallel"))]
+#[cfg(all(test, feature = "batch-runtime"))]
 mod tests {
     use super::*;
     use alloc::vec::Vec;

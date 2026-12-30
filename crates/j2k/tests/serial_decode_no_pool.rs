@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! With the `parallel` feature off the crate links no rayon and still decodes
-//! batches in the same bytes. This file only compiles when the feature is
-//! disabled; the crate-internal test `batch::scheduler::serial_tests` asserts
-//! that the work ran on the caller's thread.
-
 #![cfg(not(feature = "parallel"))]
 
-use j2k::{decode_tiles_into, PixelFormat, TileBatchOptions, TileDecodeJob};
+use core::num::NonZeroUsize;
+
+use j2k::{
+    decode_tiles_into, BatchDecodeOptions, CpuBatchDecoder, PixelFormat, TileBatchOptions,
+    TileDecodeJob,
+};
 use j2k_native::{encode, EncodeOptions};
 
 const WIDTH: u32 = 64;
@@ -55,4 +55,12 @@ fn serial_decode_reproduces_the_source_bytes() {
     );
     assert!(outcomes[0].warnings.is_empty(), "no decode warnings");
     assert_eq!(output, pixels, "decoded bytes match the source");
+}
+
+#[test]
+fn a_serial_session_retains_one_worker_even_when_more_are_requested() {
+    let mut options = BatchDecodeOptions::default();
+    options.workers = NonZeroUsize::new(4);
+    let decoder = CpuBatchDecoder::new(options);
+    assert_eq!(decoder.retained_worker_count(), 1);
 }

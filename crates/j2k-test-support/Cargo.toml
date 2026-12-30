@@ -19,9 +19,7 @@ j2k-reference = ["dep:j2k", "j2k-native-fixtures"]
 jpeg-reference = ["dep:j2k-jpeg"]
 
 [dependencies]
-# Reference helpers must not turn on j2k's or j2k-native's default features:
-# the crates under test asked for a feature set, and a dev dependency that
-# pulls defaults here would silently re-enable `parallel` and `simd`.
+# WHY: Reference fixtures must preserve the feature set under test.
 j2k = { path = "../j2k", version = "=0.15.1", optional = true, default-features = false }
 j2k-jpeg = { path = "../j2k-jpeg", version = "=0.15.1", optional = true }
 j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.1" }

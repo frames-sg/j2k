@@ -78,6 +78,11 @@ fn quality_command_plans_are_complete_and_never_launch_real_tools() {
     ));
     assert!(log.contains("test -p j2k-jpeg --features scalar-only --test decode_into --test encode_baseline --test dct_reemit_parity|"));
 
+    assert!(log.contains("check -p j2k --no-default-features --all-targets|"));
+    assert!(log.contains("test -p j2k --no-default-features --lib --test serial_decode_no_pool|"));
+    assert!(log.contains(
+        "test -p j2k --no-default-features --features simd,j2k-native/parallel --test serial_decode_threads|"
+    ));
     assert!(log.contains("test -p j2k-alloc-probe|"));
     assert!(log.contains("--exclude fixture-package"));
     assert!(log.contains("doc --workspace --all-features --no-deps|RUSTDOCFLAGS=-D warnings"));

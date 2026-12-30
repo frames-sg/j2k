@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#[cfg(feature = "parallel")]
-use super::NonZeroUsize;
 use super::{
     decode_cpu_group, fmt, prepare_batch_from_images_for, prepare_batch_with_workers,
     BatchDecodeOptions, BatchDecoder, BatchGroupInfo, BatchInfrastructureError, BatchWorker,
@@ -182,13 +180,7 @@ impl CpuBatchDecoder {
     /// Create a persistent CPU batch decoder.
     #[must_use]
     pub fn new(options: BatchDecodeOptions) -> Self {
-        #[cfg(feature = "parallel")]
-        let available = crate::batch::scheduler::batch_pool_threads();
-        #[cfg(feature = "parallel")]
-        let worker_count =
-            options.worker_limit(options.workers.map_or(available, NonZeroUsize::get));
-        #[cfg(not(feature = "parallel"))]
-        let worker_count = 1;
+        let worker_count = options.worker_limit();
         let workers = (0..worker_count)
             .map(|_| BatchWorker::new_owned(worker_count.max(2)))
             .collect();

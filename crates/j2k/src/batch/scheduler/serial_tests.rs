@@ -1,61 +1,35 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A build without `parallel` links no rayon, so a batch has to decode inline
-//! on the thread that called it. The scheduler records which thread ran the
-//! last batch so this module can assert that instead of assuming it.
-
+use core::num::NonZeroUsize;
 use std::thread;
 
-use crate::{decode_tiles_into, PixelFormat, TileBatchOptions, TileDecodeJob};
-
-const WIDTH: u32 = 64;
-const HEIGHT: u32 = 64;
-
-fn fixture() -> (Vec<u8>, Vec<u8>) {
-    let pixels: Vec<u8> = (0..WIDTH * HEIGHT)
-        .map(|index| (index.wrapping_mul(17) & 0xff) as u8)
-        .collect();
-    let codestream = j2k_native::encode(
-        &pixels,
-        WIDTH,
-        HEIGHT,
-        1,
-        8,
-        false,
-        &j2k_native::EncodeOptions {
-            reversible: true,
-            num_decomposition_levels: 2,
-            ..j2k_native::EncodeOptions::default()
-        },
-    )
-    .expect("encode fixture");
-    (pixels, codestream)
-}
+use super::retained::{run_retained_jobs, RetainedInner};
+use super::{BatchWorker, TileBatchOptions};
 
 #[test]
-fn serial_decode_runs_inline_on_the_caller_thread() {
-    let (pixels, codestream) = fixture();
+fn preparation_and_decode_stay_on_the_caller_even_with_explicit_workers() {
     let caller = thread::current().id();
-    let (before, _) = super::dynamic::serial_inline_snapshot();
-
-    let stride = WIDTH as usize;
-    let mut output = vec![0_u8; stride * HEIGHT as usize];
-    let mut jobs = [TileDecodeJob {
-        input: &codestream,
-        out: &mut output,
-        stride,
-    }];
-    let outcomes = decode_tiles_into(&mut jobs, PixelFormat::Gray8, TileBatchOptions::default())
-        .expect("decode tiles");
-
-    let (after, ran_on) = super::dynamic::serial_inline_snapshot();
-    assert_eq!(outcomes.len(), 1, "one outcome per tile");
-    assert_eq!(
-        (outcomes[0].decoded.w, outcomes[0].decoded.h),
-        (WIDTH, HEIGHT)
-    );
-    assert!(outcomes[0].warnings.is_empty(), "no decode warnings");
-    assert_eq!(output, pixels, "decoded bytes match the source");
-    assert!(after > before, "the serial inline scheduler ran");
-    assert_eq!(ran_on, Some(caller), "decode ran on the caller's thread");
+    let mut workers = std::array::from_fn::<_, 4, _>(|_| BatchWorker::new_owned(4));
+    let options = TileBatchOptions::new(NonZeroUsize::new(workers.len()));
+    for inner in [
+        RetainedInner::Never,
+        RetainedInner::Planned,
+        RetainedInner::PlannedWithTail,
+    ] {
+        let mut jobs = [(); 9];
+        let mut results = [None; 9];
+        run_retained_jobs(
+            &mut workers,
+            &mut jobs,
+            &mut results,
+            options,
+            inner,
+            |_, _, slots| {
+                slots.fill(Some(thread::current().id()));
+                Ok(())
+            },
+        )
+        .expect("run batch");
+        assert_eq!(results, [Some(caller); 9]);
+    }
 }

@@ -1301,3 +1301,16 @@ fn passthrough_requirements_can_match_large_jpeg2000_component_counts() {
         Ok(bytes.as_slice())
     );
 }
+
+#[cfg(feature = "batch-runtime")]
+#[test]
+fn batch_runtime_leases_the_callers_pool() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("caller pool");
+    let worker = pool.install(|| std::thread::current().id());
+    let lease = j2k_core::RetainedBatchPoolLease::from_pool(pool);
+    let leased = lease.pool().expect("leased pool");
+    assert_eq!(leased.install(|| std::thread::current().id()), worker);
+}

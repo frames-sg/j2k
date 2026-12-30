@@ -127,7 +127,8 @@ pub struct BatchDecodeOptions {
     pub layout: BatchLayout,
     /// Native decoder validation settings. The request controls target resolution.
     pub settings: DecodeSettings,
-    /// CPU worker count. `None` uses available parallelism.
+    /// CPU worker count. `None` uses available parallelism. Without the
+    /// `parallel` feature, all requests use one worker on the calling thread.
     pub workers: Option<NonZeroUsize>,
     /// Working memory the CPU batch decoder may plan for at once. `None`
     /// keeps the default, which scales with the memory the host reports and
@@ -150,23 +151,28 @@ impl BatchDecodeOptions {
             .map_or(default, |limit| default.min(limit.get()))
     }
 
-    pub(crate) fn scheduled_workers(self, held: usize) -> Option<NonZeroUsize> {
-        let requested = self.workers.map_or_else(
+    fn requested_workers(self) -> usize {
+        self.workers.map_or_else(
             crate::batch::scheduler::batch_pool_threads,
             NonZeroUsize::get,
-        );
-        if self.max_working_memory_bytes.is_some() && held < requested {
+        )
+    }
+
+    pub(crate) fn scheduled_workers(self, held: usize) -> Option<NonZeroUsize> {
+        if self.max_working_memory_bytes.is_some() && held < self.requested_workers() {
             return NonZeroUsize::new(held);
         }
         self.workers
     }
 
-    #[cfg(feature = "parallel")]
-    pub(crate) fn worker_limit(self, requested: usize) -> usize {
+    pub(crate) fn worker_limit(self) -> usize {
+        if !cfg!(feature = "parallel") {
+            return 1;
+        }
         let claims = self.max_working_memory_bytes.map_or(usize::MAX, |limit| {
             (limit.get() / crate::batch::allocation::GENERIC_WORKER_CLAIM_BYTES).max(1)
         });
-        requested
+        self.requested_workers()
             .clamp(1, crate::batch::allocation::generic_batch_worker_limit())
             .min(claims)
     }

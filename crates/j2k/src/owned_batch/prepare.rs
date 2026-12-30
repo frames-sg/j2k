@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#[cfg(feature = "parallel")]
-use super::NonZeroUsize;
 use super::{
     run_retained_serial_chunks, size_of, Arc, BatchDecodeOptions, BatchErrorStage, BatchGroupInfo,
     BatchInfrastructureError, BatchItemError, BatchWorker, CpuExecution, EncodedImage,
@@ -35,14 +33,7 @@ pub fn prepare_batch(
     options: BatchDecodeOptions,
 ) -> Result<PreparedBatch, BatchInfrastructureError> {
     let input_count = inputs.len();
-    #[cfg(feature = "parallel")]
-    let available = crate::batch::scheduler::batch_pool_threads();
-    #[cfg(feature = "parallel")]
-    let worker_count = options
-        .worker_limit(options.workers.map_or(available, NonZeroUsize::get))
-        .min(input_count.max(1));
-    #[cfg(not(feature = "parallel"))]
-    let worker_count = 1;
+    let worker_count = options.worker_limit().min(input_count.max(1));
     let mut workers = try_prepare_vec(worker_count, "J2K preparation workers")?;
     for _ in 0..worker_count {
         workers.push(BatchWorker::new_owned(input_count.max(2)));

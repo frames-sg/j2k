@@ -784,16 +784,12 @@ fn one_thread_route_to(
         )
     };
     let serial = route(CpuDecodeParallelism::Serial);
-    // A one-thread pool is the only parallel shape a pool-free build cannot take.
-    #[cfg(feature = "parallel")]
-    {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .build()
-            .expect("one-thread pool");
-        let one_thread_pool = pool.install(|| route(CpuDecodeParallelism::Auto));
-        assert_eq!(serial, one_thread_pool, "{fmt:?} {scale:?}");
-    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("one-thread pool");
+    let one_thread_pool = pool.install(|| route(CpuDecodeParallelism::Auto));
+    assert_eq!(serial, one_thread_pool, "{fmt:?} {scale:?}");
     serial
 }
 

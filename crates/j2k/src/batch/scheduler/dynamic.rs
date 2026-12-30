@@ -50,8 +50,7 @@ fn run_claims_on_worker<'a, W, J, R>(
 pub(crate) enum WorkerThreads {
     Caller,
     Pool,
-    // Only the pool-backed scheduler spawns threads.
-    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
+    #[cfg(feature = "parallel")]
     Spawned,
 }
 
@@ -73,7 +72,6 @@ impl BatchThreads {
         Self::for_batch_from(&BATCH_POOLS, worker_count, planned)
     }
 
-    /// Without `parallel` every batch runs on the caller's thread.
     #[cfg(not(feature = "parallel"))]
     pub(crate) fn for_batch(_worker_count: usize, _planned: CpuDecodeParallelism) -> Self {
         Self::serial(WorkerThreads::Caller)
@@ -123,8 +121,6 @@ impl BatchThreads {
         }
     }
 
-    /// Without `parallel`, memory admission still leaves the decode on the
-    /// caller's thread.
     #[cfg(not(feature = "parallel"))]
     pub(crate) fn spawned(_planned: CpuDecodeParallelism) -> Self {
         Self::serial(WorkerThreads::Caller)
@@ -158,7 +154,6 @@ impl BatchThreads {
         self.pool.is_some() || self.shared.is_some()
     }
 
-    /// Without a pool there is nothing to lend an inner decode.
     #[cfg(not(feature = "parallel"))]
     pub(crate) const fn inner_parallel(&self) -> bool {
         let _ = self;
@@ -267,11 +262,8 @@ where
     }
     #[cfg(not(feature = "parallel"))]
     {
-        // Without `parallel` the scheduler picked the caller thread and one
-        // worker: run every claim inline on it.
         debug_assert_eq!(threads.kind(), WorkerThreads::Caller);
         run_worker(0, &mut states[0]);
-        serial_inline::record();
     }
     shared.finish()
 }
@@ -363,37 +355,6 @@ pub(crate) fn batch_pool_threads() -> usize {
     {
         1
     }
-}
-
-/// Serial fallback evidence: how many batches ran inline on the caller's
-/// thread and which thread ran the most recent one. The in-crate
-/// `serial_tests` module asserts both, so a `parallel`-off build is provably
-/// caller-thread and pool-free.
-#[cfg(not(feature = "parallel"))]
-mod serial_inline {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Mutex, PoisonError};
-
-    static RUNS: AtomicU64 = AtomicU64::new(0);
-    static CALLER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
-
-    pub(super) fn record() {
-        RUNS.fetch_add(1, Ordering::Relaxed);
-        *CALLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current().id());
-    }
-
-    #[cfg(test)]
-    pub(super) fn snapshot() -> (u64, Option<std::thread::ThreadId>) {
-        (
-            RUNS.load(Ordering::Relaxed),
-            *CALLER.lock().unwrap_or_else(PoisonError::into_inner),
-        )
-    }
-}
-
-#[cfg(all(test, not(feature = "parallel")))]
-pub(crate) fn serial_inline_snapshot() -> (u64, Option<std::thread::ThreadId>) {
-    serial_inline::snapshot()
 }
 
 /// Concurrent decodes can share this pool because jobs wait only on their own

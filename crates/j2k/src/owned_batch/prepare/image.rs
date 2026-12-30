@@ -191,7 +191,13 @@ pub(in crate::owned_batch) fn choose_cpu_execution(
     } else {
         CpuExecution::ExceedsDecodeBound
     };
-    match (planned(false), planned(true)) {
+    let serial = planned(false);
+    let peak = if cfg!(feature = "parallel") {
+        planned(true)
+    } else {
+        serial
+    };
+    match (serial, peak) {
         (
             Err(j2k_native::DecodeError::Validation(j2k_native::ValidationError::ImageTooLarge)),
             _,
