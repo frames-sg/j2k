@@ -8,16 +8,6 @@ For published comparisons and GPU routing results, see
 
 ## CPU decode
 
-### Packing predicted 5/3 rows
-
-The narrow RGB8 path sends odd rows directly through the inverse color
-transform and pack. Skipping one 16-bit write and read per component on
-half the rows saves 6 MiB of logical traffic for a 1024² image. On the M5
-Max, median serial decode time was 2.771 ms before and 2.759 ms after.
-The change won eight of twelve alternating pairs. We used 101 timed
-decodes per round after 12 warmups, a reused decoder context and the
-three-level HTJ2K texture below with xorshift seed `0x12345678`.
-
 ### Streaming versus component planes
 
 In [full-image routing](../crates/j2k/src/decode/route.rs), streaming can
@@ -128,46 +118,50 @@ Some cases had two peaks 3–6% apart, which short runs could miss.
 
 ### Metal RGB8 batches
 
-On a 40-core M5 Max, fusing the last 5/3 level with the reversible color
-transform and RGB8 packing saved three float planes. Writing and reading
-those planes costs 24 logical bytes per pixel, or 384 MiB for 16 images
-of 1024². Moving the last vertical interpolation into the output step
-gave no consistent additional gain, so we kept the original lifting order.
+This section and the Metal HTJ2K sections below used a 40-core M5 Max and
+synthetic images. We did not measure pathology slides or other patient
+images. Paired comparisons alternated the two builds in the `gpu-quick`
+profile. Unless noted, images had three decomposition levels, two guard bits
+and 64 × 64 code blocks, and decoded to tightly packed NHWC output. For
+image `i` and channel `c`, both zero-based, the patterns were:
+
+- Textured: `(7x + 9y + 43c + i + noise) mod 256`. The noise was the low six
+  bits of xorshift32 (13, 17, 5), seeded with `0xABCDEF01 + i` and advanced
+  once per sample.
+- Noise: the full low byte of each xorshift32 sample.
+- Flat: `110 + 18c + i`.
+- Mixed: textured with a flat 384 × 384 upper-left corner.
+- Mostly flat: textured only in the bottom-right 256² region.
+
+Fusing the last 5/3 level with the reversible color transform and RGB8
+packing avoids writing and reading three float planes. That traffic is 24
+logical bytes per pixel, or 384 MiB for 16 images of 1024². Moving the last
+vertical interpolation into the output step gave no consistent further gain.
 
 Each cell gives median ms per batch, **separate / fused**. GPU times cover
 the prepared batch's command buffers. Wall times include preparation on a
-warm `MetalBatchDecoder`. The last column includes two copies per surface.
-`as_bytes()` already returned an owned vector on Metal, and `to_vec()`
-copied it again. See the single-copy comparison below.
+warm `MetalBatchDecoder`.
 
-| 16 distinct images | GPU | Prepare and decode | With two CPU copies |
-| --- | ---: | ---: | ---: |
-| 512² textured | 0.704 / 0.605 | 1.135 / 1.020 | 1.532 / 1.457 |
-| 512² mixed | 0.677 / 0.578 | 1.100 / 0.986 | 1.521 / 1.420 |
-| 512² flat | 0.631 / 0.523 | 1.005 / 0.882 | 1.428 / 1.321 |
-| 1024² textured | 2.595 / 1.992 | 3.215 / 2.595 | 4.540 / 3.936 |
+| 16 distinct images | GPU | Prepare and decode |
+| --- | ---: | ---: |
+| 512² textured | 0.704 / 0.605 | 1.135 / 1.020 |
+| 512² mixed | 0.677 / 0.578 | 1.100 / 0.986 |
+| 512² flat | 0.631 / 0.523 | 1.005 / 0.882 |
+| 1024² textured | 2.595 / 1.992 | 3.215 / 2.595 |
 
-We used synthetic HTJ2K images with three decomposition levels, two guard
-bits and tightly packed NHWC output. For image `i` and channel `c`, both
-zero-based, the texture was `(7x + 9y + 43c + i + noise) mod 256`. Noise
-used the low six bits of xorshift32 (13, 17, 5), seeded with
-`0xABCDEF01 + i` and advanced once per sample. Flat pixels were
-`110 + 18c + i`. Mixed images had a flat 384 × 384 upper-left corner.
-
-We alternated order in the `gpu-quick` profile and discarded runs that
-overlapped another GPU benchmark. We took the median of 10 paired rounds
-for GPU and resident output and eight with a CPU copy. Each round used
-four warmups and the median of 21 wall or 13 GPU samples per variant.
-Outputs matched the source pixels and the previous Metal decoder byte for
-byte. We did not measure pathology slides in this run.
+We discarded runs that overlapped another GPU benchmark and took the median
+of 10 paired rounds. Each round used four warmups and the median of 21 wall
+or 13 GPU samples per variant. Outputs matched the source pixels and the
+previous Metal decoder byte for byte.
 
 #### CPU and Metal on the same batches
 
-Median ms from in-memory codestreams to completed NHWC RGB8 output, including
+Median ms from in-memory codestreams to completed RGB8 output, including
 preparation on each call. The CPU columns use `CpuBatchDecoder` with one
-worker or the default 18-worker pool. Metal used `MetalBatchDecoder` with
-the 18-thread host pool. The last column adds one `download_into` per
-surface into a reusable CPU buffer. All outputs matched byte for byte.
+worker or the default 18-worker pool. `MetalBatchDecoder` also had the
+18-thread host pool. The last column adds one `download_into` per surface
+into a reusable CPU buffer. [Streams](#metal-htj2k-streams) covers later 5/3
+changes.
 
 | Input | Images | CPU 1 | CPU 18 | Metal resident | Metal to CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -181,26 +175,25 @@ surface into a reusable CPU buffer. All outputs matched byte for byte.
 | HT 9/7 textured 512² | 16 | 21.887 | 2.518 | 1.170 | 1.366 |
 | Classic 5/3 textured 512² | 16 | 453.324 | 33.930 | 31.849 | 32.058 |
 
-We reused the synthetic patterns and `gpu-quick` profile above. Each batch
-contained distinct images. We ran the three multi-threaded cases in all six
-orders, warming each for 150 ms before taking the median of 17 calls (five
-for classic), then taking the median across orders. The single-worker run
-used a separate process with one Rayon thread, three warmups and seven
-timed calls. Metal reported GPU Tier-1 for every batch.
+Each batch held distinct images. In the `gpu-quick` profile, we ran the
+three multi-threaded cases in all six orders, warmed each for 150 ms, took
+the median of 17 calls (five for classic) and then the median across orders.
+The single-worker run used a separate process with one Rayon thread, three
+warmups and seven timed calls. Outputs matched byte for byte, and Metal
+reported GPU Tier-1 for every batch.
 
 ### Metal HTJ2K cleanup
 
-On the same M5 Max, a 64-column block gives each of the 32 SIMD lanes two
-columns. Compiling those bounds into the magnitude and sign pass (MagSgn)
-removed the need to check for a partial column. The textured 16-image
-512² batch had 3,072 coded blocks of this width, the mixed batch had 2,352
-and the flat batch had only 47.
+In a 64-column block each of the 32 SIMD lanes gets two columns. Compiling
+those bounds into the magnitude and sign pass (MagSgn) removed the
+partial-column checks. The 16-image 512² batches had 3,072 coded blocks of
+this width when textured, 2,352 when mixed and only 47 when flat.
 
-Median ms per batch, **general / specialized**, using the RGB fixtures
-above with the fused 5/3 output path enabled in both builds. MagSgn is
-the difference between GPU times through Tier-1 and through the preceding
-MEL/VLC pass. Wall time includes preparation and GPU completion on a warm
-decoder. The pixels stayed on the GPU during timing.
+Median ms per batch, **general / specialized**, with the fused 5/3 output
+path in both builds. MagSgn is the difference between GPU times through
+Tier-1 and through the preceding MEL/VLC pass. Wall time includes
+preparation and GPU completion on a warm decoder, with the pixels left on
+the GPU.
 
 | Input | Images | MagSgn | GPU total | Wall time |
 | --- | ---: | ---: | ---: | ---: |
@@ -210,26 +203,27 @@ decoder. The pixels stayed on the GPU during timing.
 | 5/3 textured 1024² | 16 | 0.582 / 0.574 | 1.982 / 1.983 | 2.557 / 2.556 |
 | 5/3 textured 512² | 64 | 0.580 / 0.571 | 1.974 / 1.971 | 2.665 / 2.685 |
 
-We alternated the order of the two shaders in the `gpu-quick` profile.
-We took medians over ten paired GPU rounds of 13 samples per stage and
-12 paired wall rounds of five sets of 21 samples, excluding warmups.
-With process launch order reversed, 16 textured 512² images again took
-less time (1.038 / 1.009 ms). At 64 images the small slowdown narrowed
-to 2.685 / 2.689 ms. Neither large workload showed a clear wall-time gain.
+We took medians over ten paired GPU rounds of 13 samples per stage and 12
+paired wall rounds of five sets of 21 samples, excluding warmups. With
+process launch order reversed, 16 textured 512² images took 1.038 / 1.009 ms
+and the slowdown at 64 images narrowed to 2.685 / 2.689 ms. Neither large
+workload showed a clear wall-time gain.
 
-Across 18 synthetic cases, all 210,759,519 output bytes matched both
-the CPU and the previous Metal shader. Packing two quad descriptions
-into one word slowed the serial VLC pass enough to outweigh the savings.
+Across 18 synthetic cases, all 210,759,519 output bytes matched the CPU and
+the previous Metal shader. Packing two quad descriptions into one word
+slowed the serial VLC pass by more than it saved.
 
 ### Metal HTJ2K reconstruction
 
-We tested two changes on the 40-core M5 Max against the decoder with both
-RGB8 batch fusion and the 64-column MagSgn specialization above. The table
-gives median wall time in ms from in-memory codestreams to completed Metal
-RGB8 output, including preparation. The images used the same synthetic
-5/3 patterns, three decomposition levels and 64 × 64 code blocks as above.
+We tested two changes against the decoder with both changes above. For
+individual images, threads reconstruct output directly from LL samples where
+all nine final detail maps, including the lifting halo, are zero. For dense
+batches of at least 16,777,216 pixels, the final details are stored as
+16-bit pairs, which halves their payload. The table gives median wall time
+in ms from in-memory codestreams to completed Metal RGB8 output, including
+preparation.
 
-| Input | Images | Before | After |
+| 5/3 input | Images | Before | After |
 | --- | ---: | ---: | ---: |
 | Flat 2048² | 1 | 0.753 | 0.501 |
 | Mostly flat 2048² | 1 | 0.798 | 0.562 |
@@ -242,174 +236,126 @@ RGB8 output, including preparation. The images used the same synthetic
 | Textured 1024² | 16 | 2.550 | 2.491 |
 | Noise 1024² | 16 | 2.568 | 2.477 |
 
-For mostly flat images only the bottom-right 256² region had texture.
-Noise used the full low byte of each xorshift32 sample. We alternated
-order over ten paired rounds per case in the `gpu-quick` profile. After
-warming both processes, we took the median of five sets of 21 calls per
-round, with four warmups per set. Single images used a new decoder per
-call. Batches used `decode_batch` on a warm decoder with distinct images.
-Across 36 cases all 383,354,707 bytes matched the previous Metal decoder
-and CPU output. These measurements used no patient images.
+We ran ten paired rounds per case. After warming both processes, each round
+took the median of five sets of 21 calls, with four warmups per set. Single
+images used a new decoder per call. Batches used `decode_batch` on a warm
+decoder with distinct images. Across 36 cases all 383,354,707 bytes matched
+the previous Metal decoder and CPU output.
 
-For individual images, checking all nine final detail maps including the
-lifting halo let a thread reconstruct four output pixels from neighboring
-LL samples. Checking zero rows after loading them and skipping just the
-vertical prediction both cost more than they saved on mixed images.
+For 16 textured 1024² images, 16-bit details cut GPU time from 1.987 to
+1.883 ms. With the launch order reversed, wall time was 2.552 / 2.471 ms for
+that case and 1.007 / 1.030 ms for 16 textured 512² images, which kept float
+coefficients and were slightly slower in both runs.
 
-For dense batches, storing adjacent signed 16-bit coefficients in one
-word halved the final detail payload. The original scratch allocation
-stays in place. For 16 textured 1024² images, GPU time fell from 1.987 to
-1.883 ms. We kept separate kernels and limited packing to batches of at
-least 16,777,216 pixels. A second run with the opposite launch order took
-2.552 / 2.471 ms for that case and 1.007 / 1.030 ms for 16 textured 512²
-images. The smaller case retained float coefficients and showed a slight
-slowdown in both runs.
+These experiments did not justify changing the decoder:
 
-Two other experiments did not justify changing the decoder.
-
-- Combining HT cleanup and 5/3 synthesis for 256 independent 60² outputs
-  took 107 µs with device scratch or 149 µs with threadgroup scratch,
-  against 75 µs for separate GPU passes. Each output used three 30²
-  detail blocks. At 512² with 64² blocks, decoding every block touched
-  by each synthesis tile would visit 48 distinct detail blocks 432 times
-  per component.
-- Encoding MEL state as an integer index or packing state transitions
-  into a lookup table gave no consistent full-decode gain. Counting
-  trailing zeros to decode residual prefixes increased GPU time through
-  VLC by 16% on 16 textured 512² images.
+- Checking zero rows after loading them, or skipping just the vertical
+  prediction, cost more than it saved on mixed images.
+- Combining HT cleanup and 5/3 synthesis for 256 independent 60² outputs,
+  each from three 30² detail blocks, took 107 µs with device scratch or
+  149 µs with threadgroup scratch, against 75 µs for separate GPU passes.
+  At 512² with 64² blocks, decoding every block touched by each synthesis
+  tile would visit 48 distinct detail blocks 432 times per component.
+- Encoding MEL state as an integer index or packing state transitions into a
+  lookup table gave no consistent full-decode gain. Counting trailing zeros
+  to decode residual prefixes increased GPU time through VLC by 16% on 16
+  textured 512² images.
 
 #### HTJ2K to MPSGraph
 
-We used the existing `j2k-mpsgraph` adapter with a variant of
-[`direct_handoff`](../crates/j2k-mpsgraph/benches/direct_handoff.rs).
-It decoded 16 distinct prepared images, normalized each RGB8 sample as
-`(x - 128) / 64` in F32 and returned the mean square per image. Times
-are median ms including graph completion and score readback. We rotated
-the order over 41 calls per path after eight warmups each.
+A variant of
+[`direct_handoff`](../crates/j2k-mpsgraph/benches/direct_handoff.rs) decoded
+16 distinct prepared images, normalized each RGB8 sample as `(x - 128) / 64`
+in F32 and returned the mean square per image. Times are median ms including
+graph completion and score readback, over 41 calls per path in rotating
+order after eight warmups each. The differences measure the handoff cost for
+this graph only.
 
 | Texture | Read back and upload | Use completed Metal buffer | Queue decode and graph together |
 | --- | ---: | ---: | ---: |
 | 512² | 1.936 | 1.103 | 1.106 |
 | 1024² | 5.950 | 2.608 | 3.067 |
 
-Separately, we read back the input and full normalized tensors from the
-queued graph. All 62,914,560 RGB bytes and all F32 bit patterns matched
-the CPU. The difference between paths measures the cost of the handoff
-for this graph. The adapter already supported both resident paths.
+In a separate check of the queued graph, all 62,914,560 input RGB bytes and
+all F32 bit patterns of the normalized tensors matched the CPU.
 
 ### Metal HTJ2K streams
 
 We cycled through 192 different RGB8 images in 12 batches of 16 to exceed
-the 128-entry plan cache. On the same M5 Max, we timed preparation from
-in-memory codestreams through completion, including the final wait. Each
-cell gives median ms per batch across eight alternating rounds. The paired
-columns show **before / after** reusing larger input heaps, packing large
-payloads in parallel and skipping coverage grids for complete block rows.
+the 128-entry plan cache. We made three changes in turn and compared each
+with the build before it:
 
-| 5/3 texture | CPU 18 | Metal sync | Metal queued | Prepare ahead | Queued with CPU copy |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 256² | 0.775 | 0.992 / 0.791 | 0.532 / 0.402 | 0.357 | 0.583 / 0.460 |
-| 512² | 2.342 | 2.013 / 1.504 | 1.276 / 0.818 | 0.766 | 1.400 / 0.964 |
-| 1024² | 7.968 | 5.031 / 3.765 | 2.947 / 2.060 | 2.136 | 3.976 / 3.076 |
+1. Heaps: reuse larger input heaps, pack large payloads in parallel and skip
+   coverage grids for complete block rows.
+2. Registers: keep 5/3 rows in registers on complete grids with even
+   dimensions and origins, and copy adjacent HT cleanup blocks together.
+3. Pages: read large inputs from their original pages and store all 5/3
+   bands and intermediate planes in 16 bits.
 
-Queued runs submitted two batches before waiting for the oldest. Preparing
-ahead added a producer running `prepare_batch` with a one-batch channel.
-Only the last column used `download_into` for each surface. At 1024²,
-queued throughput reached 8,145 MP/s, with 4.07 ms between starting a
-batch and retiring it. A third submission cut throughput by 8%.
+Each cell gives median ms per batch over eight alternating rounds,
+**before / after**, from in-memory codestreams through the final wait.
+Queued runs submitted two batches before waiting for the oldest. The CPU
+copy adds one `download_into` per surface. Repeated runs queued a single
+prepared batch and exclude preparation.
 
-At 1024², GPU command intervals covered 66% of the queued timeline before
-and 94% after. The union of those intervals took 1.92 ms per batch, so
-closing the remaining gaps alone could yield at most about 1.07×. These
-timestamps don't measure core occupancy. The highest Metal allocation
-sampled after submission rose from 812 to 1,018 MiB during heap growth
-and settled at 890 MiB. The copy pool uses up to eight extra threads.
+| 5/3 texture | Change | Sync | Queued | Queued with CPU copy | Repeated |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256² | Heaps | 0.992 / 0.791 | 0.532 / 0.402 | 0.583 / 0.460 | — |
+| 256² | Registers | 0.776 / 0.700 | 0.397 / 0.375 | — | — |
+| 256² | Pages | 0.717 / 0.698 | 0.383 / 0.379 | — | — |
+| 512² | Heaps | 2.013 / 1.504 | 1.276 / 0.818 | 1.400 / 0.964 | < 1% change |
+| 512² | Registers | 1.497 / 1.290 | 0.809 / 0.721 | 0.960 / 0.871 | 0.606 / 0.479 |
+| 512² | Pages | 1.308 / 1.224 | 0.753 / 0.605 | 0.920 / 0.836 | 0.475 / 0.369 |
+| 1024² | Heaps | 5.031 / 3.765 | 2.947 / 2.060 | 3.976 / 3.076 | < 1% change |
+| 1024² | Registers | 3.914 / 3.037 | 2.064 / 1.818 | 3.098 / 2.855 | 1.886 / 1.349 |
+| 1024² | Pages | 2.974 / 2.815 | 1.822 / 1.479 | 2.608 / 2.279 | 1.345 / 1.108 |
 
-At 512², queued mixed images went from 0.912 to 0.690 ms. Flat images
-stayed at 0.54 ms. Textured 513² images went from 1.376 to 0.913 ms.
-Reusing one prepared batch already kept the queue busy. Times changed
-by less than 1% at 512² and 1024² with two submissions in flight.
+Measured separately on the same inputs, CPU decode with 18 workers took
+0.779 ms at 256², 2.366 ms at 512² and 7.998 ms at 1024². With all three
+changes, the 1024² queue delivered 11,345 MP/s. Median batch latency across
+rounds was 2.92 ms.
 
-We used the synthetic patterns above and checked all 1,246,298,688
-output bytes against the source pixels on CPU and both Metal builds.
-To exercise the three resident schedules, run
+| Other queued inputs | Heaps | Registers | Pages |
+| --- | ---: | ---: | ---: |
+| Mixed 512² | 0.912 / 0.690 | 0.671 / 0.630 | No consistent change (won 4 of 8) |
+| Flat 512² | Stayed at 0.54 | 0.540 / 0.422 | No consistent change (won 4 of 8) |
+| Textured 513² | 1.376 / 0.913 | 0.876 / 0.803 | — |
+
+All output matched the source pixels byte for byte. The first two
+comparisons each checked 1,246,298,688 bytes. To run the sync, queued and
+prepare-ahead schedules, use
 `cargo bench --profile gpu-quick -p j2k-metal --bench decode_stages -- metal_ht_stream`.
 One benchmark iteration covers all 12 batches.
 
-#### Keeping 5/3 rows in registers
+With the heap change, GPU command intervals at 1024² covered 66% of the
+queued timeline before and 94% after. These timestamps don't measure core
+occupancy. A third submission in flight cut throughput by 8%. Preparing
+batches on another thread behind a one-batch channel took 0.357 ms at 256²,
+0.766 ms at 512² and 2.136 ms at 1024². The highest Metal allocation sampled
+after submission rose from 812 to 1,018 MiB during heap growth and settled
+at 890 MiB. The copy pool uses up to eight extra threads.
 
-For complete grids with even dimensions and even origins, each thread
-keeps four row pairs in registers. Neighboring SIMD groups exchange three
-horizontal pairs per column. The final RGB8 kernel needs one threadgroup
-barrier instead of eleven. On an interior 60 × 60 tile, this cuts logical
-threadgroup reads and writes from 264,960 to 32,256 bytes. These counts
-exclude device memory and any register spills.
-
-For 16 textured 1024² images, the final RGB stage fell from 0.96 to
-0.45 ms. We timed prefixes of the same packed 5/3 path on a prepared
-batch, alternating order for 49 rounds. Removing the last barrier by
-recomputing overlapping rows took 0.51 ms. With the faster GPU path,
-copying adjacent HT cleanup blocks together saved a further 10% of
+With rows in registers, the final RGB8 kernel needs one threadgroup barrier
+instead of eleven. On an interior 60 × 60 tile, logical threadgroup reads
+and writes fell from 264,960 to 32,256 bytes, excluding register spills. The
+final RGB stage for 16 textured 1024² images fell from 0.96 to 0.45 ms,
+timed on prefixes of the same packed 5/3 path over 49 alternating rounds
+with a prepared batch. Removing the last barrier by recomputing overlapping
+rows took 0.51 ms. Copying adjacent blocks together saved a further 10% of
 queued wall time at 1024². Planning each image in parallel slowed 512².
 
-We repeated the stream comparison above with both changes enabled.
-Times are median ms per batch over eight alternating rounds,
-**previous / new**. The last column repeats a single prepared batch
-with two submissions in flight. The other columns include preparation.
+Registering pages for synchronous calls slowed some workloads, so the first
+submission keeps the copy path. Across three 1024² runs of 12, 36 and 48
+batches, 93 of 96 submissions used mapped pages. Each mapped batch averaged
+52.06 MB of payload, 0.51 MB of copied ends and a 98 KB address table.
+Including the first batch of each run, payload copying fell by about 96%.
+The largest Metal allocation sample after submission fell from 1,022 to
+865 MiB.
 
-| Texture | CPU 18 | Sync | Queued | Queued with CPU copy | Repeated |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 256² | 0.777 | 0.776 / 0.700 | 0.397 / 0.375 | — | — |
-| 512² | 2.350 | 1.497 / 1.290 | 0.809 / 0.721 | 0.960 / 0.871 | 0.606 / 0.479 |
-| 1024² | 7.974 | 3.914 / 3.037 | 2.064 / 1.818 | 3.098 / 2.855 | 1.886 / 1.349 |
-
-Queued 512² batches went from 0.540 to 0.422 ms for flat images and
-0.671 to 0.630 ms for mixed images. At 513² the last level kept the
-general kernel and queued time fell from 0.876 to 0.803 ms. The same
-1,246,298,688 output bytes matched the original pixels in both builds.
-
-#### Mapping input pages and packing intermediate planes
-
-On a cache miss with another submission outstanding, Metal can read
-whole pages of large, single-chunk HT cleanup inputs directly. A block
-that crosses an unaligned end stays contiguous in a copy of that end.
-Registering pages for synchronous calls slowed some workloads, so the
-first submission keeps the copy path. Cache hits reuse either layout.
-
-Across three 1024² runs of 12, 36 and 48 batches, 93 of 96 submissions
-used mapped pages. Each mapped batch averaged 52.06 MB of payload,
-0.51 MB of copied ends and a 98 KB address table. Including the first
-batch of each run, payload copying fell by about 96%. The largest Metal
-allocation sample after submission fell from 1,022 to 865 MiB.
-
-For dense, aligned three-level 5/3 batches with at most 12 bitplanes,
-16-bit storage also covers the earlier bands and both intermediate
-planes. The maximum stored magnitude is bounded by `7 × 4095 + 12`.
-Writing and reading those values saves 108 MiB of logical traffic per
-batch of 16 RGB8 images at 1024². The lifting arithmetic and scratch
-allocation sizes stay the same. Packing all levels starts at 4,194,304
-pixels per batch. Packing just the last details retains the 16,777,216
-pixel threshold.
-
-On these full grids, all four bands share the same validated offset.
-Using it directly removed four bounds checks and cut the time for a
-repeated 1024² batch from 1.205 to 1.108 ms.
-
-We compared the combined changes with the register-based decoder above.
-These are median ms per batch on the M5 Max over eight alternating rounds
-in `gpu-quick`, **previous / new**. Queued runs include preparation and
-retirement with two batches in flight. Repeated runs reuse one prepared
-batch. We measured CPU decode separately on the same inputs. Both Metal
-builds matched the source pixels byte for byte.
-
-| Texture | CPU 18 | Sync | Queued | Repeated |
-| --- | ---: | ---: | ---: | ---: |
-| 256² | 0.779 | 0.717 / 0.698 | 0.383 / 0.379 | — |
-| 512² | 2.366 | 1.308 / 1.224 | 0.753 / 0.605 | 0.475 / 0.369 |
-| 1024² | 7.998 | 2.974 / 2.815 | 1.822 / 1.479 | 1.345 / 1.108 |
-
-At 1024² the queue delivered 11,345 MP/s. Median batch latency across
-rounds was 2.92 ms. Including one CPU download per surface, queued time
-fell from 2.608 to 2.279 ms at 1024² and from 0.920 to 0.836 ms at 512².
-For mixed and flat 512² images we saw no consistent change. The new
-decoder won four of eight paired rounds for each pattern.
+The 16-bit planes cover dense, aligned 5/3 batches of two or three levels
+with at most 12 bitplanes, where stored magnitudes are at most `7 × 4095 + 12`. They save
+108 MiB of logical traffic per batch of 16 images at 1024² and start at
+4,194,304 pixels per batch. Packing just the last details keeps its
+16,777,216 pixel threshold. Sharing one validated offset across the four
+bands removed four bounds checks and cut a repeated 1024² batch from 1.205
+to 1.108 ms.

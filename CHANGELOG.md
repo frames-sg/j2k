@@ -104,25 +104,24 @@ If you decode files from sources you don't trust, update: see
 
 ### Speed
 
-- Metal reconstructs complete, even 5/3 grids with fewer synchronization
-  steps. On Apple silicon, overlapping HTJ2K batches can read compressed
-  data directly from the original input pages. Other batches combine
-  adjacent copies and reuse larger input heaps.
+- Metal decodes consecutive batches of lossless RGB8 HTJ2K images faster. On
+  Apple silicon, a large batch submitted while another is still decoding can be
+  read from your input buffers in place instead of being copied.
   [M5 Max stream measurements](contributor-book/benchmark-notes.md#metal-htj2k-streams)
 
-- Metal can reconstruct parts of a lossless RGB8 image directly from
-  low-pass samples when HTJ2K block coverage proves the details are zero.
-  Large, dense batches can store coefficients and intermediate planes
-  in 16 bits when the codestream bounds prove they fit.
+- Metal decodes a single lossless RGB8 HTJ2K image faster when large areas, such
+  as a flat background, have no coded wavelet detail. Large batches of textured
+  images also take less time.
   [M5 Max results](contributor-book/benchmark-notes.md#metal-htj2k-reconstruction)
 
-- Metal decodes magnitude and sign bits faster for 64-column HTJ2K
-  code blocks with a single cleanup pass. The largest gains were in
-  [batches of 16 images at 512 × 512](contributor-book/benchmark-notes.md#metal-htj2k-cleanup).
+- Metal decodes 64-column HTJ2K code blocks with a single cleanup pass slightly
+  faster. In our tests this helped
+  [batches of 16 images at 512 × 512](contributor-book/benchmark-notes.md#metal-htj2k-cleanup)
+  but not larger workloads.
 
-- Metal decodes batches of distinct lossless RGB8 images faster when they
-  share a wavelet grid and use the reversible color transform. It writes
-  tightly packed interleaved RGB directly from the last wavelet level.
+- Metal decodes batches of distinct lossless RGB8 images faster when they share
+  a wavelet grid, use the reversible color transform and are written as tightly
+  packed interleaved RGB.
   [M5 Max measurements](contributor-book/benchmark-notes.md#metal-rgb8-batches)
 
 - The JPEG 2000 and HTJ2K engine has been written anew from the ITU-T standards.
