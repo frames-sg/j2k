@@ -75,6 +75,11 @@ If you decode files from sources you don't trust, update: see
   release builds or panic with overflow checks enabled.
   ([#505](https://github.com/frames-sg/j2k/issues/505))
 
+- The decoder now counts band schedules, row reconstruction data and plans
+  for earlier tiles toward the working memory limit. Decodes that exceeded
+  the limit can now return a resource limit error.
+  ([#506](https://github.com/frames-sg/j2k/issues/506))
+
 - A small file can no longer keep the CPU decoder busy by declaring a huge
   number of blocks or packets. A 130-byte file took 47 seconds to decode as a
   thumbnail and now takes 40 milliseconds. A file that declares far more than

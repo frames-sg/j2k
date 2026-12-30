@@ -443,6 +443,23 @@ pub(crate) fn allocate_deferred_coefficients(
             crate::j2c::idwt::roi_idwt_peak_elements(records, skipped_resolution_levels)?;
         records.roi_idwt_charge_elements = idwt_elements;
         checked_include_elements::<u8>(&mut live_bytes, idwt_bytes(idwt_elements)?)?;
+        if records.line_region_idwt {
+            // WHY: A row sink keeps every component's line plan and reconstruction
+            // live together. Plane output processes one component at a time.
+            let levels = records.tile_components.iter().map(|component| {
+                component
+                    .decomposition_levels
+                    .len()
+                    .saturating_sub(usize::from(skipped_resolution_levels))
+            });
+            let live_levels = if records.lockstep_lines {
+                levels.sum()
+            } else {
+                levels.max().unwrap_or(0)
+            };
+            let metadata = crate::j2c::idwt::window::line_metadata_bytes(live_levels)?;
+            checked_include_elements::<u8>(&mut live_bytes, metadata)?;
+        }
         lay_out_region_coefficients(records, clip_to_idwt_windows, skipped_resolution_levels)?
     } else {
         checked_include_elements::<u8>(&mut live_bytes, idwt_bytes(idwt_workspace_elements)?)?;

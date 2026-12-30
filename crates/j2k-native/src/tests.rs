@@ -141,6 +141,40 @@ fn retained_parse_baseline_is_carried_into_referenced_htj2k_plans() {
     }
 }
 
+#[test]
+fn referenced_plans_must_fit_all_selected_tiles_together() {
+    let pixels = gradient_pixels(64, 64, 3);
+    for ht in [false, true] {
+        let options = EncodeOptions {
+            tile_size: Some((16, 16)),
+            num_decomposition_levels: 2,
+            use_ht_block_coding: ht,
+            ..EncodeOptions::default()
+        };
+        let bytes = encode(&pixels, 64, 64, 3, 8, false, &options).expect("encode tiled RGB");
+        let plan = |baseline, side| -> Result<usize> {
+            let image =
+                Image::new_with_retained_baseline(&bytes, &DecodeSettings::strict(), baseline)?;
+            let mut context = DecoderContext::default();
+            let region = (0, 0, side, side);
+            if ht {
+                let plan =
+                    image.build_referenced_htj2k_plan_region_with_context(&mut context, region)?;
+                Ok(plan.retained_allocation_bytes()?)
+            } else {
+                let plan = image
+                    .build_referenced_classic_plan_region_with_context(&mut context, region)?;
+                Ok(plan.retained_allocation_bytes()?)
+            }
+        };
+        let retained = plan(0, 64).expect("full plan");
+        let baseline = DEFAULT_MAX_DECODE_BYTES - (retained - 1);
+        plan(baseline, 16).expect("one tile fits");
+        let error = plan(baseline, 64).expect_err("the returned plan alone exceeds the limit");
+        assert!(is_allocation_limit(&error), "ht={ht}: {error:?}");
+    }
+}
+
 fn largest_parse_baseline(bytes: &[u8]) -> usize {
     let settings = DecodeSettings::default();
     let mut accepted = 0usize;

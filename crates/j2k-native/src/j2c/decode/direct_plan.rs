@@ -386,40 +386,31 @@ fn payload_record_span(
     })
 }
 
-/// Charges growth to `budget` so the next tile plans against everything
-/// retained so far.
+/// Both vectors are already charged. Keep the first tile's allocation or
+/// release the source once its records have joined the image-wide list.
 fn append_retained_records<T>(
     budget: &mut DecodeAllocationBudget,
     records: &mut Vec<T>,
-    tile_records: &mut Vec<T>,
+    mut tile_records: Vec<T>,
 ) -> Result<()> {
     if records.capacity() == 0 {
-        core::mem::swap(records, tile_records);
-        return budget.include_elements::<T>(records.capacity());
+        *records = tile_records;
+        return Ok(());
     }
     budget.reserve_additional(records, tile_records.len())?;
-    records.append(tile_records);
-    Ok(())
-}
-
-fn append_decode_elements<T>(destination: &mut Vec<T>, source: &mut Vec<T>) -> Result<()> {
-    let target_len = destination
-        .len()
-        .checked_add(source.len())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    crate::try_reserve_decode_elements(destination, target_len)?;
-    destination.append(source);
-    Ok(())
+    records.append(&mut tile_records);
+    budget.release_elements::<T>(tile_records.capacity())
 }
 
 fn append_classic_payload_records(
+    budget: &mut DecodeAllocationBudget,
     payloads: &mut Vec<J2kClassicCodeBlockPayload>,
     ranges: &mut Vec<J2kCodestreamRange>,
-    tile_payloads: &mut Vec<J2kClassicCodeBlockPayload>,
-    tile_ranges: &mut Vec<J2kCodestreamRange>,
+    mut tile_payloads: Vec<J2kClassicCodeBlockPayload>,
+    tile_ranges: Vec<J2kCodestreamRange>,
 ) -> Result<()> {
     let range_base = ranges.len();
-    for payload in tile_payloads.iter_mut() {
+    for payload in &mut tile_payloads {
         payload.first_range = payload
             .first_range
             .checked_add(range_base)
@@ -432,8 +423,8 @@ fn append_classic_payload_records(
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
     }
-    append_decode_elements(payloads, tile_payloads)?;
-    append_decode_elements(ranges, tile_ranges)
+    append_retained_records(budget, payloads, tile_payloads)?;
+    append_retained_records(budget, ranges, tile_ranges)
 }
 
 /// `None` means the tile stores nothing. Tile selection rounds bounds outward

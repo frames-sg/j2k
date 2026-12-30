@@ -40,6 +40,21 @@ struct PayloadRecords {
 }
 
 impl PayloadRecords {
+    fn charge_tile(
+        &self,
+        geometry: &J2kReferencedTileGeometry,
+        budget: &mut DecodeAllocationBudget,
+    ) -> Result<()> {
+        budget.include_bytes(match geometry {
+            J2kReferencedTileGeometry::Grayscale(plan) => plan.retained_allocation_bytes()?,
+            J2kReferencedTileGeometry::Color(plan) => plan.retained_allocation_bytes()?,
+            J2kReferencedTileGeometry::Rgba(plan) => plan.retained_allocation_bytes()?,
+        })?;
+        budget.include_elements::<HtCodeBlockPayloadRanges>(self.ht.capacity())?;
+        budget.include_elements::<J2kClassicCodeBlockPayload>(self.classic.capacity())?;
+        budget.include_elements::<J2kCodestreamRange>(self.ranges.capacity())
+    }
+
     fn validate_geometry(
         &self,
         geometry: &mut J2kReferencedTileGeometry,
@@ -126,16 +141,10 @@ impl<'a> BlocksInFileRequest<'_, 'a> {
         ctx.storage.structure_work = StructureWork::for_decode(self.main_header, &parsed);
         let region = referenced_output_region(self.main_header, ctx);
         let output_rect = output_region_rect(region);
-        let structural_bytes = parsed.structural_workspace_bytes();
         let mut tiles = Vec::new();
-        let mut retained = if HT {
-            let mut budget = DecodeAllocationBudget::from_live_bytes(structural_bytes)?;
-            budget.reserve_new(&mut tiles, parsed.len())?;
-            Some(budget)
-        } else {
-            crate::try_reserve_decode_elements(&mut tiles, parsed.len())?;
-            None
-        };
+        let mut retained =
+            DecodeAllocationBudget::from_live_bytes(parsed.structural_workspace_bytes())?;
+        retained.reserve_new(&mut tiles, parsed.len())?;
         let mut payloads = PayloadRecords::default();
         let mut next_band_id = 0;
 
@@ -156,11 +165,10 @@ impl<'a> BlocksInFileRequest<'_, 'a> {
             }
 
             let mut records = PayloadRecords::default();
-            let live_bytes = retained.map_or(structural_bytes, DecodeAllocationBudget::live_bytes);
             let mut geometry = self.tile_geometry::<HT>(
                 tile,
                 region,
-                live_bytes,
+                retained.live_bytes(),
                 ctx,
                 &mut next_band_id,
                 &mut records,
@@ -169,12 +177,18 @@ impl<'a> BlocksInFileRequest<'_, 'a> {
             let Some((decoded_rect, destination_rect)) = rects else {
                 continue;
             };
-            // Mixed HT tiles keep their classic fragments locally. A classic plan
-            // rebases those fragments onto one image-wide range list.
-            let (span, classic, ranges) = if let Some(budget) = &mut retained {
+            // WHY: Payload growth overlaps this tile's workspace. The next
+            // build accounts for that workspace again when reusing it.
+            let mut live = DecodeAllocationBudget::for_storage(&ctx.storage)?;
+            let workspace = live
+                .live_bytes()
+                .checked_sub(retained.live_bytes())
+                .ok_or(ValidationError::ImageTooLarge)?;
+            records.charge_tile(&geometry, &mut live)?;
+            let (span, classic, ranges) = if HT {
                 let start = payloads.ht.len();
                 let count = records.ht.len();
-                append_retained_records(budget, &mut payloads.ht, &mut records.ht)?;
+                append_retained_records(&mut live, &mut payloads.ht, records.ht)?;
                 (
                     payload_record_span(start, count)?,
                     records.classic,
@@ -184,13 +198,16 @@ impl<'a> BlocksInFileRequest<'_, 'a> {
                 let start = payloads.classic.len();
                 let count = records.classic.len();
                 append_classic_payload_records(
+                    &mut live,
                     &mut payloads.classic,
                     &mut payloads.ranges,
-                    &mut records.classic,
-                    &mut records.ranges,
+                    records.classic,
+                    records.ranges,
                 )?;
                 (payload_record_span(start, count)?, Vec::new(), Vec::new())
             };
+            live.release_bytes(workspace)?;
+            retained = live;
             tiles.push(J2kReferencedTilePlan::new(
                 usize::try_from(tile.index).map_err(|_| ValidationError::ImageTooLarge)?,
                 decoded_rect,

@@ -536,25 +536,21 @@ impl WindowedLinePlan {
     }
 }
 
-fn requested_direct_metadata_bytes(level_count: usize) -> Result<usize> {
-    let band_count = level_count
-        .checked_mul(3)
-        .and_then(|count| count.checked_add(1))
-        .ok_or(ValidationError::ImageTooLarge)?;
+pub(in crate::j2c) fn line_metadata_bytes(level_count: usize) -> Result<usize> {
     let reconstruction = reconstruction_metadata_bytes(level_count)?;
     level_count
-        .checked_mul(size_of::<Rect>())
-        .and_then(|bytes| {
-            level_count
-                .checked_mul(size_of::<[usize; 3]>())
-                .and_then(|sub_bands| bytes.checked_add(sub_bands))
-        })
-        .and_then(|bytes| {
-            band_count
-                .checked_mul(size_of::<J2kDirectBandId>())
-                .and_then(|ids| bytes.checked_add(ids))
-        })
+        .checked_mul(size_of::<Rect>() + size_of::<[usize; 3]>())
         .and_then(|bytes| bytes.checked_add(reconstruction))
+        .ok_or(ValidationError::ImageTooLarge.into())
+}
+
+fn requested_direct_metadata_bytes(level_count: usize) -> Result<usize> {
+    let metadata = line_metadata_bytes(level_count)?;
+    level_count
+        .checked_mul(3)
+        .and_then(|count| count.checked_add(1))
+        .and_then(|count| count.checked_mul(size_of::<J2kDirectBandId>()))
+        .and_then(|ids| metadata.checked_add(ids))
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 

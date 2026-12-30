@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::decode::{
-    record_workspace, reversible_exact, store, MainHeader, Result, TileRecords, TileToDecode,
-    TileWorkspace,
+    record_workspace, reversible_exact, store, DecodeAllocationBudget, MainHeader, Result,
+    TileRecords, TileToDecode, TileWorkspace,
 };
 use crate::j2c::idwt::{LinePlan, LineReconstruction, SubBandRows};
 use crate::j2c::mct::DeferredMct;
@@ -18,6 +18,15 @@ use crate::{
 mod batches;
 #[cfg(feature = "parallel")]
 mod exact;
+
+pub(in crate::j2c::decode) fn charge_line_lists(
+    budget: &mut DecodeAllocationBudget,
+    components: usize,
+) -> Result<()> {
+    budget.include_elements::<LinePlan>(components)?;
+    budget.include_elements::<usize>(components)?;
+    budget.include_elements::<LineReconstruction<'_>>(components)
+}
 
 /// Every component of a 1x1-sampled tile reconstructs the same rows. Pull each
 /// component's active levels before constructing its line plan to preserve the

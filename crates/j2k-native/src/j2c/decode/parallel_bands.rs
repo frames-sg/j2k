@@ -29,9 +29,7 @@ use super::{
 use crate::error::{DecodeError, DecodingError, ValidationError};
 use crate::j2c::build::{self};
 use crate::j2c::codestream::Transformation;
-use crate::j2c::idwt::{
-    streamed_batch_rows, ComponentLines, LinePlan, LineReconstruction, SubBandRows,
-};
+use crate::j2c::idwt::{streamed_batch_rows, ComponentLines, LineReconstruction, SubBandRows};
 use crate::measures::BlockCoder;
 use crate::profile;
 use crate::tiles::Rect;
@@ -378,12 +376,7 @@ pub(super) fn decode_tile_rows<'a>(
     }
     let (rings, mut bands, strip_starts, active_levels) =
         plan_tile_rings(&routes, records, main_header)?;
-    let line_lists = components
-        .checked_mul(
-            size_of::<LinePlan>() + size_of::<usize>() + size_of::<LineReconstruction<'_>>(),
-        )
-        .ok_or(ValidationError::ImageTooLarge)?;
-    if declines(live.include_bytes(line_lists))? {
+    if declines(banded_tier1::charge_line_lists(&mut live, components))? {
         return Ok(false);
     }
     let line_plans = banded_tier1::plan_tile_lines(
@@ -1931,6 +1924,7 @@ where
 mod tests {
     use super::*;
     use crate::j2c::decode::{DecodeAllocationBudget, DecoderContext, WorkspacePeak};
+    use crate::j2c::idwt::LinePlan;
     use crate::j2c::tile;
     use crate::reader::BitCursor;
     use crate::ComponentRowSink;
@@ -2837,6 +2831,46 @@ mod tests {
         assert!(output.status.success(), "{report}");
         assert!(report.contains("1 passed"), "{report}");
         false
+    }
+
+    #[test]
+    fn streamed_serial_bands_stay_within_the_working_limit() {
+        if !measures_alone("streamed_serial_bands_stay_within_the_working_limit") {
+            return;
+        }
+        let bytes = budget_fixture(32, 32, 3, 2);
+        let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse image");
+        let mut short = 0;
+        let mut fits = DEFAULT_MAX_DECODE_BYTES;
+        while fits - short > 1 {
+            let limit = usize::midpoint(short, fits);
+            let mut context = DecoderContext::default();
+            context.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+            let mut sink = CountingSink(0);
+            let before = j2k_alloc_probe::reset_peak();
+            let result = image.run_decode_rows(
+                &mut context,
+                Some((0, 0, 32, 32)),
+                None,
+                true,
+                DEFAULT_MAX_DECODE_BYTES - limit,
+                Some(&mut sink),
+            );
+            let peak = j2k_alloc_probe::peak_bytes() - before;
+            match result {
+                Ok(_) => {
+                    assert_eq!(sink.0, 32 * 32 * 3);
+                    assert!(peak <= limit, "held {peak} bytes with a {limit} byte limit");
+                    fits = limit;
+                }
+                Err(error) => {
+                    assert!(super::super::reuse::is_capacity_error(&error), "{error:?}");
+                    assert_eq!(sink.0, 0);
+                    short = limit;
+                }
+            }
+        }
+        assert!(fits < DEFAULT_MAX_DECODE_BYTES);
     }
 
     /// Use a fresh external caller so the measurement includes the pool's

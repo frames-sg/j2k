@@ -153,14 +153,9 @@ impl DecodeAllocationBudget {
         let released = count
             .checked_mul(size_of::<T>())
             .ok_or(ValidationError::ImageTooLarge)?;
-        self.live_bytes = self
-            .live_bytes
-            .checked_sub(released)
-            .ok_or(ValidationError::ImageTooLarge)?;
-        Ok(())
+        self.release_bytes(released)
     }
 
-    #[cfg(feature = "parallel")]
     pub(crate) fn release_bytes(&mut self, released: usize) -> Result<()> {
         self.live_bytes = self
             .live_bytes

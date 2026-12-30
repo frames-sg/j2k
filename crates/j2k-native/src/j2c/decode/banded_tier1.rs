@@ -29,7 +29,8 @@ mod schedule;
 #[cfg(feature = "parallel")]
 pub(super) use self::ring::TileLines;
 pub(super) use self::ring::{
-    line_reconstructions, plan_tile_lines, take_line_buffer, RowOutput, RowTarget,
+    charge_line_lists, line_reconstructions, plan_tile_lines, take_line_buffer, RowOutput,
+    RowTarget,
 };
 use self::schedule::{decode_bands, stream_rows};
 

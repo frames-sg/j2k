@@ -3,7 +3,10 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use super::{line_reconstructions, plan_tile_lines, take_line_buffer, RowOutput, RowTarget};
+use super::{
+    charge_line_lists, line_reconstructions, plan_tile_lines, take_line_buffer, RowOutput,
+    RowTarget,
+};
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::codestream::Transformation;
 use crate::j2c::decode::subband::{
@@ -26,22 +29,25 @@ pub(super) fn stream_rows<'a>(
     profile_enabled: bool,
     tier1_us: &mut u128,
 ) -> Result<()> {
+    let mut budget = DecodeAllocationBudget::for_storage(records)?;
+    charge_line_lists(&mut budget, tile.components.len())?;
     let mut bands = Vec::new();
-    let active_levels = (0..tile.components.len())
-        .map(|component| push_component_bands(records, main_header, component, &mut bands));
+    let active_levels = (0..tile.components.len()).map(|component| {
+        push_component_bands(records, main_header, component, &mut bands, &mut budget)
+    });
     let line_plans = plan_tile_lines(tile, main_header, workspace, records, active_levels)?;
-    let band_of = band_lookup(&bands)?;
+    let band_of = band_lookup(&bands, &mut budget)?;
     let empty = Rect::default();
     let (copy, region) = line_plans
         .first()
         .map_or((empty, empty), |plan| (plan.copy, plan.region));
     // The index first: once the ring buffer is out of `workspace`, every
     // error path below must put it back.
-    let (precinct_rows, index_bytes) = index_bands(records, workspace, &bands)?;
+    let (precinct_rows, schedule_bytes) = index_bands(records, workspace, &bands, budget)?;
     let (mut buffer, ring_lens) = match take_line_buffer(workspace, records, &line_plans, 0) {
         Ok(taken) => taken,
         Err(error) => {
-            records.structural_workspace_bytes -= index_bytes;
+            records.structural_workspace_bytes -= schedule_bytes;
             return Err(error);
         }
     };
@@ -73,7 +79,7 @@ pub(super) fn stream_rows<'a>(
         }
         result
     })();
-    records.structural_workspace_bytes -= index_bytes;
+    records.structural_workspace_bytes -= schedule_bytes;
     workspace.idwt_line_rings = buffer;
     workspace.streamed_samples = workspace.streamed_samples.saturating_add(output.streamed);
     #[cfg(test)]
@@ -101,10 +107,17 @@ pub(super) fn decode_bands<'a>(
     profile_enabled: bool,
     tier1_us: &mut u128,
 ) -> Result<()> {
+    let mut budget = DecodeAllocationBudget::for_storage(records)?;
     let mut bands = Vec::new();
-    let active_levels = push_component_bands(records, main_header, component_index, &mut bands)?;
-    let band_of = band_lookup(&bands)?;
-    let (precinct_rows, index_bytes) = index_bands(records, workspace, &bands)?;
+    let active_levels = push_component_bands(
+        records,
+        main_header,
+        component_index,
+        &mut bands,
+        &mut budget,
+    )?;
+    let band_of = band_lookup(&bands, &mut budget)?;
+    let (precinct_rows, schedule_bytes) = index_bands(records, workspace, &bands, budget)?;
 
     workspace.reconstructed.placement = crate::j2c::idwt::IdwtPlacement::Coefficients;
     workspace.reconstructed.samples_f32 = Vec::new();
@@ -120,7 +133,7 @@ pub(super) fn decode_bands<'a>(
     ) {
         Ok(lines) => lines,
         Err(error) => {
-            records.structural_workspace_bytes -= index_bytes;
+            records.structural_workspace_bytes -= schedule_bytes;
             return Err(error);
         }
     };
@@ -141,7 +154,7 @@ pub(super) fn decode_bands<'a>(
     *tier1_us = rows.tier1_us;
     drop(rows);
     let result = lines.map_or(result, |lines| lines.finish(workspace, result));
-    records.structural_workspace_bytes -= index_bytes;
+    records.structural_workspace_bytes -= schedule_bytes;
     result
 }
 
@@ -151,6 +164,7 @@ fn push_component_bands(
     main_header: &MainHeader<'_>,
     component_index: usize,
     bands: &mut Vec<SubBandBands>,
+    budget: &mut DecodeAllocationBudget,
 ) -> Result<usize> {
     let tile_decompositions = &records.tile_components[component_index];
     let active_levels = tile_decompositions
@@ -159,9 +173,7 @@ fn push_component_bands(
         .checked_sub(usize::from(main_header.omitted_resolutions))
         .filter(|levels| *levels > 0)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    bands
-        .try_reserve(1 + 3 * active_levels)
-        .map_err(|_| DecodingError::HostAllocationFailed)?;
+    budget.reserve_additional(bands, 1 + 3 * active_levels)?;
     for resolution in 0..=active_levels {
         let resolution =
             u8::try_from(resolution).map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
@@ -185,17 +197,16 @@ fn push_component_bands(
     Ok(active_levels)
 }
 
-/// The caller must release the row index's charge against the structural
-/// workspace.
+/// The caller releases the schedule's charge after decoding the bands.
 fn index_bands(
     records: &mut TileRecords<'_>,
     workspace: &TileWorkspace,
     bands: &[SubBandBands],
+    schedule: DecodeAllocationBudget,
 ) -> Result<(Option<Vec<Vec<PrecinctRow>>>, usize)> {
-    // The row index is optional. If building it fails, use the original scans.
-    // A built index stays charged while the bands decode and allocate scratch.
-    let mut index_budget = DecodeAllocationBudget::for_storage(records)?;
-    let baseline_bytes = index_budget.live_bytes();
+    // WHY: The optional index can fail partway through. Only a complete
+    // index stays live alongside the mandatory schedule.
+    let mut index_budget = schedule;
     #[cfg(test)]
     let precinct_rows = if workspace.reject_band_index {
         Err(ValidationError::ImageTooLarge.into())
@@ -208,16 +219,18 @@ fn index_bands(
         let _ = workspace;
         build_precinct_rows(records, bands, &mut index_budget).ok()
     };
-    let index_bytes = if precinct_rows.is_some() {
-        index_budget.live_bytes() - baseline_bytes
+    let live = if precinct_rows.is_some() {
+        index_budget
     } else {
-        0
+        schedule
     };
+    let schedule_bytes =
+        live.live_bytes() - DecodeAllocationBudget::for_storage(records)?.live_bytes();
     records.structural_workspace_bytes = records
         .structural_workspace_bytes
-        .checked_add(index_bytes)
+        .checked_add(schedule_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
-    Ok((precinct_rows, index_bytes))
+    Ok((precinct_rows, schedule_bytes))
 }
 
 struct SubBandBands {
@@ -234,17 +247,14 @@ const NO_BAND: usize = usize::MAX;
 
 /// Maps each sub-band id to its first entry in `bands`, or [`NO_BAND`],
 /// because the IDWT looks sub-bands up several times a row.
-fn band_lookup(bands: &[SubBandBands]) -> Result<Vec<usize>> {
+fn band_lookup(bands: &[SubBandBands], budget: &mut DecodeAllocationBudget) -> Result<Vec<usize>> {
     let len = bands
         .iter()
         .map(|bands| bands.sub_band + 1)
         .max()
         .unwrap_or(0);
     let mut band_of = Vec::new();
-    band_of
-        .try_reserve_exact(len)
-        .map_err(|_| DecodingError::HostAllocationFailed)?;
-    band_of.resize(len, NO_BAND);
+    budget.resize_new(&mut band_of, len, NO_BAND)?;
     // From the last, so that the first entry of a sub-band wins.
     for (index, bands) in bands.iter().enumerate().rev() {
         band_of[bands.sub_band] = index;
