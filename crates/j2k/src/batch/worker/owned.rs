@@ -38,6 +38,7 @@ impl BatchWorker {
         self.tail_claim = tail;
     }
 
+    #[cfg(feature = "parallel")]
     pub(crate) fn set_inner_pool(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
         self.inner_pool = pool;
     }

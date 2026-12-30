@@ -2,12 +2,15 @@
 
 use super::{full_image_route, FullImageRoute, PlanesBudget, RouteRequest};
 use crate::backend::{image_at_scale, Image};
+#[cfg(feature = "parallel")]
+use crate::decode::decode_full_image_on_route;
 use crate::decode::{
-    decode_full_image_into_with_native_context, decode_full_image_on_route,
-    decode_native_components_with_native_context, native_components_route,
-    native_region_components_route, NativeRoute,
+    decode_full_image_into_with_native_context, decode_native_components_with_native_context,
+    native_components_route, native_region_components_route, NativeRoute,
 };
-use crate::{DecodeSettings, J2kDecoder, J2kError, J2kScratchPool};
+#[cfg(feature = "parallel")]
+use crate::J2kError;
+use crate::{DecodeSettings, J2kDecoder, J2kScratchPool};
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_native::{encode, CpuDecodeParallelism, EncodeOptions};
 use j2k_native::{DecodeError, DecoderContext, DecodingError};
@@ -342,6 +345,7 @@ fn tiled_images_stream_tiles_at_once_on_the_pool() {
 
 /// One RPCL packet per tile-part forces the decoder to handle interleaved
 /// tiles.
+#[cfg(feature = "parallel")]
 #[test]
 fn interleaved_tile_parts_stream_tiles_at_once() {
     let options = EncodeOptions {
@@ -1184,6 +1188,7 @@ fn wide_and_shallow(width: u32, height: u32) -> Vec<u8> {
 
 /// Row buffers scale with width. A single wide row can exhaust the streaming
 /// budget even when whole planes fit.
+#[cfg(feature = "parallel")]
 #[test]
 fn a_preferred_stream_past_the_budget_decodes_on_the_planes() {
     use CpuDecodeParallelism::{Auto, Serial};
@@ -1424,6 +1429,7 @@ fn tiles_their_share_refuses_decode_alone_afterwards() {
     }
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn sixteen_bit_htj2k_gray_streams_on_pools_on_x86_64() {
     use FullImageRoute::{Planes, StreamedRegion};

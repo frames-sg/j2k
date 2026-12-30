@@ -10,6 +10,7 @@ use super::{retained_workspace_bytes, sets_workspace_bytes, SharedWorkers};
 use crate::batch::{TileBatchError, TileBatchOptions, TileDecodeJob};
 use crate::J2kDecoder;
 
+const EXPECTED_WORKERS: usize = if cfg!(feature = "parallel") { 2 } else { 1 };
 const SIDE: u32 = 32;
 const TILE_BYTES: usize = (SIDE * SIDE * 3) as usize;
 
@@ -116,7 +117,7 @@ fn shared_workers_keep_their_workspaces_across_calls() {
         );
     }
 
-    assert_eq!(idle_workers(&shared), [2]);
+    assert_eq!(idle_workers(&shared), [EXPECTED_WORKERS]);
     assert_eq!(
         worker_total(&shared, j2k_native::DecoderWorkspaceStats::decode_calls),
         8
@@ -127,7 +128,7 @@ fn shared_workers_keep_their_workspaces_across_calls() {
         worker_total(
             &shared,
             j2k_native::DecoderWorkspaceStats::component_owner_reuses
-        ) >= 6
+        ) >= 8 - EXPECTED_WORKERS as u64
     );
     let retained = sets_workspace_bytes(&shared.lock_idle());
     assert!(retained > 0);
@@ -141,13 +142,13 @@ fn concurrent_calls_use_separate_sets_and_keep_both() {
     let expected = single_tile_reference(&inputs);
     decode_shared(&shared, &inputs, 2, usize::MAX);
     let (held, generation) = shared.take_set();
-    assert_eq!(held.len(), 2);
+    assert_eq!(held.len(), EXPECTED_WORKERS);
     assert_eq!(shared.retained_bytes(), 0, "only idle sets count");
 
     assert_eq!(decode_shared(&shared, &inputs, 2, usize::MAX), expected);
-    assert_eq!(idle_workers(&shared), [2]);
+    assert_eq!(idle_workers(&shared), [EXPECTED_WORKERS]);
     shared.keep_set(held, generation, usize::MAX);
-    assert_eq!(idle_workers(&shared), [2, 2]);
+    assert_eq!(idle_workers(&shared), [EXPECTED_WORKERS; 2]);
     assert_eq!(
         worker_total(&shared, j2k_native::DecoderWorkspaceStats::decode_calls),
         8
@@ -208,12 +209,12 @@ fn over_the_cap_only_the_largest_workers_are_released() {
         .expect("large tile");
     let large_bytes = sets_workspace_bytes(&shared.lock_idle());
     assert!(
-        large_bytes > small_bytes / 2,
+        large_bytes > small_bytes / EXPECTED_WORKERS,
         "{large_bytes} vs {small_bytes}"
     );
 
     shared.keep_set(small_set, generation, small_bytes);
-    assert_eq!(idle_workers(&shared), [2]);
+    assert_eq!(idle_workers(&shared), [EXPECTED_WORKERS]);
     assert_eq!(shared.retained_bytes(), small_bytes);
 }
 
@@ -251,6 +252,7 @@ fn a_panicking_batch_drops_its_set() {
     );
 }
 
+#[cfg(feature = "parallel")]
 #[test]
 fn a_panic_after_another_failure_still_drops_the_set() {
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -259,7 +261,7 @@ fn a_panic_after_another_failure_still_drops_the_set() {
     let shared = SharedWorkers::new();
     let inputs = rgb8_tiles(4);
     decode_shared(&shared, &inputs, 2, usize::MAX);
-    assert_eq!(idle_workers(&shared), [2]);
+    assert_eq!(idle_workers(&shared), [EXPECTED_WORKERS]);
     let panicking = AtomicBool::new(false);
     let mut jobs = (0_u8..8).collect::<Vec<_>>();
     let error = shared

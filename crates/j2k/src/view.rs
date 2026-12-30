@@ -362,7 +362,7 @@ impl<'a> J2kDecoder<'a> {
             preparation_cache_limit_bytes: j2k_native::DEFAULT_MAX_DECODE_BYTES,
             preparation_cache_stats: j2k_core::CacheStats::default(),
             settings,
-            native_context: j2k_native::DecoderContext::default(),
+            native_context: CpuDecodeParallelism::Auto.native_context(),
             full_decode_planes_budget: None,
         }
     }
@@ -545,7 +545,7 @@ impl<'a> J2kDecoder<'a> {
         J2kDecodedNativeComponents::try_from_native(decoded?, retained_image_bytes?)
     }
 
-    /// Return the CPU decode parallelism policy for this decoder.
+    /// Return the effective CPU decode parallelism policy for this decoder.
     pub fn cpu_decode_parallelism(&self) -> CpuDecodeParallelism {
         CpuDecodeParallelism::from_native(self.native_context.cpu_decode_parallelism())
     }
@@ -1052,9 +1052,7 @@ impl<'a> J2kDecoder<'a> {
     }
 
     fn fresh_native_context(&self) -> j2k_native::DecoderContext<'a> {
-        let mut native_context = j2k_native::DecoderContext::default();
-        native_context.set_cpu_decode_parallelism(self.native_context.cpu_decode_parallelism());
-        native_context
+        self.cpu_decode_parallelism().native_context()
     }
 }
 

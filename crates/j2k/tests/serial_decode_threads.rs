@@ -24,7 +24,7 @@ impl RowSink<u8> for DiscardRows {
 }
 
 /// Encodes on a pool of its own, which leaves the global one alone.
-fn codestream(reversible: bool) -> Vec<u8> {
+fn codestream(reversible: bool, use_ht_block_coding: bool) -> Vec<u8> {
     let pixels: Vec<u8> = (0..WIDTH * HEIGHT * 3)
         .map(|index| (index.wrapping_mul(0x9e37_79b9) >> 24) as u8)
         .collect();
@@ -42,6 +42,7 @@ fn codestream(reversible: bool) -> Vec<u8> {
                 false,
                 &EncodeOptions {
                     reversible,
+                    use_ht_block_coding,
                     num_decomposition_levels: 3,
                     ..EncodeOptions::default()
                 },
@@ -50,10 +51,10 @@ fn codestream(reversible: bool) -> Vec<u8> {
         .expect("encode fixture")
 }
 
-fn decode_serially(bytes: &[u8]) {
+fn decode_serially(bytes: &[u8], policy: CpuDecodeParallelism) {
     let decoder = || {
         let mut decoder = J2kDecoder::new(bytes).expect("decoder");
-        decoder.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+        decoder.set_cpu_decode_parallelism(policy);
         decoder
     };
 
@@ -84,8 +85,34 @@ fn decode_serially(bytes: &[u8]) {
 
 #[test]
 fn serial_decodes_do_not_start_the_global_pool() {
-    for reversible in [false, true] {
-        decode_serially(&codestream(reversible));
+    for (reversible, ht) in [(false, false), (true, false), (true, true)] {
+        let bytes = codestream(reversible, ht);
+        decode_serially(&bytes, CpuDecodeParallelism::Serial);
+        #[cfg(not(feature = "parallel"))]
+        {
+            use j2k::{prepare_batch, BatchDecodeOptions, CpuBatchDecoder, EncodedImage};
+            use std::sync::Arc;
+
+            let mut pixels = vec![0; (WIDTH * HEIGHT * 3) as usize];
+            let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+            assert_eq!(
+                decoder.cpu_decode_parallelism(),
+                CpuDecodeParallelism::Serial
+            );
+            decoder
+                .decode_into(&mut pixels, WIDTH as usize * 3, PixelFormat::Rgb8)
+                .expect("default decode");
+            decode_serially(&bytes, CpuDecodeParallelism::Auto);
+
+            let mut options = BatchDecodeOptions::default();
+            options.workers = std::num::NonZeroUsize::new(4);
+            let inputs = vec![EncodedImage::full(Arc::from(bytes)); 3];
+            let prepared = prepare_batch(inputs.clone(), options).expect("prepare");
+            assert_eq!(prepared.errors(), []);
+            let mut session = CpuBatchDecoder::new(options);
+            let result = session.decode(inputs).expect("owned decode");
+            assert_eq!(result.errors(), []);
+        }
     }
 
     rayon::ThreadPoolBuilder::new()

@@ -51,8 +51,20 @@ lossy rate and quality targets, and lenient decoding.
 
 ## Feature flags
 
-`j2k` has no optional features. GPU support is in the `j2k-cuda` and
-`j2k-metal` crates.
+Both features are enabled by default.
+
+- `simd` uses the `fearless_simd` kernels. Turn it off to build only the
+  portable kernels.
+- `parallel` enables Rayon for CPU decoding and encoding. To keep SIMD and
+  run decoding and batch preparation on the calling thread, set
+  `default-features = false, features = ["simd"]` on the `j2k` dependency.
+
+Cargo combines features across dependencies. If another crate enables
+`j2k/parallel`, the whole build uses that feature. If only
+`j2k-native/parallel` is enabled, `j2k` still decodes on the calling thread,
+but CPU encoding can use Rayon.
+
+GPU support is in the `j2k-cuda` and `j2k-metal` crates.
 
 <!-- j2k-crate-footer -->
 

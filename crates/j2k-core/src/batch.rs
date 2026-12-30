@@ -8,14 +8,14 @@ mod allocation;
 mod collection;
 mod gpu_job_chunk;
 
-#[cfg(feature = "batch-runtime")]
+#[cfg(feature = "batch-queue")]
 mod runtime;
 #[cfg(feature = "batch-runtime")]
 #[doc(hidden)]
-pub use runtime::{
-    batch_pool_threads, DynamicBatchClaim, DynamicBatchJobs, RetainedBatchPoolLease,
-    RetainedBatchPools,
-};
+pub use runtime::{batch_pool_threads, RetainedBatchPoolLease, RetainedBatchPools};
+#[cfg(feature = "batch-queue")]
+#[doc(hidden)]
+pub use runtime::{DynamicBatchClaim, DynamicBatchJobs};
 
 #[doc(hidden)]
 pub use allocation::{

@@ -3,8 +3,8 @@
 use super::{
     run_retained_serial_chunks, size_of, Arc, BatchDecodeOptions, BatchErrorStage, BatchGroupInfo,
     BatchInfrastructureError, BatchItemError, BatchWorker, CpuExecution, EncodedImage,
-    IndexedBatchError, J2kError, NonZeroUsize, PrepareImageResult, PrepareJob, PreparedBatch,
-    PreparedBatchGroup, PreparedImage, TileBatchOptions, Vec, J2K_BATCH_METADATA_ALLOWANCE_BYTES,
+    IndexedBatchError, J2kError, PrepareImageResult, PrepareJob, PreparedBatch, PreparedBatchGroup,
+    PreparedImage, TileBatchOptions, Vec, J2K_BATCH_METADATA_ALLOWANCE_BYTES,
 };
 
 #[cfg(test)]
@@ -33,10 +33,7 @@ pub fn prepare_batch(
     options: BatchDecodeOptions,
 ) -> Result<PreparedBatch, BatchInfrastructureError> {
     let input_count = inputs.len();
-    let available = crate::batch::scheduler::batch_pool_threads();
-    let worker_count = options
-        .worker_limit(options.workers.map_or(available, NonZeroUsize::get))
-        .min(input_count.max(1));
+    let worker_count = options.worker_limit().min(input_count.max(1));
     let mut workers = try_prepare_vec(worker_count, "J2K preparation workers")?;
     for _ in 0..worker_count {
         workers.push(BatchWorker::new_owned(input_count.max(2)));

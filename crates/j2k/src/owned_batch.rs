@@ -12,7 +12,7 @@ use crate::{
     backend,
     batch::{
         allocation::J2K_BATCH_METADATA_ALLOWANCE_BYTES,
-        scheduler::{retained_worker_count, run_retained_chunks, run_retained_serial_chunks},
+        scheduler::{run_retained_chunks, run_retained_serial_chunks},
         worker::BatchWorker,
     },
     decode::decode_warnings_for_recovery,
@@ -26,6 +26,8 @@ pub use self::contracts::{
     BatchWaveletTransform, DecodeRequest, EncodedImage, PreparationDepth,
 };
 use self::contracts::{PrepareImageResult, PrepareJob};
+#[cfg(feature = "parallel")]
+use crate::batch::scheduler::retained_worker_count;
 
 mod errors;
 pub use self::errors::{
