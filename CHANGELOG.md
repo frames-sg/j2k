@@ -112,22 +112,22 @@ If you decode files from sources you don't trust, update: see
 - Metal decodes consecutive batches of lossless RGB8 HTJ2K images faster. On
   Apple silicon, a large batch submitted while another is still decoding can be
   read from your input buffers in place instead of being copied.
-  [M5 Max stream measurements](contributor-book/benchmark-notes.md#metal-htj2k-streams)
+  [M5 Max stream measurements](contributor-book/metal-htj2k-measurements.md#metal-htj2k-streams)
 
 - Metal decodes a single lossless RGB8 HTJ2K image faster when large areas, such
   as a flat background, have no coded wavelet detail. Large batches of textured
   images also take less time.
-  [M5 Max results](contributor-book/benchmark-notes.md#metal-htj2k-reconstruction)
+  [M5 Max results](contributor-book/metal-htj2k-measurements.md#metal-htj2k-reconstruction)
 
 - Metal decodes 64-column HTJ2K code blocks with a single cleanup pass slightly
   faster. In our tests this helped
-  [batches of 16 images at 512 × 512](contributor-book/benchmark-notes.md#metal-htj2k-cleanup)
+  [batches of 16 images at 512 × 512](contributor-book/metal-htj2k-measurements.md#metal-htj2k-cleanup)
   but not larger workloads.
 
 - Metal decodes batches of distinct lossless RGB8 images faster when they share
   a wavelet grid, use the reversible color transform and are written as tightly
   packed interleaved RGB.
-  [M5 Max measurements](contributor-book/benchmark-notes.md#metal-rgb8-batches)
+  [M5 Max measurements](contributor-book/metal-htj2k-measurements.md#metal-rgb8-batches)
 
 - The JPEG 2000 and HTJ2K engine has been written anew from the ITU-T standards.
   On an Apple M5 Max it takes this much less time than 0.15.0:
