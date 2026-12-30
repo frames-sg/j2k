@@ -18,7 +18,7 @@ pub(crate) trait Step<L>: Copy {
 pub(crate) struct Weighted<L>(pub(crate) L);
 
 impl<L: Real> Step<L> for Weighted<L> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, x: L, sum: L) -> L {
         sum.mul_add(self.0, x)
     }
@@ -38,28 +38,28 @@ pub(crate) struct Predict;
 pub(crate) struct Update;
 
 impl<L: Reversible> Step<L> for UndoUpdate {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, x: L, sum: L) -> L {
         x.sub(sum.rounded_quarter())
     }
 }
 
 impl<L: Reversible> Step<L> for UndoPredict {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, x: L, sum: L) -> L {
         x.add(sum.half())
     }
 }
 
 impl<L: Reversible> Step<L> for Predict {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, x: L, sum: L) -> L {
         x.sub(sum.half())
     }
 }
 
 impl<L: Reversible> Step<L> for Update {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, x: L, sum: L) -> L {
         x.add(sum.rounded_quarter())
     }
@@ -99,7 +99,7 @@ impl<L: Lanes, X: Step<L>, Y: Step<L>> Filter<L> for FirstThenSecond<X, Y> {
     const DELAY: usize = 1;
     type State = Carried<L>;
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn open(self, input: [Pair<L>; 3]) -> (Carried<L>, Pair<L>) {
         let [Pair(a, b), next, _] = input;
         // Position -1 mirrors position 1, so the vector before `b` is `b` reversed.
@@ -116,7 +116,7 @@ impl<L: Lanes, X: Step<L>, Y: Step<L>> Filter<L> for FirstThenSecond<X, Y> {
         (state, out)
     }
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn push(self, state: &mut Carried<L>, Pair(a, b): Pair<L>) -> Pair<L> {
         let a = self.0.apply(a, b.predecessors(state.b_behind).add(b));
         let out_b = self
@@ -137,7 +137,7 @@ impl<L: Lanes, X: Step<L>, Y: Step<L>> Filter<L> for SecondThenFirst<X, Y> {
     const DELAY: usize = 1;
     type State = Carried<L>;
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn open(self, input: [Pair<L>; 3]) -> (Carried<L>, Pair<L>) {
         let [Pair(a, b), next, _] = input;
         let out_b = self.0.apply(b, a.add(L::successors(a.ahead(), next.0)));
@@ -154,7 +154,7 @@ impl<L: Lanes, X: Step<L>, Y: Step<L>> Filter<L> for SecondThenFirst<X, Y> {
         (state, Pair(out_a, out_b))
     }
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn push(self, state: &mut Carried<L>, Pair(a, b): Pair<L>) -> Pair<L> {
         let out_b = self
             .0
@@ -179,7 +179,7 @@ impl<L: Lanes, F: Filter<L>, G: Filter<L>> Filter<L> for Chain<F, G> {
     const DELAY: usize = F::DELAY + G::DELAY;
     type State = (F::State, G::State);
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn open(self, input: [Pair<L>; 3]) -> (Self::State, Pair<L>) {
         const { assert!(F::DELAY == 1 && G::DELAY == 1) };
         let (mut first, zero) = self.0.open(input);
@@ -188,7 +188,7 @@ impl<L: Lanes, F: Filter<L>, G: Filter<L>> Filter<L> for Chain<F, G> {
         ((first, second), out)
     }
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn push(self, state: &mut Self::State, input: Pair<L>) -> Pair<L> {
         let between = self.0.push(&mut state.0, input);
         self.1.push(&mut state.1, between)
@@ -203,14 +203,14 @@ pub(crate) trait Gain<L>: Copy {
 pub(crate) struct NoGain;
 
 impl<L> Gain<L> for NoGain {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, pair: Pair<L>) -> Pair<L> {
         pair
     }
 }
 
 impl<L: Real> Gain<L> for Pair<L> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn apply(self, pair: Self) -> Self {
         Self(pair.0.mul(self.0), pair.1.mul(self.1))
     }
@@ -227,7 +227,7 @@ impl<L: Lanes, B: Gain<L>, F: Filter<L>, A: Gain<L>> Filter<L> for Scaled<B, F, 
     const DELAY: usize = F::DELAY;
     type State = F::State;
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn open(self, input: [Pair<L>; 3]) -> (Self::State, Pair<L>) {
         let [zero, one, two] = input;
         let (zero, one) = (self.before.apply(zero), self.before.apply(one));
@@ -240,7 +240,7 @@ impl<L: Lanes, B: Gain<L>, F: Filter<L>, A: Gain<L>> Filter<L> for Scaled<B, F, 
         (state, self.after.apply(out))
     }
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn push(self, state: &mut Self::State, input: Pair<L>) -> Pair<L> {
         let out = self.filter.push(state, self.before.apply(input));
         self.after.apply(out)

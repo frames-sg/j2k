@@ -613,7 +613,7 @@ pub(crate) fn try_forward_dwt_packed_f32_from_rgb8(
             &rgb8_rows(
                 pixels,
                 stride,
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 |r, g, b| rct_pixel(r, g, b),
             ),
             outputs,
@@ -626,7 +626,7 @@ pub(crate) fn try_forward_dwt_packed_f32_from_rgb8(
             &rgb8_rows(
                 pixels,
                 stride,
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 |r, g, b| ict_pixel(r, g, b),
             ),
             outputs,

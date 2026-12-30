@@ -74,7 +74,7 @@ pub(crate) struct Bands<'a, T> {
 }
 
 impl<'a, T> Band<'a, T> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn row(&self, v: usize, width: usize) -> &'a [T] {
         if width == 0 {
             &[]
@@ -92,13 +92,13 @@ struct Plane<'a, T> {
 }
 
 impl<T> Plane<'_, T> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn row(&mut self, v: usize) -> &mut [T] {
         &mut self.samples[v * self.stride..][..self.width]
     }
 
     /// Neighbours outside the array are mirrored (F.3.7).
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn with_neighbours(&mut self, v: usize) -> (&mut [T], &[T], &[T]) {
         let (stride, width) = (self.stride, self.width);
         let (before, rest) = self.samples.split_at_mut(v * stride);
@@ -121,7 +121,7 @@ impl<T> Plane<'_, T> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn rows<const N: usize>(&mut self, v: usize) -> [&mut [T]; N] {
         let width = self.width;
         let mut rows = self.samples[v * self.stride..].chunks_mut(self.stride);
@@ -160,7 +160,7 @@ macro_rules! two_steps {
     ($x:expr, $y:expr) => {
         const STEPS: usize = 2;
 
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn step(self, plane: &mut Plane<'_, T>, step: usize, v: usize) {
             let (row, above, below) = plane.with_neighbours(v);
             if step == 0 {
@@ -170,13 +170,13 @@ macro_rules! two_steps {
             }
         }
 
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn steps(self, plane: &mut Plane<'_, T>, v: usize) {
             let [above, upper, lower, below] = plane.rows(v - 1);
             rows::two_steps::<T::Lanes<S>>(self.0, $x, $y, above, [upper, lower], below);
         }
 
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn steps_twice(self, plane: &mut Plane<'_, T>, v: usize) {
             self.steps(plane, v);
             self.steps(plane, v + 2);
@@ -188,21 +188,21 @@ macro_rules! four_steps {
     ($simd:tt, $factors:ident) => {
         const STEPS: usize = 4;
 
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn step(self, plane: &mut Plane<'_, f32>, step: usize, v: usize) {
             let (row, above, below) = plane.with_neighbours(v);
             let step = weighted(self.$simd, $factors)[step];
             rows::one_step::<F32s<S>>(self.$simd, step, row, above, below);
         }
 
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn steps(self, plane: &mut Plane<'_, f32>, v: usize) {
             let steps = weighted(self.$simd, $factors);
             let [above, a, b, c, d, below] = plane.rows(v - 1);
             rows::four_steps::<F32s<S>>(self.$simd, steps, above, [a, b, c, d], below);
         }
 
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn steps_twice(self, plane: &mut Plane<'_, f32>, v: usize) {
             let steps = weighted(self.$simd, $factors);
             let [above, a, b, c, d, e, f, below] = plane.rows(v - 1);
@@ -212,7 +212,7 @@ macro_rules! four_steps {
     };
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(super) fn weighted<S: Simd>(simd: S, factors: [f32; 4]) -> [Weighted<F32s<S>>; 4] {
     // On x86, `map` would stay a call for each factor.
     let [a, b, c, d] = factors;
@@ -227,14 +227,14 @@ pub(super) fn weighted<S: Simd>(simd: S, factors: [f32; 4]) -> [Weighted<F32s<S>
 impl<S: Simd, T: Sample> Wavelet<T> for Inverse53<S> {
     two_steps!(UndoUpdate, UndoPredict);
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn lone_row(self, first: Parity, row: &mut [T]) {
         lone_53(self.0, first, row, Lone::Halve);
     }
 }
 
 impl<S: Simd, T: Sample> Inverse<T> for Inverse53<S> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn row(self, first: Parity, low: &[T], high: &[T], line: &mut [T], _: Option<Parity>) {
         let result = inverse_row_53(self.0, first, low, high, line);
         debug_assert!(result.is_ok());
@@ -244,14 +244,14 @@ impl<S: Simd, T: Sample> Inverse<T> for Inverse53<S> {
 impl<S: Simd> Wavelet<f32> for Inverse97<S> {
     four_steps!(simd, INVERSE_97);
 
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn lone_row(self, first: Parity, row: &mut [f32]) {
         halve_lone_97(first, row);
     }
 }
 
 impl<S: Simd> Inverse<f32> for Inverse97<S> {
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn row(self, first: Parity, low: &[f32], high: &[f32], line: &mut [f32], row: Option<Parity>) {
         let gain = row.map(|row| match row {
             Parity::Even => KAPPA,
@@ -266,7 +266,7 @@ impl<S: Simd> Inverse<f32> for Inverse97<S> {
 /// can change row `t - 1`, step 1 row `t - 2` and so on, so only a few rows
 /// are in use at a time. `bring(plane, v)` is called in order, before row `v`
 /// is first needed.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn sweep<T: Sample, W: Wavelet<T>>(
     plane: &mut Plane<'_, T>,
     first: usize,
@@ -352,7 +352,7 @@ fn layout(area: Area, buffers: [(usize, usize); 5]) -> Result<Option<Layout>, Er
 impl Layout {
     /// The scaling step of the vertical filter is left out if there is only one
     /// row.
-    #[inline(always)]
+    #[cfg_attr(inline_wavelet, inline(always))]
     fn scaled(&self, v: usize) -> Option<Parity> {
         if self.height > 1 {
             Some(self.down.after(v))
@@ -364,7 +364,7 @@ impl Layout {
 
 /// One row of `2D_INTERLEAVE` and `HOR_SR`. Row `v` is row `v / 2` within its
 /// own sub-bands.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn row_from_bands<T: Sample>(
     wavelet: impl Inverse<T>,
     layout: &Layout,
@@ -381,7 +381,7 @@ fn row_from_bands<T: Sample>(
     wavelet.row(layout.across, low, high, plane.row(v), layout.scaled(v));
 }
 
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 fn reconstruct<T: Sample>(
     wavelet: impl Inverse<T>,
     area: Area,
@@ -416,7 +416,7 @@ fn reconstruct<T: Sample>(
         &mut plane,
         first,
         wavelet,
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         |plane, v| row_from_bands(wavelet, &layout, bands, plane, v),
     );
     Ok(())
@@ -428,7 +428,7 @@ fn reconstruct<T: Sample>(
 /// `plane` receives the array, with `stride` samples from one row to the next. Its old
 /// contents do not matter, samples between the rows are left alone, and no other memory
 /// is needed.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_level_53<S: Simd, T: Sample>(
     simd: S,
     area: Area,
@@ -442,7 +442,7 @@ pub(crate) fn inverse_level_53<S: Simd, T: Sample>(
 /// Reconstructs one level with the 9-7 filter. See [`inverse_level_53`] for the buffers
 /// and [`inverse_line_97`](crate::j2c::transform::inverse_line_97) for `high_gain`, which is used in both
 /// directions.
-#[inline(always)]
+#[cfg_attr(inline_wavelet, inline(always))]
 pub(crate) fn inverse_level_97<S: Simd>(
     simd: S,
     area: Area,

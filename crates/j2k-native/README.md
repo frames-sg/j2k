@@ -40,6 +40,8 @@ let pixels = image.decode()?;
 - `parallel` (default): multithreaded decoding and encoding, through Rayon.
 - `profile` (default): stage timing rows when `J2K_PROFILE_STAGES` is set.
   Without it, profiling compiles to nothing.
+- `inline-wavelet` (default): faster wavelet code on wasm32. Turn it off for a
+  smaller module. Other targets ignore it.
 - `logging`: decoder diagnostics through the `log` crate.
 
 <!-- j2k-crate-footer -->

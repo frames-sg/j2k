@@ -51,13 +51,16 @@ lossy rate and quality targets, and lenient decoding.
 
 ## Feature flags
 
-Both features are enabled by default.
+All three features are enabled by default.
 
 - `simd` uses the `fearless_simd` kernels. Turn it off to build only the
   portable kernels.
 - `parallel` enables Rayon for CPU decoding and encoding. To keep SIMD and
   run CPU encoding, decoding and batch preparation on the calling thread, set
   `default-features = false, features = ["simd"]` on the `j2k` dependency.
+- `inline-wavelet` makes wavelet code faster on wasm32, for about 80 KB more
+  after gzip. The single-threaded setup above leaves it out, so add it there if
+  speed matters more than size. Other targets ignore it.
 
 Cargo combines features across dependencies. If another crate enables
 `j2k/parallel`, the whole build uses that feature. Enabling only

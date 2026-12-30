@@ -78,31 +78,31 @@ mod native {
                 type Sample = $sample;
                 const LEN: usize = <$vector<S> as SimdBase<S>>::LEN;
 
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn load(token: S, from: &[$sample]) -> Self {
                     Self(token, SimdBase::from_slice(token, from))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn splat(token: S, value: $sample) -> Self {
                     Self(token, SimdBase::splat(token, value))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn store(self, to: &mut [$sample]) {
                     self.1.store_slice(to);
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn add(self, other: Self) -> Self {
                     Self(self.0, self.1 + other.1)
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn sub(self, other: Self) -> Self {
                     Self(self.0, self.1 - other.1)
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn reversed(self) -> Self {
                     Self(self.0, self.1.reverse())
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn ahead(self) -> Self {
                     if Self::ROTATE {
                         Self(self.0, self.1.rotate_elements_left::<1>())
@@ -110,7 +110,7 @@ mod native {
                         self
                     }
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn behind(self) -> Self {
                     if Self::ROTATE {
                         Self(self.0, self.1.rotate_elements_right::<1>())
@@ -118,7 +118,7 @@ mod native {
                         self
                     }
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn successors(ahead: Self, next: Self) -> Self {
                     let token = next.0;
                     if Self::ROTATE {
@@ -129,7 +129,7 @@ mod native {
                         Self(token, ahead.1.slide::<1>(next.1))
                     }
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn predecessors(self, behind: Self) -> Self {
                     const { assert!(matches!(Self::LEN, 2 | 4 | 8 | 16)) };
                     if Self::ROTATE {
@@ -145,12 +145,12 @@ mod native {
                     };
                     Self(self.0, shifted)
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn alternate(self, other: Self) -> (Self, Self) {
                     let (first, second) = self.1.interleave(other.1);
                     (Self(self.0, first), Self(self.0, second))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn separate(self, other: Self) -> (Self, Self) {
                     let (first, second) = self.1.deinterleave(other.1);
                     (Self(self.0, first), Self(self.0, second))
@@ -163,20 +163,20 @@ mod native {
     lanes!(I64s, Integers, i64);
 
     impl<S: Simd> Reversible for F32s<S> {
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half(self) -> Self {
             Self(self.0, (self.1 * 0.5).floor())
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn quarter(self) -> Self {
             Self(self.0, (self.1 * 0.25).floor())
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn rounded_quarter(self) -> Self {
             // `mul_add` is fused only where that is fast.
             Self(self.0, self.1.mul_add(0.25, 0.5).floor())
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half_of_integer(self) -> Self {
             // An integer has no negative zero. Adding zero removes it.
             Self(self.0, (self.1.trunc() * 0.5).floor() + 0.0)
@@ -184,30 +184,30 @@ mod native {
     }
 
     impl<S: Simd> Reversible for I64s<S> {
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half(self) -> Self {
             Self(self.0, self.1 >> 1)
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn quarter(self) -> Self {
             Self(self.0, self.1 >> 2)
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn rounded_quarter(self) -> Self {
             Self(self.0, (self.1 + 2) >> 2)
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half_of_integer(self) -> Self {
             self.half()
         }
     }
 
     impl<S: Simd> Real for F32s<S> {
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn mul(self, other: Self) -> Self {
             Self(self.0, self.1 * other.1)
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn mul_add(self, factor: Self, addend: Self) -> Self {
             Self(self.0, self.1.mul_add_precise(factor.1, addend.1))
         }
@@ -239,41 +239,41 @@ mod plain {
                 type Sample = $sample;
                 const LEN: usize = $len;
 
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn load(token: S, from: &[$sample]) -> Self {
                     let mut lanes = [<$sample>::default(); $len];
                     lanes.copy_from_slice(from);
                     Self(token, lanes)
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn splat(token: S, value: $sample) -> Self {
                     Self(token, [value; $len])
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn store(self, to: &mut [$sample]) {
                     to.copy_from_slice(&self.1);
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn add(self, other: Self) -> Self {
                     Self(self.0, from_fn(|i| $add(self.1[i], other.1[i])))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn sub(self, other: Self) -> Self {
                     Self(self.0, from_fn(|i| $sub(self.1[i], other.1[i])))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn reversed(self) -> Self {
                     Self(self.0, from_fn(|i| self.1[$len - 1 - i]))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn ahead(self) -> Self {
                     self
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn behind(self) -> Self {
                     self
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn successors(ahead: Self, next: Self) -> Self {
                     let pick = |i| {
                         if i + 1 < $len {
@@ -284,7 +284,7 @@ mod plain {
                     };
                     Self(next.0, from_fn(pick))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn predecessors(self, behind: Self) -> Self {
                     let pick = |i| {
                         if i > 0 {
@@ -295,7 +295,7 @@ mod plain {
                     };
                     Self(self.0, from_fn(pick))
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn alternate(self, other: Self) -> (Self, Self) {
                     let pick = |i: usize| {
                         if i % 2 == 0 {
@@ -309,7 +309,7 @@ mod plain {
                         Self(self.0, from_fn(|i| pick(i + $len))),
                     )
                 }
-                #[inline(always)]
+                #[cfg_attr(inline_wavelet, inline(always))]
                 fn separate(self, other: Self) -> (Self, Self) {
                     let pick = |i: usize| {
                         if i < $len {
@@ -337,19 +337,19 @@ mod plain {
     lanes!(I64s, INTEGERS, i64, i64::wrapping_add, i64::wrapping_sub);
 
     impl<S: Simd> Reversible for F32s<S> {
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half(self) -> Self {
             Self(self.0, self.1.map(|x| self.0.floor(x * 0.5)))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn quarter(self) -> Self {
             Self(self.0, self.1.map(|x| self.0.floor(x * 0.25)))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn rounded_quarter(self) -> Self {
             Self(self.0, self.1.map(|x| self.0.floor(x * 0.25 + 0.5)))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half_of_integer(self) -> Self {
             // An integer has no negative zero. Adding zero removes it.
             let truncated = |x: f32| self.0.floor(x.abs()).copysign(x);
@@ -361,30 +361,30 @@ mod plain {
     }
 
     impl<S: Simd> Reversible for I64s<S> {
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half(self) -> Self {
             Self(self.0, self.1.map(|x| x >> 1))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn quarter(self) -> Self {
             Self(self.0, self.1.map(|x| x >> 2))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn rounded_quarter(self) -> Self {
             Self(self.0, self.1.map(|x| x.wrapping_add(2) >> 2))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn half_of_integer(self) -> Self {
             self.half()
         }
     }
 
     impl<S: Simd> Real for F32s<S> {
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn mul(self, other: Self) -> Self {
             Self(self.0, from_fn(|i| self.1[i] * other.1[i]))
         }
-        #[inline(always)]
+        #[cfg_attr(inline_wavelet, inline(always))]
         fn mul_add(self, factor: Self, addend: Self) -> Self {
             Self(
                 self.0,
