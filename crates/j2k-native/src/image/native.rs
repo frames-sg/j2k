@@ -520,6 +520,7 @@ fn native_bounds(bit_depth: u8, signed: bool) -> (f32, f32) {
     }
 }
 
+#[cfg(feature = "parallel")]
 #[expect(
     clippy::too_many_arguments,
     reason = "single-component fused last-level reconstruction keeps geometry, buffers, and packer explicit"

@@ -150,6 +150,10 @@ If you decode files from sources you don't trust, update: see
   decoder keeps at most four rendered block rows per component. Pixels are
   unchanged.
 
+- `j2k-native` builds without the `parallel` feature leave out a grayscale
+  packer that only parallel decodes use. A WebAssembly decoder got 14 KB smaller
+  after gzip (388 KB instead of 402 KB).
+
 ### JPEG 2000 and HTJ2K decoding
 
 - The `j2k` crate adds a `parallel` feature, enabled by default. Disable it
