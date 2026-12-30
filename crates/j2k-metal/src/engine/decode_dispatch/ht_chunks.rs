@@ -369,7 +369,7 @@ impl MetalHtChunkPlan<'_> {
             static COPIERS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
             let copiers = COPIERS.get_or_init(|| {
                 rayon::ThreadPoolBuilder::new()
-                    .num_threads(rayon::current_num_threads().min(8))
+                    .num_threads(j2k_core::batch_pool_threads().min(8))
                     .build()
                     .ok()
             });

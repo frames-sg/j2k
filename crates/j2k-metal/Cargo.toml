@@ -25,7 +25,7 @@ path = "src/lib.rs"
 
 [dependencies]
 j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.1" }
-j2k-core = { path = "../j2k-core", version = "=0.15.1" }
+j2k-core = { path = "../j2k-core", version = "=0.15.1", features = ["batch-runtime"] }
 j2k = { path = "../j2k", version = "=0.15.1" }
 j2k-native = { path = "../j2k-native", version = "=0.15.1" }
 j2k-metal-support = { path = "../j2k-metal-support", version = "=0.15.1" }
