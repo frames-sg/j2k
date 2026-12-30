@@ -4,6 +4,8 @@ use super::cpu_materialize::{
     decode_image_16, decode_image_u8, decode_planned_u8, ensure_batch_output_within_cap,
     try_zeroed_vec,
 };
+#[cfg(feature = "parallel")]
+use super::retained_worker_count;
 #[cfg(test)]
 use super::{
     cpu_fast::{classic_staging_fits, CpuGroupFastWorkspace},
@@ -13,11 +15,11 @@ use super::{
     BatchCodecRoute,
 };
 use super::{
-    decode_warnings_for_recovery, retained_worker_count, run_retained_chunks, Arc, BatchColor,
-    BatchDecodeOptions, BatchErrorStage, BatchGroupInfo, BatchInfrastructureError, BatchItemError,
-    BatchWorker, CpuBatchGroup, CpuBatchSamples, CpuDecodeParallelism, CpuExecution,
-    CpuPreparedImage, IndexedBatchError, J2kError, NativeSampleType, NonZeroUsize,
-    PreparedBatchGroupRef, TileBatchOptions, Vec,
+    decode_warnings_for_recovery, run_retained_chunks, Arc, BatchColor, BatchDecodeOptions,
+    BatchErrorStage, BatchGroupInfo, BatchInfrastructureError, BatchItemError, BatchWorker,
+    CpuBatchGroup, CpuBatchSamples, CpuDecodeParallelism, CpuExecution, CpuPreparedImage,
+    IndexedBatchError, J2kError, NativeSampleType, NonZeroUsize, PreparedBatchGroupRef,
+    TileBatchOptions, Vec,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 
@@ -126,15 +128,20 @@ pub(super) fn decode_cpu_group(
         && state.fast.prepare_group(group)?;
     let (pooled, image_parallelism) =
         image_policy(group.images.len(), streams_rows, workers_option);
+    #[cfg(not(feature = "parallel"))]
+    let _ = (pooled, stream_pool);
     // A Rayon worker waiting in `install` on the stream pool would run its
     // own pool's queued jobs meanwhile, such as another caller's item that
     // needs a lock this one holds. From a Rayon worker, streamed images
     // decode serially on the batch's own threads instead.
-    let pooled = pooled && !crate::batch::scheduler::on_rayon_worker();
-    let stream_pool = if pooled {
-        Some(stream_pool.get(workers.len())?)
-    } else {
-        None
+    #[cfg(feature = "parallel")]
+    let stream_pool = {
+        let pooled = pooled && !crate::batch::scheduler::on_rayon_worker();
+        if pooled {
+            Some(stream_pool.get(workers.len())?)
+        } else {
+            None
+        }
     };
     let samples_per_image =
         group
@@ -180,6 +187,7 @@ pub(super) fn decode_cpu_group(
                 tile_options,
                 samples_per_image,
                 &mut values,
+                #[cfg(feature = "parallel")]
                 stream_pool,
                 image_parallelism,
                 u8_group_decoder(&group),
@@ -205,6 +213,7 @@ pub(super) fn decode_cpu_group(
                 tile_options,
                 samples_per_image,
                 &mut values,
+                #[cfg(feature = "parallel")]
                 stream_pool,
                 image_parallelism,
                 decode_image_16,
@@ -230,6 +239,7 @@ pub(super) fn decode_cpu_group(
                 tile_options,
                 samples_per_image,
                 &mut values,
+                #[cfg(feature = "parallel")]
                 stream_pool,
                 image_parallelism,
                 decode_image_16,
@@ -294,6 +304,7 @@ pub(super) fn image_policy(
 /// With at least one worker per pool thread, idle workers can take bands from
 /// the last images in flight. With fewer workers, budget each image for the
 /// rings it would hold alone on the pool.
+#[cfg(feature = "parallel")]
 pub(super) fn shares_stream_pool(
     job_count: usize,
     tile_options: TileBatchOptions,
@@ -314,11 +325,17 @@ pub(super) fn shared_ring_bytes(lengths: impl ExactSizeIterator<Item = usize>) -
 /// A shared pool lets idle threads decode Tier-1 bands of unfinished images. Its
 /// size caps parallelism at the requested worker count even when the last batch
 /// has fewer images than workers.
+#[cfg(feature = "parallel")]
 #[derive(Default)]
 pub(super) struct CpuStreamPool {
     pool: Option<(u32, rayon::ThreadPool)>,
 }
 
+#[cfg(not(feature = "parallel"))]
+#[derive(Default)]
+pub(super) struct CpuStreamPool;
+
+#[cfg(feature = "parallel")]
 impl CpuStreamPool {
     fn get(&mut self, threads: usize) -> Result<&rayon::ThreadPool, BatchInfrastructureError> {
         let pid = std::process::id();
@@ -388,6 +405,10 @@ fn u8_group_decoder(group: &PreparedBatchGroupRef<'_>) -> CpuDecodeFn<u8> {
     clippy::too_many_arguments,
     reason = "worker policy and output storage are shared by all sample types"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one image loop serves the stream-pool and pool-free decode paths"
+)]
 fn run_typed_group<T: Copy + Send>(
     workers: &mut [BatchWorker],
     group: PreparedBatchGroupRef<'_>,
@@ -395,7 +416,7 @@ fn run_typed_group<T: Copy + Send>(
     tile_options: TileBatchOptions,
     samples_per_image: usize,
     output: &mut Vec<T>,
-    stream_pool: Option<&rayon::ThreadPool>,
+    #[cfg(feature = "parallel")] stream_pool: Option<&rayon::ThreadPool>,
     image_parallelism: Option<CpuDecodeParallelism>,
     decode: CpuDecodeFn<T>,
     #[cfg(test)] staged: Option<StagedDecode<'_, T>>,
@@ -431,10 +452,13 @@ fn run_typed_group<T: Copy + Send>(
         )?;
         return compact_group(group, samples_per_image, output, results, errors);
     }
+    #[cfg(feature = "parallel")]
     let shared_pool = match stream_pool {
         Some(pool) => shares_stream_pool(jobs.len(), tile_options, pool.current_num_threads())?,
         None => false,
     };
+    #[cfg(not(feature = "parallel"))]
+    let shared_pool = false;
     let shared_bytes = shared_ring_bytes(group.images.iter().map(|image| image.bytes().len()));
     run_retained_chunks(
         workers,
@@ -469,27 +493,31 @@ fn run_typed_group<T: Copy + Send>(
                                     .saturating_add(owned_output_bytes),
                             )
                             .map_err(|error| control.native_error(error))?;
-                        context.with_operation_control(native, |context| match stream_pool {
-                            Some(pool) => pool.install(|| {
+                        context.with_operation_control(native, |context| {
+                            let mut run_decode = |parallelism| {
                                 decode(
                                     job.image,
                                     options,
                                     group.info,
-                                    CpuDecodeParallelism::Auto,
+                                    parallelism,
                                     context,
                                     worker,
                                     (job.output, owned_output_bytes),
                                 )
-                            }),
-                            None => decode(
-                                job.image,
-                                options,
-                                group.info,
-                                parallelism,
-                                context,
-                                worker,
-                                (job.output, owned_output_bytes),
-                            ),
+                            };
+                            #[cfg(feature = "parallel")]
+                            {
+                                match stream_pool {
+                                    Some(pool) => {
+                                        pool.install(|| run_decode(CpuDecodeParallelism::Auto))
+                                    }
+                                    None => run_decode(parallelism),
+                                }
+                            }
+                            #[cfg(not(feature = "parallel"))]
+                            {
+                                run_decode(parallelism)
+                            }
                         })
                     })
                 }));

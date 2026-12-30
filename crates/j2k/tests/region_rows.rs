@@ -440,7 +440,9 @@ fn tight_regions_over_several_tiles_match_the_full_decode() {
                         // rows stream; at 1/8 resolution no IDWT level is
                         // left to stream them from.
                         let on_workers = tile_worker_reports(&pool_name(threads)) - reports;
-                        let expected = usize::from(fmt == PixelFormat::Rgb8 && levels < 3);
+                        let expected = usize::from(
+                            cfg!(feature = "parallel") && fmt == PixelFormat::Rgb8 && levels < 3,
+                        );
                         assert_eq!(on_workers, expected, "{case} on {threads}");
                     }
                 }

@@ -147,7 +147,7 @@ pub(super) fn prepare_dwt_band_for_session(
             settings
                 .session
                 .checked_phase(retained_base_bytes, "packed DWT contiguous subband copy")?;
-            let parallel = accelerator.prefer_parallel_cpu_code_block_fallback();
+            let parallel = crate::j2c::encode::parallel_cpu_stages(accelerator);
             copy_band_rows(view, &mut coefficients, coefficient_count, parallel)?;
             if coefficients.len() != coefficient_count {
                 return Err(crate::EncodeError::InternalInvariant {

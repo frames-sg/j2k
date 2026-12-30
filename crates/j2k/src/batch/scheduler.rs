@@ -3,9 +3,10 @@
 use alloc::vec::Vec;
 use std::sync::Arc;
 
+#[cfg(feature = "parallel")]
+use j2k_core::tile_batch_worker_count;
 use j2k_core::{
-    tile_batch_worker_count, try_collect_ordered_batch_results_with_limits,
-    BatchInfrastructureError, TileBatchOptions,
+    try_collect_ordered_batch_results_with_limits, BatchInfrastructureError, TileBatchOptions,
 };
 
 use super::admission::BatchAllocationBudget;
@@ -21,15 +22,20 @@ use crate::CpuDecodeParallelism;
 
 mod dynamic;
 mod retained;
+#[cfg(all(test, not(feature = "parallel")))]
+mod serial_tests;
 
+#[cfg(feature = "parallel")]
+pub(crate) use self::dynamic::on_rayon_worker;
 pub(crate) use self::dynamic::{
-    batch_pool_threads, on_rayon_worker, run_dynamic, BatchThreads, Claim, WorkerThreads,
+    batch_pool_threads, run_dynamic, BatchThreads, Claim, WorkerThreads,
 };
 #[cfg(test)]
 pub(crate) use self::retained::retained_inner_parallelism;
+#[cfg(feature = "parallel")]
+pub(crate) use self::retained::retained_worker_count;
 pub(crate) use self::retained::{
-    decode_retained_jobs, decode_retained_tiles, retained_worker_count, run_retained_chunks,
-    run_retained_serial_chunks,
+    decode_retained_jobs, decode_retained_tiles, run_retained_chunks, run_retained_serial_chunks,
 };
 
 pub(super) type ScopedWorkerHandle<'scope> = (
@@ -88,7 +94,10 @@ pub(super) fn plan_direct_batch(
     options: TileBatchOptions,
 ) -> Result<BatchPlan, BatchInfrastructureError> {
     let available = available_tile_batch_workers();
+    #[cfg(feature = "parallel")]
     let desired_workers = tile_batch_worker_count(job_count, options, available);
+    #[cfg(not(feature = "parallel"))]
+    let desired_workers = 1;
     let plan = select_direct_batch_plan(job_count, desired_workers)?;
     Ok(with_inner_parallelism(plan, job_count, options, available))
 }
@@ -98,12 +107,15 @@ pub(super) fn plan_batch(
     options: TileBatchOptions,
 ) -> Result<BatchPlan, BatchInfrastructureError> {
     let available = available_tile_batch_workers();
+    #[cfg(feature = "parallel")]
     let desired_workers = tile_batch_worker_count(job_count, options, available);
+    #[cfg(not(feature = "parallel"))]
+    let desired_workers = 1;
     let plan = select_batch_plan(job_count, desired_workers)?;
     Ok(with_inner_parallelism(plan, job_count, options, available))
 }
 
-/// A lone job always may parallelize internally, whatever the worker count.
+/// A lone job with a pool may parallelize internally at any worker count.
 /// Otherwise, when the caller left the worker count to the codec and memory
 /// admission granted fewer workers than the host has threads, each worker
 /// spreads one decode's code blocks and wavelet bands over the shared pool so
@@ -165,6 +177,7 @@ where
     workers.resize_with(plan.worker_count, || {
         let mut worker = BatchWorker::new(plan.inner_parallelism, allocation_budget.cloned());
         worker.allow_inner_parallelism(threads.inner_parallel());
+        #[cfg(feature = "parallel")]
         worker.set_inner_pool(threads.inner_pool());
         worker
     });
@@ -188,6 +201,7 @@ where
     // Worker contexts and both scratch owners end before collection, and
     // before the leased pool goes back for another batch.
     drop(workers);
+    #[cfg(feature = "parallel")]
     drop(threads);
     decode_result?;
 
@@ -256,6 +270,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "parallel")]
     #[test]
     fn only_claims_after_the_first_worker_count_may_parallelize_the_tail() {
         let workers = 4;

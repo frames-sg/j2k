@@ -253,7 +253,7 @@ pub(super) fn prepare_subband_for_session(
     }
 
     let plan = F32SubbandPlan::try_new(request)?;
-    let parallel = accelerator.prefer_parallel_cpu_code_block_fallback();
+    let parallel = crate::j2c::encode::parallel_cpu_stages(accelerator);
     let coefficients = match request.coefficients {
         SubbandSamples::Contiguous(coefficients) => coefficients,
         SubbandSamples::Packed(view)
@@ -566,7 +566,7 @@ fn try_quantize_subband(
             request.step_size,
             plan.range_bits,
             request.reversible,
-            accelerator.prefer_parallel_cpu_code_block_fallback(),
+            crate::j2c::encode::parallel_cpu_stages(accelerator),
         )?,
     };
     let actual_bytes =

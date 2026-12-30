@@ -20,26 +20,29 @@ name = "j2k"
 path = "src/lib.rs"
 
 [features]
-default = ["simd", "inline-wavelet"]
+default = ["simd", "parallel", "inline-wavelet"]
 inline-wavelet = ["j2k-native/inline-wavelet"]
 simd = ["j2k-native/simd"]
+parallel = ["dep:rayon", "j2k-core/batch-runtime", "j2k-native/parallel"]
 
 [dependencies]
-j2k-core = { path = "../j2k-core", version = "=0.15.1", features = ["batch-runtime"] }
-j2k-native = { path = "../j2k-native", version = "=0.15.1", default-features = false, features = ["std", "parallel", "profile"] }
+j2k-core = { path = "../j2k-core", version = "=0.15.1", features = ["batch-queue"] }
+j2k-native = { path = "../j2k-native", version = "=0.15.1", default-features = false, features = ["std", "profile"] }
 j2k-types = { path = "../j2k-types", version = "=0.15.1" }
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 moxcms = { workspace = true }
-rayon = { workspace = true }
+rayon = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# WHY: The serial regression checks whether decoding initialized Rayon's global pool.
+rayon = { workspace = true }
 j2k-alloc-probe = { path = "../j2k-alloc-probe" }
 log = { workspace = true }
 proptest = { workspace = true }
 criterion = { workspace = true }
-# `logging` lets tests see which route the native decoder took.
-j2k-native = { path = "../j2k-native", version = "=0.15.1", features = ["logging"] }
+# WHY: Tests need route logging without re-enabling native default features.
+j2k-native = { path = "../j2k-native", version = "=0.15.1", default-features = false, features = ["logging"] }
 j2k-test-support = { path = "../j2k-test-support", features = ["j2k-reference"] }
 
 [[bench]]
@@ -51,6 +54,7 @@ test = false
 name = "batch_pool"
 harness = false
 test = false
+required-features = ["parallel"]
 
 [lints.rust]
 unsafe_code     = "forbid"

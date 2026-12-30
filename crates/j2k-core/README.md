@@ -9,7 +9,9 @@
 The traits and types that J2K's codec crates share: `PixelFormat`, `Rect`,
 `Downscale`, `BackendRequest`, `BatchLayout`, `DecodeOutcome`, and the decode
 traits (`ImageDecode`, `ImageDecodeDevice`, `TileBatchDecode`,
-`TileDecompress`). It implements no codec and is `no_std` with `alloc`.
+`TileDecompress`). The default build uses `no_std` with `alloc`. The
+`batch-queue` feature needs `std`, and `batch-runtime` adds Rayon pools to
+that queue.
 
 Applications rarely need it directly: [`j2k`](https://crates.io/crates/j2k)
 and [`j2k-jpeg`](https://crates.io/crates/j2k-jpeg) re-export the common

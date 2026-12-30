@@ -291,11 +291,12 @@ fn try_prepare_rgb8_dwt_components(
     let owner_bytes =
         checked_element_bytes::<OwnedDwtComponent>(3, "transform DWT component owners")?;
     let owner_phase_bytes = checked_add_bytes(plan_bytes, owner_bytes, "DWT owner phase")?;
+    let parallel = crate::j2c::encode::parallel_cpu_stages(accelerator);
     let scratch_count = dwt_scratch_count(
         request,
         crate::j2c::fdwt::packed_rgb8_dwt_scratch_len,
         checked_add_bytes(owner_phase_bytes, planes_bytes, "DWT owner phase")?,
-        accelerator.prefer_parallel_cpu_code_block_fallback(),
+        parallel,
     )?;
     let scratch_bytes = checked_element_bytes::<f32>(scratch_count, "packed DWT line scratch")?;
     request.session.checked_phase(
@@ -315,8 +316,7 @@ fn try_prepare_rgb8_dwt_components(
         .try_reserve_exact(scratch_count)
         .map_err(|_| host_allocation_failed("packed DWT line scratch", scratch_bytes))?;
     line_scratch.resize(scratch_count, 0.0);
-    let parallel = accelerator.prefer_parallel_cpu_code_block_fallback()
-        && crate::cpu_decode_pool_threads() > 1;
+    let parallel = parallel && crate::cpu_decode_pool_threads() > 1;
     let mut planes = try_rgb_planes(samples, planes_bytes, parallel)?;
     let [luma, blue, red] = planes.as_mut_slice() else {
         return Err(NativeEncodePipelineError::internal_invariant(
@@ -390,11 +390,12 @@ fn try_prepare_gray_dwt_component(
     let owner_bytes =
         checked_element_bytes::<OwnedDwtComponent>(1, "transform DWT component owners")?;
     let owner_phase_bytes = checked_add_bytes(plan_bytes, owner_bytes, "DWT owner phase")?;
+    let parallel = crate::j2c::encode::parallel_cpu_stages(accelerator);
     let scratch_count = dwt_scratch_count(
         request,
         crate::j2c::fdwt::packed_dwt_scratch_len,
         checked_add_bytes(owner_phase_bytes, component_bytes, "DWT owner phase")?,
-        accelerator.prefer_parallel_cpu_code_block_fallback(),
+        parallel,
     )?;
     let scratch_bytes = checked_element_bytes::<f32>(scratch_count, "packed DWT line scratch")?;
     request.session.checked_phase(
@@ -414,7 +415,7 @@ fn try_prepare_gray_dwt_component(
         .try_reserve_exact(scratch_count)
         .map_err(|_| host_allocation_failed("packed DWT line scratch", scratch_bytes))?;
     line_scratch.resize(scratch_count, 0.0);
-    let mut coefficients = if crate::fresh_decode_buffers_come_zeroed(true) {
+    let mut coefficients = if crate::fresh_decode_buffers_come_zeroed(parallel) {
         bytemuck::allocation::try_zeroed_vec::<f32>(samples)
             .map_err(|()| host_allocation_failed("transform component planes", component_bytes))?
     } else {
@@ -589,7 +590,7 @@ fn prepare_deinterleaved_components(
                 request.num_components,
                 request.bit_depth,
                 request.signed,
-                accelerator.prefer_parallel_cpu_code_block_fallback(),
+                crate::j2c::encode::parallel_cpu_stages(accelerator),
             )?,
         }
     };
@@ -647,7 +648,7 @@ fn prepare_dwt_components(
         components.len(),
         component_bytes,
         plan_bytes,
-        accelerator.prefer_parallel_cpu_code_block_fallback(),
+        crate::j2c::encode::parallel_cpu_stages(accelerator),
     )?;
     for component_index in 0..components.len() {
         let component = core::mem::take(&mut components[component_index]);
@@ -815,10 +816,13 @@ fn dwt_scratch_count(
     parallel: bool,
 ) -> NativeEncodePipelineResult<usize> {
     let serial = scratch_len(request.width, request.height)?;
+    if !parallel {
+        return Ok(serial);
+    }
     #[cfg(feature = "parallel")]
     if let Some(count) = serial
         .checked_mul(rayon::current_num_threads())
-        .filter(|&count| parallel && count > serial)
+        .filter(|&count| count > serial)
     {
         let phase_bytes = checked_element_bytes::<f32>(count, "parallel packed DWT scratch")
             .and_then(|bytes| checked_add_bytes(owner_phase_bytes, bytes, "DWT owner phase"));
@@ -835,7 +839,7 @@ fn dwt_scratch_count(
             Err(error) => return Err(error.into()),
         }
     }
-    let _ = (owner_phase_bytes, parallel);
+    let _ = owner_phase_bytes;
     Ok(serial)
 }
 

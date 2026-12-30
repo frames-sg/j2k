@@ -238,14 +238,48 @@ pub fn encode(
     })
 }
 
+#[cfg(feature = "parallel")]
+std::thread_local! {
+    static SERIAL_ENCODING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Keep native CPU encoding on the calling thread for the duration of `work`.
+/// Nested calls inherit this policy. Returning or unwinding restores the
+/// previous policy. Accelerator implementations control their own threads.
+#[doc(hidden)]
+pub fn with_serial_encoding<R>(work: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "parallel")]
+    let _restore = {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SERIAL_ENCODING.set(self.0);
+            }
+        }
+        Restore(SERIAL_ENCODING.replace(true))
+    };
+    work()
+}
+
+pub(crate) fn parallel_encoding() -> bool {
+    #[cfg(feature = "parallel")]
+    return !SERIAL_ENCODING.get();
+    #[cfg(not(feature = "parallel"))]
+    false
+}
+
+fn parallel_cpu_stages(accelerator: &impl J2kEncodeStageAccelerator) -> bool {
+    parallel_encoding() && accelerator.prefer_parallel_cpu_code_block_fallback()
+}
+
 /// Smaller encodes stay on the calling thread to avoid the pool handoff
 /// overhead.
 #[cfg(feature = "parallel")]
 const MIN_POOL_WORKER_INPUT_BYTES: usize = 1 << 16;
 
 #[cfg(feature = "parallel")]
-pub(crate) const fn pool_worker_sized(input_bytes: usize) -> bool {
-    input_bytes >= MIN_POOL_WORKER_INPUT_BYTES
+pub(crate) fn pool_worker_sized(input_bytes: usize) -> bool {
+    input_bytes >= MIN_POOL_WORKER_INPUT_BYTES && parallel_encoding()
 }
 
 #[cfg(not(feature = "parallel"))]

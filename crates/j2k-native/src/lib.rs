@@ -236,6 +236,8 @@ pub use error::{
     ColorError, DecodeError, DecodeErrorClass, DecodingError, DirectPlanUnsupportedReason,
     EncodeError, EncodeResult, FormatError, MarkerError, Result, TileError, ValidationError,
 };
+#[doc(hidden)]
+pub use j2c::encode::with_serial_encoding;
 #[cfg(test)]
 pub(crate) use j2c::encode::NativeEncodeRetainedInput;
 pub use j2c::encode::{

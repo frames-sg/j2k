@@ -152,9 +152,13 @@ If you decode files from sources you don't trust, update: see
 
 ### JPEG 2000 and HTJ2K decoding
 
+- The `j2k` crate adds a `parallel` feature, enabled by default. Disable it
+  to run CPU decoding and batch preparation on the calling thread.
+  ([#509](https://github.com/frames-sg/j2k/pull/509))
+
 - The `j2k` crate enables its new `simd` feature by default. Set
-  `default-features = false` on the `j2k` dependency to use the portable
-  kernels. Parallel decoding stays enabled.
+  `default-features = false, features = ["parallel"]` on the `j2k` dependency
+  to use the portable kernels. Parallel decoding stays enabled.
   ([#504](https://github.com/frames-sg/j2k/pull/504))
 
 - WebAssembly builds can trade a little speed for size. `j2k` and `j2k-native`
@@ -254,6 +258,10 @@ If you decode files from sources you don't trust, update: see
   rejects.
 
 ### Encoding
+
+- With `j2k/parallel` off, CPU encoding and round-trip validation stay on
+  the calling thread even if another dependency enables `j2k-native/parallel`.
+  ([#512](https://github.com/frames-sg/j2k/issues/512))
 
 - PPT segments always end with a whole packet header. When a tile's packet
   headers needed more than one segment, the encoder used to write a file that

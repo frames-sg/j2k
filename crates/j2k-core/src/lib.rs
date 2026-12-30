@@ -4,7 +4,7 @@
 #![no_std]
 #![warn(unreachable_pub)]
 extern crate alloc;
-#[cfg(feature = "batch-runtime")]
+#[cfg(feature = "batch-queue")]
 extern crate std;
 
 #[doc(hidden)]
@@ -62,10 +62,7 @@ pub use accelerator::{
 pub use backend::{BackendCapabilities, BackendKind, BackendRequest, CpuFeatures};
 #[cfg(feature = "batch-runtime")]
 #[doc(hidden)]
-pub use batch::{
-    batch_pool_threads, DynamicBatchClaim, DynamicBatchJobs, RetainedBatchPoolLease,
-    RetainedBatchPools,
-};
+pub use batch::{batch_pool_threads, RetainedBatchPoolLease, RetainedBatchPools};
 pub use batch::{
     checked_batch_count_product, checked_batch_count_sum, checked_batch_size_product,
     checked_batch_size_sum, tile_batch_worker_count, try_batch_reserve_for_push,
@@ -80,6 +77,9 @@ pub use batch::{
 };
 #[doc(hidden)]
 pub use batch::{plan_ht_gpu_job_chunks, plan_ht_gpu_job_chunks_with_external_live_bytes};
+#[cfg(feature = "batch-queue")]
+#[doc(hidden)]
+pub use batch::{DynamicBatchClaim, DynamicBatchJobs};
 pub use buffer::{
     checked_surface_len, copy_tight_pixels_to_strided_output, ensure_allocation_within_cap,
     strided_output_len, strided_output_len_capped, validate_strided_output_buffer,

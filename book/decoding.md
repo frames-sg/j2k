@@ -115,7 +115,10 @@ data or a memory limit can still cause the decode to fail.
 ## Tiles
 
 For TIFF or DICOM tiles stored as separate codestreams, `decode_tiles_into`
-writes to your buffers in parallel and returns results in input order.
+writes to your buffers and returns results in input order. The default
+`parallel` feature lets it decode several tiles at once. With this feature
+off, CPU decoding and batch preparation run on the calling thread even
+when you request several workers.
 
 ```rust
 use j2k::{decode_tiles_into, PixelFormat, TileBatchOptions, TileDecodeJob};
@@ -137,8 +140,8 @@ The library limits concurrent decodes to about half of host memory.
 Workers take the next tile as they finish. For repeated calls, two limits
 matter.
 
-- **Threads.** The library keeps up to four worker pools separate from
-  global Rayon. Each defaults to one thread per core. Set
+- **Threads.** With `parallel` enabled, the library keeps up to four pools
+  separate from global Rayon. Each defaults to one thread per core. Set
   `RAYON_NUM_THREADS` before the first batch to override that count.
   Additional concurrent batches start temporary workers. These batches
   and calls from inside Rayon use one thread per tile.
@@ -154,8 +157,8 @@ whole-image decode.
 
 ## Batch decoding
 
-`CpuBatchDecoder` decodes many owned images in parallel and groups the
-results by shape into dense tensors:
+`CpuBatchDecoder` decodes owned images and groups the results by shape into
+dense tensors. It follows the same [thread settings](#tiles) as tile batches.
 
 ```rust
 use j2k::{

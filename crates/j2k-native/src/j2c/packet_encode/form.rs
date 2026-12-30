@@ -358,6 +358,7 @@ where
 {
     #[cfg(feature = "parallel")]
     let pool = descriptors.len() > 1
+        && crate::j2c::encode::parallel_encoding()
         && rayon::current_num_threads() > 1
         && packets
             .iter()
