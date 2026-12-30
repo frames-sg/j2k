@@ -43,8 +43,13 @@ serial paths, at the cost of worse performance.
 The crate is `no_std` compatible but requires an allocator to be available.
 */
 
-// The wavelet modules expect `clippy::inline_always`, which can't fire without the cfg.
-#![cfg_attr(not(inline_wavelet), allow(unfulfilled_lint_expectations))]
+#![cfg_attr(
+    not(inline_wavelet),
+    allow(
+        unfulfilled_lint_expectations,
+        reason = "the wavelet modules expect `clippy::inline_always`, which can't fire without the cfg"
+    )
+)]
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 #![forbid(unsafe_code)]
 #![forbid(missing_docs)]
