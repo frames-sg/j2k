@@ -9,12 +9,24 @@ use j2k_native::{
 
 use crate::{BackendError, BackendErrorKind, J2kError};
 
-fn validation_image<'a>(
+fn validate_with_decoder<'a, T>(
     codestream: &'a [u8],
     retained_capacity: usize,
     context: &'static str,
-) -> Result<Image<'a>, J2kError> {
-    Image::new_with_retained_baseline(codestream, &DecodeSettings::default(), retained_capacity)
+    decode: impl FnOnce(&Image<'a>, &mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<T>,
+) -> Result<T, J2kError> {
+    let image = Image::new_with_retained_baseline(
+        codestream,
+        &DecodeSettings::default(),
+        retained_capacity,
+    )
+    .map_err(|source| validation_decode_error(source, context))?;
+    let control = j2k_native::DecodeOperationControl::default()
+        .beside_retained_bytes(retained_capacity)
+        .map_err(|source| validation_decode_error(source, context))?;
+    crate::CpuDecodeParallelism::Auto
+        .native_context()
+        .with_operation_control(control, |decoder| decode(&image, decoder))
         .map_err(|source| validation_decode_error(source, context))
 }
 
@@ -31,9 +43,12 @@ pub(super) fn decode_native_for_validation(
             .saturating_add(additional_retained_bytes),
         context,
     )?;
-    validation_image(codestream, retained_capacity, context)?
-        .decode_native_with_retained_capacity(retained_capacity)
-        .map_err(|source| validation_decode_error(source, context))
+    validate_with_decoder(
+        codestream,
+        retained_capacity,
+        context,
+        Image::decode_native_with_context,
+    )
 }
 
 pub(super) fn decode_native_components_for_validation(
@@ -41,9 +56,12 @@ pub(super) fn decode_native_components_for_validation(
     context: &'static str,
 ) -> Result<DecodedNativeComponents, J2kError> {
     let retained_capacity = validation_retained_capacity(codestream.capacity(), context)?;
-    validation_image(codestream, retained_capacity, context)?
-        .decode_native_components_with_retained_capacity(retained_capacity)
-        .map_err(|source| validation_decode_error(source, context))
+    validate_with_decoder(
+        codestream,
+        retained_capacity,
+        context,
+        Image::decode_native_components_with_context,
+    )
 }
 
 pub(super) fn validation_retained_capacity(

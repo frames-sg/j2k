@@ -33,7 +33,8 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_ht_cpu_results_accounted(
         return Ok(encoded);
     }
 
-    let parallel = cfg!(feature = "parallel") && jobs.len() >= HT_CPU_PARALLEL_FALLBACK_MIN_JOBS;
+    let parallel =
+        crate::j2c::encode::parallel_encoding() && jobs.len() >= HT_CPU_PARALLEL_FALLBACK_MIN_JOBS;
     let wave_size = cpu_worker_limit(jobs.len(), parallel).max(1);
     let (mut workspaces, workspace_owner_bytes) = tracker
         .try_vec::<ht_block_encode::HtEncodeWorkspace>(
@@ -148,7 +149,7 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_classic_cpu_results_accounted
     )?;
     encoded.resize_with(jobs.len(), || None);
 
-    let parallel = cfg!(feature = "parallel");
+    let parallel = crate::j2c::encode::parallel_encoding();
     let workers = cpu_worker_limit(jobs.len(), parallel).max(1);
     let (mut workspaces, workspace_owner_bytes) = tracker
         .try_vec::<bitplane_encode::ClassicEncodeWorkspace>(
