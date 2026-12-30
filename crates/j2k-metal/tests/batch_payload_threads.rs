@@ -5,6 +5,8 @@
 
 #![cfg(target_os = "macos")]
 
+use std::num::NonZeroUsize;
+
 use j2k::{BatchDecodeOptions, BatchLayout, EncodedImage};
 use j2k_metal::MetalBatchDecoder;
 use j2k_native::{encode_htj2k, EncodeOptions};
@@ -48,6 +50,8 @@ fn copying_a_large_payload_leaves_the_global_pool_unstarted() {
 
     let mut options = BatchDecodeOptions::default();
     options.layout = BatchLayout::Nhwc;
+    // WHY: Preparing a batch with one worker starts the global pool by itself.
+    options.workers = NonZeroUsize::new(2);
     let mut decoder =
         MetalBatchDecoder::system_default_with_options(options).expect("Metal batch decoder");
     let inputs = streams.map(|stream| EncodedImage::full(stream.into()));
