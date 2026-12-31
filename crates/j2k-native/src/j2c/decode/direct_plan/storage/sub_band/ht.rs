@@ -125,6 +125,12 @@ fn append_referenced_payload_records(
                 });
             }
             ht_block_decode::HtCodeBlockSegmentKind::Refinement => {
+                // An empty refinement piece carries no bytes; recording it
+                // would add a payload record the decode cursor has no length
+                // for, so the block's payloads fail to add up.
+                if range.length == 0 {
+                    return Ok(());
+                }
                 let first = payloads
                     .get_mut(first_record)
                     .ok_or(crate::DecodingError::CodeBlockDecodeFailure)?;

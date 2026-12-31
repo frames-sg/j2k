@@ -233,6 +233,11 @@ If you decode files from sources you don't trust, update: see
   ask for the pool's size when allocating working memory, which started threads
   the decode never used.
 
+- A valid HTJ2K code block whose refinement pass arrives in several pieces no
+  longer fails region and prepared decodes when one piece is empty. The empty
+  piece was recorded as a payload record the decode cursor rejected.
+  ([#506](https://github.com/frames-sg/j2k/issues/506))
+
 ### Batch decoding
 
 - Batch preparation accepts partial JP2 and JPH codestream boxes when partial
