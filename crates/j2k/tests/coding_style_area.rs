@@ -174,41 +174,34 @@ fn reduced_area_rejects_empty_outside_and_overdeep_requests() {
     );
 }
 
-/// GPU planners need the decoder's grid even when an extra byte in the COD
-/// length makes the strict parser reject the header.
+/// GPU planners need the decoder's grid, and no grid for a header that the
+/// decoder refuses.
 #[test]
-fn inspected_grid_matches_the_decoder_when_the_native_parser_reads_the_header() {
-    let mut bytes = encode_gray(48, 40, &EncodeOptions::default());
+fn inspected_grid_matches_the_decoder_and_both_refuse_a_wrong_cod_length() {
+    let clean = encode_gray(48, 40, &EncodeOptions::default());
+    let decoder = J2kDecoder::new(&clean).expect("the decoder reads the header");
+    let grid = J2kDecoder::inspect_reference_grid(&clean).expect("inspected grid");
+    assert_eq!(grid, decoder.reference_grid());
+
+    let mut bytes = clean;
     let cod = bytes
         .windows(2)
         .position(|marker| marker == [0xff, 0x52])
         .expect("COD");
     bytes[cod + 3] += 1;
-    let decoder = J2kDecoder::new(&bytes).expect("the decoder reads the header");
-    let grid = J2kDecoder::inspect_reference_grid(&bytes).expect("inspected grid");
-    assert_eq!(grid, decoder.reference_grid());
+    assert!(J2kDecoder::new(&bytes).is_err());
+    assert!(J2kDecoder::inspect_reference_grid(&bytes).is_err());
 }
 
-/// Use the image area for recovered headers. Using the sampled grid would
-/// apply subsampling twice.
+/// Using the sampled grid would apply subsampling twice.
 #[test]
-fn a_recovered_header_of_a_shared_sampling_image_reports_the_image_area() {
-    let (clean, pixels) = j2k_test_support::shared_sampling_j2k_fixture(1, (2, 2), (22, 18), false);
-    let mut bytes = clean.clone();
-    let cod = bytes
-        .windows(2)
-        .position(|marker| marker == [0xff, 0x52])
-        .expect("COD");
-    bytes[cod + 3] += 1;
-
-    let expected = J2kDecoder::new(&clean).expect("clean decoder");
+fn a_shared_sampling_image_reports_the_image_area() {
+    let (bytes, pixels) = j2k_test_support::shared_sampling_j2k_fixture(1, (2, 2), (22, 18), false);
     let mut decoder = J2kDecoder::new(&bytes).expect("the decoder reads the header");
     assert_eq!(decoder.info().dimensions, (22, 18));
-    assert_eq!(decoder.info().dimensions, expected.info().dimensions);
-    assert_eq!(decoder.reference_grid(), expected.reference_grid());
     assert_eq!(
         J2kDecoder::inspect_reference_grid(&bytes).expect("inspected grid"),
-        expected.reference_grid()
+        decoder.reference_grid()
     );
     assert_eq!(
         J2kDecoder::inspect(&bytes).expect("inspect").dimensions,

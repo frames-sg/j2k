@@ -326,8 +326,8 @@ fn open_ended_packet_length(reader: &BitCursor<'_>, strict: bool) -> Result<(usi
 
 /// Apply COC and QCC after COD and QCD regardless of marker order (T.800 Annex
 /// A). The last override for each component wins, except that Scoc flags
-/// accumulate. Tile-part segment lengths bound the parser, while the main
-/// header reads these markers by field count.
+/// accumulate. Each segment's length bounds its parser, and bytes after its
+/// last field are skipped. In the main header COD and COC must have none.
 #[derive(Default)]
 struct TilePartCoding {
     cod: Option<CodingDefaults>,

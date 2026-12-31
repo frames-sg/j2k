@@ -6,7 +6,8 @@
 //! Every parser takes the bytes from the length field on, that is, from just
 //! after the marker, and tells in [`Parsed::used`] how many of them belong to
 //! the segment. SIZ, COD, COC, QCD and QCC end after the last field that is
-//! read, whatever their length field says; the others end where it says.
+//! read, whatever their length field says; the others end where it says. The
+//! codestream reader checks the lengths of COD and COC.
 
 mod coding;
 mod geometry;

@@ -87,10 +87,6 @@ pub(super) fn valid() -> Vec<u8> {
 }
 
 fn accepted_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
-    // Lcod 12 where Scod declares precincts: the decoder reads the three
-    // precinct bytes that follow the fixed fields.
-    let mut understated = segment(0x52, &[0x01, 0, 0, 1, 1, 2, 4, 4, 0, 1, 0x55, 0x55, 0x55]);
-    understated[2..4].copy_from_slice(&12_u16.to_be_bytes());
     vec![
         ("valid", valid(), false),
         (
@@ -151,11 +147,6 @@ fn accepted_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
         (
             "COM before COD",
             codestream(&[siz(), segment(0x64, &[0, 1, b'x']), cod(), qcd()]),
-            false,
-        ),
-        (
-            "Lcod understated over precinct bytes",
-            codestream(&[siz(), understated, qcd()]),
             false,
         ),
         (
@@ -248,6 +239,9 @@ pub(super) fn qcd_for_one_level() -> Vec<u8> {
 fn rejected_cases() -> Vec<(&'static str, Vec<u8>)> {
     let mut padded_cod = cod_payload();
     padded_cod.push(0);
+    // Lcod 12 where Scod declares precincts, which take three more bytes.
+    let mut understated = segment(0x52, &[0x01, 0, 0, 1, 1, 2, 4, 4, 0, 1, 0x55, 0x55, 0x55]);
+    understated[2..4].copy_from_slice(&12_u16.to_be_bytes());
     vec![
         (
             "39-bit component",
@@ -285,6 +279,10 @@ fn rejected_cases() -> Vec<(&'static str, Vec<u8>)> {
         (
             "Lcod 13 with a pad byte",
             codestream(&[siz(), segment(0x52, &padded_cod), qcd()]),
+        ),
+        (
+            "Lcod understated over precinct bytes",
+            codestream(&[siz(), understated, qcd()]),
         ),
         (
             "COM between SOC and SIZ",

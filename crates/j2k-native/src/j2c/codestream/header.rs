@@ -4,7 +4,8 @@ use alloc::vec::Vec;
 
 use super::super::DecodeSettings;
 use super::auxiliary::{
-    count_plm_packet_lengths, plm_segment, ppm_marker, skip_marker_segment, PlmSegment,
+    count_plm_packet_lengths, filled_segment, plm_segment, ppm_marker, skip_marker_segment,
+    PlmSegment,
 };
 use super::markers;
 use super::progression::check_poc_marker;
@@ -158,7 +159,7 @@ pub(crate) fn read_main_header_segments<'a>(
                     .map_err(|error| MarkerError::ParseFailure(error.marker_label()))?;
             }
             markers::COD => {
-                let replacement = cod_marker(reader)?;
+                let replacement = filled_segment(reader, "COD", cod_marker)?;
                 let old_count = cod.as_ref().map_or(0, |current: &super::CodingDefaults| {
                     current
                         .component_coding
@@ -176,7 +177,8 @@ pub(crate) fn read_main_header_segments<'a>(
                 marker_budget.release_capacity::<(u8, u8)>(old_count)?;
             }
             markers::COC => {
-                let (component_index, coc) = coc_marker(reader, num_components)?;
+                let (component_index, coc) =
+                    filled_segment(reader, "COC", |segment| coc_marker(segment, num_components))?;
                 let slot = component_codings
                     .get_mut(component_index as usize)
                     .ok_or(MarkerError::ParseFailure("COC"))?;

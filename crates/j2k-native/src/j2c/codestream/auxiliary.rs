@@ -61,6 +61,21 @@ pub(crate) fn declared_segment<'a>(
     Ok(reader.over_other_bytes(segment))
 }
 
+/// Read a segment whose fields must fill its declared length. `read` starts at
+/// the length field and sees only the bytes of the segment.
+pub(super) fn filled_segment<'a, T>(
+    reader: &mut BitCursor<'a>,
+    marker: &'static str,
+    read: impl FnOnce(&mut BitCursor<'a>) -> Result<T>,
+) -> Result<T> {
+    let mut segment = declared_segment(reader, marker)?;
+    let fields = read(&mut segment)?;
+    if !segment.all_read() {
+        return Err(MarkerError::ParseFailure(marker).into());
+    }
+    Ok(fields)
+}
+
 pub(crate) fn marker_segment_payload<'a>(reader: &mut BitCursor<'a>) -> Option<&'a [u8]> {
     read_segment(reader, Uninterpreted::parse)
         .ok()
