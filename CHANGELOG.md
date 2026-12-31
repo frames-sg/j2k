@@ -208,6 +208,12 @@ If you decode files from sources you don't trust, update: see
   reports change in the same way.
   ([#502](https://github.com/frames-sg/j2k/issues/502))
 
+- Decoding rejects repeated or misordered tile-parts and files with fewer
+  tile-parts than declared. These files could decode to wrong pixels.
+  Partial decoding and completeness reports use only consecutive tile-parts
+  starting at zero for each tile.
+  ([#514](https://github.com/frames-sg/j2k/issues/514))
+
 - Images with up to 255 quality layers now open. The limit was 32, which
   rejected DICOM frames written by JJ2000 with 33 layers.
 

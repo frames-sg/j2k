@@ -5,6 +5,7 @@ use super::codestream::{
     markers, ComponentParameters, MainHeader, ProgressionChange, ProgressionOrder,
 };
 use crate::error::{DecodeError, DecodingError, MarkerError, Result, TileError, ValidationError};
+use crate::headers::segments::Sot;
 use crate::measures::SizeExponents;
 use crate::reader::BitCursor;
 use crate::tiles::{
@@ -84,6 +85,7 @@ pub(crate) struct TileToDecode<'a> {
     /// `Isot`, which counts the tiles row by row.
     pub(crate) index: u32,
     pub(crate) tile_parts: Vec<TilePartPackets<'a>>,
+    pub(super) sequence: TilePartSequence,
     /// Main-header parameters with this tile's overrides applied.
     pub(crate) components: Vec<ComponentParameters>,
     /// What the tile covers on the reference grid.
@@ -97,6 +99,31 @@ pub(crate) struct TileToDecode<'a> {
     pub(crate) last_part_truncated: bool,
     #[cfg(feature = "std")]
     pub(crate) packet_index: Option<alloc::sync::Arc<super::segment::directory::PacketDirectory>>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TilePartSequence {
+    declared_count: u8,
+    broken: bool,
+}
+
+impl TilePartSequence {
+    fn accept(&mut self, expected: usize, sot: Sot) -> bool {
+        if self.declared_count == 0 {
+            self.declared_count = sot.part_count;
+        }
+        // WHY: Packet ordinals are implicit. After a gap even a correctly
+        // numbered part would be read as a continuation of the wrong packet.
+        self.broken |= usize::from(sot.part) != expected
+            || sot.part == u8::MAX
+            || (self.declared_count != 0 && sot.part >= self.declared_count)
+            || (sot.part_count != 0 && sot.part_count != self.declared_count);
+        !self.broken
+    }
+
+    fn complete(&self, received: usize) -> bool {
+        !self.broken && (self.declared_count == 0 || usize::from(self.declared_count) == received)
+    }
 }
 
 #[derive(Debug)]
@@ -239,6 +266,7 @@ impl TileToDecode<'_> {
             packet_index: None,
             index: idx,
             tile_parts: Vec::new(),
+            sequence: TilePartSequence::default(),
             area: rect,
             components: Vec::new(),
             progression_order: main_header.coding_defaults.progression_order,
@@ -305,8 +333,6 @@ pub(crate) fn for_plan<'s, 'a>(
     }
 }
 
-/// Read every tile-part header. A tile without packets is an error unless the
-/// codestream may be cut off: a decode would return its area blank.
 pub(crate) fn parse<'a>(
     reader: &mut BitCursor<'a>,
     main_header: &MainHeader<'a>,
@@ -316,6 +342,9 @@ pub(crate) fn parse<'a>(
     if main_header.damage_is_error && !main_header.truncation_allowed {
         for tile in tiles.iter() {
             reader.check_stop_flag()?;
+            if !tile.sequence.complete(tile.tile_parts.len()) {
+                return Err(TileError::Invalid.into());
+            }
             if tile.lacks_every_packet()? {
                 return Err(DecodingError::PacketParseFailure("a tile has no packets").into());
             }
@@ -324,7 +353,7 @@ pub(crate) fn parse<'a>(
     Ok(tiles)
 }
 
-/// [`parse`], but accept tiles without packets, for a caller that decodes none.
+/// Retain the consecutive prefix of each tile for inspection and partial decoding.
 pub(crate) fn parse_incomplete<'a>(
     reader: &mut BitCursor<'a>,
     main_header: &MainHeader<'a>,
@@ -585,6 +614,7 @@ mod tests {
                 progression_changes: vec![],
                 multiple_component_transformation: false,
                 layer_count: 1,
+                sequence: TilePartSequence::default(),
                 last_part_truncated: false,
             };
             let component =

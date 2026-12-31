@@ -57,8 +57,9 @@ impl J2kDecoder<'_> {
     /// This reads the packet headers of every tile, without decoding any
     /// samples. It finds missing packets with or without an EOC marker. The
     /// reductions are for decoders made with
-    /// [`crate::DecodeSettings::with_partial_codestream`]; without it, a
-    /// decode fails if any tile has no packets. When more of a partial
+    /// [`crate::DecodeSettings::with_partial_codestream`]. Without it, a
+    /// decode fails if a tile has no packets, its parts are out of order,
+    /// or its part count differs from the declared count. When more of a partial
     /// codestream arrives, call this again on a decoder made from the longer
     /// input.
     ///
