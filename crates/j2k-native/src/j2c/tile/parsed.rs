@@ -3,15 +3,14 @@
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use super::TileToDecode;
+use super::{TilePartEnd, TileToDecode};
 
 #[derive(Debug)]
 pub(crate) struct ParsedTiles<'a> {
     tiles: Vec<TileToDecode<'a>>,
     structural_workspace_bytes: usize,
     metadata_owner_bytes: usize,
-    #[cfg(feature = "std")]
-    stream_truncated: bool,
+    end: TilePartEnd,
 }
 
 impl<'a> ParsedTiles<'a> {
@@ -24,7 +23,7 @@ impl<'a> ParsedTiles<'a> {
     ) -> Option<super::super::segment::directory::PacketDirectory> {
         // A directory covers every packet of the tile, which a codestream
         // that has not arrived in full may not hold.
-        if self.tiles.len() != 1 || max_directory_bytes == 0 || self.stream_truncated {
+        if self.tiles.len() != 1 || max_directory_bytes == 0 || self.end != TilePartEnd::Complete {
             return None;
         }
         super::super::segment::directory::PacketDirectory::prepare(
@@ -51,18 +50,18 @@ impl<'a> ParsedTiles<'a> {
         tiles: Vec<TileToDecode<'a>>,
         structural_workspace_bytes: usize,
         metadata_owner_bytes: usize,
-        stream_truncated: bool,
+        end: TilePartEnd,
     ) -> Self {
-        // Only the packet directory, a std feature, needs to know.
-        #[cfg(not(feature = "std"))]
-        let _ = stream_truncated;
         Self {
             tiles,
             structural_workspace_bytes,
             metadata_owner_bytes,
-            #[cfg(feature = "std")]
-            stream_truncated,
+            end,
         }
+    }
+
+    pub(in crate::j2c) fn ppm_misaligned(&self) -> bool {
+        self.end == TilePartEnd::MisalignedPpm
     }
 
     pub(crate) fn structural_workspace_bytes(&self) -> usize {

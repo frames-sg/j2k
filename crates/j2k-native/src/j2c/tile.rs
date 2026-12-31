@@ -112,17 +112,12 @@ impl TilePartSequence {
         if self.declared_count == 0 {
             self.declared_count = sot.part_count;
         }
-        // WHY: Packet ordinals are implicit. After a gap even a correctly
-        // numbered part would be read as a continuation of the wrong packet.
+        // WHY: Packet ordinals are implicit, so the walk cannot resume after a gap.
         self.broken |= usize::from(sot.part) != expected
             || sot.part == u8::MAX
             || (self.declared_count != 0 && sot.part >= self.declared_count)
             || (sot.part_count != 0 && sot.part_count != self.declared_count);
         !self.broken
-    }
-
-    fn complete(&self, received: usize) -> bool {
-        !self.broken && (self.declared_count == 0 || usize::from(self.declared_count) == received)
     }
 }
 
@@ -213,6 +208,11 @@ impl TilePartPackets<'_> {
 }
 
 impl TileToDecode<'_> {
+    fn part_numbers_valid(&self) -> bool {
+        let declared = usize::from(self.sequence.declared_count);
+        !self.sequence.broken && (declared == 0 || declared == self.tile_parts.len())
+    }
+
     /// Without packets, all coefficients are zero. Coalescing empty blocks avoids
     /// allocating millions of records from a header alone.
     fn merge_blocks_without_packets(&mut self) {
@@ -339,10 +339,17 @@ pub(crate) fn parse<'a>(
     retained_image_bytes: usize,
 ) -> Result<ParsedTiles<'a>> {
     let tiles = parse_incomplete(reader, main_header, retained_image_bytes)?;
+    if tiles.ppm_misaligned() {
+        return Err(if main_header.truncation_allowed {
+            DecodingError::IncompleteCodestream.into()
+        } else {
+            TileError::Invalid.into()
+        });
+    }
     if main_header.damage_is_error && !main_header.truncation_allowed {
         for tile in tiles.iter() {
             reader.check_stop_flag()?;
-            if !tile.sequence.complete(tile.tile_parts.len()) {
+            if !tile.part_numbers_valid() {
                 return Err(TileError::Invalid.into());
             }
             if tile.lacks_every_packet()? {
@@ -377,10 +384,7 @@ pub(crate) fn parse_incomplete<'a>(
     }
 
     let mut ppm_packet_idx = 0;
-    let mut stream_truncated = false;
-    let mut first = true;
-    while first || reader.peek_marker() == Some(markers::SOT) {
-        first = false;
+    let mut end = loop {
         let end = parse_tile_part(
             reader,
             main_header,
@@ -388,29 +392,27 @@ pub(crate) fn parse_incomplete<'a>(
             &mut ppm_packet_idx,
             &mut metadata_budget,
         )?;
-        if end == TilePartEnd::Truncated {
-            stream_truncated = true;
-            break;
+        if end != TilePartEnd::Complete || reader.peek_marker() != Some(markers::SOT) {
+            break end;
         }
-    }
-    // A partial codestream that stops between tile parts, or inside the
-    // marker after one, may still have tile parts to come.
+    };
+    // WHY: A partial stream may stop between tile-parts or inside the next marker.
     if main_header.truncation_allowed
-        && !stream_truncated
+        && end == TilePartEnd::Complete
         && reader.remaining_bytes().is_none_or(|tail| tail.len() < 2)
     {
-        stream_truncated = true;
+        end = TilePartEnd::Truncated;
     }
 
-    // Otherwise PPM headers of tile parts not yet present stay unused, and the
-    // codestream has no EOC yet.
-    if !stream_truncated {
-        if main_header.damage_is_error && ppm_packet_idx != main_header.ppm_headers.len() {
-            return Err(TileError::Invalid.into());
-        }
-
+    if end == TilePartEnd::Complete {
         if main_header.damage_is_error && reader.take_marker()? != markers::EOC {
             return Err(MarkerError::Expected("EOC").into());
+        }
+        if !main_header.ppm_headers.is_empty()
+            && (ppm_packet_idx != main_header.ppm_headers.len()
+                || tiles.iter().any(|tile| !tile.part_numbers_valid()))
+        {
+            end = TilePartEnd::MisalignedPpm;
         }
     }
 
@@ -425,7 +427,7 @@ pub(crate) fn parse_incomplete<'a>(
         tiles,
         metadata_budget.retained_bytes(),
         metadata_budget.retained_owner_bytes(),
-        stream_truncated,
+        end,
     ))
 }
 
@@ -433,6 +435,7 @@ pub(crate) fn parse_incomplete<'a>(
 pub(crate) enum TilePartEnd {
     Complete,
     Truncated,
+    MisalignedPpm,
 }
 
 #[derive(Debug, Copy, Clone)]

@@ -51,9 +51,12 @@ pub(super) fn parse_tile_part<'a>(
 
     let tile = &mut tiles[usize::from(sot.tile)];
     if !tile.sequence.accept(tile.tile_parts.len(), sot) {
-        // WHY: PPM headers follow file order across tiles. After a gap we
-        // cannot associate the remaining headers with their packet bodies.
-        let Some(length) = data_len.filter(|_| main_header.ppm_headers.is_empty()) else {
+        // WHY: PPM follows file order. An interleaved tile may already have
+        // consumed the missing part's headers before we discover the gap.
+        if !main_header.ppm_headers.is_empty() {
+            return Ok(TilePartEnd::MisalignedPpm);
+        }
+        let Some(length) = data_len else {
             return Ok(TilePartEnd::Truncated);
         };
         return match reader.pass_over(length) {
