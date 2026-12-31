@@ -50,6 +50,21 @@ pub(super) fn parse_tile_part<'a>(
     let start = reader.byte_position();
 
     let tile = &mut tiles[usize::from(sot.tile)];
+    if !tile.sequence.accept(tile.tile_parts.len(), sot) {
+        // WHY: PPM follows file order. An interleaved tile may already have
+        // consumed the missing part's headers before we discover the gap.
+        if !main_header.ppm_headers.is_empty() {
+            return Ok(TilePartEnd::MisalignedPpm);
+        }
+        let Some(length) = data_len else {
+            return Ok(TilePartEnd::Truncated);
+        };
+        return match reader.pass_over(length) {
+            Some(()) => Ok(TilePartEnd::Complete),
+            None if main_header.truncation_allowed => Ok(TilePartEnd::Truncated),
+            None => Err(TileError::Invalid.into()),
+        };
+    }
     let num_components =
         u16::try_from(tile.components.len()).map_err(|_| ValidationError::TooManyChannels)?;
 

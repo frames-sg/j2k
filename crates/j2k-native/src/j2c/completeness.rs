@@ -71,6 +71,14 @@ pub(crate) fn codestream_completeness(
         .ok_or(ValidationError::ImageTooLarge)?;
     let mut tile_min_exact_reduction = Vec::new();
     crate::try_reserve_decode_elements(&mut tile_min_exact_reduction, tiles.len())?;
+    if tiles.ppm_misaligned() {
+        tile_min_exact_reduction.resize(tiles.len(), None);
+        return Ok(CodestreamCompleteness {
+            complete: false,
+            min_exact_reduction: None,
+            tile_min_exact_reduction,
+        });
+    }
     let mut complete = true;
     let mut deepest_supported = u8::MAX;
     let work = StructureWork::for_decode(main_header, &tiles);

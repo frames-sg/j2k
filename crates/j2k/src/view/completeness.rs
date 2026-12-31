@@ -54,13 +54,13 @@ impl J2kCodestreamCompleteness {
 impl J2kDecoder<'_> {
     /// Report which tiles lack packets and which reductions decode exactly.
     ///
-    /// This reads the packet headers of every tile, without decoding any
-    /// samples. It finds missing packets with or without an EOC marker. The
-    /// reductions are for decoders made with
-    /// [`crate::DecodeSettings::with_partial_codestream`]; without it, a
-    /// decode fails if any tile has no packets. When more of a partial
-    /// codestream arrives, call this again on a decoder made from the longer
-    /// input.
+    /// This checks packet headers without decoding samples, with or without
+    /// an EOC marker. If packet headers in the main header (PPM) cannot be
+    /// matched to tile-parts, no tile has an exact reduction.
+    ///
+    /// The reductions apply to [`crate::DecodeSettings::with_partial_codestream`].
+    /// Without it, decoding rejects tiles without packets, out-of-order parts
+    /// and mismatched part counts. Recheck longer input with a new decoder.
     ///
     /// # Errors
     /// Returns [`J2kError`] when a tile part has malformed packet headers, a

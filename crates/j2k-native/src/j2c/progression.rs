@@ -176,6 +176,7 @@ mod tests {
         ProgressionChange, ProgressionOrder, QuantizationStyle, SizComponent, Transformation,
         WaveletAndBlockParameters,
     };
+    use crate::j2c::tile::TilePartSequence;
     use crate::tiles::Rect;
 
     fn progression_tile(
@@ -187,6 +188,7 @@ mod tests {
             packet_index: None,
             index: 0,
             tile_parts: vec![],
+            sequence: TilePartSequence::default(),
             components: vec![ComponentParameters {
                 siz: SizComponent::of(8, false, (1, 1)),
                 coding: ComponentCoding {
@@ -352,6 +354,7 @@ mod tests {
             packet_index: None,
             index: 0,
             tile_parts: vec![],
+            sequence: TilePartSequence::default(),
             components: vec![],
             area: Rect::spanning(0..1, 0..1),
             progression_order: ProgressionOrder::Lrcp,
@@ -505,6 +508,7 @@ mod tests {
                 packet_index: None,
                 index: 0,
                 tile_parts: vec![],
+                sequence: TilePartSequence::default(),
                 components,
                 area: rect,
                 progression_order: ProgressionOrder::Rpcl,
@@ -579,6 +583,7 @@ mod tests {
             packet_index: None,
             index: 0,
             tile_parts: vec![],
+            sequence: TilePartSequence::default(),
             components: levels.iter().map(|&l| component_with_levels(l)).collect(),
             area: Rect::spanning(0..16, 0..16),
             progression_order: order,

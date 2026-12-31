@@ -141,9 +141,10 @@ pub struct DecodeSettings {
     /// read up to the last byte present, and its packets after the last
     /// complete one are treated as missing; a parse failure inside that tile
     /// part marks where the usable data ends instead of failing the decode.
-    /// Every other tile part is validated as strictly as without this
-    /// setting, except that packets whose data it lacks are treated as missing
-    /// too. A decode that needs a missing packet fails with
+    /// Only consecutive tile-parts starting at zero can supply packets.
+    /// A packet without its announced data is missing. If PPM headers cannot
+    /// be matched to tile-parts, all tiles are unavailable.
+    /// A decode that needs a missing packet fails with
     /// [`crate::DecodingError::IncompleteCodestream`], also when the
     /// codestream has its EOC marker;
     /// [`crate::Image::codestream_completeness`] reports which reductions can

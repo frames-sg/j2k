@@ -757,7 +757,7 @@ fn an_emptied_tile_part_is_reported_when_its_packets_are_listed_elsewhere() {
 }
 
 #[test]
-fn a_tile_that_lacks_only_its_last_packets_is_reported_and_decodes() {
+fn a_missing_final_tile_part_is_reported_and_a_declared_count_is_enforced() {
     // LRCP with one layer: each tile-part holds one resolution.
     let codestream = encode_tiles(
         &options(J2kBlockCodingMode::Classic, J2kProgressionOrder::Lrcp)
@@ -770,20 +770,152 @@ fn a_tile_that_lacks_only_its_last_packets_is_reported_and_decodes() {
         .rposition(|part| part.tile == 1)
         .expect("tile 1");
     parts.remove(last);
+    parts.iter_mut().find(|part| part.tile == 1).unwrap().bytes[11] = 0;
     let cut = join_tile_parts(&header, &parts);
 
     assert_eq!(incomplete_tiles(&cut), [(1, Some(1))]);
-    decode_rgb8(&cut, DecodeSettings::strict()).expect("the tile has packets");
-    let refused = decode_rgb8(&cut, partial());
-    assert!(
-        matches!(refused, Err(J2kError::IncompleteCodestream)),
-        "{refused:?}"
-    );
+    assert_refused_for_missing_packets(&cut, "missing declared last tile-part");
     let half_size = |codestream| {
         let mut decoder = J2kDecoder::new_with_settings(codestream, partial()).expect("decoder");
         decode_at(&mut decoder, PixelFormat::Rgb8, whole_image(), 1).expect("half size")
     };
     assert_eq!(half_size(&cut), half_size(&codestream));
+
+    for part in parts.iter_mut().filter(|part| part.tile == 1) {
+        part.bytes[11] = 0;
+    }
+    let unknown = join_tile_parts(&header, &parts);
+    assert_eq!(incomplete_tiles(&unknown), [(1, Some(1))]);
+    decode_rgb8(&unknown, DecodeSettings::strict()).expect("no declared count");
+}
+
+#[test]
+fn only_consecutive_tile_parts_can_supply_packets() {
+    let codestream = encode_tiles(
+        &options(J2kBlockCodingMode::Classic, J2kProgressionOrder::Lrcp)
+            .with_tile_part_packet_limit(Some(3)),
+    );
+    let (header, mut parts) = split_tile_parts(&codestream);
+    parts.sort_by_key(|part| part.bytes[10]);
+    for part in &mut parts {
+        part.bytes[11] = 0;
+    }
+    let interleaved = join_tile_parts(&header, &parts);
+    assert_eq!(incomplete_tiles(&interleaved), []);
+    assert_eq!(
+        decode_rgb8(&interleaved, DecodeSettings::strict()).unwrap(),
+        rgb8().bytes
+    );
+    let mut repeated = interleaved[..interleaved.len() - 2].to_vec();
+    repeated.extend_from_slice(&parts.last().unwrap().bytes);
+    repeated.extend([0xff, 0xd9]);
+    for settings in [DecodeSettings::strict(), DecodeSettings::lenient()] {
+        assert!(matches!(
+            decode_rgb8(&repeated, settings),
+            Err(J2kError::NativeDecode { .. })
+        ));
+    }
+
+    let reduced = |bytes: &[u8], reduction| {
+        let mut decoder = J2kDecoder::new_with_settings(bytes, partial())?;
+        decode_at(&mut decoder, PixelFormat::Rgb8, whole_image(), reduction)
+    };
+    let quarter = reduced(&codestream, 2).unwrap();
+    let (first, others): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| part.tile == 0);
+    let tail = join_tile_parts(&[], &others);
+    for (case, order, bound) in [
+        ("missing first", &[1_usize, 2][..], None),
+        ("gap", &[0, 2], Some(2)),
+        ("swapped", &[0, 2, 1], Some(2)),
+        ("repeated", &[0, 0, 1, 2], Some(2)),
+    ] {
+        let mut edited = header.clone();
+        for &index in order {
+            edited.extend_from_slice(&first[index].bytes);
+        }
+        edited.extend_from_slice(&tail);
+        assert_eq!(incomplete_tiles(&edited), [(0, bound)], "{case}");
+        assert_refused_for_missing_packets(&edited, case);
+        for bytes in [&edited[..], &edited[..edited.len() - 2]] {
+            assert!(
+                matches!(reduced(bytes, 1), Err(J2kError::IncompleteCodestream)),
+                "{case}"
+            );
+            if bound.is_some() {
+                assert_eq!(reduced(bytes, 2).unwrap(), quarter, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ppm_gap_can_invalidate_an_interleaved_tile_already_read() {
+    let mut source = rgb8();
+    for row in source.bytes.as_chunks_mut::<{ WIDTH as usize * 3 }>().0 {
+        let (left, right) = row.split_at_mut(WIDTH as usize * 3 / 2);
+        left.fill(29);
+        right.fill(91);
+    }
+    let opts = options(J2kBlockCodingMode::Classic, J2kProgressionOrder::Lrcp)
+        .with_max_decomposition_levels(Some(2))
+        .with_tile_size(Some((WIDTH / 2, HEIGHT)))
+        .with_tile_part_packet_limit(Some(3))
+        .with_marker_segments(&[J2kMarkerSegment::Ppm]);
+    let (mut header, mut parts) = split_tile_parts(&encode(&source, &opts));
+
+    // WHY: In A0 A1 B0 A2 B1 B2, dropping A1 pairs B0 with A1's empty
+    // packet headers before A2 reveals the gap.
+    let mut at = header.windows(2).position(|m| m == [0xff, 0x60]).unwrap() + 5;
+    let [_, _, a2, b0] = std::array::from_fn(|_| {
+        let start = at;
+        at += 4 + u32::from_be_bytes(header[at..at + 4].try_into().unwrap()) as usize;
+        start..at
+    });
+    header[a2.start..b0.end].rotate_left(a2.len());
+    parts.swap(2, 3);
+    let intact = join_tile_parts(&header, &parts);
+    assert_eq!(
+        decode_rgb8(&intact, DecodeSettings::strict()).unwrap(),
+        source.bytes
+    );
+
+    let right = Rect {
+        x: WIDTH / 2,
+        y: 0,
+        w: WIDTH / 2,
+        h: HEIGHT,
+    };
+    let reduced = |bytes: &[u8]| {
+        let mut decoder = J2kDecoder::new_with_settings(bytes, partial())?;
+        decode_at(&mut decoder, PixelFormat::Rgb8, right, 2)
+    };
+    let pixels = (right.w >> 2) * (right.h >> 2);
+    assert_eq!(reduced(&intact).unwrap(), vec![91; pixels as usize * 3]);
+
+    let short = join_tile_parts(&header, &parts[..parts.len() - 1]);
+    assert_eq!(incomplete_tiles(&short), [(0, None), (1, None)]);
+    assert_refused_for_missing_packets(&short, "missing final PPM tile-part");
+
+    parts.remove(1);
+    let cut = join_tile_parts(&header, &parts);
+    for bytes in [&cut[..], &cut[..cut.len() - 2]] {
+        assert!(matches!(
+            reduced(bytes),
+            Err(J2kError::IncompleteCodestream)
+        ));
+    }
+    assert_eq!(incomplete_tiles(&cut), [(0, None), (1, None)]);
+    assert_refused_for_missing_packets(&cut, "interleaved PPM gap");
+}
+
+#[test]
+fn a_gap_invalidates_main_header_packets_for_every_tile() {
+    let (header, mut parts) = split_tile_parts(missing_tiles_fixture!("ppm_empty_packets.j2k"));
+    parts[10].bytes[10] = 1;
+    let cut = join_tile_parts(&header, &parts);
+    let expected: Vec<_> = (0..parts.len()).map(|tile| (tile, None)).collect();
+    assert_eq!(incomplete_tiles(&cut), expected);
+    assert_refused_for_missing_packets(&cut, "PPM after a gap");
 }
 
 /// Every other column has a sample, so the tile at x = 1 has none and needs no
