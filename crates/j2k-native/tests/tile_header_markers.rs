@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use j2k_native::{
-    encode, encode_with_roi_regions, ComponentPlane, ComponentRowSink, CpuDecodeParallelism,
-    DecodeSettings, DecoderContext, EncodeError, EncodeOptions, EncodeProgressionOrder,
-    EncodeRoiRegion, Image, RawBitmap,
+    encode, encode_with_roi_regions, inspect_j2k_codestream_header, ComponentPlane,
+    ComponentRowSink, CpuDecodeParallelism, DecodeError, DecodeSettings, DecoderContext,
+    EncodeError, EncodeOptions, EncodeProgressionOrder, EncodeRoiRegion, Image, MarkerError,
+    RawBitmap,
 };
 
 fn marker_offset(codestream: &[u8], marker: u8) -> usize {
@@ -1062,6 +1063,48 @@ fn tile_part_cod_and_qcd_longer_than_their_fields_decode() {
         &with_trailing_bytes(&derived, &[0x12, 0x34]),
     );
     assert_decodes_match(&padded, &exact, "scalar derived QCD with a spare step");
+}
+
+/// The decoder and header inspection share these checks.
+fn assert_main_header_segment_is_refused(codestream: &[u8], marker: &'static str, case: &str) {
+    for settings in [DecodeSettings::strict(), DecodeSettings::lenient()] {
+        let error = Image::new(codestream, &settings).err();
+        let expected = DecodeError::Marker(MarkerError::ParseFailure(marker));
+        assert_eq!(error, Some(expected), "{case}");
+    }
+    assert!(inspect_j2k_codestream_header(codestream).is_err(), "{case}");
+}
+
+/// The fields of a COD or COC decide how long it is (Tables A.12 and A.22), so
+/// any other length is an error (issue #500).
+#[test]
+fn main_header_cod_and_coc_lengths_must_match_their_fields() {
+    let original = encode_fixture(SINGLE_TILE, 1, REVERSIBLE, None);
+    let cod = main_header_segment(&original, COD);
+    let mut with_coc = original.clone();
+    insert_after_main_header_segment(&mut with_coc, COD, &coc_from_cod(&cod, 0));
+    assert_decodes_match(&with_coc, &original, "COC that repeats COD");
+    inspect_j2k_codestream_header(&with_coc).expect("COD and COC of the right length");
+
+    for (marker, name, sound) in [(COD, "COD", 12_u16), (COC, "COC", 9)] {
+        let at = main_header_segment_offset(&with_coc, marker);
+        assert_eq!(with_coc[at + 2..at + 4], sound.to_be_bytes(), "{name}");
+        let near = [2, 5, sound - 1, sound + 1, sound + 2];
+        for length in near.into_iter().chain([0, 1, 20, 100, 65_535]) {
+            let mut patched = with_coc.clone();
+            patched[at + 2..at + 4].copy_from_slice(&length.to_be_bytes());
+            let case = format!("{name} of length {sound} written as {length}");
+            assert_main_header_segment_is_refused(&patched, name, &case);
+        }
+        // Here the next marker is where the length says.
+        for extra in [&[0x00][..], &[0x00, 0xFF, 0x93]] {
+            let segment = main_header_segment(&with_coc, marker);
+            let mut patched = with_coc.clone();
+            patched.splice(at..at + segment.len(), with_trailing_bytes(&segment, extra));
+            let case = format!("{name} with {extra:02X?} after its fields");
+            assert_main_header_segment_is_refused(&patched, name, &case);
+        }
+    }
 }
 
 #[test]

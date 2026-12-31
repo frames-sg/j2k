@@ -218,6 +218,11 @@ If you decode files from sources you don't trust, update: see
   their COD, COC, QCD or QCC segment. The decoder could read fields from the
   next segment.
 
+- A main header whose COD or COC has a wrong length is now rejected, in strict
+  and lenient mode, when you open or inspect the image. The decoder ignored the
+  length, so these files opened.
+  ([#500](https://github.com/frames-sg/j2k/issues/500))
+
 - An HTJ2K image with coded data in a band that has no bitplanes is now an error
   on one thread too. It was already an error on several threads and on GPUs.
 

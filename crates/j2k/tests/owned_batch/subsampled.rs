@@ -547,22 +547,15 @@ fn uniformly_subsampled_operations_and_sample_less_regions() {
     );
 }
 
-/// Operation-source probing uses the same native-parser recovery as the
-/// decoder. With an odd origin and 2x1 sampling, the first image column holds
-/// no component sample, so falling back to a one-pixel probe would reject a
-/// decodable image after the strict header parser declines it.
+/// With an odd origin and 2x1 sampling, the first image column holds no
+/// component sample, so a one-pixel probe would reject a decodable image.
 #[test]
-fn operation_source_uses_a_recovered_shared_sampling_grid_at_an_odd_origin() {
+fn operation_source_uses_the_shared_sampling_grid_at_an_odd_origin() {
     const SIZE: (u32, u32) = (16, 8);
     let mut bytes = sampled_fixture(SIZE.0, SIZE.1, &[(2, 1)], 8, false);
     translate_siz_grid(&mut bytes, (1, 0));
-    let cod = bytes
-        .windows(2)
-        .position(|marker| marker == [0xff, 0x52])
-        .expect("COD marker");
-    bytes[cod + 3] += 1;
 
-    let grid = j2k::J2kDecoder::inspect_reference_grid(&bytes).expect("recovered grid");
+    let grid = j2k::J2kDecoder::inspect_reference_grid(&bytes).expect("grid");
     assert_eq!(grid.image_origin, (1, 0));
     assert_eq!(grid.image_size, SIZE);
     assert_eq!(grid.output_sampling, (2, 1));

@@ -280,8 +280,7 @@ fn a_codestream_must_open_with_soc_then_siz() {
     assert!(!assert_same_answer("JP2", &jp2));
 }
 
-/// Lcod understates COD by its precinct bytes, which the decoder reads.
-fn understated_lcod() -> (Vec<u8>, Vec<u8>) {
+fn cod_with_precincts() -> (Vec<u8>, Vec<u8>) {
     let source = pixels(32 * 32 * 3);
     let options = EncodeOptions {
         code_block_width_exp: 2,
@@ -289,17 +288,25 @@ fn understated_lcod() -> (Vec<u8>, Vec<u8>) {
         precinct_exponents: vec![(5, 5); 3],
         ..reversible_options()
     };
-    let mut codestream = encode(&source, 32, 32, 3, 8, false, &options).expect("encode");
+    let codestream = encode(&source, 32, 32, 3, 8, false, &options).expect("encode");
     let cod = marker_offset(&codestream, COD);
     assert_eq!(codestream[cod + 4] & 1, 1, "COD declares precincts");
     assert_eq!(codestream[cod + 14..cod + 17], [0x55; 3]);
-    codestream[cod + 2..cod + 4].copy_from_slice(&12_u16.to_be_bytes());
     (source, codestream)
 }
 
 #[test]
-fn inspection_reads_cod_by_its_fields_as_the_decoder_does() {
-    let (source, codestream) = understated_lcod();
+fn inspection_and_the_decoder_refuse_an_lcod_that_leaves_out_the_precincts() {
+    let (_, mut codestream) = cod_with_precincts();
+    let cod = marker_offset(&codestream, COD);
+    codestream[cod + 2..cod + 4].copy_from_slice(&12_u16.to_be_bytes());
+    assert!(!assert_same_answer("raw", &codestream));
+    assert!(J2kView::parse(&codestream).is_err());
+}
+
+#[test]
+fn inspection_reads_cod_precincts_as_the_decoder_does() {
+    let (source, codestream) = cod_with_precincts();
     assert!(assert_same_answer("raw", &codestream));
     assert_eq!(decode(&codestream, 3), source);
 
