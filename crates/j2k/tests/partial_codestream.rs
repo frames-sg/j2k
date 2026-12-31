@@ -536,3 +536,277 @@ fn partial_batch_preparation_preserves_the_available_codestream_range() {
         assert_eq!(strict.errors().len(), 1);
     }
 }
+
+macro_rules! missing_tiles_fixture {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../j2k-test-support/fixtures/missing_tiles/",
+            $name
+        ))
+    };
+}
+
+const TWELVE_TILES: &[u8] = missing_tiles_fixture!("sound.j2k");
+
+fn decode_rgb8(codestream: &[u8], settings: DecodeSettings) -> Result<Vec<u8>, J2kError> {
+    let mut decoder = J2kDecoder::new_with_settings(codestream, settings)?;
+    let (width, height) = decoder.info().dimensions;
+    let row = width as usize * 3;
+    let mut out = vec![0_u8; row * height as usize];
+    decoder.decode_into(&mut out, row, PixelFormat::Rgb8)?;
+    Ok(out)
+}
+
+/// The tiles that lack packets, which every decoder reports alike.
+fn incomplete_tiles(codestream: &[u8]) -> Vec<(usize, Option<u8>)> {
+    j2k::J2kView::parse(codestream).expect("the main header is sound");
+    let reports = [
+        DecodeSettings::strict(),
+        DecodeSettings::lenient(),
+        partial(),
+    ]
+    .map(|settings| {
+        J2kDecoder::new_with_settings(codestream, settings)
+            .and_then(|mut decoder| decoder.codestream_completeness())
+            .expect("completeness")
+    });
+    let [report, ..] = &reports;
+    assert!(reports.iter().all(|other| other == report));
+    let tiles: Vec<_> = report
+        .tile_min_exact_reduction()
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, reduction)| reduction != Some(0))
+        .collect();
+    assert_eq!(report.is_complete(), tiles.is_empty());
+    assert_eq!(report.min_exact_reduction() == Some(0), tiles.is_empty());
+    tiles
+}
+
+fn assert_refused_for_missing_packets(codestream: &[u8], what: &str) {
+    for settings in [DecodeSettings::strict(), DecodeSettings::lenient()] {
+        let refused = decode_rgb8(codestream, settings);
+        assert!(
+            matches!(refused, Err(J2kError::NativeDecode { .. })),
+            "{what}: {refused:?}"
+        );
+    }
+    let refused = decode_rgb8(codestream, partial());
+    assert!(
+        matches!(refused, Err(J2kError::IncompleteCodestream)),
+        "{what}: {refused:?}"
+    );
+}
+
+/// A codestream that ends with EOC used to count as complete, and its missing
+/// tiles decoded to mid-gray (issue #502).
+#[test]
+fn tiles_without_packets_are_reported_and_refused() {
+    let whole = decode_rgb8(TWELVE_TILES, DecodeSettings::strict()).expect("sound");
+    assert_eq!(incomplete_tiles(TWELVE_TILES), []);
+    assert_eq!(decode_rgb8(TWELVE_TILES, partial()).expect("sound"), whole);
+
+    let first_tile = Rect {
+        x: 0,
+        y: 0,
+        w: 16,
+        h: 16,
+    };
+    let sample = |codestream| {
+        let mut decoder = J2kDecoder::new_with_settings(codestream, partial()).expect("decoder");
+        decode_at(&mut decoder, PixelFormat::Rgb8, first_tile, 0)
+    };
+    for (name, codestream, missing) in [
+        (
+            "one absent",
+            &missing_tiles_fixture!("one_absent.j2k")[..],
+            &[5][..],
+        ),
+        (
+            "six absent",
+            missing_tiles_fixture!("six_absent.j2k"),
+            &[1, 3, 5, 7, 9, 11],
+        ),
+        (
+            "one emptied",
+            missing_tiles_fixture!("one_emptied.j2k"),
+            &[5],
+        ),
+        (
+            "one without packets in PPM",
+            missing_tiles_fixture!("ppm_one_without_packets.j2k"),
+            &[5],
+        ),
+    ] {
+        let expected: Vec<_> = missing.iter().map(|&tile| (tile, None)).collect();
+        assert_eq!(incomplete_tiles(codestream), expected, "{name}");
+        assert_refused_for_missing_packets(codestream, name);
+        sample(codestream).unwrap_or_else(|error| panic!("{name}: the first tile: {error}"));
+    }
+    assert_eq!(
+        sample(missing_tiles_fixture!("six_absent.j2k")).expect("first tile"),
+        sample(TWELVE_TILES).expect("first tile")
+    );
+}
+
+#[test]
+fn a_thousand_tiles_without_packets_are_reported_and_refused() {
+    let codestream = include_bytes!("../fuzz/corpus/decode_fuzz/empty_tiles_1024_thumbnail.j2c");
+    let tiles = incomplete_tiles(codestream);
+    assert_eq!(tiles.len(), 1024);
+    assert_eq!(tiles[0], (0, None));
+    // This tile has no samples at the lowest resolution, so it lacks none.
+    assert_eq!(tiles[1], (1, Some(12)));
+
+    let corner = Rect {
+        x: 0,
+        y: 0,
+        w: 64,
+        h: 64,
+    };
+    let mut decoder = J2kDecoder::new(codestream).expect("decoder");
+    let refused = decode_at(&mut decoder, PixelFormat::Gray8, corner, 0);
+    assert!(
+        matches!(refused, Err(J2kError::NativeDecode { .. })),
+        "{refused:?}"
+    );
+}
+
+/// With PPM an empty packet leaves nothing in the tile-part, not even a header.
+#[test]
+fn empty_packets_are_not_missing() {
+    for codestream in [
+        &missing_tiles_fixture!("empty_packets.j2k")[..],
+        missing_tiles_fixture!("ppm_empty_packets.j2k"),
+    ] {
+        assert_eq!(incomplete_tiles(codestream), []);
+        for settings in [DecodeSettings::strict(), partial()] {
+            let samples = decode_rgb8(codestream, settings).expect("empty packets");
+            assert!(samples.iter().all(|&sample| sample == 128));
+        }
+    }
+}
+
+struct TilePart {
+    tile: u16,
+    bytes: Vec<u8>,
+}
+
+fn split_tile_parts(codestream: &[u8]) -> (Vec<u8>, Vec<TilePart>) {
+    let be16 = |at: usize| u16::from_be_bytes([codestream[at], codestream[at + 1]]);
+    let mut at = 2;
+    while be16(at) != 0xff90 {
+        at += 2 + usize::from(be16(at + 2));
+    }
+    let header = codestream[..at].to_vec();
+    let mut parts = Vec::new();
+    while be16(at) == 0xff90 {
+        let length = u32::from_be_bytes(codestream[at + 6..at + 10].try_into().unwrap());
+        let end = at + length as usize;
+        parts.push(TilePart {
+            tile: be16(at + 4),
+            bytes: codestream[at..end].to_vec(),
+        });
+        at = end;
+    }
+    assert_eq!(be16(at), 0xffd9);
+    (header, parts)
+}
+
+fn join_tile_parts(header: &[u8], parts: &[TilePart]) -> Vec<u8> {
+    let parts = parts.iter().flat_map(|part| part.bytes.iter().copied());
+    let header = header.iter().copied();
+    header.chain(parts).chain([0xff, 0xd9]).collect()
+}
+
+fn encode_tiles(options: &J2kLosslessEncodeOptions) -> Vec<u8> {
+    let options = options
+        .with_max_decomposition_levels(Some(2))
+        .with_tile_size(Some((48, 36)));
+    encode(&rgb8(), &options)
+}
+
+/// The packet headers in PPM or the lengths in PLT say that the tile has data.
+#[test]
+fn an_emptied_tile_part_is_reported_when_its_packets_are_listed_elsewhere() {
+    let base = options(J2kBlockCodingMode::Classic, J2kProgressionOrder::Lrcp);
+    for marker in [
+        J2kMarkerSegment::Ppm,
+        J2kMarkerSegment::Ppt,
+        J2kMarkerSegment::Plt,
+    ] {
+        let codestream = encode_tiles(&base.with_marker_segments(&[marker]));
+        assert_eq!(incomplete_tiles(&codestream), [], "{marker:?}");
+        let (header, mut parts) = split_tile_parts(&codestream);
+        let part = &mut parts[2];
+        assert_eq!(part.tile, 2);
+        let sod = part
+            .bytes
+            .windows(2)
+            .position(|bytes| bytes == [0xff, 0x93])
+            .expect("SOD");
+        part.bytes.truncate(sod + 2);
+        let length = u32::try_from(sod + 2).unwrap();
+        part.bytes[6..10].copy_from_slice(&length.to_be_bytes());
+
+        let emptied = join_tile_parts(&header, &parts);
+        assert_eq!(incomplete_tiles(&emptied), [(2, None)], "{marker:?}");
+        assert_refused_for_missing_packets(&emptied, &format!("{marker:?}"));
+    }
+}
+
+#[test]
+fn a_tile_that_lacks_only_its_last_packets_is_reported_and_decodes() {
+    // LRCP with one layer: each tile-part holds one resolution.
+    let codestream = encode_tiles(
+        &options(J2kBlockCodingMode::Classic, J2kProgressionOrder::Lrcp)
+            .with_tile_part_packet_limit(Some(3)),
+    );
+    let (header, mut parts) = split_tile_parts(&codestream);
+    assert_eq!(parts.len(), 12);
+    let last = parts
+        .iter()
+        .rposition(|part| part.tile == 1)
+        .expect("tile 1");
+    parts.remove(last);
+    let cut = join_tile_parts(&header, &parts);
+
+    assert_eq!(incomplete_tiles(&cut), [(1, Some(1))]);
+    decode_rgb8(&cut, DecodeSettings::strict()).expect("the tile has packets");
+    let refused = decode_rgb8(&cut, partial());
+    assert!(
+        matches!(refused, Err(J2kError::IncompleteCodestream)),
+        "{refused:?}"
+    );
+    let half_size = |codestream| {
+        let mut decoder = J2kDecoder::new_with_settings(codestream, partial()).expect("decoder");
+        decode_at(&mut decoder, PixelFormat::Rgb8, whole_image(), 1).expect("half size")
+    };
+    assert_eq!(half_size(&cut), half_size(&codestream));
+}
+
+/// Every other column has a sample, so the tile at x = 1 has none and needs no
+/// packet.
+#[test]
+fn a_tile_without_samples_lacks_nothing() {
+    let mut header = vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
+    for field in [3_u32, 1, 0, 0, 1, 1, 0, 0] {
+        header.extend(field.to_be_bytes());
+    }
+    header.extend([0, 1, 7, 2, 1]);
+    header.extend([0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+    header.extend([0xff, 0x5c, 0, 4, 0x40, 0x40]);
+    let part = |tile: u8| TilePart {
+        tile: u16::from(tile),
+        bytes: vec![0xff, 0x90, 0, 10, 0, tile, 0, 0, 0, 15, 0, 1, 0xff, 0x93, 0],
+    };
+    let codestream = join_tile_parts(&header, &[part(0), part(2)]);
+    assert_eq!(incomplete_tiles(&codestream), []);
+    let mut decoder = J2kDecoder::new(&codestream).expect("decoder");
+    let samples = decoder.decode_native_components().expect("two samples");
+    assert_eq!(samples.planes()[0].data(), [128, 128]);
+
+    let codestream = join_tile_parts(&header, &[part(0)]);
+    assert_eq!(incomplete_tiles(&codestream), [(2, None)]);
+}

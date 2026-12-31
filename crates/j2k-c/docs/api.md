@@ -395,8 +395,12 @@ samples:
   of the whole image that reads only data that is present.
 
 A decode at that reduction or deeper returns the same samples as the complete
-file. A decode that needs data that hasn't arrived returns `J2K_INCOMPLETE`;
+file. A decode that needs data that isn't there returns `J2K_INCOMPLETE`;
 missing data is never filled in. Open a new decoder once more input arrives.
+
+A file can also lack packets although it ends with EOC. The report covers such
+files, with or without `J2K_OPEN_PARTIAL`. Without the flag, a decode fails if
+any tile has no packets.
 
 ## JPEG-LS
 
@@ -528,7 +532,7 @@ no thread-local "last error".
 | `J2K_STOPPED` | A row callback asked to stop. |
 | `J2K_ENCODE_FAILED` | The encoder failed, for example on an unreachable target. |
 | `J2K_CANCELLED` | A cancellation token stopped the operation. |
-| `J2K_INCOMPLETE` | A decoder opened with `J2K_OPEN_PARTIAL` doesn't yet have the data this decode needs. More input or a deeper reduction can succeed. |
+| `J2K_INCOMPLETE` | A decoder opened with `J2K_OPEN_PARTIAL` doesn't have the data this decode needs. More input, if the file was cut off, or a deeper reduction can succeed. |
 
 Result structures are written only on success. Ordinary errors leave pixel
 buffers unchanged because J2K decodes before copying samples.

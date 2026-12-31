@@ -76,9 +76,9 @@ If you decode files from sources you don't trust, update: see
   ([#505](https://github.com/frames-sg/j2k/issues/505))
 
 - A small file can no longer keep the CPU decoder busy by declaring a huge
-  number of blocks or packets. A 130-byte file took 47 seconds to decode as a
-  thumbnail and now takes 40 milliseconds. A file that declares far more than
-  its data and size justify fails with a resource limit error.
+  number of blocks or packets. A 130-byte file without any packets took 47
+  seconds to decode as a thumbnail and is now rejected. A file that declares far
+  more than its data and size justify fails with a resource limit error.
 
 - An image without any pixels, such as an 89-byte file whose only component is
   subsampled past the image area, no longer panics the decoder. Neither does a
@@ -194,6 +194,19 @@ If you decode files from sources you don't trust, update: see
   decoder built on `j2k-native` was 20% smaller after gzip (321 KB instead of
   402 KB). If you already set `default-features = false`, add `inline-wavelet`
   to keep the current speed on wasm32. Other targets don't change.
+
+- A codestream in which a tile has no packets is now an error, even if it ends
+  with EOC. The missing tiles used to decode to mid-gray. To decode the tiles
+  that are there, set `DecodeSettings::with_partial_codestream(true)`.
+  ([#502](https://github.com/frames-sg/j2k/issues/502))
+
+- `codestream_completeness` reports tiles that lack packets in codestreams that
+  end with EOC, which it used to call complete. Empty packets count as present,
+  including those with headers in PPM or PPT. With partial codestreams enabled,
+  a decode that needs one of the missing packets returns
+  `J2kError::IncompleteCodestream`, as it does without EOC. The C and Python
+  reports change in the same way.
+  ([#502](https://github.com/frames-sg/j2k/issues/502))
 
 - Images with up to 255 quality layers now open. The limit was 32, which
   rejected DICOM frames written by JJ2000 with 33 layers.

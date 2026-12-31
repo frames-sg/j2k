@@ -370,12 +370,33 @@ fn resource_limits_geometry_and_stride_overflow_are_checked_before_output() {
             J2K_RESOURCE_LIMIT
         );
         assert!(started.elapsed() < Duration::from_secs(2));
-        // A small region of a huge declared image remains a valid request.
+        // All but one of the tiles are missing.
         let region = J2kCDecodeOptions {
             width: 64,
             height: 64,
             ..Default::default()
         };
+        assert_eq!(
+            j2k_decoder_output_info(handle, &raw const region, &raw mut info, &raw mut error),
+            J2K_DECODE_FAILED
+        );
+        assert_eq!(j2k_decoder_close(&raw mut handle, &raw mut error), J2K_OK);
+        // A small region of a huge declared image remains a valid request for a
+        // decoder that accepts missing tiles.
+        let partial = J2kCOpenOptions {
+            flags: J2K_OPEN_PARTIAL,
+            ..Default::default()
+        };
+        assert_eq!(
+            j2k_decoder_open(
+                forged.as_ptr(),
+                forged.len(),
+                &raw const partial,
+                &raw mut handle,
+                &raw mut error
+            ),
+            J2K_OK
+        );
         assert_eq!(
             j2k_decoder_output_info(handle, &raw const region, &raw mut info, &raw mut error),
             J2K_OK

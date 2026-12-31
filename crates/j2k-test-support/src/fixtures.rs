@@ -32,8 +32,8 @@ pub const OPENJPH_ORIGIN_23X17_AT_3_5: &[u8] =
 ///
 /// It has 16 x 16 tiles and two decomposition levels. Its first reduction is
 /// one sample tall at row 7, so the inverse transform meets a lone high-pass
-/// sample there. Only tile 0 of its four tile columns is complete. It comes
-/// from frames-sg/j2k#328.
+/// sample there. Only tile 0 of its four tile columns has coefficients. The
+/// packets of the others are empty. It comes from frames-sg/j2k#328.
 pub const NONZERO_ORIGIN_GRAY8_53X2: &[u8] =
     include_bytes!("../fixtures/nonzero_origin/classic_gray8_nonzero_origin.j2c");
 /// The two rows of tile 0 of [`NONZERO_ORIGIN_GRAY8_53X2`], as the CPU decodes

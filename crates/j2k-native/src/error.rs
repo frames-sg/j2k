@@ -77,9 +77,9 @@ pub enum DecodeErrorClass {
     },
     /// The operation's cooperative cancellation flag was set.
     Cancelled,
-    /// A partial codestream does not yet hold every packet the requested
-    /// decode needs. More of the codestream, or a deeper reduction, can
-    /// succeed.
+    /// A partial codestream does not hold every packet the requested decode
+    /// needs. More of the codestream, if it was cut off, or a deeper reduction
+    /// can succeed.
     IncompleteCodestream,
 }
 
@@ -322,8 +322,8 @@ pub enum DecodingError {
     /// The current decode operation was cooperatively cancelled.
     Cancelled,
     /// A partial codestream (see
-    /// [`crate::DecodeSettings::partial_codestream`]) does not yet hold
-    /// every packet this decode needs.
+    /// [`crate::DecodeSettings::partial_codestream`]) does not hold every
+    /// packet this decode needs.
     IncompleteCodestream,
 }
 

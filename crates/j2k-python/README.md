@@ -188,11 +188,12 @@ if report["min_exact_reduction"] is not None:
     preview = decoder.decode(bytes_so_far, reduction=report["min_exact_reduction"])
 ```
 
-That decode returns the same samples as the complete file at that reduction.
-A decode that needs data that hasn't arrived raises `ValueError`; missing
-data is never filled in. A resolution-first progression (`"rpcl"`) makes each
-resolution usable as soon as it arrives. `partial=True` decodes on the CPU
-only.
+That decode returns the same samples as the complete file at that reduction. A
+decode that needs data that isn't there raises `ValueError`; missing data is
+never filled in. The report also finds tiles that lack data in a file that
+isn't cut off. Without `partial=True`, a tile without any packets is an error.
+A resolution-first progression (`"rpcl"`) makes each resolution usable as soon
+as it arrives. `partial=True` decodes on the CPU only.
 
 ### Batch results
 

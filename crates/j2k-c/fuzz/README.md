@@ -22,7 +22,8 @@ SOP/EPH, and reversible and irreversible transforms. `c_decoder_lifecycle_fuzz`
 also embeds the 16x16 HTJ2K RGB8 seed as its baseline codestream.
 
 `classic_gray8_nonzero_origin.j2c` is a minimized codestream from the
-differential target's first CI run. It is a valid 53x2 gray 8-bit image whose
+differential target's first CI run, with empty packets added for the three
+tiles it lacked. It is a valid 53x2 gray 8-bit image whose
 reference-grid origin is `(0, 14)`; it exposed a core-versus-batch sample
 disagreement at a few positions, since fixed in the reversible 5/3 inverse
 transform. The differential target now compares both routes on it like any
