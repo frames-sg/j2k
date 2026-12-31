@@ -279,8 +279,8 @@ top-level box after the header and codestream, a malformed child box after
 `ihdr` and `colr`, or malformed optional `cdef` or `pclr` boxes (keeping an
 earlier complete one), and it can infer one undeclared alpha component.
 Codestream and entropy validation, bounds checks, and memory limits stay as
-strict. A decode that used one of these recoveries reports
-`J2kDecodeWarning::LenientMetadataRecovery`.
+strict. In both modes, a tile without any packets is an error. A decode that
+used one of these recoveries reports `J2kDecodeWarning::LenientMetadataRecovery`.
 
 ## Partial codestreams
 
@@ -314,6 +314,11 @@ if let Some(reduction) = decoder.codestream_completeness()?.min_exact_reduction(
 - `tile_min_exact_reduction` gives the same bound per tile. You can decode
   regions as their tiles arrive.
 - `is_complete` means all packets are present. EOC may still be missing.
+
+The report also covers codestreams that end with EOC but lack packets, and
+works with any `DecodeSettings`. Tiles whose bound is not `Some(0)` are
+incomplete. Empty packets count as present, including those with headers in
+PPM or PPT. To decode the tiles a file does have, enable partial codestreams.
 
 Missing data raises `J2kError::IncompleteCodestream` (`is_truncated()`).
 For progressive delivery, RPCL and RLCP send resolutions first. LRCP

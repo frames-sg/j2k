@@ -42,16 +42,34 @@ struct PacketWalk<'d> {
     indexed: Option<&'d directory::PacketDirectory>,
     next_packet: usize,
     in_flight: Option<(u16, u8)>,
-    /// For a completeness scan of a partial codestream: each component's
-    /// count of leading resolution levels whose packets were all read. The
-    /// walk lowers it for every packet it did not read, and no decode guard
-    /// applies.
+    /// For a completeness scan: each component's count of leading resolution
+    /// levels whose packets were all read. The walk lowers it for every packet
+    /// it did not read, and no decode guard applies.
     completeness: Option<&'d mut Vec<u8>>,
     marker: core::marker::PhantomData<&'d ()>,
 }
 
 pub(crate) const MAX_BITPLANE_COUNT: u8 = 63;
 type PacketResult<T = ()> = core::result::Result<T, &'static str>;
+
+/// Why the walk of a tile-part stopped before its end.
+enum PacketFault {
+    /// The tile-part lacks bytes that its packet headers or PLT lengths
+    /// announce.
+    DataMissing(&'static str),
+    Malformed(&'static str),
+}
+
+impl From<&'static str> for PacketFault {
+    fn from(context: &'static str) -> Self {
+        Self::Malformed(context)
+    }
+}
+
+const BODY_MISSING: PacketFault =
+    PacketFault::DataMissing("packet body is shorter than its segment lengths");
+const SKIPPED_BODY_MISSING: PacketFault =
+    PacketFault::DataMissing("skipped packet body is shorter than its segment lengths");
 
 pub(super) enum SegmentSink<'s, 'a> {
     Record {
@@ -168,7 +186,17 @@ pub(crate) fn complete_resolution_levels(
             .iter()
             .map(ComponentParameters::resolution_levels),
     );
-    if !tile.end_marker_missing {
+    if !tile.has_packet_headers() {
+        // Only levels without samples need no packets. A small file can declare
+        // many large tiles, so do not build their code-blocks.
+        for (complete, component) in levels.iter_mut().zip(tile.component_tiles()) {
+            let first_with_packets = component?
+                .resolution_tiles()
+                .find(|resolution| resolution.precinct_count() != 0);
+            if let Some(resolution) = first_with_packets {
+                *complete = resolution.number;
+            }
+        }
         return Ok(levels);
     }
     let live_bytes = live_bytes
@@ -252,7 +280,7 @@ fn parse_with_walk<'a>(
         walk,
     )
     .and_then(|remaining_required| {
-        if tile.end_marker_missing {
+        if walk.completeness.is_some() || main_header.truncation_allowed {
             finish_partial_walk(
                 tile,
                 main_header,
@@ -384,6 +412,8 @@ fn parse_tile_parts<'a>(
     let strict = main_header.damage_is_error || walk.recording.is_some();
     #[cfg(not(feature = "std"))]
     let strict = main_header.damage_is_error;
+    // `finish_partial_walk` then accounts for the packets that were not read.
+    let reports_missing = walk.completeness.is_some() || main_header.truncation_allowed;
     let last_part = tile.tile_parts.len().checked_sub(1);
     for (part_index, tile_part) in tile.tile_parts.iter().enumerate() {
         if relevance
@@ -394,7 +424,7 @@ fn parse_tile_parts<'a>(
         }
         let parsed = tile_part
             .cursor()
-            .ok_or("tile-part cursor is inconsistent")
+            .ok_or(PacketFault::Malformed("tile-part cursor is inconsistent"))
             .and_then(|cursor| {
                 parse_inner(
                     cursor,
@@ -414,9 +444,14 @@ fn parse_tile_parts<'a>(
         if let Some(error) = records.packet_workspace_error.take() {
             return Err(error);
         }
-        if let Err(context) = parsed {
+        if let Err(fault) = parsed {
+            let (PacketFault::DataMissing(context) | PacketFault::Malformed(context)) = fault;
             if tile.last_part_truncated && Some(part_index) == last_part {
                 log_message!(warn: "partial codestream ends inside a packet: {context}");
+                break;
+            }
+            if reports_missing && matches!(fault, PacketFault::DataMissing(_)) {
+                log_message!(warn: "a tile-part lacks packet data: {context}");
                 break;
             }
             if strict {
@@ -523,7 +558,7 @@ fn parse_inner<'a>(
     mut relevance: Option<&mut PacketRelevance<'_>>,
     walk: &mut PacketWalk<'_>,
     strict: bool,
-) -> PacketResult<bool> {
+) -> core::result::Result<bool, PacketFault> {
     // Position-major progressions read all of a precinct's layers in a row, so
     // its offset is looked up once for them.
     let mut last_record: Option<((u16, u8, u64), usize)> = None;
@@ -624,7 +659,9 @@ fn parse_inner<'a>(
                 .checked_add(further)
                 .ok_or("packet ordinal overflows")?;
             if !complete {
-                return Err("PLT packet length runs past the tile-part");
+                return Err(PacketFault::DataMissing(
+                    "PLT packet length runs past the tile-part",
+                ));
             }
             walk.in_flight = None;
             continue;
@@ -698,7 +735,7 @@ fn parse_inner<'a>(
                 .map_err(|_| "EPH marker is truncated")?
                 != EPH
         {
-            return Err("EPH marker is missing");
+            return Err("EPH marker is missing".into());
         }
 
         let body_reader = tile_part.body();
@@ -706,7 +743,7 @@ fn parse_inner<'a>(
         if !zero_length && in_scratch {
             body_reader
                 .pass_over(skips.bytes)
-                .ok_or("skipped packet body is shorter than its segment lengths")?;
+                .ok_or(SKIPPED_BODY_MISSING)?;
         } else if !zero_length {
             let mut skipped = skips.entries.iter().peekable();
             for sub_band_index in sub_band_iter {
@@ -717,9 +754,7 @@ fn parse_inner<'a>(
                     if let Some(&(_, bytes)) =
                         skipped.next_if(|&&(block, _)| block == code_block_idx)
                     {
-                        body_reader
-                            .pass_over(bytes)
-                            .ok_or("skipped packet body is shorter than its segment lengths")?;
+                        body_reader.pass_over(bytes).ok_or(SKIPPED_BODY_MISSING)?;
                         continue;
                     }
                     let code_block = &records.code_blocks[code_block_idx];
@@ -737,11 +772,11 @@ fn parse_inner<'a>(
                             if required {
                                 segment.bytes = body_reader
                                     .take_bytes(segment.byte_count as usize)
-                                    .ok_or("packet body is shorter than its segment lengths")?;
+                                    .ok_or(BODY_MISSING)?;
                             } else {
-                                body_reader.pass_over(segment.byte_count as usize).ok_or(
-                                    "skipped packet body is shorter than its segment lengths",
-                                )?;
+                                body_reader
+                                    .pass_over(segment.byte_count as usize)
+                                    .ok_or(SKIPPED_BODY_MISSING)?;
                             }
                         }
                     }
@@ -767,7 +802,7 @@ fn parse_inner<'a>(
                 if boundaries.len() == boundaries.capacity()
                     || boundaries.last().is_none_or(|&start| start >= end)
                 {
-                    return Err("packet boundary capacity or order is invalid");
+                    return Err("packet boundary capacity or order is invalid".into());
                 }
                 boundaries.push(end);
             }
@@ -776,7 +811,7 @@ fn parse_inner<'a>(
                     .range(ordinal)
                     .ok_or("derived packet range is missing")?;
                 if tile_part.inline_offset() != Some(end) {
-                    return Err("parsed packet disagrees with its derived boundary");
+                    return Err("parsed packet disagrees with its derived boundary".into());
                 }
             }
         }
@@ -793,15 +828,15 @@ fn parse_inner<'a>(
     if tile_part.validate_all_packet_lengths_consumed().is_some() {
         return Ok(false);
     }
+    let unused = PacketFault::DataMissing("packet length markers contain unused entries");
     if !strict {
-        return Err("packet length markers contain unused entries");
+        return Err(unused);
     }
     if let Some(next) = packets.next() {
-        // The look-ahead took the next packet from the progression. A
-        // partial codestream that ends here doesn't hold it, so it is the
-        // packet the walk stopped in.
+        // The look-ahead took the next packet from the progression. The
+        // tile-part doesn't hold it, so it is the packet the walk stopped in.
         walk.in_flight = Some((next.component, next.resolution));
-        return Err("packet length markers contain unused entries");
+        return Err(unused);
     }
 
     Ok(false)

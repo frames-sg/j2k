@@ -313,8 +313,8 @@ pub enum J2kError {
     Cancelled,
 
     /// A partial codestream (see [`crate::DecodeSettings::with_partial_codestream`])
-    /// does not yet hold every packet this decode needs. More of the
-    /// codestream, or a deeper reduction, can succeed;
+    /// does not hold every packet this decode needs. More of the codestream,
+    /// if it was cut off, or a deeper reduction can succeed;
     /// [`crate::J2kDecoder::codestream_completeness`] says which.
     #[error("partial codestream does not yet hold the packets this decode needs")]
     IncompleteCodestream,

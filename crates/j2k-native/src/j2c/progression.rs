@@ -214,7 +214,6 @@ mod tests {
             progression_changes,
             layer_count: 2,
             multiple_component_transformation: false,
-            end_marker_missing: false,
             last_part_truncated: false,
         }
     }
@@ -359,7 +358,6 @@ mod tests {
             progression_changes: vec![],
             layer_count: 1,
             multiple_component_transformation: false,
-            end_marker_missing: false,
             last_part_truncated: false,
         };
 
@@ -513,7 +511,6 @@ mod tests {
                 progression_changes: vec![],
                 layer_count: 2,
                 multiple_component_transformation: false,
-                end_marker_missing: false,
                 last_part_truncated: false,
             };
             for order in [
@@ -588,7 +585,6 @@ mod tests {
             progression_changes,
             layer_count: 1,
             multiple_component_transformation: false,
-            end_marker_missing: false,
             last_part_truncated: false,
         };
         packets(&tile)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Only tile 0 of the four columns is complete in this 53 × 2 Gray8 stream at (0,
-//! 14). Compare reversible output on that tile.
+//! Only tile 0 of the four columns has coefficients in this 53 × 2 Gray8 stream
+//! at (0, 14). Compare reversible output on that tile.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;

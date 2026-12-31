@@ -75,7 +75,7 @@ determination.
   commands are in that directory's `README.md`. OpenJPEG also encoded the
   synthetic fixtures in the `image_origin`, `large_geometry`, `multi_segment`,
   `packet_directory`, and `quality_layers` directories of
-  `crates/j2k-native/fixtures/` and the `empty_coarse_levels`,
+  `crates/j2k-native/fixtures/` and the `empty_coarse_levels`, `missing_tiles`,
   `openjpeg_origin`, and `openjpeg_progression` directories of
   `crates/j2k-test-support/fixtures/`. No OpenJPEG source code is incorporated
   into `j2k`.

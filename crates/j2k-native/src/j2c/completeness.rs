@@ -8,13 +8,13 @@ use crate::error::{Result, ValidationError};
 use crate::j2c::work::StructureWork;
 use crate::reader::BitCursor;
 
-/// How much of a partial codestream is present, by resolution level.
+/// How much of a codestream is present, by resolution level.
 ///
-/// Built by [`crate::Image::codestream_completeness`] for an image parsed
-/// with [`crate::DecodeSettings::partial_codestream`]. Decoding at a
-/// reduction of [`Self::min_exact_reduction`] levels or more reads only
-/// packets that are present, so its samples equal those of the complete
-/// codestream decoded at the same reduction.
+/// Built by [`crate::Image::codestream_completeness`]. With
+/// [`crate::DecodeSettings::partial_codestream`], decoding at a reduction of
+/// [`Self::min_exact_reduction`] levels or more reads only packets that are
+/// present, so its samples equal those of the complete codestream decoded at
+/// the same reduction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodestreamCompleteness {
     complete: bool,
@@ -24,7 +24,8 @@ pub struct CodestreamCompleteness {
 
 impl CodestreamCompleteness {
     /// Whether every packet of every tile is present. A codestream can be
-    /// complete without its EOC marker.
+    /// complete without its EOC marker, and incomplete with it. A packet
+    /// without data is present if its header is, also in PPM or PPT.
     #[must_use]
     pub fn is_complete(&self) -> bool {
         self.complete
@@ -39,9 +40,10 @@ impl CodestreamCompleteness {
         self.min_exact_reduction
     }
 
-    /// [`Self::min_exact_reduction`] for each tile, in raster order. A region
-    /// that only covers tiles with a value of `Some(r)` or less decodes
-    /// exactly at reduction `r`.
+    /// [`Self::min_exact_reduction`] for each tile, in raster order. Tiles
+    /// with any value but `Some(0)` are incomplete. A region that only covers
+    /// tiles with a value of `Some(r)` or less decodes exactly at reduction
+    /// `r`.
     #[must_use]
     pub fn tile_min_exact_reduction(&self) -> &[Option<u8>] {
         &self.tile_min_exact_reduction
@@ -59,7 +61,7 @@ pub(crate) fn codestream_completeness(
     main_header: &MainHeader<'_>,
     retained_baseline_bytes: usize,
 ) -> Result<CodestreamCompleteness> {
-    let tiles = tile::parse(
+    let tiles = tile::parse_incomplete(
         &mut BitCursor::new(data),
         main_header,
         retained_baseline_bytes,

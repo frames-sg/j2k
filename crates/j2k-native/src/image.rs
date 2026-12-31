@@ -142,8 +142,10 @@ pub struct DecodeSettings {
     /// complete one are treated as missing; a parse failure inside that tile
     /// part marks where the usable data ends instead of failing the decode.
     /// Every other tile part is validated as strictly as without this
-    /// setting. A decode that needs a missing packet fails with
-    /// [`crate::DecodingError::IncompleteCodestream`];
+    /// setting, except that packets whose data it lacks are treated as missing
+    /// too. A decode that needs a missing packet fails with
+    /// [`crate::DecodingError::IncompleteCodestream`], also when the
+    /// codestream has its EOC marker;
     /// [`crate::Image::codestream_completeness`] reports which reductions can
     /// be decoded. Input that is complete decodes as it would without this
     /// setting.
@@ -401,17 +403,21 @@ impl<'a> Image<'a> {
         self.retained_metadata_bytes()
     }
 
-    /// Report which reductions of a partial codestream decode exactly.
+    /// Report which tiles lack packets and which reductions decode exactly.
     ///
-    /// For an image parsed with [`DecodeSettings::partial_codestream`], this
-    /// reads the packet headers of every tile, without decoding coefficients,
-    /// and reports the resolution levels whose packets are all present. A
-    /// complete codestream reports `Some(0)`.
+    /// This reads the packet headers of every tile, without decoding
+    /// coefficients, and reports the resolution levels whose packets are all
+    /// present, with or without an EOC marker. A complete codestream reports
+    /// `Some(0)`. Only an image parsed with
+    /// [`DecodeSettings::partial_codestream`] decodes while a tile has no
+    /// packets.
     ///
     /// # Errors
     ///
-    /// Returns an error when a tile part that is present in full is
-    /// malformed, a resource limit is reached, or the parse is cancelled.
+    /// Returns an error when a tile part has malformed packet headers, a
+    /// resource limit is reached, the parse is cancelled, or, for an image
+    /// parsed without [`DecodeSettings::partial_codestream`], the input is cut
+    /// off.
     pub fn codestream_completeness(&self) -> Result<crate::CodestreamCompleteness> {
         crate::j2c::codestream_completeness(
             self.tile_part_bytes,

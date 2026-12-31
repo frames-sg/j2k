@@ -103,7 +103,7 @@ fn native_context_and_tile_owner_handoffs_remain_transactional() {
         );
 
     let tile = read("crates/j2k-native/src/j2c/tile.rs");
-    FunctionCalls::parse("native tile parser", &tile, "parse").assert_ordered(
+    FunctionCalls::parse("native tile parser", &tile, "parse_incomplete").assert_ordered(
         "native tile construction and owner handoff",
         &[
             "TileMetadataBudget::for_image",

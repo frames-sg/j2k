@@ -29,7 +29,7 @@ pub(crate) fn max_reduction_levels_with_control(
 ) -> Result<u8> {
     control.check()?;
     let mut reader = BitCursor::with_stop_flag(data, control.cancellation());
-    let tiles = parse(&mut reader, main_header, retained_baseline_bytes)?;
+    let tiles = parse_incomplete(&mut reader, main_header, retained_baseline_bytes)?;
     control.check()?;
     // Tile components already inherit defaults and apply COD/COC overrides.
     // A superseded main-header default must not shorten the effective ladder.
@@ -92,10 +92,6 @@ pub(crate) struct TileToDecode<'a> {
     pub(crate) progression_changes: Vec<ProgressionChange>,
     pub(crate) layer_count: u8,
     pub(crate) multiple_component_transformation: bool,
-    /// A partial codestream ended before its EOC marker, so packets of this
-    /// tile that the walk does not reach may follow in the bytes not yet
-    /// present (see [`crate::DecodeSettings::partial_codestream`]).
-    pub(crate) end_marker_missing: bool,
     /// This tile's last tile part is the one the partial codestream ends
     /// inside: a packet that fails to parse there marks the end of the data.
     pub(crate) last_part_truncated: bool,
@@ -211,6 +207,28 @@ impl TileToDecode<'_> {
         }
     }
 
+    /// A packet without data still has a header, in PPM or PPT if not in the
+    /// tile-part (T.800 B.10.3).
+    pub(crate) fn has_packet_headers(&self) -> bool {
+        self.tile_parts
+            .iter()
+            .any(|part| part.packet_header_bytes() != 0)
+    }
+
+    /// Whether the tile has samples but no packets.
+    fn lacks_every_packet(&self) -> Result<bool> {
+        if self.has_packet_headers() {
+            return Ok(false);
+        }
+        for component in self.component_tiles() {
+            let area = component?.area;
+            if area.width() != 0 && area.height() != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn new(idx: u32, main_header: &MainHeader<'_>) -> Option<Self> {
         let size = &main_header.grid;
         let columns = size.tiles_across();
@@ -229,7 +247,6 @@ impl TileToDecode<'_> {
                 .coding_defaults
                 .multiple_component_transformation,
             layer_count: main_header.coding_defaults.layer_count,
-            end_marker_missing: false,
             last_part_truncated: false,
         })
     }
@@ -288,7 +305,27 @@ pub(crate) fn for_plan<'s, 'a>(
     }
 }
 
+/// Read every tile-part header. A tile without packets is an error unless the
+/// codestream may be cut off: a decode would return its area blank.
 pub(crate) fn parse<'a>(
+    reader: &mut BitCursor<'a>,
+    main_header: &MainHeader<'a>,
+    retained_image_bytes: usize,
+) -> Result<ParsedTiles<'a>> {
+    let tiles = parse_incomplete(reader, main_header, retained_image_bytes)?;
+    if main_header.damage_is_error && !main_header.truncation_allowed {
+        for tile in tiles.iter() {
+            reader.check_stop_flag()?;
+            if tile.lacks_every_packet()? {
+                return Err(DecodingError::PacketParseFailure("a tile has no packets").into());
+            }
+        }
+    }
+    Ok(tiles)
+}
+
+/// [`parse`], but accept tiles without packets, for a caller that decodes none.
+pub(crate) fn parse_incomplete<'a>(
     reader: &mut BitCursor<'a>,
     main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
@@ -336,13 +373,9 @@ pub(crate) fn parse<'a>(
         stream_truncated = true;
     }
 
-    if stream_truncated {
-        // PPM headers of tile parts not yet present stay unused, and the
-        // codestream has no EOC yet.
-        for tile in &mut tiles {
-            tile.end_marker_missing = true;
-        }
-    } else {
+    // Otherwise PPM headers of tile parts not yet present stay unused, and the
+    // codestream has no EOC yet.
+    if !stream_truncated {
         if main_header.damage_is_error && ppm_packet_idx != main_header.ppm_headers.len() {
             return Err(TileError::Invalid.into());
         }
@@ -552,7 +585,6 @@ mod tests {
                 progression_changes: vec![],
                 multiple_component_transformation: false,
                 layer_count: 1,
-                end_marker_missing: false,
                 last_part_truncated: false,
             };
             let component =

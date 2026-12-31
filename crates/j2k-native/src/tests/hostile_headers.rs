@@ -115,6 +115,12 @@ fn tile_part(index: u16, data: &[u8]) -> Vec<u8> {
     bytes
 }
 
+fn same_tile_parts(tiles: u32, data: &[u8]) -> Vec<Vec<u8>> {
+    (0..u16::try_from(tiles).unwrap())
+        .map(|index| tile_part(index, data))
+        .collect()
+}
+
 fn codestream(main_header: &[Vec<u8>], tile_parts: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = vec![0xff, 0x4f];
     for part in main_header.iter().chain(tile_parts) {
@@ -170,8 +176,18 @@ fn tiles_of_tiny_precincts(
     codestream(&main_header, &tile_parts)
 }
 
+fn assert_refused_for_missing_tiles<T>(result: Result<T>, case: &str) {
+    assert_eq!(
+        result.map(drop),
+        Err(DecodeError::Decoding(DecodingError::PacketParseFailure(
+            "a tile has no packets"
+        ))),
+        "{case}"
+    );
+}
+
 #[test]
-fn thumbnail_of_tiles_without_packets_builds_few_precincts() {
+fn thumbnail_of_tiles_without_packets_is_refused_before_any_precinct_is_built() {
     let bytes = tiles_of_tiny_precincts((32, 32), |index| (index == 0).then(Vec::new));
     assert_eq!(bytes.len(), 130);
     let settings = DecodeSettings {
@@ -182,23 +198,37 @@ fn thumbnail_of_tiles_without_packets_builds_few_precincts() {
     assert_eq!((image.width(), image.height()), (512, 256));
 
     let mut context = serial_context();
-    let decoded = image
-        .decode_native_with_context(&mut context)
-        .expect("decode thumbnail");
-    assert_eq!(decoded.data, vec![128; 512 * 256]);
+    assert_refused_for_missing_tiles(image.decode_native_with_context(&mut context), "serial");
     let counters = context.tile_decode_context.debug_counters;
-    assert_eq!(counters.packet_headers, 0);
-    let sub_bands = 1024 * (1 + 3 * usize::from(TILE_LEVELS));
-    assert!(counters.built_precincts <= sub_bands);
+    assert_eq!((counters.packet_headers, counters.built_precincts), (0, 0));
+    assert_refused_for_missing_tiles(image.decode_native(), "pooled");
+    let region = image.decode_native_region((0, 0, 512, 256));
+    assert_refused_for_missing_tiles(region, "region");
 
-    assert_eq!(image.decode_native().expect("pooled").data, decoded.data);
-    assert_eq!(
-        image
-            .decode_native_region((0, 0, 512, 256))
-            .expect("region")
-            .data,
-        decoded.data
-    );
+    let report = image.codestream_completeness().expect("few precincts");
+    assert_eq!(report.tile_min_exact_reduction().len(), 1024);
+    assert_eq!(report.min_exact_reduction(), None);
+}
+
+/// Each of the 2,982 tiles has two million code-blocks. Building them would take
+/// minutes.
+#[test]
+fn completeness_of_large_tiles_without_packets_builds_no_code_blocks() {
+    let main_header = [
+        siz(
+            (27_248, 840_957_983),
+            (0, 0),
+            (64, 134_217_792),
+            &[(15, 1, 1)],
+        ),
+        cod(1, 0, 4, &[]),
+        qcd(0),
+    ];
+    let bytes = codestream(&main_header, &[tile_part(0, &[])]);
+    let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse header");
+    let report = image.codestream_completeness().expect("report");
+    assert!(!report.is_complete());
+    assert_eq!(report.tile_min_exact_reduction(), vec![None; 426 * 7]);
 }
 
 /// One byte per tile forces packet lookup. Each tile fits alone, but the combined
@@ -218,9 +248,9 @@ fn precincts_of_all_tiles_together_are_limited() {
         (result.map(|bitmap| bitmap.data), tiles)
     };
 
-    let one = tiles_of_tiny_precincts((8, 1), |index| (index == 0).then(|| vec![0]));
+    let one = tiles_of_tiny_precincts((1, 1), |_| Some(vec![0]));
     let (decoded, _) = decode(&one);
-    assert_eq!(decoded.expect("one tile with data"), vec![128; 8 * 16 * 8]);
+    assert_eq!(decoded.expect("one tile with data"), vec![128; 16 * 8]);
 
     let every = tiles_of_tiny_precincts((8, 1), |_| Some(vec![0]));
     let (decoded, tiles) = decode(&every);
@@ -320,7 +350,7 @@ fn tiled_images_decode_alike_at_every_resolution() {
 }
 
 #[test]
-fn tiles_without_tile_parts_decode_as_absent_packets_beside_tiles_with_data() {
+fn tiles_of_empty_packets_decode_beside_tiles_with_data_and_absent_ones_are_refused() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 80;
     const TILE: u32 = 32;
@@ -339,14 +369,21 @@ fn tiles_without_tile_parts_decode_as_absent_packets_beside_tiles_with_data() {
         let (main_header, parts, trailer) = split_tile_parts(&whole);
         assert_eq!(parts.len(), 9);
         let kept = |index: u16| index.is_multiple_of(2);
-        let mut partial = Vec::new();
-        partial.extend_from_slice(main_header);
-        for (index, part) in &parts {
-            if kept(*index) {
-                partial.extend_from_slice(part);
+        let without_the_others = |replacement: &dyn Fn(u16) -> Vec<u8>| {
+            let mut bytes = main_header.to_vec();
+            for &(index, part) in &parts {
+                if kept(index) {
+                    bytes.extend_from_slice(part);
+                } else {
+                    bytes.extend(replacement(index));
+                }
             }
-        }
-        partial.extend_from_slice(trailer);
+            bytes.extend_from_slice(trailer);
+            bytes
+        };
+        // One packet for each of the four resolutions.
+        let partial = without_the_others(&|index| tile_part(index, &[0; 4]));
+        let absent = without_the_others(&|_| Vec::new());
 
         for reduction in 0..=3_u8 {
             let decode = |bytes: &[u8], serial: bool| {
@@ -387,12 +424,18 @@ fn tiles_without_tile_parts_decode_as_absent_packets_beside_tiles_with_data() {
                 image.decode_native_region(region).expect("region").data,
                 decoded
             );
+
+            let image = Image::new_with_reduction(&absent, &DecodeSettings::default(), reduction)
+                .expect("parse");
+            let case = format!("{progression_order:?}, reduction {reduction}");
+            assert_refused_for_missing_tiles(image.decode_native(), &case);
+            assert_refused_for_missing_tiles(image.decode_native_region((0, 0, 1, 1)), &case);
         }
     }
 }
 
 #[test]
-fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
+fn tiles_of_empty_packets_have_the_samples_of_zero_coefficients() {
     const LEVELS: u8 = 2;
     let gray = [(7, 1, 1)];
     let rgb = [(7, 1, 1); 3];
@@ -439,7 +482,10 @@ fn tiles_without_packets_have_the_samples_of_zero_coefficients() {
                 qcd(LEVELS)
             },
         ];
-        let bytes = codestream(&main_header, &[tile_part(0, &[])]);
+        let packets = vec![0; usize::from(LEVELS + 1) * components.len()];
+        let tiles = grid.0.div_ceil(32) * grid.1.div_ceil(32);
+        let tile_parts = same_tile_parts(tiles, &packets);
+        let bytes = codestream(&main_header, &tile_parts);
         for reduction in 0..=1_u8 {
             let case = format!(
                 "{grid:?} from {origin:?}, {components:?}, MCT={mct}, 9/7={irreversible}, reduction {reduction}"

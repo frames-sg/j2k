@@ -5,9 +5,10 @@ use alloc::vec::Vec;
 use super::J2kDecoder;
 use crate::J2kError;
 
-/// How much of a partial codestream is present, by resolution level.
+/// How much of a codestream is present, by resolution level.
 ///
-/// Returned by [`J2kDecoder::codestream_completeness`]. A decode at a
+/// Returned by [`J2kDecoder::codestream_completeness`]. With
+/// [`crate::DecodeSettings::with_partial_codestream`], a decode at a
 /// reduction of [`Self::min_exact_reduction`] levels or more reads only
 /// packets that are present, so it returns the same samples as the complete
 /// codestream decoded at that reduction.
@@ -20,7 +21,8 @@ pub struct J2kCodestreamCompleteness {
 
 impl J2kCodestreamCompleteness {
     /// Whether every packet of every tile is present. A codestream can be
-    /// complete without its final EOC marker.
+    /// complete without its final EOC marker, and incomplete with it. A packet
+    /// without data is present if its header is, also in PPM or PPT.
     #[must_use]
     pub fn is_complete(&self) -> bool {
         self.complete
@@ -39,9 +41,10 @@ impl J2kCodestreamCompleteness {
         self.min_exact_reduction
     }
 
-    /// [`Self::min_exact_reduction`] for each tile, in raster order. A region
-    /// that covers only tiles whose value is `Some(r)` or less decodes at
-    /// reduction `r` even while other tiles are incomplete.
+    /// [`Self::min_exact_reduction`] for each tile, in raster order. Tiles
+    /// with any value but `Some(0)` are incomplete. A region that covers only
+    /// tiles whose value is `Some(r)` or less decodes at reduction `r` even
+    /// while other tiles are incomplete.
     #[must_use]
     pub fn tile_min_exact_reduction(&self) -> &[Option<u8>] {
         &self.tile_min_exact_reduction
@@ -49,17 +52,19 @@ impl J2kCodestreamCompleteness {
 }
 
 impl J2kDecoder<'_> {
-    /// Report which reductions of this decoder's input decode exactly.
+    /// Report which tiles lack packets and which reductions decode exactly.
     ///
-    /// Meant for decoders made with
-    /// [`crate::DecodeSettings::with_partial_codestream`], whose input may be
-    /// only the start of a codestream. This reads the packet headers of every
-    /// tile, without decoding any samples. Call it again after more of the
-    /// codestream arrives, on a decoder made from the longer input.
+    /// This reads the packet headers of every tile, without decoding any
+    /// samples. It finds missing packets with or without an EOC marker. The
+    /// reductions are for decoders made with
+    /// [`crate::DecodeSettings::with_partial_codestream`]; without it, a
+    /// decode fails if any tile has no packets. When more of a partial
+    /// codestream arrives, call this again on a decoder made from the longer
+    /// input.
     ///
     /// # Errors
-    /// Returns [`J2kError`] when a tile part that is present in full is
-    /// malformed, a resource limit is reached, or, for a decoder without
+    /// Returns [`J2kError`] when a tile part has malformed packet headers, a
+    /// resource limit is reached, or, for a decoder without
     /// [`crate::DecodeSettings::with_partial_codestream`], when the input is
     /// cut off.
     pub fn codestream_completeness(&mut self) -> Result<J2kCodestreamCompleteness, J2kError> {
