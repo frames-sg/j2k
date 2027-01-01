@@ -1,0 +1,54 @@
+name: JavaScript package
+
+on:
+  pull_request:
+    paths:
+      - "crates/j2k-js/**"
+      - "crates/j2k/**"
+      - "crates/j2k-core/**"
+      - "crates/j2k-native/**"
+      - "crates/j2k-types/**"
+      - "crates/j2k-codec-math/**"
+      - "crates/j2k-profile/**"
+      # The alpha test image.
+      - "crates/j2k-python/tests/fixtures/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/js-package.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: js-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-tests:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/j2k-js
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: "1.99.0"
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@7572810d7dd469b651bb7793945692cf78da5dd7
+        with:
+          tool: wasm-bindgen@0.2.126
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm run fixtures
+      - run: npx playwright install --with-deps
+      - run: npm test
+      - run: npm pack --dry-run

@@ -403,6 +403,13 @@ If you decode files from sources you don't trust, update: see
 - Metal batch decoding submits compatible output groups together, and classic
   RGB groups can share one GPU dispatch.
 
+### JavaScript
+
+- The `@frames-sg/j2k` npm package decodes JP2 and JPH files and raw codestreams
+  in the browser. It runs in Web Workers and returns regions at any available
+  reduction as 8-bit sRGB `ImageData`.
+  ([#520](https://github.com/frames-sg/j2k/issues/520))
+
 ### Command line
 
 - `j2k decode`, the `opj_decompress`-compatible command, decodes images whose

@@ -51,6 +51,10 @@ The `python-bindings.yml` workflow also runs on pull requests that touch the
 Python crate, the crates used by the portable wheels, or their shared test
 fixtures. It builds and tests CPU wheels on Ubuntu and CPU/MPS wheels on macOS.
 
+`js-package.yml` runs on pull requests that touch `j2k-js` or a crate it
+depends on. It builds the npm package and tests it in Chromium, Firefox and
+WebKit on Ubuntu.
+
 ### Mac checks
 
 GitHub's macOS runners are often unavailable. Pull requests that the maintainer

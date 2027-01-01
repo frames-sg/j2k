@@ -2714,6 +2714,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "j2k-js"
+version = "0.15.1"
+dependencies = [
+ "j2k",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "j2k-metal"
 version = "0.15.1"
 dependencies = [

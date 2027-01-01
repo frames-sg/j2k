@@ -95,6 +95,12 @@ that backend or there is no device. Set `J2K_REQUIRE_CUDA=1` or
 `J2K_REQUIRE_METAL=1` to make that a failure. The PyO3 sources only run inside
 Python, so these tests, not the Rust coverage gate, cover them.
 
+## JavaScript tests
+
+The browser tests in `crates/j2k-js/tests/` compare decodes in Chromium,
+Firefox and WebKit with the native decoder. The
+[crate README](../crates/j2k-js/README.md#development) has the commands.
+
 ## Comparator parity
 
 Parity tests compare J2K's output with OpenJPEG, Grok, and libjpeg-turbo.
