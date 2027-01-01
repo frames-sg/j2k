@@ -13,7 +13,9 @@ name = "j2k_js"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Without `parallel`: each Web Worker decodes on its own thread.
+# Leaves out `parallel` (Rayon), which splits one decode across threads. Plain
+# wasm32 builds can't start threads, so the package runs several decodes at
+# once in Web Workers instead.
 j2k = { path = "../j2k", default-features = false, features = ["simd", "inline-wavelet"] }
 # The wasm-bindgen CLI that generates the glue must be exactly this version.
 wasm-bindgen = "=0.2.126"
