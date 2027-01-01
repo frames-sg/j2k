@@ -1,0 +1,30 @@
+[package]
+name = "j2k-js"
+description = "WebAssembly bindings for decoding JPEG 2000 and HTJ2K in the browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "j2k_js"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Leaves out `parallel` (Rayon), which splits one decode across threads. Plain
+# wasm32 builds can't start threads, so the package runs several decodes at
+# once in Web Workers instead.
+j2k = { path = "../j2k", default-features = false, features = ["simd", "inline-wavelet"] }
+# The wasm-bindgen CLI that generates the glue must be exactly this version.
+wasm-bindgen = "=0.2.126"
+
+# `#[wasm_bindgen]` expands to unsafe code, so this crate can't forbid it.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

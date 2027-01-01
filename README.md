@@ -157,6 +157,7 @@ Machine learning pipelines
 | Feed decoded images to Burn or MPSGraph        | `j2k-ml`, `j2k-mpsgraph`                                     |
 | Decompress TIFF tiles (Deflate, Zstd, LZW, PackBits) or DICOM RLE frames | `j2k-tilecodec` |
 | Use J2K from Python, C, or C++                 | [`j2k` on PyPI](crates/j2k-python/README.md), [`j2k-c`](crates/j2k-c/README.md) (optional Metal decode) |
+| Decode in the browser                          | [`@frames-sg/j2k` on npm](crates/j2k-js/README.md)           |
 | Use J2K from the shell                         | [`j2k-cli`](crates/j2k-cli/README.md)                        |
 
 See the [architecture chapter](contributor-book/architecture.md) for shared

@@ -1,4 +1,4 @@
-# Python, C, and the command line
+# Python, C, JavaScript, and the command line
 
 ## Python
 
@@ -69,6 +69,22 @@ Read the sample type and depth from `info`. The buffer may hold U8, U16, or
 I16 samples. See the [C README](../crates/j2k-c/README.md),
 [API reference](../crates/j2k-c/docs/api.md), and
 [supported configurations](../crates/j2k-c/docs/supported.md).
+
+## JavaScript
+
+The `@frames-sg/j2k` npm package decodes in the browser, in Web Workers.
+
+```js
+import { J2kDecoder } from "@frames-sg/j2k";
+
+const image = await new J2kDecoder().open(bytes);
+const region = { x: 4096, y: 8192, width: 1024, height: 1024 };
+const pixels = await image.decode({ region, reduction: 2 }); // ImageData
+```
+
+It takes a whole JP2 or JPH file or raw codestream. See the
+[JavaScript README](../crates/j2k-js/README.md) for cancellation, memory use
+and hosting.
 
 ## Command line
 

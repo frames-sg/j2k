@@ -31,7 +31,7 @@ From 1.0, only a major version can break a stable crate's public API.
 
 Run under the name `opj_decompress` (for example through a symlink), the
 binary takes `opj_decompress` options directly. The options and output
-formats are described in [Python, C, and the command line](bindings.md).
+formats are described in [Python, C, JavaScript, and the command line](bindings.md).
 
 Exit codes and output:
 

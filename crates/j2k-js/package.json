@@ -1,0 +1,37 @@
+{
+  "name": "@frames-sg/j2k",
+  "version": "0.1.0-alpha.2",
+  "description": "Decode JPEG 2000 and HTJ2K images in the browser with WebAssembly and Web Workers",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frames-sg/j2k.git",
+    "directory": "crates/j2k-js"
+  },
+  "homepage": "https://frames-sg.com/j2k/rust-jpeg2000-codec/",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE-*"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
+  "scripts": {
+    "build": "scripts/build-wasm.sh && tsc",
+    "fixtures": "cargo run --locked -p j2k-js --example browser_fixtures -- target/fixtures",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "binaryen": "^134.0.0",
+    "typescript": "^7.1.2"
+  }
+}

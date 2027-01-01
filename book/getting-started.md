@@ -64,6 +64,7 @@ lossy encoding, quality targets, and containers.
 | Feed pixels or wavelet bands to PyTorch or NumPy | The `j2k` Python package (`pip install j2k`) |
 | Extract selected wavelet coefficients in Rust | `j2k::J2kDecoder::decode_wavelets` |
 | Decompress Deflate, Zstd, LZW, or PackBits tiles (as in TIFF), or decode and encode DICOM RLE frames | `j2k-tilecodec` |
+| Decode in the browser | The [`@frames-sg/j2k`](bindings.md#javascript) npm package |
 | A command-line tool | `j2k-cli` |
 | Decode or encode from C or C++ | [`j2k-c`](bindings.md#c-and-c), prebuilt or from source |
 

@@ -9,7 +9,7 @@
 - [JPEG](jpeg.md)
 - [GPU decoding and encoding](gpu.md)
 - [Machine learning](machine-learning.md)
-- [Python, C, and the command line](bindings.md)
+- [Python, C, JavaScript, and the command line](bindings.md)
 - [Serving IIIF images](iiif.md)
 
 # Reference

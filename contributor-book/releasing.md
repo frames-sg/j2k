@@ -187,11 +187,12 @@ repository. Publish it before building that adapter from the registry; a local
 `[patch.crates-io]` only validates development changes.
 
 These workspace members aren't published to crates.io (`publish = false`):
-`j2k-alloc-probe`, `j2k-c`, `j2k-compare`, `j2k-python`, `j2k-t803`,
+`j2k-alloc-probe`, `j2k-c`, `j2k-compare`, `j2k-js`, `j2k-python`, `j2k-t803`,
 `j2k-test-support`, `j2k-transcode-test-support`, and `xtask`. `j2k-c` ships as
 native packages built by `crates/j2k-c/scripts/package.py` and attached to
 the GitHub release (see [C packages](#c-packages)), and `j2k-python`
-as the `j2k` wheel built by `python-bindings.yml`. Published crates need a
+as the `j2k` wheel built by `python-bindings.yml`. `j2k-js` is the
+`@frames-sg/j2k` npm package. Published crates need a
 package README and docs.rs metadata.
 
 Every published crate also ships the workspace license texts: its directory
